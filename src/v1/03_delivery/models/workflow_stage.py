@@ -34,6 +34,11 @@ class Stage(Base):
     # permission?}. Null: the task's reviewer or anyone allowed to review, as before. B2,
     # added by the migration `a4c6e8f0b2d3`.
     reviewer_selector: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # What the stage needs before the task moves on (B6, migration `c7e9a1b3d5f6`): checklist
+    # items [{text, mandatory}] made on the task when it enters, and documents [{label,
+    # document_category_code, mandatory}] attached while it is here.
+    checklist: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    evidence: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
 
 
 class Transition(Base):

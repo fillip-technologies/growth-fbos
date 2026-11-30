@@ -65,6 +65,7 @@ from services.identity_client import Actor
 from services.json_logic import evaluate, truthy
 from services.maker_checker import REVIEW_CATEGORY, stage_review_refusal
 from services.stage_checker import checker_refusal
+from services.stage_requirements import add_stage_items, leaving_issues
 from services.pagination import paginate
 from services.refs import unit_ref
 from services.assignees import PeopleDirectory
@@ -224,6 +225,8 @@ async def _enter_stage(
         task = await session.get(Task, instance.subject_id)
         if task is not None:
             await enter_task_stage(session, people, task, stage, user_id, note)
+            if stage.stage_type != "end":
+                await add_stage_items(session, task, stage, stage_run)
 
     if stage.stage_type == "end":
         instance.status = "completed"
@@ -434,6 +437,8 @@ async def _blocked_reasons(
         to_stage = await session.get(Stage, transition.to_stage_id)
         if task is not None and to_stage is not None:
             reasons.extend(await stage_entry_issues(session, task, to_stage.status_category))
+            leaving_stage = await session.get(Stage, from_run.stage_id)
+            reasons.extend(await leaving_issues(session, task, leaving_stage, from_run, to_stage))
     if transition.allowed_permission and not actor.has(transition.allowed_permission):
         reasons.append(f"Needs the '{transition.allowed_permission}' permission")
     if transition.condition and not truthy(evaluate(transition.condition, context)):

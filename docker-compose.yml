@@ -108,6 +108,8 @@ services:
     environment:
       # Identity authenticates every request; inside the compose network it isn't on localhost.
       IDENTITY_SERVICE_URL: http://identity:8000
+      # A workflow stage's required documents are checked with documents (B6).
+      DOCUMENTS_SERVICE_URL: http://documents:8000
     depends_on:
       db:
         condition: service_healthy

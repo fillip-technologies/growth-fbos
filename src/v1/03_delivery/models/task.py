@@ -114,6 +114,11 @@ class ChecklistItem(Base):
     mandatory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     done_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A workflow stage's own item (B6): made when the task entered that stage, for that stage run;
+    # it must be done before the task moves on from the stage. Null: the task's own item.
+    # Added by the migration `c7e9a1b3d5f6`.
+    stage_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    stage_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
 
 
 class TaskWatcher(Base):

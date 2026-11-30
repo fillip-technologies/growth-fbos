@@ -62,6 +62,23 @@ class ReviewerSelector(BaseModel):
     permission: Optional[str] = Field(None, min_length=1, max_length=200)
 
 
+class StageChecklistItemDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=1, max_length=500)
+    mandatory: bool = True
+
+
+class StageEvidenceDef(BaseModel):
+    """A document the stage needs attached to the task while it is in the stage (documents service category)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(..., min_length=1, max_length=200)
+    document_category_code: str = Field(..., min_length=1, max_length=100)
+    mandatory: bool = True
+
+
 class StageDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -79,6 +96,12 @@ class StageDef(BaseModel):
     )
     reviewer_selector: Optional[ReviewerSelector] = Field(
         None, description="A review stage's checker; without one, the task's reviewer or anyone allowed to review."
+    )
+    checklist: list[StageChecklistItemDef] = Field(
+        default_factory=list, max_length=50, description="Items made on the task each time it enters the stage."
+    )
+    evidence: list[StageEvidenceDef] = Field(
+        default_factory=list, max_length=20, description="Documents to attach to the task while it is in the stage."
     )
 
 

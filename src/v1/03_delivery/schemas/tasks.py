@@ -36,6 +36,8 @@ class ChecklistItemResponse(BaseModel):
     done: bool
     done_by: Optional[UserRef] = None
     done_at: Optional[datetime] = None
+    # The workflow stage the item belongs to (B6); null: the task's own item.
+    stage_code: Optional[str] = None
 
 
 class ChecklistItemUpdate(BaseModel):

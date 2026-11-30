@@ -279,6 +279,7 @@ def _checklist_item_response(item: ChecklistItem) -> ChecklistItemResponse:
         done=item.done_at is not None,
         done_by=user_ref(item.done_by),
         done_at=item.done_at,
+        stage_code=item.stage_code,
     )
 
 
@@ -293,8 +294,17 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     items = await session.execute(
         select(ChecklistItem).where(ChecklistItem.task_id.in_(checklists)).order_by(ChecklistItem.seq)
     )
-    for item in items.scalars().all():
-        checklists[item.task_id].append(_checklist_item_response(item))
+    page_items = list(items.scalars().all())
+    # A stage's items show while the task is in that stage run; earlier runs' are history.
+    run_ids = {item.stage_run_id for item in page_items if item.stage_run_id}
+    open_runs = (
+        set((await session.execute(select(StageRun.id).where(StageRun.id.in_(run_ids), StageRun.exited_at.is_(None)))).scalars())
+        if run_ids
+        else set()
+    )
+    for item in page_items:
+        if item.stage_run_id is None or item.stage_run_id in open_runs:
+            checklists[item.task_id].append(_checklist_item_response(item))
     project_verticals = await _project_verticals(session, {t.work_unit_id for t in tasks if t.work_unit_id})
     calendars = await _page_calendars(session, tasks)
     governing = await _governing_workflows(session, [t.id for t in tasks])
@@ -1520,7 +1530,9 @@ async def stage_entry_issues(session: AsyncSession, task: Task, category: Option
             reasons.append("Fill in first: " + ", ".join(issue["field"] for issue in missing))
         open_items = await session.execute(
             select(func.count()).select_from(ChecklistItem).where(
-                ChecklistItem.task_id == task.id, ChecklistItem.mandatory == True, ChecklistItem.done_at.is_(None)  # noqa: E712
+                ChecklistItem.task_id == task.id, ChecklistItem.mandatory == True, ChecklistItem.done_at.is_(None),  # noqa: E712
+                # A stage's own items hold up leaving that stage only (services/stage_requirements.py).
+                ChecklistItem.stage_run_id.is_(None),
             )
         )
         count = open_items.scalar_one()

@@ -241,6 +241,17 @@ class TemplateTeamInvalidError(DeliveryServiceError):
         )
 
 
+class DocumentsUnavailableError(DeliveryServiceError):
+    """503: The documents service couldn't say which documents a task has (B6): its stage isn't left unchecked."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DOCUMENTS_UNAVAILABLE",
+            "The task's required documents could not be checked right now. Try again shortly.",
+        )
+
+
 class OrgUnitsUnavailableError(DeliveryServiceError):
     """503: Identity could not confirm the company's units, so nothing that depends on them is saved."""
 

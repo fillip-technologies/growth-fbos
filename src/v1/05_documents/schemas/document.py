@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional
 import uuid
 
@@ -100,3 +101,15 @@ class StoredFileCreate(BaseModel):
 
 class LinkCopyResult(BaseModel):
     copied: int
+
+
+class SubjectDocument(BaseModel):
+    """A document attached to a record: which, of what category, and when it was attached (internal)."""
+
+    document_id: uuid.UUID
+    category_code: str
+    linked_at: datetime
+
+
+class SubjectDocumentsResponse(BaseModel):
+    data: list[SubjectDocument]
