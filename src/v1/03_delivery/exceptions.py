@@ -533,6 +533,15 @@ class DependencyCycleError(DeliveryServiceError):
         )
 
 
+class NotHandoverSenderError(DeliveryServiceError):
+    """403: Only whoever sent a linked handover verifies or rejects its result (B12)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN, "NOT_HANDOVER_SENDER", "Only whoever sent the handover decides on its result."
+        )
+
+
 class HandoverAlreadyOpenError(DeliveryServiceError):
     """409: Only one open handover per subject."""
 

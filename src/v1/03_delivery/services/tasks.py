@@ -45,6 +45,7 @@ from exceptions import (
     HandoverNotFoundError,
     InvalidStateTransitionError,
     MakerCheckerRequiredError,
+    NotHandoverSenderError,
     NotAssigneeError,
     NotReviewerError,
     PersonalTaskOwnOnlyError,
@@ -98,6 +99,8 @@ from schemas.tasks import (
     HandoverCreate,
     HandoverReject,
     HandoverResponse,
+    HandoverResultReject,
+    HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
     RecurringRuleResponse,
@@ -2243,7 +2246,16 @@ def _to_db_dependency_type(value: Optional[str]) -> str:
 # --- Handovers -------------------------------------------------------------
 
 
-def _to_handover_response(h: Handover) -> HandoverResponse:
+def _result_status(h: Handover, child_status: Optional[str]) -> Optional[str]:
+    """Where a linked handover's result stands for the sender."""
+    if h.mode != "link" or h.child_task_id is None:
+        return None
+    if h.status == "completed":
+        return "verified"
+    return "awaiting_verification" if child_status == "done" else "in_progress"
+
+
+def _to_handover_response(h: Handover, child_status: Optional[str] = None) -> HandoverResponse:
     return HandoverResponse(
         id=h.id,
         subject={"type": h.subject_type, "id": h.subject_id},
@@ -2257,7 +2269,27 @@ def _to_handover_response(h: Handover) -> HandoverResponse:
         responded_at=h.responded_at,
         rejection_reason=h.rejection_reason,
         created_at=h.created_at,
+        mode=h.mode or "move",
+        due_at=h.due_at,
+        child_task_id=h.child_task_id,
+        result_status=_result_status(h, child_status),
+        verified_by=user_ref(h.verified_by),
+        verified_at=h.verified_at,
+        result_note=h.result_note,
     )
+
+
+async def _child_statuses(session: AsyncSession, handovers: list[Handover]) -> dict[uuid.UUID, str]:
+    """The status of each linked handover's child task (no query when none is linked)."""
+    child_ids = {h.child_task_id for h in handovers if h.child_task_id}
+    if not child_ids:
+        return {}
+    return dict((await session.execute(select(Task.id, Task.status).where(Task.id.in_(child_ids)))).all())
+
+
+async def _handover_response(session: AsyncSession, h: Handover) -> HandoverResponse:
+    statuses = await _child_statuses(session, [h])
+    return _to_handover_response(h, statuses.get(h.child_task_id) if h.child_task_id else None)
 
 
 async def list_handovers(
@@ -2283,7 +2315,8 @@ async def list_handovers(
     if subject_id is not None:
         query = query.where(Handover.subject_id == subject_id)
     rows, page = await paginate(session, query, Handover, limit, cursor, order_by=Handover.created_at, descending=True)
-    return PageResponse(data=[_to_handover_response(h) for h in rows], page=page)
+    statuses = await _child_statuses(session, list(rows))
+    return PageResponse(data=[_to_handover_response(h, statuses.get(h.child_task_id)) for h in rows], page=page)
 
 
 async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: HandoverCreate) -> HandoverResponse:
@@ -2293,13 +2326,17 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
     handed_over = await _handover_subject(session, org_id, data.subject.type, data.subject.id)
     if handed_over.owning_unit_id is not None and handed_over.owning_unit_id != data.from_unit_id:
         raise ValidationFailedError("from_unit_id", "The work isn't owned by this unit")
+    if data.mode == "link" and not isinstance(handed_over, Task):
+        raise ValidationFailedError("mode", "Only a task is handed over linked: a project moves")
 
+    # One open handover per piece of work: one waiting for an answer, or a linked one whose
+    # result the sender hasn't verified yet (a retried request finds it and is refused).
     open_res = await session.execute(
         select(Handover).where(
             Handover.organization_id == org_id,
             Handover.subject_type == data.subject.type,
             Handover.subject_id == data.subject.id,
-            Handover.status == "requested",
+            or_(Handover.status == "requested", and_(Handover.mode == "link", Handover.status == "accepted")),
         )
     )
     if open_res.scalars().first():
@@ -2316,6 +2353,8 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
         notes=data.notes,
         status="requested",
         created_at=datetime.now(timezone.utc),
+        mode=data.mode,
+        due_at=data.due_at,
     )
     session.add(handover)
     if await team_alerts(session, org_id):
@@ -2324,11 +2363,11 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
             session, org_id, data.to_unit_id, {"type": data.subject.type, "id": str(data.subject.id)}, label, data.reason, user_id
         )
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 async def get_handover(session: AsyncSession, org_id: uuid.UUID, handover_id: uuid.UUID) -> HandoverResponse:
-    return _to_handover_response(await _get_handover(session, org_id, handover_id))
+    return await _handover_response(session, await _get_handover(session, org_id, handover_id))
 
 
 async def _get_handover(session: AsyncSession, org_id: uuid.UUID, handover_id: uuid.UUID) -> Handover:
@@ -2419,15 +2458,150 @@ async def accept_handover(
     handover.status = "accepted"
     handover.responded_by = user_id
     handover.responded_at = datetime.now(timezone.utc)
-    task = await _move_to_receiving_unit(session, org_id, handover, user_id, data.assignee_user_id)
-    if task is not None:
-        # Back in a queue (not waiting for review): the receiving team's policy may give it out.
-        await _give_out_by_team_policy(session, people, org_id, task)
+    if handover.mode == "link":
+        await _link_child_task(session, people, org_id, handover, user_id, data.assignee_user_id)
+    else:
+        task = await _move_to_receiving_unit(session, org_id, handover, user_id, data.assignee_user_id)
+        if task is not None:
+            # Back in a queue (not waiting for review): the receiving team's policy may give it out.
+            await _give_out_by_team_policy(session, people, org_id, task)
     if data.note:
         handover.notes = f"{handover.notes}\n{data.note}" if handover.notes else data.note
 
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
+
+
+async def _link_child_task(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    handover: Handover,
+    user_id: uuid.UUID,
+    assignee_user_id: Optional[uuid.UUID],
+) -> None:
+    """
+    A linked handover accepted: the receiving team's own task under the sender's (parent_task_id),
+    from the sending team (origin), given by the sender, due when the handover said. The sender's
+    task waits for it (blocked by it) until they verify the result.
+    """
+    original = await _get_task(session, org_id, handover.subject_id)
+    task_type = await session.get(TaskType, original.task_type_id)
+    profile = await load_profile(session, original.task_type_id)
+    child = await _insert_task(
+        session, org_id, handover.requested_by,
+        task_type=task_type, profile=profile,
+        subject_type=original.subject_type, subject_id=original.subject_id, work_unit_id=original.work_unit_id,
+        title=original.title, description=original.description,
+        owning_unit_id=handover.to_unit_id, assignee_user_id=assignee_user_id, reviewer_user_id=None,
+        priority=original.priority, start_at=None, due_at=handover.due_at, estimate_minutes=original.estimate_minutes,
+        parent_task_id=original.id, attributes={"labels": list((original.attributes or {}).get("labels", []))},
+        source="handover", created_at=datetime.now(timezone.utc), checklist=[],
+        origin_unit_id=handover.from_unit_id,
+    )
+    handover.child_task_id = child.id
+    if child.assignee_user_id is not None:
+        notify.assigned(session, child, user_id)
+    await _give_out_by_team_policy(session, people, org_id, child)
+    await _start_type_workflow(session, people, child, user_id)
+
+    if original.status not in _TERMINAL_TASK_STATUSES and original.status != "blocked":
+        from_status = original.status
+        attrs = dict(original.attributes or {})
+        attrs["blocked_reason"] = f"Waiting on another team (handover {child.code})"
+        attrs["blocked_by_task_id"] = str(child.id)
+        original.attributes = attrs
+        original.status = "blocked"
+        await _record_status_history(session, original, from_status, "blocked", user_id, attrs["blocked_reason"])
+        original.updated_at = datetime.now(timezone.utc)
+        original.version += 1
+
+
+async def verify_handover(
+    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, data: HandoverVerify, if_match: Optional[str]
+) -> HandoverResponse:
+    """The sender accepts the receiving team's finished result: the handover is complete and their own task goes on."""
+    handover, child = await _linked_result(session, org_id, user_id, handover_id, if_match)
+    if child.status != "done":
+        raise InvalidStateTransitionError(child.status, "verified", "The receiving team hasn't finished it yet")
+    now = datetime.now(timezone.utc)
+    handover.status = "completed"
+    handover.verified_by = user_id
+    handover.verified_at = now
+    handover.result_note = data.note
+    original = await _get_task(session, org_id, handover.subject_id)
+    if original.status == "blocked" and (original.attributes or {}).get("blocked_by_task_id") == str(child.id):
+        attrs = dict(original.attributes or {})
+        attrs.pop("blocked_reason", None)
+        attrs.pop("blocked_by_task_id", None)
+        original.attributes = attrs
+        governed = await governing_stage(session, original.id)
+        category = governed[1].status_category if governed else None
+        original.status = status_in_stage(category, original.assignee_user_id) if category else (
+            "in_progress" if original.assignee_user_id else "open"
+        )
+        await _record_status_history(session, original, "blocked", original.status, user_id, "Handover result verified")
+        original.updated_at = now
+        original.version += 1
+    await session.flush()
+    return await _handover_response(session, handover)
+
+
+async def reject_handover_result(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    handover_id: uuid.UUID,
+    data: HandoverResultReject,
+    if_match: Optional[str],
+) -> HandoverResponse:
+    """The sender sends the result back: the receiving team's task reopens for rework, with the note."""
+    handover, child = await _linked_result(session, org_id, user_id, handover_id, if_match)
+    if child.status != "done":
+        raise InvalidStateTransitionError(child.status, "rework", "The receiving team hasn't finished it yet")
+    if await governing_stage(session, child.id) is not None or await _followed_a_workflow(session, child.id):
+        raise InvalidStateTransitionError(
+            "done", "rework", "Their task followed a workflow to its end: ask them again with a new handover"
+        )
+    now = datetime.now(timezone.utc)
+    child.status = "rework"
+    child.completed_at = None
+    child.progress_pct = 0
+    child.review_round += 1
+    await _record_status_history(session, child, "done", "rework", user_id, data.note)
+    notify.sent_back(session, child, user_id, data.note)
+    child.updated_at = now
+    child.version += 1
+    handover.result_note = data.note
+    await session.flush()
+    return await _handover_response(session, handover)
+
+
+async def _followed_a_workflow(session: AsyncSession, task_id: uuid.UUID) -> bool:
+    found = await session.scalar(
+        select(WorkflowInstance.id).where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task_id,
+            WorkflowInstance.governs_status.is_(True),
+        ).limit(1)
+    )
+    return found is not None
+
+
+async def _linked_result(
+    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, if_match: Optional[str]
+) -> tuple[Handover, Task]:
+    """A linked, accepted handover whose result the caller, its sender, may now decide on."""
+    handover = await _get_handover(session, org_id, handover_id)
+    if if_match is None:
+        raise PreconditionRequiredError()
+    if handover.mode != "link" or handover.child_task_id is None:
+        raise InvalidStateTransitionError(handover.status, "verified", "Only a linked handover has a result to verify")
+    if handover.status != "accepted":
+        raise InvalidStateTransitionError(handover.status, "verified")
+    if handover.requested_by != user_id:
+        raise NotHandoverSenderError()
+    child = await _get_task(session, org_id, handover.child_task_id)
+    return handover, child
 
 
 async def reject_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, data: HandoverReject, if_match: Optional[str]) -> HandoverResponse:
@@ -2443,7 +2617,7 @@ async def reject_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uui
     handover.rejection_reason = data.reason
 
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 async def cancel_handover(
@@ -2462,7 +2636,7 @@ async def cancel_handover(
     withdrawn = f"Withdrawn: {data.reason}"
     handover.notes = f"{handover.notes}\n{withdrawn}" if handover.notes else withdrawn
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 # --- Recurring task rules ------------------------------------------------

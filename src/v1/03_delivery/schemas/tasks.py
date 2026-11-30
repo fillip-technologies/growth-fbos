@@ -477,6 +477,11 @@ class HandoverCreate(BaseModel):
     reason: str = Field(..., min_length=1)
     notes: Optional[str] = None
     attach_document_ids: Optional[list[uuid.UUID]] = None
+    mode: Literal["move", "link"] = Field(
+        "move",
+        description="move: the task goes to the receiving team. link (tasks only): they get a child task; you keep yours and verify their result.",
+    )
+    due_at: Optional[datetime] = Field(None, description="link: when the receiving team's task is due.")
 
 
 class HandoverResponse(BaseModel):
@@ -486,7 +491,7 @@ class HandoverResponse(BaseModel):
     subject: SubjectRef
     from_unit: UnitRef
     to_unit: UnitRef
-    status: Literal["requested", "accepted", "rejected", "returned", "cancelled"]
+    status: Literal["requested", "accepted", "rejected", "returned", "cancelled", "completed"]
     requested_by: UserRef
     reason: str
     notes: Optional[str] = None
@@ -494,6 +499,14 @@ class HandoverResponse(BaseModel):
     responded_at: Optional[datetime] = None
     rejection_reason: Optional[str] = None
     created_at: datetime
+    mode: Literal["move", "link"] = "move"
+    due_at: Optional[datetime] = None
+    # link: the receiving team's task, and where its result stands for the sender.
+    child_task_id: Optional[uuid.UUID] = None
+    result_status: Optional[Literal["in_progress", "awaiting_verification", "verified"]] = None
+    verified_by: Optional[UserRef] = None
+    verified_at: Optional[datetime] = None
+    result_note: Optional[str] = None
 
 
 class HandoverAccept(BaseModel):
@@ -515,6 +528,20 @@ class HandoverReject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: str = Field(..., min_length=1)
+
+
+class HandoverVerify(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: Optional[str] = None
+
+
+class HandoverResultReject(BaseModel):
+    """The sender sends the receiving team's result back: their task reopens with the note."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(..., min_length=1)
 
 
 # --- Recurring task rules ----------------------------------------------

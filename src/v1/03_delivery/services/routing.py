@@ -274,6 +274,7 @@ async def create_request(
             priority=data.priority,
             due_at=data.due_at,
             attributes=data.attributes,
+            parent_task_id=data.parent_task_id,
         ),
         people,
         source="request",

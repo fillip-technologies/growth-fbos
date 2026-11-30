@@ -27,6 +27,8 @@ from schemas.tasks import (
     HandoverCreate,
     HandoverReject,
     HandoverResponse,
+    HandoverResultReject,
+    HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
     RecurringRuleResponse,
@@ -736,6 +738,38 @@ async def reject_handover(
 ) -> HandoverResponse:
     """Reject a handover."""
     handover = await service.reject_handover(session, org_id, user_id, handover_id, payload, if_match)
+    await session.commit()
+    return await names(handover)
+
+
+@router.post("/handovers/{handover_id}/verify", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
+async def verify_handover(
+    names: NameUsers,
+    handover_id: uuid.UUID,
+    payload: HandoverVerify,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> HandoverResponse:
+    """A linked handover's sender accepts the receiving team's finished result; their own task goes on."""
+    handover = await service.verify_handover(session, org_id, user_id, handover_id, payload, if_match)
+    await session.commit()
+    return await names(handover)
+
+
+@router.post("/handovers/{handover_id}/reject-result", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
+async def reject_handover_result(
+    names: NameUsers,
+    handover_id: uuid.UUID,
+    payload: HandoverResultReject,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> HandoverResponse:
+    """A linked handover's sender sends the result back: the receiving team's task reopens for rework, with the note."""
+    handover = await service.reject_handover_result(session, org_id, user_id, handover_id, payload, if_match)
     await session.commit()
     return await names(handover)
 

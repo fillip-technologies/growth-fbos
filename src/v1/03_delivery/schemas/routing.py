@@ -83,6 +83,7 @@ class RequestCreate(BaseModel):
     from_unit_id: Optional[uuid.UUID] = Field(
         None, description="The asking team (one of the caller's own): the work's origin. Default: the team doing it."
     )
+    parent_task_id: Optional[uuid.UUID] = Field(None, description="The task of yours this request is part of (B12).")
     vertical_id: Optional[uuid.UUID] = Field(
         None, description="The vertical (business line) it is for; a project subject's own vertical decides instead"
     )

@@ -59,3 +59,12 @@ class Handover(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
+    # B12 (migration `f0b2d4e6a8c9`). "move" (as before): accepting moves the task to the
+    # receiving team. "link": accepting makes a child task there; the original waits with the
+    # sender, who verifies the child's result (or rejects it, reopening the child).
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="move", server_default="move")
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    child_task_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    verified_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
