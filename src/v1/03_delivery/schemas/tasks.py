@@ -229,6 +229,8 @@ class GoverningWorkflow(BaseModel):
     stage: GoverningStage
     # A step waits for its approval: the task stays where it is until it's decided.
     waiting_approval: bool = False
+    # On the stage board only: whether the caller may move the task on from its stage.
+    can_move: Optional[bool] = None
 
 
 class TaskStepRequest(BaseModel):
@@ -291,6 +293,8 @@ class TaskResponse(BaseModel):
     custom_field_scope: CustomFieldScope = Field(default_factory=CustomFieldScope)
     governing_workflow: Optional[GoverningWorkflow] = None
     template: Optional[TaskTemplateRef] = None
+    # On the stage board only: how many tasks it still waits for (unfinished dependencies).
+    dependencies_open: Optional[int] = None
     version: int
     created_by: Optional[UserRef] = None
     created_at: datetime
@@ -320,6 +324,14 @@ class DependencyResponse(BaseModel):
     dependency_type: DependencyType
 
 
+class BoardStep(BaseModel):
+    """A step out of a stage column (group_by=stage): taken with POST /tasks/{id}/transitions."""
+
+    code: str
+    name: str
+    to_stage: str
+
+
 class BoardColumn(BaseModel):
     key: str
     label: Optional[str] = None
@@ -327,10 +339,21 @@ class BoardColumn(BaseModel):
     count: int
     tasks: list[TaskResponse] = Field(default_factory=list)
     has_more: bool = False
+    # A workflow stage's column (group_by=stage, B5): its order, status, team, checker, SLA
+    # policy and steps; next_cursor pages this column alone (column=<key>&cursor=<it>).
+    seq: Optional[int] = None
+    status_category: Optional[str] = None
+    team: Optional[UnitRef] = None
+    checker: Optional[StageChecker] = None
+    sla: Optional[str] = None
+    steps: list[BoardStep] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
 
 
 class BoardResponse(BaseModel):
-    group_by: Literal["status", "assignee", "priority", "task_type"]
+    group_by: Literal["status", "assignee", "priority", "task_type", "stage"]
+    # The workflow whose stages are the columns (group_by=stage).
+    workflow: Optional[str] = None
     columns: list[BoardColumn]
 
 

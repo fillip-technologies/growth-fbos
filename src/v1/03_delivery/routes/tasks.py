@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 import permissions
 import services.stats as stats
 import services.tasks as service
+from services.stage_board import stage_board
 from services.views import task_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from exceptions import ValidationFailedError
@@ -162,11 +163,23 @@ async def get_task_board(
     org_id: OrgId,
     caller_user_id: UserId,
     filters: Filters,
-    group_by: Literal["status", "assignee", "priority", "task_type"] = Query("status"),
+    actor: CurrentActor,
+    group_by: Literal["status", "assignee", "priority", "task_type", "stage"] = Query("status"),
+    workflow: Optional[str] = Query(None, description="group_by=stage: the workflow whose stages are the columns"),
+    column: Optional[str] = Query(None, description="group_by=stage: only this stage's column (to page it)"),
+    cursor: Optional[str] = Query(None, description="group_by=stage: a column's next_cursor (send with column)"),
     per_column: int = Query(50, ge=1, le=100),
-    done_within_days: int = Query(14, ge=1, le=365, description="Done tasks finished this recently (status board)"),
+    done_within_days: int = Query(14, ge=1, le=365, description="Done tasks finished this recently (status and stage boards)"),
 ) -> BoardResponse:
-    """The tasks as board columns, each with its count and most urgent tasks first."""
+    """
+    The tasks as board columns, each with its count and most urgent tasks first. group_by=stage
+    (with workflow): one column per stage of that workflow, in order; move a card with
+    POST /tasks/{id}/transitions.
+    """
+    if group_by == "stage":
+        return await names(await stage_board(
+            session, org_id, actor, filters, workflow, per_column, done_within_days, column, cursor
+        ))
     return await names(await service.get_board(session, org_id, caller_user_id, filters, group_by, per_column, done_within_days))
 
 
