@@ -265,6 +265,8 @@ class TaskFilters:
     reviewer: Optional[str] = None  # 'me' or a user id: the tasks someone checks
     sources: Optional[list[str]] = None  # how the tasks came about (request, manual, recurring, workflow, ...)
     template_code: Optional[str] = None  # only tasks made from this task template (a checklist)
+    origin_unit_id: Optional[uuid.UUID] = None  # only work that came from this team (B8)
+    owning_unit_not: Optional[uuid.UUID] = None  # only work this team doesn't hold now (with origin: "waiting on others")
 
 
 # --- Response builders -----------------------------------------------------
@@ -318,6 +320,14 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
         )
         for task in tasks
     ]
+
+
+def _current_checker(task: Task, governing: Optional[GoverningWorkflow]):
+    """Who checks the task now: its review stage's named checker, else its reviewer."""
+    checker = governing.stage.checker if governing is not None else None
+    if checker is not None and checker.user is not None:
+        return checker.user
+    return user_ref(task.reviewer_user_id)
 
 
 def _stage_checker(category: Optional[str], selector: Optional[dict]) -> Optional[StageChecker]:
@@ -458,6 +468,11 @@ def _task_response(
         if task.workflow_instance_id
         else None,
         owning_unit=unit_ref(task.owning_unit_id),
+        origin_unit=unit_ref(task.origin_unit_id),
+        current_unit=unit_ref(task.owning_unit_id),
+        requested_by=user_ref(task.created_by) if task.source == "request" else None,
+        current_performer=user_ref(task.assignee_user_id),
+        current_checker=_current_checker(task, governing_workflow),
         assignee=user_ref(task.assignee_user_id),
         reviewer=user_ref(task.reviewer_user_id),
         parent_task_id=task.parent_task_id,
@@ -505,6 +520,12 @@ class TaskView:
     unit_ids: frozenset[uuid.UUID] = frozenset()
     # Unassigned tasks these units own: the queues of the teams the user belongs to.
     queue_unit_ids: frozenset[uuid.UUID] = frozenset()
+    # Tasks that came from these units, wherever they are now (B8): to read only. Writes and
+    # workload counts drop them (`for_writing`).
+    origin_unit_ids: frozenset[uuid.UUID] = frozenset()
+
+    def for_writing(self) -> "TaskView":
+        return replace(self, origin_unit_ids=frozenset())
 
 
 def visible_tasks(view: TaskView) -> ColumnElement[bool]:
@@ -514,6 +535,8 @@ def visible_tasks(view: TaskView) -> ColumnElement[bool]:
         conditions.append(Task.owning_unit_id.in_(view.unit_ids))
     if view.queue_unit_ids:
         conditions.append(and_(Task.assignee_user_id.is_(None), Task.owning_unit_id.in_(view.queue_unit_ids)))
+    if view.origin_unit_ids:
+        conditions.append(Task.origin_unit_id.in_(view.origin_unit_ids))
     return or_(*conditions)
 
 
@@ -669,6 +692,10 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.reviewer_user_id == _me_or_user_id("reviewer", filters.reviewer, caller_user_id))
     if filters.sources:
         query = query.where(Task.source.in_(filters.sources))
+    if filters.origin_unit_id is not None:
+        query = query.where(Task.origin_unit_id == filters.origin_unit_id)
+    if filters.owning_unit_not is not None:
+        query = query.where(or_(Task.owning_unit_id.is_(None), Task.owning_unit_id != filters.owning_unit_not))
     if filters.template_code is not None:
         templates = select(TaskTemplate.id).where(
             TaskTemplate.organization_id == org_id, TaskTemplate.code == filters.template_code
@@ -857,6 +884,7 @@ async def create_task(
     data: TaskCreate,
     people: PeopleDirectory,
     source: str = "manual",
+    origin_unit_id: Optional[uuid.UUID] = None,
 ) -> TaskResponse:
     task_type = await _find_task_type(session, org_id, data.task_type_code)
     profile = await load_profile(session, task_type.id)
@@ -897,6 +925,7 @@ async def create_task(
             else datetime.now(timezone.utc)
         ),
         checklist=[(item.text, item.mandatory if item.mandatory is not None else True) for item in data.checklist or []],
+        origin_unit_id=origin_unit_id,
     )
     if task.assignee_user_id is not None:
         notify.assigned(session, task, user_id)
@@ -954,6 +983,7 @@ async def _insert_task(
     source: str,
     created_at: datetime,
     checklist: list[tuple[str, bool]],
+    origin_unit_id: Optional[uuid.UUID] = None,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
@@ -975,6 +1005,7 @@ async def _insert_task(
         title=title,
         description=description,
         owning_unit_id=owning_unit_id,
+        origin_unit_id=origin_unit_id or owning_unit_id,
         assignee_user_id=assignee_user_id,
         reviewer_user_id=reviewer_user_id,
         task_type_id=task_type.id,
@@ -1040,6 +1071,7 @@ async def create_stage_task(
         title=title or template.title_template,
         description=template.description,
         owning_unit_id=owning_unit_id,
+        origin_unit_id=owning_unit_id,
         assignee_user_id=assignee_user_id,
         task_type_id=template.task_type_id,
         template_id=template.id,

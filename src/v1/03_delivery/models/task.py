@@ -47,6 +47,10 @@ class Task(Base):
 
     # Ownership and assignment
     owning_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # The team the work came from (B8): the team asking for it (a request's from_unit_id), else
+    # the team owning it when it was made. It stays when the task moves to other teams. Null for
+    # tasks made before the migration `d8f0b2c4e6a7`.
+    origin_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)

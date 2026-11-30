@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
-from dependencies import DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from schemas.common import PageResponse
 from schemas.routing import (
     RequestableTypesResponse,
@@ -94,12 +94,13 @@ async def create_request(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    actor: CurrentActor,
     people: People,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> TaskResponse:
     """Ask the team that does this kind of work for it: the task waits in that team's queue."""
-    task = await service.create_request(session, org_id, user_id, payload, people)
+    task = await service.create_request(session, org_id, user_id, payload, people, actor.member_unit_ids)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)

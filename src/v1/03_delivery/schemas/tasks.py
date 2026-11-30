@@ -262,6 +262,13 @@ class TaskResponse(BaseModel):
     work_unit_id: Optional[uuid.UUID] = None
     workflow: Optional[dict] = None
     owning_unit: Optional[UnitRef] = None
+    # Across teams (B8): where the work came from, where it is now (= owning_unit), who asked for
+    # it (a request's sender), who does it now and who checks it now.
+    origin_unit: Optional[UnitRef] = None
+    current_unit: Optional[UnitRef] = None
+    requested_by: Optional[UserRef] = None
+    current_performer: Optional[UserRef] = None
+    current_checker: Optional[UserRef] = None
     assignee: Optional[UserRef] = None
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None

@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 import permissions
 import services.stats as stats
@@ -63,11 +63,17 @@ CAN_WRITE_HANDOVERS = Depends(require_permission(permissions.HANDOVER_WRITE))
 CAN_MANAGE_TEMPLATES = Depends(require_permission(permissions.TEMPLATE_MANAGE))
 
 
-async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession) -> None:
-    """A task outside what someone may see (services/views.py) is "not found" for them."""
+async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, request: Request) -> None:
+    """
+    A task outside what someone may see (services/views.py) is "not found" for them. Work that
+    only came from their team (it is with another team now) is theirs to read, not to change.
+    """
     view = await task_view(session, actor)
-    if view is not None:
-        await service.ensure_task_visible(session, actor.organization_id, task_id, view)
+    if view is None:
+        return
+    if request.method not in ("GET", "HEAD"):
+        view = view.for_writing()
+    await service.ensure_task_visible(session, actor.organization_id, task_id, view)
 
 
 # On every /tasks/{task_id} route, after the permission check.
@@ -99,6 +105,10 @@ async def task_filters(
     reviewer: Optional[str] = Query(None, description="'me' or a user id: the tasks someone checks"),
     source: Optional[list[TaskSource]] = Query(None, description="How the tasks came about: request, manual, recurring, workflow, ..."),
     template_code: Optional[str] = Query(None, description="Only tasks made from this task template"),
+    origin_unit_id: Optional[uuid.UUID] = Query(None, description="Only work that came from this team"),
+    owning_unit_not: Optional[uuid.UUID] = Query(
+        None, description="Only work this team doesn't hold now (with origin_unit_id: what it waits on others for)"
+    ),
 ) -> TaskFilters:
     """The filters the task list, board and queue share; only what the caller may see (services/views.py)."""
     return TaskFilters(
@@ -121,6 +131,8 @@ async def task_filters(
         reviewer=reviewer,
         sources=list(source) if source else None,
         template_code=template_code,
+        origin_unit_id=origin_unit_id,
+        owning_unit_not=owning_unit_not,
         view=await task_view(session, actor),
     )
 

@@ -80,6 +80,9 @@ class RequestCreate(BaseModel):
     task_type_code: str
     title: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
+    from_unit_id: Optional[uuid.UUID] = Field(
+        None, description="The asking team (one of the caller's own): the work's origin. Default: the team doing it."
+    )
     vertical_id: Optional[uuid.UUID] = Field(
         None, description="The vertical (business line) it is for; a project subject's own vertical decides instead"
     )
