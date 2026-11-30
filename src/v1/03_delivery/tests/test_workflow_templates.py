@@ -15,10 +15,10 @@ TEMPLATES = f"{BASE}/workflow/templates"
 
 async def test_every_template_installs_ready_for_task_types(async_client):
     listed = await ok(await async_client.get(TEMPLATES))
-    codes = [t["code"] for t in listed]
-    assert codes == ["bug-fix", "feature", "creative-deliverable", "service-ticket", "field-work-order", "do-and-review"]
+    codes = [t["code"] for t in listed if not t["required_refs"]]
+    assert codes[:6] == ["bug-fix", "feature", "creative-deliverable", "service-ticket", "field-work-order", "do-and-review"]
     software = await ok(await async_client.get(TEMPLATES, params={"discipline": "software"}))
-    assert [t["code"] for t in software] == ["bug-fix", "feature"]
+    assert [t["code"] for t in software][:2] == ["bug-fix", "feature"]
 
     for index, code in enumerate(codes):
         installed = await ok(await async_client.post(f"{TEMPLATES}/{code}/install", json={}), 201)
@@ -154,3 +154,61 @@ async def test_installed_stages_belong_to_the_mapped_team(async_client, cross_te
     version = await ok(await async_client.get(f"{BASE}/workflow/definitions/seo-fix/versions/1"))
     owners = {s["code"]: s["owner_unit_selector"] for s in version["content"]["stages"]}
     assert owners == {"found": {}, "build": {"unit_id": str(dev)}, "check": {}, "done": {}}
+
+
+# --- Every template, by the workflow rules (B4) -----------------------------------------------
+
+import re  # noqa: E402
+
+WORKFLOW_CODE = re.compile(r"^[a-z0-9\-]+$")
+STAGE_CODE = re.compile(r"^[a-z][a-z0-9_]*$")
+CATEGORIES = {"open", "in_progress", "in_review", "done", "cancelled"}
+
+
+@pytest.mark.parametrize("template", workflow_templates.TEMPLATES, ids=lambda t: t.code)
+def test_every_template_keeps_the_workflow_rules(template):
+    stage_codes = [code for code, *_ in template.stages]
+    assert WORKFLOW_CODE.match(template.code)
+    assert len(set(stage_codes)) == len(stage_codes), "stage codes repeat"
+    assert all(STAGE_CODE.match(code) for code in stage_codes)
+    assert len({code for code, *_ in template.steps}) == len(template.steps), "step codes repeat"
+    kinds = {code: kind for code, _, kind, _ in template.stages}
+    categories = {code: category for code, _, _, category in template.stages}
+    assert [code for code, kind in kinds.items() if kind == "start"] == [stage_codes[0]], "one start stage, first"
+    ends = {code for code, kind in kinds.items() if kind == "end"}
+    assert ends, "an end stage"
+    assert all(categories[code] in {"done", "cancelled"} for code in ends)
+    assert all(category in CATEGORIES for category in categories.values())
+
+    following: dict[str, set[str]] = {code: set() for code in stage_codes}
+    for _, _, source, target in template.steps:
+        assert source in following and target in following, f"step {source}->{target} names a missing stage"
+        following[source].add(target)
+    reached, todo = set(), [stage_codes[0]]
+    while todo:
+        code = todo.pop()
+        if code not in reached:
+            reached.add(code)
+            todo.extend(following[code])
+    assert reached == set(stage_codes), f"unreachable: {set(stage_codes) - reached}"
+    for code in stage_codes:
+        seen, todo = set(), [code]
+        while todo:
+            current = todo.pop()
+            if current not in seen:
+                seen.add(current)
+                todo.extend(following[current])
+        assert seen & ends, f"{code} can't reach an end"
+    assert set(template.team_refs) <= set(stage_codes), "a team named for a missing stage"
+    # A template that sends any stage to another team names the team of every stage, so the
+    # work comes back (a stage without a team leaves the task where it is).
+    if template.team_refs:
+        assert set(template.team_refs) == set(stage_codes)
+    template.content({ref: uuid.uuid4() for ref in template.required_refs})  # StageDef/TransitionDef accept it
+
+
+async def test_every_template_installs_with_its_teams(async_client, people: FakePeopleDirectory):
+    for template in workflow_templates.TEMPLATES:
+        team_map = {ref: str(people.add_unit(ref)) for ref in template.required_refs}
+        installed = await ok(await async_client.post(f"{TEMPLATES}/{template.code}/install", json={"team_map": team_map}), 201)
+        assert (installed["code"], installed["current_version_no"]) == (template.code, 1), template.code
