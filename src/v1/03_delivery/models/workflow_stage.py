@@ -30,6 +30,10 @@ class Stage(Base):
     # In a workflow a task type follows: the task's status while it is here (open, in_progress,
     # in_review, done or cancelled). Added by the migration `e7c2a5d8f3b1`.
     status_category: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # A review stage's checker (schemas/workflows.py ReviewerSelector): {user_id?, unit_id?,
+    # permission?}. Null: the task's reviewer or anyone allowed to review, as before. B2,
+    # added by the migration `a4c6e8f0b2d3`.
+    reviewer_selector: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 class Transition(Base):

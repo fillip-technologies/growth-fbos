@@ -48,6 +48,20 @@ class StageTaskDef(BaseModel):
 StatusCategory = Literal["open", "in_progress", "in_review", "done", "cancelled"]
 
 
+class ReviewerSelector(BaseModel):
+    """
+    Who checks a review stage (B2): a named person, or a pool: the people of `unit_id` (or below)
+    who hold `permission` (default: delivery.task.review). Both may be given: the named person or
+    the pool. Whoever did the work never checks it when the maker-checker setting is on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: Optional[uuid.UUID] = None
+    unit_id: Optional[uuid.UUID] = None
+    permission: Optional[str] = Field(None, min_length=1, max_length=200)
+
+
 class StageDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -62,6 +76,9 @@ class StageDef(BaseModel):
     task_templates: list[StageTaskDef] = Field(default_factory=list)
     status_category: Optional[StatusCategory] = Field(
         None, description="For a workflow tasks follow: the task's status while it is in this stage."
+    )
+    reviewer_selector: Optional[ReviewerSelector] = Field(
+        None, description="A review stage's checker; without one, the task's reviewer or anyone allowed to review."
     )
 
 

@@ -104,6 +104,7 @@ from schemas.tasks import (
     RecurringRuleUpdate,
     ReviewCreate,
     ReviewResponse,
+    StageChecker,
     TaskAssign,
     TaskBlock,
     TaskCancel,
@@ -309,6 +310,17 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     ]
 
 
+def _stage_checker(category: Optional[str], selector: Optional[dict]) -> Optional[StageChecker]:
+    if category != "in_review" or not selector:
+        return None
+    user_id, unit_id = selector.get("user_id"), selector.get("unit_id")
+    return StageChecker(
+        user=user_ref(uuid.UUID(str(user_id))) if user_id else None,
+        unit=unit_ref(uuid.UUID(str(unit_id))) if unit_id else None,
+        permission=selector.get("permission") or (permissions.TASK_REVIEW if unit_id else None),
+    )
+
+
 async def _template_refs(session: AsyncSession, template_ids: set[uuid.UUID]) -> dict[uuid.UUID, TaskTemplateRef]:
     """The templates a page of tasks was made from (no query when none was)."""
     if not template_ids:
@@ -336,10 +348,10 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     if not instances:
         return {}
     stages = {
-        instance_id: (code, name, category)
-        for instance_id, code, name, category in (
+        instance_id: (code, name, category, selector)
+        for instance_id, code, name, category, selector in (
             await session.execute(
-                select(StageRun.instance_id, Stage.code, Stage.name, Stage.status_category)
+                select(StageRun.instance_id, Stage.code, Stage.name, Stage.status_category, Stage.reviewer_selector)
                 .join(Stage, Stage.id == StageRun.stage_id)
                 .where(StageRun.instance_id.in_([i.id for i in instances]), StageRun.exited_at.is_(None))
             )
@@ -358,11 +370,11 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     for instance in instances:
         if instance.id not in stages:
             continue
-        code, name, category = stages[instance.id]
+        code, name, category, selector = stages[instance.id]
         governing[instance.subject_id] = GoverningWorkflow(
             instance_id=instance.id,
             definition_code=definitions.get(instance.version_id, ""),
-            stage=GoverningStage(code=code, name=name, status_category=category),
+            stage=GoverningStage(code=code, name=name, status_category=category, checker=_stage_checker(category, selector)),
             waiting_approval=instance.status == "waiting_approval",
         )
     return governing

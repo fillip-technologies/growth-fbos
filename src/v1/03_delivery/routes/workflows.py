@@ -182,10 +182,11 @@ async def publish_workflow_version(
     version_no: int,
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> WorkflowVersionResponse:
-    """Publish a version."""
-    version = await service.publish_workflow_version(session, org_id, definition_code, version_no, if_match)
+    """Publish a version. Its review stages' checkers must be this company's active teams and people."""
+    version = await service.publish_workflow_version(session, org_id, definition_code, version_no, if_match, people)
     await session.commit()
     return version
 

@@ -807,6 +807,13 @@ class MakerCheckerRequiredError(DeliveryServiceError):
         super().__init__(status.HTTP_403_FORBIDDEN, "MAKER_CHECKER_REQUIRED", self.MESSAGE)
 
 
+class NotStageCheckerError(DeliveryServiceError):
+    """403: The review stage names its checker, and the caller isn't them (B2)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_403_FORBIDDEN, "NOT_STAGE_CHECKER", message)
+
+
 class NotReviewerError(DeliveryServiceError):
     """403: Caller is not the reviewer and lacks review permission in scope."""
 

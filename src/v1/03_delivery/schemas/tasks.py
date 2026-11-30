@@ -203,10 +203,20 @@ class CustomFieldScope(BaseModel):
     vertical_id: Optional[uuid.UUID] = None
 
 
+class StageChecker(BaseModel):
+    """Who checks the review stage the task is in (B2): a named person, and/or a team's pool holding `permission`."""
+
+    user: Optional[UserRef] = None
+    unit: Optional[UnitRef] = None
+    permission: Optional[str] = None
+
+
 class GoverningStage(BaseModel):
     code: str
     name: str
     status_category: Optional[str] = None
+    # Set when the stage is a review that names its checker; null: the task's reviewer or anyone allowed to review.
+    checker: Optional[StageChecker] = None
 
 
 class GoverningWorkflow(BaseModel):

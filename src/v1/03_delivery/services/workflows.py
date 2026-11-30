@@ -39,6 +39,7 @@ from schemas.workflows import (
     WorkflowVersionSummary,
 )
 from services.json_logic import unknown_operators
+from services.stage_checker import SelectorDirectory, selector_issues
 from services.pagination import paginate
 from services.refs import vertical_ref
 
@@ -188,6 +189,7 @@ async def _load_content(session: AsyncSession, version: WorkflowVersion) -> Work
                 allow_parallel=s.allow_parallel,
                 task_templates=stage_tasks[s.id],
                 status_category=s.status_category,
+                reviewer_selector=s.reviewer_selector or None,
             )
             for s in stages
         ],
@@ -249,6 +251,9 @@ async def _write_content(session: AsyncSession, version: WorkflowVersion, conten
             exit_criteria=stage_def.exit_criteria,
             allow_parallel=stage_def.allow_parallel or False,
             status_category=stage_def.status_category,
+            reviewer_selector=stage_def.reviewer_selector.model_dump(mode="json", exclude_none=True)
+            if stage_def.reviewer_selector
+            else None,
         )
         session.add(stage)
         await session.flush()
@@ -495,8 +500,17 @@ def task_readiness_issues(stages: list[tuple[str, str, Optional[str]]]) -> list[
 
 
 async def publish_workflow_version(
-    session: AsyncSession, org_id: uuid.UUID, definition_code: str, version_no: int, if_match: Optional[str]
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    definition_code: str,
+    version_no: int,
+    if_match: Optional[str],
+    directory: Optional[SelectorDirectory] = None,
 ) -> WorkflowVersionResponse:
+    """
+    Publish a draft. Its stage checkers' units and people are checked with identity
+    (`directory`) first: one of another company, or inactive, refuses the version.
+    """
     definition = await get_definition_by_code(session, org_id, definition_code)
     version = await _get_version(session, definition, version_no)
     _require_if_match(if_match)
@@ -506,6 +520,7 @@ async def publish_workflow_version(
 
     content = await _load_content(session, version)
     issues = await _publish_issues(session, org_id, content)
+    issues += await selector_issues(directory, org_id, content)
     # Task types follow the workflow: a new version must still suit them.
     followed = await session.execute(select(TaskTypeWorkflow.task_type_id).where(TaskTypeWorkflow.definition_id == definition.id))
     if followed.first() is not None:

@@ -42,9 +42,11 @@ TASK_SUBJECT = "task.task"
 
 
 class UnitDirectory(Protocol):
-    """The company's units: identity, through `IdentityClient.org_units`."""
+    """The company's units and people: identity, through `IdentityClient`."""
 
     async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict: ...
+
+    async def people(self, organization_id: uuid.UUID, unit_id=None, user_id=None) -> list: ...
 
 
 @dataclass(frozen=True)
@@ -1177,5 +1179,5 @@ async def install_template(
         session, org_id, WorkflowDefinitionCreate(code=code, name=data.name or template.name, subject_type=TASK_SUBJECT)
     )
     await create_workflow_version(session, org_id, code, template.content(team_map))
-    await publish_workflow_version(session, org_id, code, 1, '"1"')
+    await publish_workflow_version(session, org_id, code, 1, '"1"', units)
     return await definition_response(session, await get_definition_by_code(session, org_id, code))

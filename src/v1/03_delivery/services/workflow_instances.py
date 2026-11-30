@@ -32,6 +32,7 @@ from exceptions import (
     InstanceNotRunningError,
     InvalidStateTransitionError,
     MakerCheckerRequiredError,
+    NotStageCheckerError,
     PermissionDeniedError,
     PreconditionRequiredError,
     SubjectNotFoundError,
@@ -63,6 +64,7 @@ from schemas.workflows import (
 from services.identity_client import Actor
 from services.json_logic import evaluate, truthy
 from services.maker_checker import REVIEW_CATEGORY, stage_review_refusal
+from services.stage_checker import checker_refusal
 from services.pagination import paginate
 from services.refs import unit_ref
 from services.assignees import PeopleDirectory
@@ -438,6 +440,9 @@ async def _blocked_reasons(
         reasons.append("Its conditions aren't met")
     from_stage = await session.get(Stage, from_run.stage_id)
     if from_stage.status_category == REVIEW_CATEGORY:
+        not_checker = checker_refusal(actor, from_stage.name, from_stage.reviewer_selector)
+        if not_checker:
+            reasons.append(not_checker)
         refusal = await stage_review_refusal(session, actor.organization_id, actor.user_id, from_run.instance_id)
         if refusal:
             reasons.append(refusal)
@@ -570,6 +575,9 @@ async def perform_transition(
     from_stage = await session.get(Stage, from_run.stage_id)
     # Nobody passes a check of work they did (B1): refused as such, not as an unmet condition.
     if from_stage is not None and from_stage.status_category == REVIEW_CATEGORY:
+        not_checker = checker_refusal(actor, from_stage.name, from_stage.reviewer_selector)
+        if not_checker:
+            raise NotStageCheckerError(not_checker)
         if await stage_review_refusal(session, org_id, actor.user_id, instance.id):
             raise MakerCheckerRequiredError()
     reasons = await _blocked_reasons(session, actor, transition, from_run, context, instance)

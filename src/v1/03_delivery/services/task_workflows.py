@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import (
     NotAssigneeError,
     NotReviewerError,
+    NotStageCheckerError,
     TaskHasNoWorkflowError,
     TaskNotFoundError,
     TaskTypeHasOutcomesError,
@@ -38,6 +39,7 @@ from schemas.tasks import TaskResponse, TaskStepRequest
 from schemas.workflows import AvailableTransitionResponse, TransitionRequest
 from services.assignees import PeopleDirectory
 from services.identity_client import Actor
+from services.stage_checker import checker_refusal
 from services.task_profiles import load_profile
 import services.task_types as task_types
 from services.tasks import TASK_SUBJECT, get_task, governing_stage
@@ -111,6 +113,10 @@ async def follow_type_workflow(
 def _why_not_mover(actor: Actor, task: Task, stage: Stage) -> Optional[str]:
     """Why `actor` may not move the task on from `stage`; None when they may."""
     if stage.status_category == "in_review":
+        # A stage that names its checker: only they (services/stage_checker.py), checked again
+        # by the workflow engine with the maker-checker rule on top.
+        if stage.reviewer_selector:
+            return checker_refusal(actor, stage.name, stage.reviewer_selector)
         if task.reviewer_user_id == actor.user_id or actor.has(permissions.TASK_REVIEW):
             return None
         return "Only its reviewer, or someone allowed to review tasks, moves it on from review"
@@ -154,7 +160,10 @@ async def take_task_step(
     """Take a step of the task's workflow (If-Match: the task's version)."""
     task, instance, stage = await _governed(session, org_id, task_id)
     check_if_match(if_match, task.version)
-    if _why_not_mover(actor, task, stage) is not None:
+    why_not = _why_not_mover(actor, task, stage)
+    if why_not is not None:
+        if stage.status_category == "in_review" and stage.reviewer_selector:
+            raise NotStageCheckerError(why_not)
         raise NotReviewerError() if stage.status_category == "in_review" else NotAssigneeError()
     await workflow_instances.perform_transition(
         session, org_id, actor, instance.id,
