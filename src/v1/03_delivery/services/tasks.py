@@ -44,6 +44,7 @@ from exceptions import (
     HandoverAlreadyOpenError,
     HandoverNotFoundError,
     InvalidStateTransitionError,
+    MakerCheckerRequiredError,
     NotAssigneeError,
     NotReviewerError,
     PersonalTaskOwnOnlyError,
@@ -124,6 +125,7 @@ import permissions
 from services.assignees import PeopleDirectory, ensure_assignable, keep_if_assignable
 from services.assignment_policies import pick_assignee
 from services.calendars import working_calendars
+from services.maker_checker import refuses_self_review, task_review_refusal
 from services.rrules import series
 from services.settings import team_alerts, working_hours
 from services.work_calendar import WorkCalendar
@@ -215,6 +217,16 @@ async def personal_task_rules(actor: Actor, data: TaskCreate, people: PeopleDire
 async def ensure_reviewer(people: PeopleDirectory, org_id: uuid.UUID, assignee_id: uuid.UUID, reviewer_id: uuid.UUID) -> None:
     """A personal task's reviewer: someone else, active in the company (REVIEWER_NOT_ALLOWED)."""
     if reviewer_id == assignee_id or not await people.people(org_id, user_id=reviewer_id):
+        raise ReviewerNotAllowedError()
+
+
+async def _refuse_self_review(
+    session: AsyncSession, org_id: uuid.UUID, assignee_id: Optional[uuid.UUID], reviewer_id: Optional[uuid.UUID]
+) -> None:
+    """With review rules on, a team task's reviewer is never its assignee (REVIEWER_NOT_ALLOWED)."""
+    if assignee_id is None or assignee_id != reviewer_id:
+        return
+    if await refuses_self_review(session, org_id):
         raise ReviewerNotAllowedError()
 
 
@@ -834,6 +846,7 @@ async def create_task(
         await _get_task(session, org_id, data.parent_task_id)
     if data.assignee_user_id is not None:
         await ensure_assignable(session, people, org_id, data.owning_unit_id, data.assignee_user_id)
+    await _refuse_self_review(session, org_id, data.assignee_user_id, data.reviewer_user_id)
 
     task = await _insert_task(
         session,
@@ -1121,6 +1134,10 @@ async def assign_task(
         raise InvalidStateTransitionError(task.status, "assigned")
 
     from_status = task.status
+    await _refuse_self_review(
+        session, org_id, data.assignee_user_id,
+        data.reviewer_user_id if data.reviewer_user_id is not None else task.reviewer_user_id,
+    )
     newly_assigned = task.assignee_user_id != data.assignee_user_id
     if newly_assigned:
         await ensure_assignable(session, people, org_id, task.owning_unit_id, data.assignee_user_id)
@@ -1185,6 +1202,7 @@ async def claim_task(
         raise TaskAlreadyClaimedError()
     if task.status not in ("draft", "open"):
         raise InvalidStateTransitionError(task.status, "assigned")
+    await _refuse_self_review(session, org_id, user_id, task.reviewer_user_id)
 
     from_status = task.status
     task.assignee_user_id = user_id
@@ -1614,6 +1632,10 @@ async def _reviewer_for_hand_in(
     if not is_personal(task):
         if data.reviewer_user_id is not None:
             raise ValidationFailedError("reviewer_user_id", "Only a personal task names its reviewer when handed in")
+        # With review rules on, a team task whose reviewer was named goes to them even when its
+        # kind needs no review: naming a reviewer means the work is checked.
+        if task.reviewer_user_id is not None and await refuses_self_review(session, org_id):
+            return True
         return needs_review
 
     if data.reviewer_user_id is not None and data.reviewer_user_id != task.reviewer_user_id:
@@ -1706,6 +1728,8 @@ async def review_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
     if not _may_review(actor, task):
         raise NotReviewerError()
     await _refuse_if_governed(session, task)
+    if await task_review_refusal(session, org_id, user_id, task):
+        raise MakerCheckerRequiredError()
     if task.status not in ("submitted", "in_review"):
         raise InvalidStateTransitionError(task.status, "reviewed")
     if data.result == "fail" and not data.feedback:
@@ -1730,6 +1754,7 @@ async def review_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
         task_id=task.id,
         round=round_no,
         reviewer_id=user_id,
+        maker_user_id=task.assignee_user_id,
         result=data.result,
         rating=data.rating,
         feedback=data.feedback,
@@ -1811,6 +1836,7 @@ def _to_review_response(review: TaskReview) -> ReviewResponse:
         id=review.id,
         round=review.round,
         reviewer=user_ref(review.reviewer_id),
+        maker=user_ref(review.maker_user_id),
         result=review.result,
         rating=review.rating,
         feedback=review.feedback,

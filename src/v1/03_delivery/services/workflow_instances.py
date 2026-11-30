@@ -31,6 +31,7 @@ from exceptions import (
     InstanceAlreadyRunningError,
     InstanceNotRunningError,
     InvalidStateTransitionError,
+    MakerCheckerRequiredError,
     PermissionDeniedError,
     PreconditionRequiredError,
     SubjectNotFoundError,
@@ -61,6 +62,7 @@ from schemas.workflows import (
 )
 from services.identity_client import Actor
 from services.json_logic import evaluate, truthy
+from services.maker_checker import REVIEW_CATEGORY, stage_review_refusal
 from services.pagination import paginate
 from services.refs import unit_ref
 from services.assignees import PeopleDirectory
@@ -435,6 +437,10 @@ async def _blocked_reasons(
     if transition.condition and not truthy(evaluate(transition.condition, context)):
         reasons.append("Its conditions aren't met")
     from_stage = await session.get(Stage, from_run.stage_id)
+    if from_stage.status_category == REVIEW_CATEGORY:
+        refusal = await stage_review_refusal(session, actor.organization_id, actor.user_id, from_run.instance_id)
+        if refusal:
+            reasons.append(refusal)
     if from_stage.exit_criteria and not truthy(evaluate(from_stage.exit_criteria, context)):
         reasons.append(f"'{from_stage.name}' isn't finished: its exit criteria aren't met")
     open_tasks = await open_required_stage_tasks(session, from_run.id)
@@ -494,6 +500,7 @@ async def _move(
     from_run.exited_at = datetime.now(timezone.utc)
     from_run.exited_via_transition_id = transition.id
     from_run.status = "completed"
+    from_run.performed_by = await _stage_performer(session, instance, from_run, performed_by)
     to_stage = await session.get(Stage, transition.to_stage_id)
     to_run = await _enter_stage(
         session, instance, to_stage, via_transition_id=transition.id, people=people, user_id=performed_by, note=reason
@@ -513,6 +520,23 @@ async def _move(
     )
     instance.version += 1
     await session.flush()
+
+
+async def _stage_performer(
+    session: AsyncSession, instance: WorkflowInstance, run: StageRun, stepped_by: uuid.UUID
+) -> uuid.UUID:
+    """
+    Who did the stage's work: for a review stage, whoever passed or sent it back; for a work
+    stage, the governed task's assignee as it is left, else whoever took the step.
+    """
+    stage = await session.get(Stage, run.stage_id)
+    if stage is not None and stage.status_category == REVIEW_CATEGORY:
+        return stepped_by
+    if instance.governs_status and instance.subject_type == TASK_SUBJECT:
+        task = await session.get(Task, instance.subject_id)
+        if task is not None and task.assignee_user_id is not None:
+            return task.assignee_user_id
+    return stepped_by
 
 
 async def perform_transition(
@@ -543,6 +567,11 @@ async def perform_transition(
     # The patch counts for the conditions (and stays only if the transition is taken).
     context = {**(instance.context or {}), **(data.context_patch or {})}
     from_run = open_runs[transition.from_stage_id]
+    from_stage = await session.get(Stage, from_run.stage_id)
+    # Nobody passes a check of work they did (B1): refused as such, not as an unmet condition.
+    if from_stage is not None and from_stage.status_category == REVIEW_CATEGORY:
+        if await stage_review_refusal(session, org_id, actor.user_id, instance.id):
+            raise MakerCheckerRequiredError()
     reasons = await _blocked_reasons(session, actor, transition, from_run, context, instance)
     if reasons:
         raise TransitionConditionFailedError(transition.code, "; ".join(reasons) + ".")

@@ -349,6 +349,8 @@ class ReviewResponse(BaseModel):
     id: uuid.UUID
     round: int
     reviewer: UserRef
+    # Whose work was checked (the assignee then); null for reviews made before this was kept.
+    maker: Optional[UserRef] = None
     result: Literal["pass", "fail"]
     rating: Optional[int] = None
     feedback: Optional[str] = None
