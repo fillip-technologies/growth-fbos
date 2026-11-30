@@ -97,6 +97,9 @@ class StageDef(BaseModel):
     reviewer_selector: Optional[ReviewerSelector] = Field(
         None, description="A review stage's checker; without one, the task's reviewer or anyone allowed to review."
     )
+    sla_minutes: Optional[int] = Field(
+        None, ge=1, le=525600, description="How long a task may stay in the stage, in minutes (working time with working_hours)."
+    )
     checklist: list[StageChecklistItemDef] = Field(
         default_factory=list, max_length=50, description="Items made on the task each time it enters the stage."
     )
@@ -288,3 +291,14 @@ class InstanceHistoryItemResponse(BaseModel):
     type: InstanceHistoryEventType
     stage_code: Optional[str] = None
     details: dict = Field(default_factory=dict)
+
+
+class BuilderOptions(BaseModel):
+    """What the workflow builder needs to offer for a stage's and a step's fields (B13)."""
+
+    # Codes a step's allowed_permission and a stage checker's permission may name.
+    permissions: list[str]
+    # What a step's `condition` and a stage's `exit_criteria` (JSON Logic) are evaluated against.
+    condition_context: str
+    # A stage's time limit: `sla_minutes` runs a clock; `sla_policy_code` only names a policy.
+    sla: str

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
@@ -50,9 +50,12 @@ class ChecklistItemUpdate(BaseModel):
 
 
 class TaskSla(BaseModel):
-    """A clock from the task type's SLA targets: response (until started) or resolution (until done)."""
+    """
+    A clock: from the task type's SLA targets, response (until started) or resolution (until
+    done); or a workflow stage's own limit, stage (until the task moves on from the stage).
+    """
 
-    kind: Literal["response", "resolution"] = "resolution"
+    kind: Literal["response", "resolution", "stage"] = "resolution"
     state: Literal["running", "paused", "at_risk", "breached", "met", "breached_closed"]
     due_at: datetime
     consumed_pct: float
@@ -219,6 +222,10 @@ class GoverningStage(BaseModel):
     status_category: Optional[str] = None
     # Set when the stage is a review that names its checker; null: the task's reviewer or anyone allowed to review.
     checker: Optional[StageChecker] = None
+    # The stage's own time limit (B13), when it has one.
+    sla: Optional[TaskSla] = None
+    # What the stage's clock is measured from (target minutes, entered at, paused base); not sent.
+    _clock: Optional[tuple] = PrivateAttr(default=None)
 
 
 class GoverningWorkflow(BaseModel):

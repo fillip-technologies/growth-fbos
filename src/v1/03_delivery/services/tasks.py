@@ -151,6 +151,7 @@ from services.task_profiles import (
     resolution_due_at,
     resolution_sla,
     response_sla,
+    stage_sla,
 )
 
 _OPEN_TASK_STATUSES = {"draft", "open", "assigned", "in_progress", "blocked", "submitted", "in_review", "rework"}
@@ -312,6 +313,12 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     governing = await _governing_workflows(session, [t.id for t in tasks])
     templates = await _template_refs(session, {t.template_id for t in tasks if t.template_id})
     now = datetime.now(timezone.utc)
+    for task in tasks:
+        workflow = governing.get(task.id)
+        if workflow is not None and workflow.stage._clock is not None:
+            target, entered_at, paused_base = workflow.stage._clock
+            clock = stage_sla(task, target, entered_at, paused_base, now, calendars.get(task.owning_unit_id))
+            workflow.stage.sla = TaskSla(**{k: v for k, v in clock.items() if k != "started_at"}) if clock else None
     return [
         _task_response(
             task, task_types[task.task_type_id], profiles[task.task_type_id], checklists[task.id], now,
@@ -368,10 +375,13 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     if not instances:
         return {}
     stages = {
-        instance_id: (code, name, category, selector)
-        for instance_id, code, name, category, selector in (
+        row.instance_id: row
+        for row in (
             await session.execute(
-                select(StageRun.instance_id, Stage.code, Stage.name, Stage.status_category, Stage.reviewer_selector)
+                select(
+                    StageRun.instance_id, StageRun.entered_at, StageRun.paused_base,
+                    Stage.code, Stage.name, Stage.status_category, Stage.reviewer_selector, Stage.sla_minutes,
+                )
                 .join(Stage, Stage.id == StageRun.stage_id)
                 .where(StageRun.instance_id.in_([i.id for i in instances]), StageRun.exited_at.is_(None))
             )
@@ -390,11 +400,17 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     for instance in instances:
         if instance.id not in stages:
             continue
-        code, name, category, selector = stages[instance.id]
+        row = stages[instance.id]
+        stage = GoverningStage(
+            code=row.code, name=row.name, status_category=row.status_category,
+            checker=_stage_checker(row.status_category, row.reviewer_selector),
+        )
+        if row.sla_minutes:
+            stage._clock = (row.sla_minutes, row.entered_at, row.paused_base)
         governing[instance.subject_id] = GoverningWorkflow(
             instance_id=instance.id,
             definition_code=definitions.get(instance.version_id, ""),
-            stage=GoverningStage(code=code, name=name, status_category=category, checker=_stage_checker(category, selector)),
+            stage=stage,
             waiting_approval=instance.status == "waiting_approval",
         )
     return governing
@@ -1448,6 +1464,8 @@ async def enter_task_stage(
         task.owning_unit_id = unit_id
         task.assignee_user_id = None
     given_back = await _give_back_rework(session, people, task, stage)
+    if stage.sla_minutes:
+        await _start_stage_clock(session, task, stage)
     await _follow_stage(session, task, stage.status_category, user_id, reason, now, note)
     if moved and not given_back:
         if people is not None:
@@ -1458,6 +1476,37 @@ async def enter_task_stage(
     task.updated_at = now
     task.version += 1
     await session.flush()
+
+
+async def _in_timed_stage(session: AsyncSession, task: Task) -> bool:
+    """Whether the task is in a workflow stage with its own time limit (B13)."""
+    found = await session.scalar(
+        select(Stage.id)
+        .join(StageRun, StageRun.stage_id == Stage.id)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task.id,
+            WorkflowInstance.governs_status.is_(True), StageRun.exited_at.is_(None), Stage.sla_minutes.is_not(None),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _start_stage_clock(session: AsyncSession, task: Task, stage: Stage) -> None:
+    """The stage's clock counts only pauses from now on: remember the task's paused minutes so far."""
+    run = await session.scalar(
+        select(StageRun)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task.id,
+            StageRun.stage_id == stage.id, StageRun.exited_at.is_(None),
+        )
+        .order_by(StageRun.entered_at.desc())
+        .limit(1)
+    )
+    if run is not None:
+        run.paused_base = int((task.attributes or {}).get("sla_paused_minutes") or 0)
 
 
 async def _rework_performer(
@@ -1615,7 +1664,7 @@ async def block_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, tas
     if data.blocked_by_task_id:
         attrs["blocked_by_task_id"] = str(data.blocked_by_task_id)
     profile = await load_profile(session, task.task_type_id)
-    if data.pause_sla and profile.resolution_sla_minutes.get(task.priority):
+    if data.pause_sla and (profile.resolution_sla_minutes.get(task.priority) or await _in_timed_stage(session, task)):
         # Waiting on the client: the resolution clock stops until the task is unblocked.
         attrs["sla_paused_since"] = now.isoformat()
     task.attributes = attrs

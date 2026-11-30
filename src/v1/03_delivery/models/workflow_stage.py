@@ -39,6 +39,10 @@ class Stage(Base):
     # document_category_code, mandatory}] attached while it is here.
     checklist: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     evidence: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # The stage's own time limit (B13, migration `e9a1c3d5f7b8`): minutes the task may stay in the
+    # stage, counted like its type's time limits (working time with the `working_hours` setting,
+    # paused while it is blocked with the clock paused), alerted like them (`team_alerts`).
+    sla_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class Transition(Base):

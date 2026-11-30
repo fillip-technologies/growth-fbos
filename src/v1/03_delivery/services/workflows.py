@@ -192,6 +192,7 @@ async def _load_content(session: AsyncSession, version: WorkflowVersion) -> Work
                 reviewer_selector=s.reviewer_selector or None,
                 checklist=s.checklist or [],
                 evidence=s.evidence or [],
+                sla_minutes=s.sla_minutes,
             )
             for s in stages
         ],
@@ -258,6 +259,7 @@ async def _write_content(session: AsyncSession, version: WorkflowVersion, conten
             else None,
             checklist=[item.model_dump() for item in stage_def.checklist] or None,
             evidence=[item.model_dump() for item in stage_def.evidence] or None,
+            sla_minutes=stage_def.sla_minutes,
         )
         session.add(stage)
         await session.flush()

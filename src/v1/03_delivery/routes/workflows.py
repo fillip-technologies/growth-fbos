@@ -13,6 +13,7 @@ from schemas.workflows import (
     ApprovalDecision,
     ApprovalRejection,
     AvailableTransitionResponse,
+    BuilderOptions,
     HoldRequest,
     InstanceHistoryItemResponse,
     TransitionRequest,
@@ -35,6 +36,32 @@ CAN_READ = Depends(require_permission(permissions.WORKFLOW_READ))
 CAN_DESIGN = Depends(require_permission(permissions.WORKFLOW_MANAGE))
 CAN_OPERATE = Depends(require_permission(permissions.WORKFLOW_OPERATE))
 CAN_APPROVE = Depends(require_permission(permissions.WORKFLOW_APPROVE))
+
+
+# --- What the builder offers ------------------------------------------------------
+
+
+@router.get("/builder-options", response_model=BuilderOptions, dependencies=[CAN_READ])
+async def get_builder_options() -> BuilderOptions:
+    """The permission codes, condition context and time-limit fields the workflow builder offers (B13)."""
+    return BuilderOptions(
+        permissions=sorted(
+            value for name, value in vars(permissions).items()
+            if name.isupper() and isinstance(value, str) and value.startswith("delivery.")
+        ),
+        condition_context=(
+            "JSON Logic over the workflow instance's context: what it was started with (POST /workflow/instances "
+            "`context`) merged with every step's `context_patch` (POST /workflow/instances/{id}/transitions). A task "
+            "type's workflow starts with an empty context and a task's own steps add nothing, so on task workflows "
+            "conditions and exit criteria see {}: use stage checklists, documents and checkers instead."
+        ),
+        sla=(
+            "Give a stage `sla_minutes` for its own clock: it starts when the task enters the stage, counts working "
+            "time with the working_hours setting, pauses while the task is blocked with the clock paused, and is "
+            "alerted like task time limits (team_alerts). `sla_policy_code` is kept as a reference only: the control "
+            "service's policies (GET /api/control/v1/sla/policies) don't run clocks yet."
+        ),
+    )
 
 
 # --- Ready-made task workflows ---------------------------------------------------

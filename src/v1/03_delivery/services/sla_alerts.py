@@ -29,9 +29,11 @@ from database.insert_ignore import insert_ignore
 from models.settings import DeliverySettings
 from models.sla_alert import SlaAlert
 from models.task import Task
+from models.workflow_instance import StageRun, WorkflowInstance
+from models.workflow_stage import Stage
 from services.calendars import OrgCalendars, working_calendars
 import services.notifications as notify
-from services.task_profiles import AT_RISK_PCT, clock_add, load_profiles, resolution_sla, response_sla
+from services.task_profiles import AT_RISK_PCT, clock_add, load_profiles, resolution_sla, response_sla, stage_sla
 
 LEVELS = (("at_risk", AT_RISK_PCT), ("breached", 100.0), ("escalated", 150.0))
 # A level reached longer ago than this is recorded without telling anyone.
@@ -50,8 +52,27 @@ def _in_words(delta: timedelta) -> str:
     return f"about {hours} h" if hours < 48 else f"about {round(hours / 24)} days"
 
 
+def stage_kind(run_id: uuid.UUID) -> str:
+    """The alert kind of one stage run's clock (fits sla_alerts.kind): a send-back starts a new clock."""
+    return "st" + run_id.hex[:18]
+
+
+async def _timed_stages(session: AsyncSession, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple]:
+    """The open workflow stage with its own time limit, per task: (run id, stage name, minutes, entered at, paused base)."""
+    rows = await session.execute(
+        select(WorkflowInstance.subject_id, StageRun.id, Stage.name, Stage.sla_minutes, StageRun.entered_at, StageRun.paused_base)
+        .join(StageRun, StageRun.instance_id == WorkflowInstance.id)
+        .join(Stage, Stage.id == StageRun.stage_id)
+        .where(
+            WorkflowInstance.subject_type == "task.task", WorkflowInstance.subject_id.in_(task_ids),
+            WorkflowInstance.governs_status.is_(True), StageRun.exited_at.is_(None), Stage.sla_minutes.is_not(None),
+        )
+    )
+    return {row[0]: tuple(row[1:]) for row in rows.all()}
+
+
 def _tell(session: AsyncSession, task: Task, kind: str, level: str, sla: dict, now: datetime) -> None:
-    clock = "picked up" if kind == "response" else "finished"
+    clock = "picked up" if kind == "response" else "moved on from this stage" if kind.startswith("st") else "finished"
     unit = task.owning_unit_id
     if level == "at_risk":
         title, body = "Time limit close", f"It should be {clock} within {_in_words(sla['due_at'] - now)}."
@@ -113,12 +134,16 @@ async def check_time_limits(session_factory: async_sessionmaker[AsyncSession], n
             ).all()
         )
 
+        timed = await _timed_stages(session, [t.id for t in tasks])
         told = 0
         for task in tasks:
             org_calendars: Optional[OrgCalendars] = calendars.get(task.organization_id)
             calendar = org_calendars.for_unit(task.owning_unit_id) if org_calendars else None
-            for kind, clock in _CLOCKS:
-                sla = clock(task, profiles[task.task_type_id], now, calendar)
+            clocks = [(kind, clock(task, profiles[task.task_type_id], now, calendar)) for kind, clock in _CLOCKS]
+            if task.id in timed:
+                run_id, _, minutes, entered_at, paused_base = timed[task.id]
+                clocks.append((stage_kind(run_id), stage_sla(task, minutes, entered_at, paused_base, now, calendar)))
+            for kind, sla in clocks:
                 if sla is None or sla["state"] not in ("at_risk", "breached"):
                     continue
                 reached = [
@@ -129,7 +154,8 @@ async def check_time_limits(session_factory: async_sessionmaker[AsyncSession], n
                     continue
                 highest = reached[-1][0]
                 for level, pct in reached:
-                    reached_at = clock_add(task.created_at, sla["target_minutes"] * pct / 100 + sla["paused_minutes"], calendar)
+                    started = sla.get("started_at", task.created_at)
+                    reached_at = clock_add(started, sla["target_minutes"] * pct / 100 + sla["paused_minutes"], calendar)
                     tell = level == highest and now - reached_at <= TOO_LATE
                     inserted = await session.execute(
                         insert_ignore(SlaAlert).values(task_id=task.id, kind=kind, level=level, notified=tell, created_at=now)
