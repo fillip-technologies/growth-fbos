@@ -128,7 +128,7 @@ from services.assignment_policies import pick_assignee
 from services.calendars import working_calendars
 from services.maker_checker import refuses_self_review, task_review_refusal
 from services.rrules import series
-from services.settings import team_alerts, working_hours
+from services.settings import rework_to_previous, team_alerts, working_hours
 from services.work_calendar import WorkCalendar
 import services.notifications as notify
 from services.revenue_activities import log_finished_task
@@ -1405,8 +1405,9 @@ async def enter_task_stage(
         await _end_assignments(session, task.id, "assignee", reason)
         task.owning_unit_id = unit_id
         task.assignee_user_id = None
+    given_back = await _give_back_rework(session, people, task, stage)
     await _follow_stage(session, task, stage.status_category, user_id, reason, now, note)
-    if moved:
+    if moved and not given_back:
         if people is not None:
             await _give_out_by_team_policy(session, people, task.organization_id, task)
             await _follow_stage(session, task, stage.status_category, user_id, reason, now)
@@ -1415,6 +1416,59 @@ async def enter_task_stage(
     task.updated_at = now
     task.version += 1
     await session.flush()
+
+
+async def _rework_performer(
+    session: AsyncSession, people: PeopleDirectory, task: Task, stage: Stage
+) -> Optional[uuid.UUID]:
+    """
+    Who did this work stage of the task's workflow last time, if they may have it again: still
+    active, and allowed the stage team's work. None otherwise, or if identity can't say now.
+    """
+    performer = await session.scalar(
+        select(StageRun.performed_by)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT,
+            WorkflowInstance.subject_id == task.id,
+            StageRun.stage_id == stage.id,
+            StageRun.status == "completed",
+            StageRun.performed_by.is_not(None),
+        )
+        .order_by(StageRun.exited_at.desc())
+        .limit(1)
+    )
+    if performer is None:
+        return None
+    try:
+        still_here = await people.people(task.organization_id, user_id=performer)
+    except TeamMembersUnavailableError:
+        return None
+    if not still_here:
+        return None
+    return await keep_if_assignable(session, people, task.organization_id, task.owning_unit_id, performer)
+
+
+async def _give_back_rework(
+    session: AsyncSession, people: Optional[PeopleDirectory], task: Task, stage: Stage
+) -> bool:
+    """
+    With rework_to_previous on, a work stage the task comes back to goes to whoever did it last
+    time (B7). Whether it was given back; when not, the task is given out as before.
+    """
+    if people is None or stage.status_category in (None, "in_review", "done", "cancelled"):
+        return False
+    if not await rework_to_previous(session, task.organization_id):
+        return False
+    performer = await _rework_performer(session, people, task, stage)
+    if performer is None or performer == task.assignee_user_id:
+        return performer is not None
+    if task.assignee_user_id is not None:
+        await _end_assignments(session, task.id, "assignee", f"Rework: back to who did {stage.name}")
+    task.assignee_user_id = performer
+    session.add(TaskAssignment(task_id=task.id, unit_id=task.owning_unit_id, user_id=performer, assigned_by=None))
+    notify.assigned(session, task, None)
+    return True
 
 
 async def workflow_step_waits(session: AsyncSession, task_id: uuid.UUID) -> None:

@@ -24,7 +24,7 @@ def _response(row: Optional[DeliverySettings]) -> DeliverySettingsResponse:
     if row is None:
         return DeliverySettingsResponse(
             team_assignment_only=False, team_visibility=False, team_alerts=False, working_hours=False,
-            revenue_activities=False, maker_checker=False, version=0,
+            revenue_activities=False, maker_checker=False, rework_to_previous=False, version=0,
         )
     return DeliverySettingsResponse(
         team_assignment_only=row.team_assignment_only,
@@ -33,6 +33,7 @@ def _response(row: Optional[DeliverySettings]) -> DeliverySettingsResponse:
         working_hours=row.working_hours,
         revenue_activities=row.revenue_activities,
         maker_checker=bool(row.maker_checker),
+        rework_to_previous=bool(row.rework_to_previous),
         version=row.version,
         updated_at=row.updated_at,
         updated_by=user_ref(row.updated_by),
@@ -73,6 +74,11 @@ async def maker_checker(session: AsyncSession, org_id: uuid.UUID) -> bool:
     return row is not None and bool(row.maker_checker)
 
 
+async def rework_to_previous(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    row = await _settings_row(session, org_id)
+    return row is not None and bool(row.rework_to_previous)
+
+
 async def update_settings(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -87,7 +93,7 @@ async def update_settings(
     if row is None:
         row = DeliverySettings(
             organization_id=org_id, team_assignment_only=False, team_visibility=False, team_alerts=False,
-            working_hours=False, revenue_activities=False, maker_checker=False,
+            working_hours=False, revenue_activities=False, maker_checker=False, rework_to_previous=False,
         )
         session.add(row)
     if data.team_assignment_only is not None:
@@ -102,6 +108,8 @@ async def update_settings(
         row.revenue_activities = data.revenue_activities
     if data.maker_checker is not None:
         row.maker_checker = data.maker_checker
+    if data.rework_to_previous is not None:
+        row.rework_to_previous = data.rework_to_previous
     row.version = current_version + 1
     row.updated_by = user_id
     row.updated_at = datetime.now(timezone.utc)

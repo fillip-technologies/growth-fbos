@@ -16,6 +16,7 @@ class DeliverySettingsResponse(BaseModel):
     working_hours: bool
     revenue_activities: bool
     maker_checker: bool = False
+    rework_to_previous: bool = False
     # 0 while every setting is still at its default; send it back as If-Match to change them.
     version: int
     updated_at: Optional[datetime] = None
@@ -31,6 +32,7 @@ class DeliverySettingsUpdate(BaseModel):
     working_hours: Optional[bool] = None
     revenue_activities: Optional[bool] = None
     maker_checker: Optional[bool] = None
+    rework_to_previous: Optional[bool] = None
 
 
 class AssignablePerson(BaseModel):
