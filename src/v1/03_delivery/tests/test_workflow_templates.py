@@ -89,3 +89,68 @@ async def test_a_workflow_is_read_back_and_changed_in_a_new_version(async_client
         f"{BASE}/tasks/{after['id']}/transitions", json={"transition_code": "start_fix"}, headers=if_match(after),
     ))
     assert (moved_after["governing_workflow"]["stage"]["name"], moved_after["owning_unit"]["id"]) == ("Developing", dev_team)
+
+
+# --- Templates whose stages belong to other teams (B3) --------------------------------------
+
+import uuid  # noqa: E402
+
+import services.workflow_templates as workflow_templates  # noqa: E402
+from tests.conftest import FakePeopleDirectory  # noqa: E402
+
+CROSS_TEAM = workflow_templates.Template(
+    code="seo-fix", name="SEO fix", discipline="digital_marketing", summary="SEO plans it, Development builds it.",
+    stages=(
+        ("found", "Found", "start", "open"),
+        ("build", "Development builds", "normal", "in_progress"),
+        ("check", "SEO checks", "normal", "in_review"),
+        ("done", "Done", "end", "done"),
+    ),
+    steps=(("go", "Go", "found", "build"), ("built", "Built", "build", "check"), ("ok", "OK", "check", "done")),
+    team_refs={"build": "DEV_TEAM"},
+)
+
+
+@pytest.fixture
+def cross_team(monkeypatch):
+    monkeypatch.setattr(workflow_templates, "TEMPLATES", (*workflow_templates.TEMPLATES, CROSS_TEAM))
+    monkeypatch.setitem(workflow_templates._BY_CODE, CROSS_TEAM.code, CROSS_TEAM)
+
+
+async def test_a_template_lists_the_teams_it_needs(async_client, cross_team):
+    listed = {t["code"]: t for t in await ok(await async_client.get(TEMPLATES))}
+    seo_fix = listed["seo-fix"]
+    assert seo_fix["required_refs"] == ["DEV_TEAM"]
+    assert {s["code"]: s["team_ref"] for s in seo_fix["stages"]} == {"found": None, "build": "DEV_TEAM", "check": None, "done": None}
+    assert listed["bug-fix"]["required_refs"] == []
+
+
+async def test_installing_without_the_team_creates_nothing(async_client, cross_team):
+    refused = await async_client.post(f"{TEMPLATES}/seo-fix/install", json={})
+    assert (refused.status_code, error_code(refused)) == (422, "TEMPLATE_TEAMS_MISSING")
+    assert refused.json()["detail"]["meta"]["missing_refs"] == ["DEV_TEAM"]
+    assert (await async_client.get(f"{BASE}/workflow/definitions/seo-fix")).status_code == 404
+
+
+async def test_a_unit_of_another_company_or_an_inactive_one_is_refused(async_client, cross_team, people: FakePeopleDirectory):
+    unknown = await async_client.post(f"{TEMPLATES}/seo-fix/install", json={"team_map": {"DEV_TEAM": str(uuid.uuid4())}})
+    assert (unknown.status_code, error_code(unknown)) == (422, "TEMPLATE_TEAM_INVALID")
+    closed = people.add_unit("Old dev team", status="inactive")
+    inactive = await async_client.post(f"{TEMPLATES}/seo-fix/install", json={"team_map": {"DEV_TEAM": str(closed)}})
+    assert error_code(inactive) == "TEMPLATE_TEAM_INVALID"
+    people.units_unavailable = True
+    down = await async_client.post(f"{TEMPLATES}/seo-fix/install", json={"team_map": {"DEV_TEAM": str(closed)}})
+    assert (down.status_code, error_code(down)) == (503, "ORG_UNITS_UNAVAILABLE")
+    assert (await async_client.get(f"{BASE}/workflow/definitions/seo-fix")).status_code == 404
+
+
+async def test_installed_stages_belong_to_the_mapped_team(async_client, cross_team, people: FakePeopleDirectory):
+    dev = people.add_unit("Development")
+    installed = await ok(
+        await async_client.post(f"{TEMPLATES}/seo-fix/install", json={"team_map": {"DEV_TEAM": str(dev), "UNUSED": str(uuid.uuid4())}}),
+        201,
+    )
+    assert installed["current_version_no"] == 1
+    version = await ok(await async_client.get(f"{BASE}/workflow/definitions/seo-fix/versions/1"))
+    owners = {s["code"]: s["owner_unit_selector"] for s in version["content"]["stages"]}
+    assert owners == {"found": {}, "build": {"unit_id": str(dev)}, "check": {}, "done": {}}

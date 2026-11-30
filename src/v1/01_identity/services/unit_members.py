@@ -21,7 +21,7 @@ from models.membership import UnitMembership
 from models.org_unit import OrgUnit
 from models.user import User
 from models.user_permission import UserPermission
-from schemas.rbac import PeopleResponse, PersonRef, UnitHead, UnitHeadsResponse
+from schemas.rbac import PeopleResponse, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
 
 # `unit_memberships.member_role`: the one row mirroring `users.home_unit_id` (where they work),
 # and extra rows for teams they also belong to. Only teams take extra members.
@@ -73,8 +73,23 @@ async def active_people(
     return PeopleResponse(data=people, has_more=len(rows) > limit)
 
 
-# The most ids one names lookup answers.
+# The most ids one names lookup (or units lookup) answers.
 NAMES_LIMIT = 200
+
+
+async def org_units(session: AsyncSession, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> UnitsResponse:
+    """These units of the organization, with their status; ids of other organizations (or unknown) are left out."""
+    wanted = list(dict.fromkeys(unit_ids))[:NAMES_LIMIT]
+    if not wanted:
+        return UnitsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(OrgUnit).where(OrgUnit.organization_id == organization_id, OrgUnit.id.in_(wanted)).order_by(OrgUnit.name)
+        )
+    ).scalars().all()
+    return UnitsResponse(
+        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+    )
 
 
 async def people_names(session: AsyncSession, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> PeopleResponse:

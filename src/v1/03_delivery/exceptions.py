@@ -217,6 +217,41 @@ class WorkflowTemplateNotFoundError(DeliveryServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "WORKFLOW_TEMPLATE_NOT_FOUND", f"No workflow template '{template_code}'.")
 
 
+class TemplateTeamsMissingError(DeliveryServiceError):
+    """422: The template's stages belong to teams that weren't mapped to the company's units."""
+
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "TEMPLATE_TEAMS_MISSING",
+            "Choose the team for: " + ", ".join(missing) + ".",
+            meta={"missing_refs": missing},
+        )
+
+
+class TemplateTeamInvalidError(DeliveryServiceError):
+    """422: A unit mapped to a template team isn't one of the company's active units."""
+
+    def __init__(self, refs: list[str]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "TEMPLATE_TEAM_INVALID",
+            "These teams aren't active teams of this company: " + ", ".join(refs) + ".",
+            meta={"invalid_refs": refs},
+        )
+
+
+class OrgUnitsUnavailableError(DeliveryServiceError):
+    """503: Identity could not confirm the company's units, so nothing that depends on them is saved."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ORG_UNITS_UNAVAILABLE",
+            "The company's teams could not be checked right now. Try again shortly.",
+        )
+
+
 class TaskHasNoWorkflowError(DeliveryServiceError):
     """409: No workflow governs the task, so it has no workflow steps."""
 

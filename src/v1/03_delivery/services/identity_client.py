@@ -17,6 +17,7 @@ import httpx
 from exceptions import (
     AuthServiceUnavailableError,
     DeliveryServiceError,
+    OrgUnitsUnavailableError,
     PeopleNamesUnavailableError,
     TeamMembersUnavailableError,
     WorkingCalendarsUnavailableError,
@@ -25,6 +26,7 @@ from exceptions import (
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
+ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
 
@@ -35,6 +37,15 @@ class Person:
 
     id: uuid.UUID
     name: str
+
+
+@dataclass(frozen=True)
+class OrgUnit:
+    """One of the organization's units, as identity describes it."""
+
+    id: uuid.UUID
+    name: str
+    status: str
 
 
 @dataclass(frozen=True)
@@ -158,6 +169,29 @@ class IdentityClient:
             return {uuid.UUID(p["id"]): p["name"] for p in response.json()["data"]}
         except (ValueError, KeyError, TypeError) as exc:
             raise PeopleNamesUnavailableError() from exc
+
+    async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict[uuid.UUID, OrgUnit]:
+        """
+        These units of the organization, with their status (identity's /internal/org-units, at most
+        200 at once). Units of another organization, or unknown, are left out.
+        """
+        if not unit_ids:
+            return {}
+        params = [("organization_id", str(organization_id)), *(("unit_id", str(unit_id)) for unit_id in unit_ids)]
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(ORG_UNITS_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise OrgUnitsUnavailableError() from exc
+        if response.status_code >= 400:
+            raise OrgUnitsUnavailableError()
+        try:
+            return {
+                uuid.UUID(u["id"]): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"])
+                for u in response.json()["data"]
+            }
+        except (ValueError, KeyError, TypeError) as exc:
+            raise OrgUnitsUnavailableError() from exc
 
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
         """

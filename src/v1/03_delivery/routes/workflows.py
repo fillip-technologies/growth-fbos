@@ -59,9 +59,14 @@ async def install_workflow_template(
     payload: WorkflowTemplateInstall,
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
 ) -> WorkflowDefinitionResponse:
-    """Make the template the company's own task workflow, published as version 1."""
-    definition = await templates.install_template(session, org_id, template_code, payload)
+    """
+    Make the template the company's own task workflow, published as version 1. A template with
+    `required_refs` needs `team_map` (each to an active unit of the company): 422 listing what's
+    missing or wrong, and nothing is created.
+    """
+    definition = await templates.install_template(session, people, org_id, template_code, payload)
     await session.commit()
     return definition
 

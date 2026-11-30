@@ -12,8 +12,8 @@ from dependencies import get_identity_client
 from main import app
 from models.task import Task
 from models.task_template import TaskType
-from exceptions import PeopleNamesUnavailableError, TeamMembersUnavailableError
-from services.identity_client import ACTOR_PATH, PEOPLE_NAMES_PATH, PEOPLE_PATH, IdentityClient
+from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, TeamMembersUnavailableError
+from services.identity_client import ACTOR_PATH, ORG_UNITS_PATH, PEOPLE_NAMES_PATH, PEOPLE_PATH, IdentityClient
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -274,3 +274,22 @@ async def test_no_ids_asks_nothing():
 async def test_names_identity_cannot_give_are_unavailable(answer):
     with pytest.raises(PeopleNamesUnavailableError):
         await _people_client(lambda request: answer).people_names(TEST_ORG_ID, [uuid.uuid4()])
+
+
+async def test_units_are_asked_of_identity_with_their_status():
+    team = uuid.uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": str(team), "code": "DEV", "name": "Dev", "unit_type": "team", "status": "active"}]})
+
+    found = await _people_client(handler).org_units(TEST_ORG_ID, [team])
+    assert (found[team].name, found[team].status) == ("Dev", "active")
+    assert seen[0].url.path == ORG_UNITS_PATH
+    assert seen[0].url.params.get_list("unit_id") == [str(team)]
+
+
+async def test_units_identity_cannot_give_are_unavailable():
+    with pytest.raises(OrgUnitsUnavailableError):
+        await _people_client(lambda request: httpx.Response(503, json={})).org_units(TEST_ORG_ID, [uuid.uuid4()])

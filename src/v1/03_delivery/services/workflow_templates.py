@@ -5,16 +5,21 @@ the company's own task workflow (published as version 1), which a task type can 
 here never change what a company installed.
 
 Every stage names the task status it stands for, and every template ends in done or cancelled,
-so each is ready for task types as installed. No stage moves work to another team: which team
-does what differs per company, and a later version can say so.
+so each is ready for task types as installed.
+
+A template may say which team does a stage by a logical name (`team_refs`, e.g. DEV_TEAM for
+Technical SEO's "Development assistance"). Installing it then needs `team_map`: each name to one
+of the company's active units, checked with identity before anything is written. Those stages
+are installed owned by that unit (`owner_unit_selector`), so the task moves to that team there.
+A stage without a name stays with the task's own team.
 """
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Mapping, Optional, Protocol
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import WorkflowTemplateNotFoundError
+from exceptions import TemplateTeamInvalidError, TemplateTeamsMissingError, WorkflowTemplateNotFoundError
 from schemas.workflows import (
     StageDef,
     TransitionDef,
@@ -36,6 +41,12 @@ from services.workflows import (
 TASK_SUBJECT = "task.task"
 
 
+class UnitDirectory(Protocol):
+    """The company's units: identity, through `IdentityClient.org_units`."""
+
+    async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict: ...
+
+
 @dataclass(frozen=True)
 class Template:
     code: str
@@ -46,11 +57,26 @@ class Template:
     stages: tuple[tuple[str, str, str, str], ...]
     # (code, name, from stage, to stage)
     steps: tuple[tuple[str, str, str, str], ...]
+    # Stage code -> the logical team doing it (e.g. "DEV_TEAM"), mapped to a unit on install.
+    team_refs: Mapping[str, str] = field(default_factory=dict)
 
-    def content(self) -> WorkflowVersionContent:
+    @property
+    def required_refs(self) -> list[str]:
+        return sorted(set(self.team_refs.values()))
+
+    def content(self, team_map: Optional[Mapping[str, uuid.UUID]] = None) -> WorkflowVersionContent:
+        team_map = team_map or {}
+
+        def owner(stage_code: str) -> dict:
+            ref = self.team_refs.get(stage_code)
+            return {"unit_id": str(team_map[ref])} if ref else {}
+
         return WorkflowVersionContent(
             stages=[
-                StageDef(code=code, name=name, seq=seq, stage_type=stage_type, status_category=category)
+                StageDef(
+                    code=code, name=name, seq=seq, stage_type=stage_type, status_category=category,
+                    owner_unit_selector=owner(code),
+                )
                 for seq, (code, name, stage_type, category) in enumerate(self.stages, start=1)
             ],
             transitions=[
@@ -194,8 +220,12 @@ def _response(template: Template) -> WorkflowTemplateResponse:
         name=template.name,
         discipline=template.discipline,
         summary=template.summary,
-        stages=[WorkflowTemplateStage(code=c, name=n, status_category=category) for c, n, _, category in template.stages],
+        stages=[
+            WorkflowTemplateStage(code=c, name=n, status_category=category, team_ref=template.team_refs.get(c))
+            for c, n, _, category in template.stages
+        ],
         steps=[name for _, name, _, _ in template.steps],
+        required_refs=template.required_refs,
     )
 
 
@@ -203,17 +233,44 @@ def list_templates(discipline: Optional[str]) -> list[WorkflowTemplateResponse]:
     return [_response(t) for t in TEMPLATES if discipline is None or t.discipline == discipline]
 
 
+async def _checked_team_map(
+    units: UnitDirectory, org_id: uuid.UUID, template: Template, team_map: Mapping[str, uuid.UUID]
+) -> dict[str, uuid.UUID]:
+    """
+    The template's teams as the company's units: every required name mapped (TEMPLATE_TEAMS_MISSING
+    otherwise), each to an active unit of this organization (TEMPLATE_TEAM_INVALID otherwise).
+    Names the template doesn't use are ignored.
+    """
+    required = template.required_refs
+    missing = [ref for ref in required if ref not in team_map]
+    if missing:
+        raise TemplateTeamsMissingError(missing)
+    if not required:
+        return {}
+    wanted = {ref: team_map[ref] for ref in required}
+    found = await units.org_units(org_id, list(set(wanted.values())))
+    invalid = [ref for ref, unit_id in wanted.items() if unit_id not in found or found[unit_id].status != "active"]
+    if invalid:
+        raise TemplateTeamInvalidError(invalid)
+    return wanted
+
+
 async def install_template(
-    session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkflowTemplateInstall
+    session: AsyncSession, units: UnitDirectory, org_id: uuid.UUID, template_code: str, data: WorkflowTemplateInstall
 ) -> WorkflowDefinitionResponse:
-    """The template as the company's own task workflow, published as version 1 (409 when its code is taken)."""
+    """
+    The template as the company's own task workflow, published as version 1, its teams' stages
+    owned by the units mapped to them (409 when its code is taken). Everything is checked before
+    anything is written, and the caller commits once: nothing half-installed is left behind.
+    """
     template = _BY_CODE.get(template_code)
     if template is None:
         raise WorkflowTemplateNotFoundError(template_code)
+    team_map = await _checked_team_map(units, org_id, template, data.team_map)
     code = data.code or template.code
     await create_workflow_definition(
         session, org_id, WorkflowDefinitionCreate(code=code, name=data.name or template.name, subject_type=TASK_SUBJECT)
     )
-    await create_workflow_version(session, org_id, code, template.content())
+    await create_workflow_version(session, org_id, code, template.content(team_map))
     await publish_workflow_version(session, org_id, code, 1, '"1"')
     return await definition_response(session, await get_definition_by_code(session, org_id, code))

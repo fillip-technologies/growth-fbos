@@ -83,6 +83,8 @@ class WorkflowTemplateStage(BaseModel):
     code: str
     name: str
     status_category: StatusCategory
+    # The template's name for the team doing this stage (e.g. DEV_TEAM); null: the workflow's own team.
+    team_ref: Optional[str] = None
 
 
 class WorkflowTemplateResponse(BaseModel):
@@ -95,6 +97,8 @@ class WorkflowTemplateResponse(BaseModel):
     stages: list[WorkflowTemplateStage]
     # The steps' names, in order.
     steps: list[str]
+    # The teams to map to the company's units when installing (team_map), each once.
+    required_refs: list[str] = Field(default_factory=list)
 
 
 class WorkflowTemplateInstall(BaseModel):
@@ -102,6 +106,9 @@ class WorkflowTemplateInstall(BaseModel):
 
     code: Optional[str] = Field(None, pattern=r"^[a-z0-9\-]+$", description="The workflow's code in the company; default: the template's")
     name: Optional[str] = Field(None, min_length=1, max_length=255, description="Default: the template's name")
+    team_map: dict[str, uuid.UUID] = Field(
+        default_factory=dict, description="Each of the template's required_refs → the company unit that does those stages."
+    )
 
 
 class WorkflowVersionContent(BaseModel):

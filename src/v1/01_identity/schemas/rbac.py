@@ -149,6 +149,22 @@ class UnitHead(BaseModel):
     head_user_id: Optional[uuid.UUID] = None
 
 
+class UnitRefInternal(BaseModel):
+    """An org unit as other services check it: is it this organization's, and is it active."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    unit_type: Optional[str] = None
+    status: str
+
+
+class UnitsResponse(BaseModel):
+    """Some org units of one organization (internal)."""
+
+    data: list[UnitRefInternal]
+
+
 class UnitHeadsResponse(BaseModel):
     """A unit and each unit above it, nearest first, with who heads each (internal)."""
 
