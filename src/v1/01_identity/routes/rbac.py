@@ -25,7 +25,7 @@ from services.access_control import Actor
 from services.employee_directory import active_employees
 from services.auth_cache import auth_cache
 from services.rbac_service import rbac_service
-from services.unit_members import active_people, unit_heads, units_at_or_below, units_belonged_to
+from services.unit_members import NAMES_LIMIT, active_people, people_names, unit_heads, units_at_or_below, units_belonged_to
 from services.work_calendars import work_calendars
 from services.active_organizations import active_organizations
 from schemas.calendar import WorkCalendarsResponse
@@ -316,6 +316,26 @@ async def list_people(
     """
     verify_internal_caller(x_fbos_internal_token)
     return await active_people(db, organization_id, unit_id, user_id, PEOPLE_LIMIT, permission)
+
+
+@internal_router.get(
+    "/people/names",
+    response_model=PeopleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Names of some users of an organization, active or not (internal)",
+)
+async def list_people_names(
+    organization_id: uuid.UUID = Query(..., description="The organization the caller acts in"),
+    user_id: list[uuid.UUID] = Query(..., description=f"The users to name (at most {NAMES_LIMIT})"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> PeopleResponse:
+    """
+    Other services (delivery) name the people on records they return: who created a task, who
+    does and who checks it. Only users of `organization_id` are named; ids and names only.
+    """
+    verify_internal_caller(x_fbos_internal_token)
+    return await people_names(db, organization_id, user_id)
 
 
 @internal_router.get(

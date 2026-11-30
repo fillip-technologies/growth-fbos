@@ -7,7 +7,7 @@ import permissions
 import services.stats as stats
 import services.work_units as service
 from services.views import project_view
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, UserId, require_permission
 from exceptions import PermissionDeniedError
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
@@ -134,6 +134,7 @@ async def publish_template_version(
 
 @router.get("/work-units", response_model=PageResponse[WorkUnitResponse], dependencies=[CAN_READ])
 async def list_work_units(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
@@ -152,14 +153,15 @@ async def list_work_units(
     parent_id: Optional[uuid.UUID] = Query(None, description="One project's workstreams"),
 ) -> PageResponse[WorkUnitResponse]:
     """List work units: only those the caller may see (services/views.py)."""
-    return await service.list_work_units(
+    return await names(await service.list_work_units(
         session, org_id, status_, owning_unit_id, vertical_id, client_id, manager_user_id, health, q, limit, cursor,
         view=await project_view(session, actor), contract_id=contract_id, top_level=top_level, parent_id=parent_id,
-    )
+    ))
 
 
 @router.post("/work-units", response_model=WorkUnitResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
 async def create_work_unit(
+    names: NameUsers,
     payload: WorkUnitCreate,
     session: DatabaseSession,
     org_id: OrgId,
@@ -177,7 +179,7 @@ async def create_work_unit(
     work_unit = await service.create_work_unit(session, org_id, actor.user_id, payload)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
-    return work_unit
+    return await names(work_unit)
 
 
 @router.get("/work-units/stats", response_model=ProjectStats, dependencies=[CAN_READ])
@@ -188,6 +190,7 @@ async def get_project_stats(session: DatabaseSession, org_id: OrgId, actor: Curr
 
 @router.get("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_READ, IN_VIEW])
 async def get_work_unit(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -196,11 +199,12 @@ async def get_work_unit(
     """Get a work unit."""
     work_unit = await service.get_work_unit(session, org_id, work_unit_id)
     response.headers["ETag"] = f'"{work_unit.version}"'
-    return work_unit
+    return await names(work_unit)
 
 
 @router.patch("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
 async def update_work_unit(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     payload: WorkUnitUpdate,
     session: DatabaseSession,
@@ -212,11 +216,12 @@ async def update_work_unit(
     work_unit = await service.update_work_unit(session, org_id, work_unit_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
-    return work_unit
+    return await names(work_unit)
 
 
 @router.post("/work-units/{work_unit_id}/status", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
 async def change_work_unit_status(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     payload: WorkUnitStatusChange,
     session: DatabaseSession,
@@ -229,17 +234,18 @@ async def change_work_unit_status(
     work_unit = await service.change_work_unit_status(session, org_id, user_id, work_unit_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
-    return work_unit
+    return await names(work_unit)
 
 
 @router.get("/work-units/{work_unit_id}/summary", response_model=WorkUnitSummaryResponse, dependencies=[CAN_READ, IN_VIEW])
 async def get_work_unit_summary(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
 ) -> WorkUnitSummaryResponse:
     """Get the work unit dashboard summary."""
-    return await service.get_work_unit_summary(session, org_id, work_unit_id)
+    return await names(await service.get_work_unit_summary(session, org_id, work_unit_id))
 
 
 # --- Milestones ----------------------------------------------------------
@@ -327,6 +333,7 @@ async def reject_milestone(
     "/work-units/{work_unit_id}/risks", response_model=RiskResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE, IN_VIEW]
 )
 async def create_risk(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     payload: RiskCreate,
     session: DatabaseSession,
@@ -336,7 +343,7 @@ async def create_risk(
     """Register a risk."""
     risk = await service.create_risk(session, org_id, work_unit_id, payload)
     await session.commit()
-    return risk
+    return await names(risk)
 
 
 @router.post(
@@ -346,6 +353,7 @@ async def create_risk(
     dependencies=[CAN_WRITE, IN_VIEW],
 )
 async def create_change_request(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     payload: ChangeRequestCreate,
     session: DatabaseSession,
@@ -355,11 +363,12 @@ async def create_change_request(
     """Create a change request."""
     change_request = await service.create_change_request(session, org_id, work_unit_id, payload)
     await session.commit()
-    return change_request
+    return await names(change_request)
 
 
 @router.post("/change-requests/{change_request_id}/submit", response_model=ChangeRequestResponse, dependencies=[CAN_WRITE])
 async def submit_change_request(
+    names: NameUsers,
     change_request_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -368,7 +377,7 @@ async def submit_change_request(
     """Submit a change request for approval."""
     change_request = await service.submit_change_request(session, org_id, change_request_id, if_match)
     await session.commit()
-    return change_request
+    return await names(change_request)
 
 
 # --- Members & progress ------------------------------------------------------
@@ -376,6 +385,7 @@ async def submit_change_request(
 
 @router.put("/work-units/{work_unit_id}/members", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
 async def replace_members(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     payload: MembersReplace,
     session: DatabaseSession,
@@ -387,7 +397,7 @@ async def replace_members(
     work_unit = await service.replace_members(session, org_id, work_unit_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
-    return work_unit
+    return await names(work_unit)
 
 
 @router.get("/work-units/{work_unit_id}/progress", response_model=ProgressResponse, dependencies=[CAN_READ, IN_VIEW])
@@ -466,9 +476,9 @@ async def list_template_versions(
 
 
 @router.get("/work-units/{work_unit_id}/members", response_model=list[MemberResponse], dependencies=[CAN_READ, IN_VIEW])
-async def list_members(work_unit_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> list[MemberResponse]:
+async def list_members(names: NameUsers, work_unit_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> list[MemberResponse]:
     """The work unit's team."""
-    return await service.list_members(session, org_id, work_unit_id)
+    return await names(await service.list_members(session, org_id, work_unit_id))
 
 
 @router.post(
@@ -486,6 +496,7 @@ async def create_milestone(
 
 @router.get("/work-units/{work_unit_id}/risks", response_model=PageResponse[RiskResponse], dependencies=[CAN_READ, IN_VIEW])
 async def list_risks(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -493,15 +504,15 @@ async def list_risks(
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[RiskResponse]:
     """The risk register, highest score first."""
-    return await service.list_risks(session, org_id, work_unit_id, limit, cursor)
+    return await names(await service.list_risks(session, org_id, work_unit_id, limit, cursor))
 
 
 @router.patch("/risks/{risk_id}", response_model=RiskResponse, dependencies=[CAN_WRITE])
-async def update_risk(risk_id: uuid.UUID, payload: RiskUpdate, session: DatabaseSession, org_id: OrgId) -> RiskResponse:
+async def update_risk(names: NameUsers, risk_id: uuid.UUID, payload: RiskUpdate, session: DatabaseSession, org_id: OrgId) -> RiskResponse:
     """Re-assess, re-assign or close a risk."""
     risk = await service.update_risk(session, org_id, risk_id, payload)
     await session.commit()
-    return risk
+    return await names(risk)
 
 
 @router.get(
@@ -509,6 +520,7 @@ async def update_risk(risk_id: uuid.UUID, payload: RiskUpdate, session: Database
     dependencies=[CAN_READ, IN_VIEW],
 )
 async def list_change_requests(
+    names: NameUsers,
     work_unit_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -516,7 +528,7 @@ async def list_change_requests(
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[ChangeRequestResponse]:
     """The work unit's change requests, by number."""
-    return await service.list_change_requests(session, org_id, work_unit_id, limit, cursor)
+    return await names(await service.list_change_requests(session, org_id, work_unit_id, limit, cursor))
 
 
 @router.post(
@@ -524,6 +536,7 @@ async def list_change_requests(
     dependencies=[CAN_DECIDE_CHANGES],
 )
 async def approve_change_request(
+    names: NameUsers,
     change_request_id: uuid.UUID,
     payload: ChangeRequestApprove,
     session: DatabaseSession,
@@ -534,7 +547,7 @@ async def approve_change_request(
     """Approve a submitted change request with the decided impact: the due date moves and the budget grows."""
     change_request = await service.approve_change_request(session, org_id, user_id, change_request_id, payload, if_match)
     await session.commit()
-    return change_request
+    return await names(change_request)
 
 
 @router.post(
@@ -542,6 +555,7 @@ async def approve_change_request(
     dependencies=[CAN_DECIDE_CHANGES],
 )
 async def reject_change_request(
+    names: NameUsers,
     change_request_id: uuid.UUID,
     payload: ChangeRequestReject,
     session: DatabaseSession,
@@ -552,4 +566,4 @@ async def reject_change_request(
     """Reject a submitted change request, with the reason."""
     change_request = await service.reject_change_request(session, org_id, user_id, change_request_id, payload.reason, if_match)
     await session.commit()
-    return change_request
+    return await names(change_request)

@@ -16,7 +16,7 @@ from database.session import get_db_session
 from dependencies import get_actor
 from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
-from exceptions import TeamMembersUnavailableError
+from exceptions import PeopleNamesUnavailableError, TeamMembersUnavailableError
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, Person
 from utils.timing import track_queries
@@ -37,6 +37,10 @@ class FakePeopleDirectory:
         self.heads: dict[uuid.UUID, list[uuid.UUID]] = {}
         self.unavailable = False
         self.calls = 0
+        # identity's /internal/people/names: everyone added here, plus people who have since left.
+        self.former: list[Person] = []
+        self.names_unavailable = False
+        self.names_calls = 0
 
     def add(self, name: str, *unit_ids: uuid.UUID, person_id: Optional[uuid.UUID] = None) -> Person:
         person = Person(id=person_id or uuid.uuid4(), name=name)
@@ -59,6 +63,13 @@ class FakePeopleDirectory:
             raise TeamMembersUnavailableError()
         found = self.members.get(unit_id, []) if unit_id else self.everyone
         return [p for p in found if user_id is None or p.id == user_id]
+
+    async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        self.names_calls += 1
+        if self.names_unavailable:
+            raise PeopleNamesUnavailableError()
+        wanted = set(user_ids)
+        return {p.id: p.name for p in [*self.everyone, *self.former] if p.id in wanted}
 
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
         if self.unavailable:

@@ -228,6 +228,14 @@ class TaskStepRequest(BaseModel):
     reason: Optional[str] = None
 
 
+class TaskTemplateRef(BaseModel):
+    """The task template (checklist) a task was made from, e.g. by a monthly rule."""
+
+    id: uuid.UUID
+    code: str
+    title: str
+
+
 class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -263,6 +271,7 @@ class TaskResponse(BaseModel):
     attributes: dict = Field(default_factory=dict)
     custom_field_scope: CustomFieldScope = Field(default_factory=CustomFieldScope)
     governing_workflow: Optional[GoverningWorkflow] = None
+    template: Optional[TaskTemplateRef] = None
     version: int
     created_by: Optional[UserRef] = None
     created_at: datetime
@@ -470,6 +479,31 @@ class RecurringRuleCreate(BaseModel):
     timezone: Optional[str] = "UTC"
     starts_at: datetime
     ends_at: Optional[datetime] = None
+    # For each task the rule makes (all optional; without them the team's policy gives it out).
+    assignee_user_id: Optional[uuid.UUID] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
+    labels: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RecurringRuleUpdate(BaseModel):
+    """
+    A change to a rule (send its `version` as If-Match). Only the fields sent change; send null
+    to clear an optional one. `status`: pause or resume it, or end it for good (`ended`).
+    A new `rrule` or `timezone` starts the series again from now.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Optional[Literal["active", "paused", "ended"]] = None
+    rrule: Optional[str] = Field(None, min_length=1, max_length=255)
+    timezone: Optional[str] = None
+    ends_at: Optional[datetime] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    assignee_user_id: Optional[uuid.UUID] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    due_in_days: Optional[int] = Field(None, ge=0, le=366)
+    labels: Optional[list[str]] = Field(None, max_length=20)
 
 
 class RecurringRuleResponse(BaseModel):
@@ -486,3 +520,8 @@ class RecurringRuleResponse(BaseModel):
     status: Literal["active", "paused", "ended"]
     # When the worker last made a task from the rule.
     last_run_at: Optional[datetime] = None
+    assignee: Optional[UserRef] = None
+    reviewer: Optional[UserRef] = None
+    due_in_days: Optional[int] = None
+    labels: list[str] = Field(default_factory=list)
+    version: int = 1

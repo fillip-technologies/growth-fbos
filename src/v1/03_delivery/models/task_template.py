@@ -78,3 +78,12 @@ class RecurringTaskRule(Base):
     series_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # When the worker last created a task from the rule.
     last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # B9 (added by `e7a1c3f5b9d2`): who does and who checks each task the rule makes, when it is
+    # due (days after the occurrence) and its labels. All optional: a rule without them makes
+    # tasks as before (the team's policy gives them out, no reviewer, no due date).
+    assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    due_in_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    labels: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Optimistic concurrency for edits (If-Match).
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

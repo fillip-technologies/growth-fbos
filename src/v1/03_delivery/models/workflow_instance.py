@@ -67,6 +67,9 @@ class StageRun(Base):
     exited_via_transition_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("transitions.id", ondelete="SET NULL"), nullable=True
     )
+    # Who did the stage's work: the governed task's assignee when the stage was left, else who
+    # took the step. Null for stages left before the migration `f3b5d7e9a1c4` (B1).
+    performed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
 
 
 class PendingSignal(Base):

@@ -52,6 +52,7 @@ from exceptions import (
     ReviewerNotAllowedError,
     ReviewerRequiredError,
     RRuleInvalidError,
+    RecurringRuleNotFoundError,
     SameUnitError,
     SubjectNotFoundError,
     TaskAlreadyClaimedError,
@@ -61,6 +62,7 @@ from exceptions import (
     TaskTemplateNotFoundError,
     TaskTypeArchivedError,
     TaskTypeNotFoundError,
+    TeamMembersUnavailableError,
     TimeEntryNotFoundError,
     TimeEntryNotOwnError,
     ValidationFailedError,
@@ -98,6 +100,7 @@ from schemas.tasks import (
     QueueResponse,
     RecurringRuleCreate,
     RecurringRuleResponse,
+    RecurringRuleUpdate,
     ReviewCreate,
     ReviewResponse,
     TaskAssign,
@@ -109,6 +112,7 @@ from schemas.tasks import (
     TaskSla,
     TaskSubmit,
     TaskTemplateCreate,
+    TaskTemplateRef,
     TaskTemplateResponse,
     TaskTemplateUpdate,
     TaskTypeRef,
@@ -244,6 +248,10 @@ class TaskFilters:
     view: Optional["TaskView"] = None
     # Only the requests this person sent to other teams ("My requests"); not a query parameter.
     requested_by: Optional[uuid.UUID] = None
+    created_by: Optional[str] = None  # 'me' or a user id: the tasks someone gave
+    reviewer: Optional[str] = None  # 'me' or a user id: the tasks someone checks
+    sources: Optional[list[str]] = None  # how the tasks came about (request, manual, recurring, workflow, ...)
+    template_code: Optional[str] = None  # only tasks made from this task template (a checklist)
 
 
 # --- Response builders -----------------------------------------------------
@@ -277,14 +285,26 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     project_verticals = await _project_verticals(session, {t.work_unit_id for t in tasks if t.work_unit_id})
     calendars = await _page_calendars(session, tasks)
     governing = await _governing_workflows(session, [t.id for t in tasks])
+    templates = await _template_refs(session, {t.template_id for t in tasks if t.template_id})
     now = datetime.now(timezone.utc)
     return [
         _task_response(
             task, task_types[task.task_type_id], profiles[task.task_type_id], checklists[task.id], now,
             _custom_field_scope(task, project_verticals), calendars.get(task.owning_unit_id), governing.get(task.id),
+            templates.get(task.template_id) if task.template_id else None,
         )
         for task in tasks
     ]
+
+
+async def _template_refs(session: AsyncSession, template_ids: set[uuid.UUID]) -> dict[uuid.UUID, TaskTemplateRef]:
+    """The templates a page of tasks was made from (no query when none was)."""
+    if not template_ids:
+        return {}
+    rows = await session.execute(
+        select(TaskTemplate.id, TaskTemplate.code, TaskTemplate.title_template).where(TaskTemplate.id.in_(template_ids))
+    )
+    return {row.id: TaskTemplateRef(id=row.id, code=row.code, title=row.title_template) for row in rows}
 
 
 async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, GoverningWorkflow]:
@@ -378,6 +398,7 @@ def _task_response(
     custom_field_scope: CustomFieldScope,
     calendar: Optional[WorkCalendar] = None,
     governing_workflow: Optional[GoverningWorkflow] = None,
+    template: Optional[TaskTemplateRef] = None,
 ) -> TaskResponse:
     attributes = task.attributes or {}
     resolution = resolution_sla(task, profile, now, calendar)
@@ -424,6 +445,7 @@ def _task_response(
         attributes={k: v for k, v in attributes.items() if k != "labels"},
         custom_field_scope=custom_field_scope,
         governing_workflow=governing_workflow,
+        template=template,
         version=task.version,
         created_by=user_ref(task.created_by),
         created_at=task.created_at,
@@ -607,6 +629,17 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.assignee_user_id == _user_id_filter("assignee", filters.assignee))
     if filters.unassigned:
         query = query.where(Task.assignee_user_id.is_(None))
+    if filters.created_by is not None:
+        query = query.where(Task.created_by == _me_or_user_id("created_by", filters.created_by, caller_user_id))
+    if filters.reviewer is not None:
+        query = query.where(Task.reviewer_user_id == _me_or_user_id("reviewer", filters.reviewer, caller_user_id))
+    if filters.sources:
+        query = query.where(Task.source.in_(filters.sources))
+    if filters.template_code is not None:
+        templates = select(TaskTemplate.id).where(
+            TaskTemplate.organization_id == org_id, TaskTemplate.code == filters.template_code
+        )
+        query = query.where(Task.template_id.in_(templates))
     if filters.owning_unit_ids is not None:
         query = query.where(Task.owning_unit_id.in_(filters.owning_unit_ids))
     if filters.owning_unit_id is not None:
@@ -738,6 +771,10 @@ async def get_queue(
     order = (Task.due_at.is_(None).asc(), Task.due_at.asc(), Task.priority.asc(), Task.created_at.asc(), Task.id.asc())
     rows = list((await session.execute(query.order_by(*order).limit(limit))).scalars().all())
     return QueueResponse(data=await _task_responses(session, rows), total=total)
+
+
+def _me_or_user_id(field: str, value: str, caller_user_id: uuid.UUID) -> uuid.UUID:
+    return caller_user_id if value == "me" else _user_id_filter(field, value)
 
 
 def _user_id_filter(field: str, value: str) -> uuid.UUID:
@@ -2258,6 +2295,11 @@ def _to_recurring_rule_response(rule: RecurringTaskRule, template_code: str) -> 
         ends_at=rule.ends_at,
         status=rule.status,
         last_run_at=rule.last_run_at,
+        assignee=user_ref(rule.assignee_user_id),
+        reviewer=user_ref(rule.reviewer_user_id),
+        due_in_days=rule.due_in_days,
+        labels=list(rule.labels or []),
+        version=rule.version or 1,
     )
 
 
@@ -2278,7 +2320,26 @@ async def list_recurring_rules(session: AsyncSession, org_id: uuid.UUID, subject
     return PageResponse(data=[_to_recurring_rule_response(r, template_codes[r.template_id]) for r in rows], page=page)
 
 
-async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: RecurringRuleCreate) -> RecurringRuleResponse:
+async def _check_rule_people(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    unit_id: Optional[uuid.UUID],
+    assignee_id: Optional[uuid.UUID],
+    reviewer_id: Optional[uuid.UUID],
+) -> None:
+    """A rule's assignee may be given the team's work; its reviewer is someone else, active in the company."""
+    if assignee_id is not None:
+        await ensure_assignable(session, people, org_id, unit_id, assignee_id)
+    if reviewer_id is None:
+        return
+    if reviewer_id == assignee_id or not await people.people(org_id, user_id=reviewer_id):
+        raise ReviewerNotAllowedError()
+
+
+async def create_recurring_rule(
+    session: AsyncSession, people: PeopleDirectory, org_id: uuid.UUID, data: RecurringRuleCreate
+) -> RecurringRuleResponse:
     try:
         occurrences = series(data.rrule, data.starts_at, data.timezone or "UTC")
     except ValueError as exc:
@@ -2293,6 +2354,7 @@ async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: 
     template = template_res.scalars().first()
     if not template:
         raise TaskTemplateNotFoundError(data.template_code)
+    await _check_rule_people(session, people, org_id, data.owning_unit_id, data.assignee_user_id, data.reviewer_user_id)
 
     rule = RecurringTaskRule(
         template_id=template.id,
@@ -2306,10 +2368,155 @@ async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: 
         next_run_at=first,
         ends_at=data.ends_at,
         status="active",
+        assignee_user_id=data.assignee_user_id,
+        reviewer_user_id=data.reviewer_user_id,
+        due_in_days=data.due_in_days,
+        labels=data.labels,
+        version=1,
     )
     session.add(rule)
     await session.flush()
     return _to_recurring_rule_response(rule, template.code)
+
+
+async def update_recurring_rule(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    data: RecurringRuleUpdate,
+    if_match: Optional[str],
+) -> RecurringRuleResponse:
+    """
+    Pause, resume, end or change a rule. The write is conditional on the version, status and
+    next run that were read, so it never crosses the worker making a task at the same moment
+    (the worker's own move is conditional the same way, services/recurring.py): one of them
+    wins, the other finds nothing to do (worker) or a version conflict (here, read again).
+    """
+    rule = (
+        await session.execute(
+            select(RecurringTaskRule).where(RecurringTaskRule.id == rule_id, RecurringTaskRule.organization_id == org_id)
+        )
+    ).scalars().first()
+    if rule is None:
+        raise RecurringRuleNotFoundError(str(rule_id))
+    _check_if_match(if_match, rule.version or 1)
+    if rule.status == "ended":
+        raise InvalidStateTransitionError("ended", data.status or "changed", "An ended rule stays ended: make a new one")
+
+    sent = data.model_fields_set
+    if "owning_unit_id" in sent and data.owning_unit_id is None:
+        raise ValidationFailedError("owning_unit_id", "A rule's tasks need a team")
+    values: dict = {
+        field: getattr(data, field)
+        for field in ("owning_unit_id", "assignee_user_id", "reviewer_user_id", "due_in_days", "ends_at")
+        if field in sent
+    }
+    if "labels" in sent:
+        values["labels"] = data.labels or []
+
+    unit_id = values.get("owning_unit_id", rule.owning_unit_id)
+    assignee_id = values.get("assignee_user_id", rule.assignee_user_id)
+    reviewer_id = values.get("reviewer_user_id", rule.reviewer_user_id)
+    if sent & {"owning_unit_id", "assignee_user_id", "reviewer_user_id"}:
+        await _check_rule_people(session, people, org_id, unit_id, assignee_id, reviewer_id)
+
+    status_to = data.status if "status" in sent and data.status else rule.status
+    values["status"] = status_to
+    if status_to != "ended":
+        values.update(_rescheduled(rule, data, sent, status_to, values.get("ends_at", rule.ends_at)))
+
+    values["version"] = (rule.version or 1) + 1
+    moved = await session.execute(
+        update(RecurringTaskRule)
+        .where(
+            RecurringTaskRule.id == rule.id,
+            RecurringTaskRule.version == rule.version,
+            RecurringTaskRule.status == rule.status,
+            RecurringTaskRule.next_run_at == rule.next_run_at,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if moved.rowcount != 1:
+        raise VersionConflictError(rule.version or 1)
+    await session.refresh(rule)
+    template_code = (await session.execute(select(TaskTemplate.code).where(TaskTemplate.id == rule.template_id))).scalar_one()
+    return _to_recurring_rule_response(rule, template_code)
+
+
+def _rescheduled(
+    rule: RecurringTaskRule, data: RecurringRuleUpdate, sent: set[str], status_to: str, ends_at: Optional[datetime]
+) -> dict:
+    """
+    When the next task comes, for a rule that stays (or becomes) active or paused: a new rule or
+    time zone starts the series again from now; resuming skips what was missed while paused.
+    RRULE_INVALID when nothing would come before `ends_at`.
+    """
+    now = datetime.now(timezone.utc)
+    new_schedule = bool(sent & {"rrule", "timezone"})
+    resumed = rule.status == "paused" and status_to == "active"
+    if not new_schedule and not resumed and "ends_at" not in sent:
+        return {}
+    rrule = data.rrule if "rrule" in sent and data.rrule else rule.rrule
+    zone = data.timezone if "timezone" in sent and data.timezone else rule.timezone
+    start = now if new_schedule else (rule.series_start or rule.next_run_at)
+    try:
+        occurrences = series(rrule, start, zone)
+    except ValueError as exc:
+        raise RRuleInvalidError() from exc
+    if new_schedule:
+        following = occurrences.first_from(now)
+    elif resumed:
+        following = occurrences.next_after(now)
+    else:
+        following = as_utc(rule.next_run_at)
+    if following is None or (ends_at is not None and following > as_utc(ends_at)):
+        raise RRuleInvalidError()
+    values: dict = {"next_run_at": following}
+    if new_schedule:
+        values.update(rrule=rrule, timezone=zone, series_start=now)
+    return values
+
+
+_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def recurring_title(title_template: str, day: date) -> str:
+    """
+    A recurring task's title: the template's `{date}` (2026-12-01), `{month}` (12),
+    `{month_name}` (December) and `{year}` (2026) filled in; with none of them, the day after it.
+    """
+    placeholders = {
+        "{date}": day.isoformat(),
+        "{month_name}": _MONTH_NAMES[day.month - 1],
+        "{month}": f"{day.month:02d}",
+        "{year}": str(day.year),
+    }
+    if not any(key in title_template for key in placeholders):
+        return f"{title_template} · {day.isoformat()}"
+    title = title_template
+    for key, value in placeholders.items():
+        title = title.replace(key, value)
+    return title
+
+
+async def _still_a_reviewer(
+    people: PeopleDirectory, org_id: uuid.UUID, reviewer_id: Optional[uuid.UUID], assignee_id: Optional[uuid.UUID]
+) -> Optional[uuid.UUID]:
+    """
+    The rule's reviewer for this task, unless they now do the task themselves or have left. If
+    identity can't say right now, they stay: the task is made either way.
+    """
+    if reviewer_id is None or reviewer_id == assignee_id:
+        return None
+    try:
+        return reviewer_id if await people.people(org_id, user_id=reviewer_id) else None
+    except TeamMembersUnavailableError:
+        return reviewer_id
 
 
 async def create_recurring_task(
@@ -2333,8 +2540,9 @@ async def create_recurring_task(
     profile = await load_profile(session, template.task_type_id)
     if task_type is None or profile.archived:
         return None
-    day = local_day.isoformat()
-    title = template.title_template.replace("{date}", day) if "{date}" in template.title_template else f"{template.title_template} · {day}"
+    title = recurring_title(template.title_template, local_day)
+    assignee_id = await keep_if_assignable(session, people, rule.organization_id, rule.owning_unit_id, rule.assignee_user_id)
+    reviewer_id = await _still_a_reviewer(people, rule.organization_id, rule.reviewer_user_id, assignee_id)
     task = await _insert_task(
         session,
         rule.organization_id,
@@ -2347,14 +2555,14 @@ async def create_recurring_task(
         title=title[:255],
         description=template.description,
         owning_unit_id=rule.owning_unit_id,
-        assignee_user_id=None,
-        reviewer_user_id=None,
+        assignee_user_id=assignee_id,
+        reviewer_user_id=reviewer_id,
         priority=template.default_priority,
         start_at=occurrence,
-        due_at=None,
+        due_at=occurrence + timedelta(days=rule.due_in_days) if rule.due_in_days is not None else None,
         estimate_minutes=template.estimate_minutes,
         parent_task_id=None,
-        attributes={"labels": []},
+        attributes={"labels": list(rule.labels or [])},
         source="recurring",
         created_at=now,
         checklist=[(item["text"], item.get("mandatory", True)) for item in template.checklist or []],
@@ -2369,43 +2577,39 @@ async def create_recurring_task(
 # --- Tasks Summary for Home/Gateway ------------------------------------------
 
 
-async def get_tasks_summary(session: AsyncSession, org_id: uuid.UUID, caller_user_id: uuid.UUID) -> dict:
+async def get_tasks_summary(
+    session: AsyncSession, org_id: uuid.UUID, caller_user_id: uuid.UUID, owning_unit_id: Optional[uuid.UUID] = None
+) -> dict:
+    """
+    The caller's own counts for Home: open work assigned to them (and of it, due today and
+    overdue), work waiting for their review, and work they gave someone else that is still open.
+    With `owning_unit_id`, only that team's tasks. Only their own tasks are counted, so no view
+    rule is needed.
+    """
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, 0, 0, 0, tzinfo=timezone.utc)
     today_end = datetime(now.year, now.month, now.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
-
     open_statuses = sorted(_OPEN_TASK_STATUSES)
 
-    open_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-    )
-    open_res = await session.execute(open_q)
-    assigned_open = int(open_res.scalar_one() or 0)
+    async def count(*conditions: ColumnElement[bool]) -> int:
+        query = select(func.count(Task.id)).where(Task.organization_id == org_id, *conditions)
+        if owning_unit_id is not None:
+            query = query.where(Task.owning_unit_id == owning_unit_id)
+        return int((await session.execute(query)).scalar_one() or 0)
 
-    due_today_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-        Task.due_at >= today_start,
-        Task.due_at <= today_end,
-    )
-    due_today_res = await session.execute(due_today_q)
-    due_today = int(due_today_res.scalar_one() or 0)
-
-    overdue_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-        Task.due_at < now,
-    )
-    overdue_res = await session.execute(overdue_q)
-    overdue = int(overdue_res.scalar_one() or 0)
-
+    mine_open = (Task.assignee_user_id == caller_user_id, Task.status.in_(open_statuses))
     return {
-        "assigned_open": assigned_open,
-        "due_today": due_today,
-        "overdue": overdue,
+        "assigned_open": await count(*mine_open),
+        "due_today": await count(*mine_open, Task.due_at >= today_start, Task.due_at <= today_end),
+        "overdue": await count(*mine_open, Task.due_at < now),
+        "waiting_for_my_review": await count(
+            Task.reviewer_user_id == caller_user_id, Task.status.in_(sorted(_WAITING_FOR_REVIEW))
+        ),
+        # Given to someone else or to a team's queue, and not finished yet.
+        "given_by_me_in_progress": await count(
+            Task.created_by == caller_user_id,
+            or_(Task.assignee_user_id.is_(None), Task.assignee_user_id != caller_user_id),
+            Task.status.in_(open_statuses),
+        ),
     }
 

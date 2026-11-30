@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.boards as service
-from dependencies import CurrentActor, DatabaseSession, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, require_permission
 from schemas.boards import (
     BoardColumnCreate,
     BoardColumnOrder,
@@ -47,11 +47,11 @@ async def list_boards(
 
 
 @router.get("/boards/{board_id}", response_model=BoardDetailResponse, dependencies=[CAN_READ])
-async def get_board(board_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor, response: Response) -> BoardDetailResponse:
+async def get_board(names: NameUsers, board_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor, response: Response) -> BoardDetailResponse:
     """The board's columns, each with its modules in order, their count, estimate total and limit."""
     board = await service.get_board(session, actor, board_id)
     response.headers["ETag"] = f'"{board.version}"'
-    return board
+    return await names(board)
 
 
 @router.patch("/boards/{board_id}", response_model=BoardSummary, dependencies=[CAN_READ])
@@ -71,9 +71,9 @@ async def update_board(
 
 
 @router.get("/customer-boards/{client_id}", response_model=CustomerBoardResponse, dependencies=[CAN_READ])
-async def get_customer_board(client_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor) -> CustomerBoardResponse:
+async def get_customer_board(names: NameUsers, client_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor) -> CustomerBoardResponse:
     """The modules of all the customer's projects you may see, in columns matched by name."""
-    return await service.get_customer_board(session, actor, client_id)
+    return await names(await service.get_customer_board(session, actor, client_id))
 
 
 # --- Columns ---------------------------------------------------------------------------
@@ -119,27 +119,30 @@ async def delete_column(board_id: uuid.UUID, column_id: uuid.UUID, session: Data
 
 @router.post("/boards/{board_id}/modules", response_model=ModuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_READ])
 async def create_module(
+    names: NameUsers,
     board_id: uuid.UUID, payload: ModuleCreate, session: DatabaseSession, actor: CurrentActor, response: Response
 ) -> ModuleResponse:
     """Add a module at the bottom of a column."""
     module = await service.create_module(session, actor, board_id, payload)
     await session.commit()
     response.headers["ETag"] = f'"{module.version}"'
-    return module
+    return await names(module)
 
 
 @router.get("/boards/{board_id}/modules/{module_id}", response_model=ModuleDetailResponse, dependencies=[CAN_READ])
 async def get_module(
+    names: NameUsers,
     board_id: uuid.UUID, module_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor, response: Response
 ) -> ModuleDetailResponse:
     """A module with its linked tasks."""
     module = await service.get_module(session, actor, board_id, module_id)
     response.headers["ETag"] = f'"{module.version}"'
-    return module
+    return await names(module)
 
 
 @router.patch("/boards/{board_id}/modules/{module_id}", response_model=ModuleResponse, dependencies=[CAN_READ])
 async def update_module(
+    names: NameUsers,
     board_id: uuid.UUID,
     module_id: uuid.UUID,
     payload: ModuleUpdate,
@@ -152,7 +155,7 @@ async def update_module(
     module = await service.update_module(session, actor, board_id, module_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{module.version}"'
-    return module
+    return await names(module)
 
 
 @router.delete("/boards/{board_id}/modules/{module_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_READ])
@@ -164,22 +167,24 @@ async def delete_module(board_id: uuid.UUID, module_id: uuid.UUID, session: Data
 
 @router.put("/boards/{board_id}/modules/{module_id}/position", response_model=ModuleResponse, dependencies=[CAN_READ])
 async def place_module(
+    names: NameUsers,
     board_id: uuid.UUID, module_id: uuid.UUID, payload: ModulePlace, session: DatabaseSession, actor: CurrentActor
 ) -> ModuleResponse:
     """Put a module in a column, after or before another one (neither: at the bottom)."""
     module = await service.place_module(session, actor, board_id, module_id, payload)
     await session.commit()
-    return module
+    return await names(module)
 
 
 @router.put("/boards/{board_id}/modules/{module_id}/tasks/{task_id}", response_model=ModuleResponse, dependencies=[CAN_READ])
 async def link_task(
+    names: NameUsers,
     board_id: uuid.UUID, module_id: uuid.UUID, task_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor
 ) -> ModuleResponse:
     """Link one of the project's tasks to the module (a task belongs to one module at most)."""
     module = await service.link_task(session, actor, board_id, module_id, task_id)
     await session.commit()
-    return module
+    return await names(module)
 
 
 @router.delete("/boards/{board_id}/modules/{module_id}/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_READ])

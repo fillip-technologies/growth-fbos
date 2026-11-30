@@ -17,12 +17,14 @@ import httpx
 from exceptions import (
     AuthServiceUnavailableError,
     DeliveryServiceError,
+    PeopleNamesUnavailableError,
     TeamMembersUnavailableError,
     WorkingCalendarsUnavailableError,
 )
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
 
@@ -136,6 +138,26 @@ class IdentityClient:
             raise TeamMembersUnavailableError()
         return [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]]
 
+
+    async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """
+        The names of these users of the organization, active or not (identity's
+        /internal/people/names, at most 200 ids at once). Ids identity doesn't know are left out.
+        """
+        if not user_ids:
+            return {}
+        params = [("organization_id", str(organization_id)), *(("user_id", str(user_id)) for user_id in user_ids)]
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_NAMES_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleNamesUnavailableError() from exc
+        if response.status_code >= 400:
+            raise PeopleNamesUnavailableError()
+        try:
+            return {uuid.UUID(p["id"]): p["name"] for p in response.json()["data"]}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PeopleNamesUnavailableError() from exc
 
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
         """

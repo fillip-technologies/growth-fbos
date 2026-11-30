@@ -42,6 +42,11 @@ class DeliverySettings(Base):
     # is logged on its activity timeline in revenue (services/revenue_activities.py). Off: people
     # log them there by hand. Added by the migration `f1b6d4a8c2e7`.
     revenue_activities: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Review rules (services/maker_checker.py, B1): nobody checks work they did (named
+    # reviewer, team lead, manager or anyone allowed to review alike), a team task's reviewer
+    # can't be its assignee, and a team task with a named reviewer always goes to them. Off:
+    # anyone allowed to review passes any review, as before. Added by the migration `f3b5d7e9a1c4`.
+    maker_checker: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

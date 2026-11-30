@@ -85,6 +85,17 @@ class TeamMembersUnavailableError(DeliveryServiceError):
         )
 
 
+class PeopleNamesUnavailableError(DeliveryServiceError):
+    """503: Identity could not name people. Never surfaced: their names are left null instead (services/names.py)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_NAMES_UNAVAILABLE",
+            "People's names could not be read right now.",
+        )
+
+
 # --- Not found (404) -----------------------------------------------------
 
 
@@ -750,6 +761,15 @@ class ReviewerNotAllowedError(DeliveryServiceError):
             "REVIEWER_NOT_ALLOWED",
             "Choose someone else in the company to review it, not yourself.",
         )
+
+
+class MakerCheckerRequiredError(DeliveryServiceError):
+    """403: The caller did the work being checked; someone else must check it (the maker-checker setting)."""
+
+    MESSAGE = "You did work on this task, so someone else must check it."
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_403_FORBIDDEN, "MAKER_CHECKER_REQUIRED", self.MESSAGE)
 
 
 class NotReviewerError(DeliveryServiceError):

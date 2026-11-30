@@ -46,6 +46,8 @@ class TaskReview(Base):
     )
     round: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     reviewer_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    # Whose work was checked: the assignee when it was reviewed (B1, migration `f3b5d7e9a1c4`).
+    maker_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     result: Mapped[str] = mapped_column(String(50), nullable=False)
     rating: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     feedback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

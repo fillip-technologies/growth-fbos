@@ -73,6 +73,24 @@ async def active_people(
     return PeopleResponse(data=people, has_more=len(rows) > limit)
 
 
+# The most ids one names lookup answers.
+NAMES_LIMIT = 200
+
+
+async def people_names(session: AsyncSession, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> PeopleResponse:
+    """
+    The names of these users of the organization, whatever their status: other services show
+    who created, did or checked a record, and someone who has since left keeps their name there.
+    Ids outside the organization (or unknown) are left out. Names only, nothing else about them.
+    """
+    wanted = list(dict.fromkeys(user_ids))[:NAMES_LIMIT]
+    if not wanted:
+        return PeopleResponse(data=[])
+    query = select(User.id, User.name).where(User.organization_id == organization_id, User.id.in_(wanted))
+    rows = (await session.execute(query.order_by(User.name, User.id))).all()
+    return PeopleResponse(data=[PersonRef(id=row.id, name=row.name) for row in rows])
+
+
 def holds(permission: str) -> ColumnElement[bool]:
     """
     A condition on `User`: the user holds `permission` in any scope (the whole company, a unit,
