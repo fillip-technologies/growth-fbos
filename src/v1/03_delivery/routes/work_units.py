@@ -5,12 +5,13 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.stats as stats
+import services.template_installs as installs
 import services.work_units as service
 from services.views import project_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, UserId, require_permission
-from exceptions import PermissionDeniedError
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
+from schemas.template_installs import InstallPreview, ProjectPlan, TemplateChoice, TemplateInstall
 from schemas.work_units import (
     ChangeRequestApprove,
     ChangeRequestCreate,
@@ -82,14 +83,14 @@ async def list_work_unit_types(
 async def list_templates(
     session: DatabaseSession,
     org_id: OrgId,
-    vertical_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
+    owning_unit_id: Optional[list[uuid.UUID]] = Query(None, description="Only these teams' templates (and the company's)"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[WorkTemplateResponse]:
-    """List work templates."""
-    return await service.list_templates(session, org_id, vertical_id, status_, limit, cursor)
+    """List project templates, optionally only those kept by some teams (plus the company's own)."""
+    return await service.list_templates(session, org_id, status_, limit, cursor, owning_unit_ids=owning_unit_id)
 
 
 @router.post(
@@ -151,11 +152,13 @@ async def list_work_units(
     sort: Optional[str] = Query(None),
     top_level: bool = Query(False, description="Projects only: their workstreams show under them"),
     parent_id: Optional[uuid.UUID] = Query(None, description="One project's workstreams"),
+    needs_setup: Optional[bool] = Query(None, description="Only projects waiting for their team head to install a template"),
 ) -> PageResponse[WorkUnitResponse]:
     """List work units: only those the caller may see (services/views.py)."""
     return await names(await service.list_work_units(
         session, org_id, status_, owning_unit_id, vertical_id, client_id, manager_user_id, health, q, limit, cursor,
         view=await project_view(session, actor), contract_id=contract_id, top_level=top_level, parent_id=parent_id,
+        setup_needed=needs_setup,
     ))
 
 
@@ -173,9 +176,6 @@ async def create_work_unit(
     Create a work unit, from a template or of a given type: a project, with `workstreams` (one per
     department or team, each with its own manager), or a workstream of a project (`parent_work_unit_id`).
     """
-    # Starting the template's workflow with it is also operating a workflow.
-    if payload.start_workflow and not actor.has(permissions.WORKFLOW_OPERATE):
-        raise PermissionDeniedError(permissions.WORKFLOW_OPERATE)
     work_unit = await service.create_work_unit(session, org_id, actor.user_id, payload)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
@@ -451,7 +451,7 @@ async def create_template(payload: WorkTemplateCreate, session: DatabaseSession,
 async def update_template(
     template_code: str, payload: WorkTemplateUpdate, session: DatabaseSession, org_id: OrgId
 ) -> WorkTemplateResponse:
-    """Rename a project template, change its vertical, or retire it so no new project starts from it."""
+    """Rename a project template, give it to another team, or retire it so no new project starts from it."""
     template = await service.update_template(session, org_id, template_code, payload)
     await session.commit()
     return template
@@ -567,3 +567,40 @@ async def reject_change_request(
     change_request = await service.reject_change_request(session, org_id, user_id, change_request_id, payload.reason, if_match)
     await session.commit()
     return await names(change_request)
+
+
+# --- Setting a project up from its team's template (T5) -------------------------------------
+
+CAN_INSTALL_TEMPLATE = Depends(require_permission(permissions.WORK_UNIT_INSTALL_TEMPLATE))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/template-installs/preview", response_model=InstallPreview,
+    dependencies=[CAN_INSTALL_TEMPLATE, CAN_READ],
+)
+async def preview_template_install(
+    names: NameUsers, work_unit_id: uuid.UUID, payload: TemplateChoice, session: DatabaseSession, actor: CurrentActor, people: People
+) -> InstallPreview:
+    """What installing the template would make: milestones, stages and tasks with their dates and suggested people. Saves nothing."""
+    return await names(await installs.preview_install(session, actor, people, work_unit_id, payload))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/template-installs", response_model=ProjectPlan, status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_INSTALL_TEMPLATE, CAN_READ],
+)
+async def install_template(
+    names: NameUsers, work_unit_id: uuid.UUID, payload: TemplateInstall, session: DatabaseSession, actor: CurrentActor, people: People
+) -> ProjectPlan:
+    """Install the template once, with the team head's people and dates: the project's milestones, stage boards and tasks."""
+    plan = await installs.install_template(session, actor, people, work_unit_id, payload)
+    await session.commit()
+    return await names(plan)
+
+
+@router.get("/work-units/{work_unit_id}/plan", response_model=ProjectPlan, dependencies=[CAN_READ])
+async def get_project_plan(
+    names: NameUsers, work_unit_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor, people: People
+) -> ProjectPlan:
+    """The project's milestones with their progress, each with its board of stages and task cards."""
+    return await names(await installs.project_plan(session, actor, people, work_unit_id))

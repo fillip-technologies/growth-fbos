@@ -648,6 +648,39 @@ class NoApprovalPolicyError(DeliveryServiceError):
         )
 
 
+class TemplateAlreadyInstalledError(DeliveryServiceError):
+    """409: The project already has its template installed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "TEMPLATE_ALREADY_INSTALLED",
+            "This project already has a template installed: change its plan on the project instead.",
+        )
+
+
+class NotTeamHeadError(DeliveryServiceError):
+    """403: Only the head of the project's team (or a unit above it) or its manager installs its template."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_TEAM_HEAD",
+            "Only the head of the project's team, or the project's manager, sets up its plan.",
+        )
+
+
+class ProjectWorkflowsRemovedError(DeliveryServiceError):
+    """422: Projects don't run workflows any more: a project's plan comes from its template."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "PROJECT_WORKFLOWS_REMOVED",
+            "Projects don't run workflows any more: a project's milestones, stages and tasks come from its template.",
+        )
+
+
 class SubjectTypeMismatchError(DeliveryServiceError):
     """422: definition.subject_type differs from subject.type."""
 

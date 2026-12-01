@@ -81,6 +81,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),
+    ("delivery.work_unit.install_template", "delivery", "Set up a project from its team's template: milestones, stage boards and tasks with their people and dates (as the head of the project's team or its manager)"),
     ("delivery.change_request.approve", "delivery", "Approve or reject project change requests"),
     ("delivery.task.read", "delivery", "View tasks and work on the ones assigned to you (own records only: just the tasks you're assigned, review or created)"),
     ("delivery.task.write", "delivery", "Create, edit, assign, block and cancel tasks and set up recurring tasks"),

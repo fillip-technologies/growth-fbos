@@ -40,6 +40,16 @@ class Task(Base):
     work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     workflow_instance_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     stage_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # A project task installed from its template (T4, migration `d4f6b8c0e2a3`): its milestone,
+    # and its card on that milestone's board (the stage column, and its place there: a rank key,
+    # services/ranks.py). The column is a planning stage, separate from the task's status.
+    milestone_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("milestones.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    board_column_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("board_columns.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    board_rank: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     source: Mapped[str] = mapped_column(String(50), nullable=False, default="manual")
     title: Mapped[str] = mapped_column(String(255), nullable=False)

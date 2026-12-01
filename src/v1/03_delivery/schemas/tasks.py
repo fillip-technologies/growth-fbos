@@ -12,7 +12,7 @@ TaskStatus = Literal[
 TaskPriority = Literal["p1", "p2", "p3", "p4"]
 DependencyType = Literal["finish_to_start", "start_to_start", "finish_to_finish"]
 TaskSource = Literal[
-    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity"
+    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity", "template"
 ]
 
 
@@ -269,6 +269,9 @@ class TaskResponse(BaseModel):
     task_type: TaskTypeRef
     subject: Optional[SubjectRef] = None
     work_unit_id: Optional[uuid.UUID] = None
+    # Installed from the project's template: its milestone and its stage column on that board.
+    milestone_id: Optional[uuid.UUID] = None
+    board_column_id: Optional[uuid.UUID] = None
     workflow: Optional[dict] = None
     owning_unit: Optional[UnitRef] = None
     # Across teams (B8): where the work came from, where it is now (= owning_unit), who asked for

@@ -5,6 +5,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.common import ClientRef, Money, PastDate, UnitRef, UserRef, VerticalRef
+from schemas.template_structure import TemplateStructure
 
 WorkUnitStatus = Literal["draft", "planned", "active", "on_hold", "completed", "closed", "cancelled"]
 WorkUnitPriority = Literal["low", "medium", "high", "critical"]
@@ -53,16 +54,16 @@ class WorkTemplateCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=100, pattern=CODE_PATTERN)
     name: str = Field(..., min_length=1, max_length=255)
     work_unit_type_code: str
-    vertical_id: Optional[uuid.UUID] = None
+    owning_unit_id: uuid.UUID = Field(..., description="The team that keeps the template and installs it")
 
 
 class WorkTemplateUpdate(BaseModel):
-    """Rename a template, change its vertical (null: any), or retire it so no new project uses it."""
+    """Rename a template, give it to another team, or retire it so no new project uses it."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = Field(None, min_length=1, max_length=255)
-    vertical_id: Optional[uuid.UUID] = None
+    owning_unit_id: Optional[uuid.UUID] = None
     status: Optional[Literal["active", "retired"]] = None
 
 
@@ -72,20 +73,17 @@ class WorkTemplateResponse(BaseModel):
     id: uuid.UUID
     code: str
     name: str
-    vertical: Optional[VerticalRef] = None
     work_unit_type_code: str
+    owning_unit: Optional[UnitRef] = None
     status: Literal["active", "retired"]
     published_version_no: Optional[int] = None
-    published_workflow_definition_code: Optional[str] = Field(
-        None, description="The project workflow the published version can start with a new project."
-    )
 
 
 class WorkTemplateVersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    workflow_definition_code: Optional[str] = None
-    structure: dict = Field(default_factory=dict)
+    # Milestones → stages → tasks (schemas/template_structure.py); checked as it is saved.
+    structure: TemplateStructure = Field(default_factory=TemplateStructure)
 
 
 class WorkTemplateVersionResponse(BaseModel):
@@ -95,7 +93,6 @@ class WorkTemplateVersionResponse(BaseModel):
     template_code: str
     version_no: int
     status: Literal["draft", "published", "retired"]
-    workflow_definition_code: Optional[str] = None
     structure: dict = Field(default_factory=dict)
     published_at: Optional[datetime] = None
 
@@ -141,7 +138,6 @@ class WorkUnitCreate(BaseModel):
     priority: Optional[WorkUnitPriority] = "medium"
     billable: Optional[bool] = True
     attributes: Optional[dict] = None
-    start_workflow: Optional[bool] = Field(False, description="Start the template's workflow immediately.")
     # The project this is a workstream of (one level only), or the workstreams to create with it.
     parent_work_unit_id: Optional[uuid.UUID] = None
     workstreams: list[WorkstreamCreate] = Field(default_factory=list, max_length=20)
@@ -203,7 +199,9 @@ class WorkUnitResponse(BaseModel):
     actual_end: Optional[date] = None
     billable: bool
     budget: dict = Field(default_factory=dict)
-    workflow_instance_id: Optional[uuid.UUID] = None
+    # Its plan (T5/T6): when its template was installed, and whether its team head still has to.
+    plan_installed_at: Optional[datetime] = None
+    needs_setup: bool = False
     attributes: dict = Field(default_factory=dict)
     # The project this is a workstream of, and how many workstreams this one has.
     parent: Optional["WorkUnitRef"] = None
@@ -266,6 +264,7 @@ class MilestoneResponse(BaseModel):
     phase_id: Optional[uuid.UUID] = None
     seq: int
     weight: float
+    planned_start: Optional[date] = None
     planned_date: date
     forecast_date: Optional[date] = None
     actual_date: Optional[date] = None

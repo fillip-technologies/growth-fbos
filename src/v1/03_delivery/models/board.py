@@ -21,6 +21,11 @@ class Board(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     work_unit_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("work_units.id", ondelete="CASCADE"), nullable=False)
+    # A milestone's board (T4): its columns are the milestone's stages and its cards are the
+    # milestone's tasks. None: the project's own board of modules.
+    milestone_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("milestones.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

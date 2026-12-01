@@ -207,7 +207,10 @@ async def _modules_of(session: AsyncSession, board_ids: list[uuid.UUID]) -> list
 async def list_boards(session: AsyncSession, actor: Actor, work_unit_id: uuid.UUID) -> list[BoardSummary]:
     """A project's boards; its board is made from the template the first time it's asked for."""
     await _project_in_view(session, actor, work_unit_id)
-    query = select(Board).where(Board.organization_id == actor.organization_id, Board.work_unit_id == work_unit_id)
+    # The project's own boards of modules; a milestone's board is read with the project's plan.
+    query = select(Board).where(
+        Board.organization_id == actor.organization_id, Board.work_unit_id == work_unit_id, Board.milestone_id.is_(None)
+    )
     boards = list((await session.scalars(query.order_by(Board.created_at, Board.id))).all())
     if not boards:
         boards = [await _create_default_board(session, actor, work_unit_id)]
@@ -265,7 +268,9 @@ async def get_customer_board(session: AsyncSession, actor: Actor, client_id: uui
     projects = {p.id: p for p in (await session.scalars(query.order_by(WorkUnit.created_at, WorkUnit.id))).all()}
     boards: list[Board] = []
     if projects:
-        board_query = select(Board).where(Board.organization_id == actor.organization_id, Board.work_unit_id.in_(list(projects)))
+        board_query = select(Board).where(
+            Board.organization_id == actor.organization_id, Board.work_unit_id.in_(list(projects)), Board.milestone_id.is_(None)
+        )
         boards = list((await session.scalars(board_query.order_by(Board.created_at, Board.id))).all())
     columns_of = {board.id: await _columns(session, board.id) for board in boards}
     modules = await _module_responses(
@@ -345,7 +350,8 @@ async def update_column(
 
 
 async def delete_column(session: AsyncSession, actor: Actor, board_id: uuid.UUID, column_id: uuid.UUID) -> None:
-    """Removes the column; its modules go to the bottom of the first column left, in their order."""
+    """Removes the column; its modules (and, on a milestone's board, its task cards) go to the
+    bottom of the first column left, in their order."""
     board = await _editable_board(session, actor, board_id)
     columns = await _columns(session, board.id)
     column = _column_of(columns, column_id)
@@ -359,6 +365,12 @@ async def delete_column(session: AsyncSession, actor: Actor, board_id: uuid.UUID
         last = rank_between(last, None)
         module.column_id = target.id
         module.rank = last
+    last_card = await _last_task_rank(session, target.id)
+    cards = select(Task).where(Task.board_column_id == column.id).order_by(Task.board_rank, Task.id)
+    for task in (await session.scalars(cards)).all():
+        last_card = rank_between(last_card, None)
+        task.board_column_id = target.id
+        task.board_rank = last_card
     await session.flush()
     await session.delete(column)
     _touch(board)
@@ -379,6 +391,10 @@ async def reorder_columns(session: AsyncSession, actor: Actor, board_id: uuid.UU
 
 
 # --- Modules ----------------------------------------------------------------------------
+
+
+async def _last_task_rank(session: AsyncSession, column_id: uuid.UUID) -> Optional[str]:
+    return await session.scalar(select(func.max(Task.board_rank)).where(Task.board_column_id == column_id))
 
 
 async def _last_rank(session: AsyncSession, column_id: uuid.UUID) -> Optional[str]:

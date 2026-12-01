@@ -36,6 +36,15 @@ class WorkUnit(Base):
     template_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("work_template_versions.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # The template version installed on it (T4/T5): its milestones, stage boards and tasks.
+    installed_template_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("work_template_versions.id", ondelete="SET NULL"), nullable=True
+    )
+    template_installed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    template_installed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # Waiting for its team head to install a template (T6): set when it is made from a template
+    # to install, or handed over to another team before it has a plan.
+    setup_requested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Cross-service references (no foreign key constraints across microservices)
     vertical_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)

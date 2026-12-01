@@ -35,6 +35,7 @@ from exceptions import (
     NotStageCheckerError,
     PermissionDeniedError,
     PreconditionRequiredError,
+    ProjectWorkflowsRemovedError,
     SubjectNotFoundError,
     SubjectTypeMismatchError,
     TransitionConditionFailedError,
@@ -117,6 +118,9 @@ async def _subject_exists(session: AsyncSession, org_id: uuid.UUID, subject_type
 async def start_workflow_instance(
     session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: WorkflowInstanceStart
 ) -> WorkflowInstanceResponse:
+    # Projects no longer run workflows; runs started before stay as they were.
+    if data.subject.type == WORK_UNIT_SUBJECT:
+        raise ProjectWorkflowsRemovedError()
     definition = await get_definition_by_code(session, org_id, data.definition_code)
 
     if definition.subject_type != data.subject.type:
