@@ -2,13 +2,14 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 import permissions
 import services.stats as stats
 import services.tasks as service
+from services.stage_board import stage_board
 from services.views import task_view
-from dependencies import CurrentActor, DatabaseSession, OrgId, People, UserId, require_any_permission, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
 from schemas.stats import TaskStats, TimeSummary
@@ -26,9 +27,12 @@ from schemas.tasks import (
     HandoverCreate,
     HandoverReject,
     HandoverResponse,
+    HandoverResultReject,
+    HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
     RecurringRuleResponse,
+    RecurringRuleUpdate,
     ReviewCreate,
     ReviewResponse,
     TaskAssign,
@@ -37,6 +41,7 @@ from schemas.tasks import (
     TaskCreate,
     TaskHistoryItemResponse,
     TaskResponse,
+    TaskSource,
     TaskStepRequest,
     TaskSubmit,
     TaskTemplateCreate,
@@ -61,11 +66,17 @@ CAN_WRITE_HANDOVERS = Depends(require_permission(permissions.HANDOVER_WRITE))
 CAN_MANAGE_TEMPLATES = Depends(require_permission(permissions.TEMPLATE_MANAGE))
 
 
-async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession) -> None:
-    """A task outside what someone may see (services/views.py) is "not found" for them."""
+async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, request: Request) -> None:
+    """
+    A task outside what someone may see (services/views.py) is "not found" for them. Work that
+    only came from their team (it is with another team now) is theirs to read, not to change.
+    """
     view = await task_view(session, actor)
-    if view is not None:
-        await service.ensure_task_visible(session, actor.organization_id, task_id, view)
+    if view is None:
+        return
+    if request.method not in ("GET", "HEAD"):
+        view = view.for_writing()
+    await service.ensure_task_visible(session, actor.organization_id, task_id, view)
 
 
 # On every /tasks/{task_id} route, after the permission check.
@@ -93,6 +104,14 @@ async def task_filters(
     due_before: Optional[datetime] = Query(None),
     overdue: Optional[bool] = Query(None),
     q: Optional[str] = Query(None),
+    created_by: Optional[str] = Query(None, description="'me' or a user id: the tasks someone gave"),
+    reviewer: Optional[str] = Query(None, description="'me' or a user id: the tasks someone checks"),
+    source: Optional[list[TaskSource]] = Query(None, description="How the tasks came about: request, manual, recurring, workflow, ..."),
+    template_code: Optional[str] = Query(None, description="Only tasks made from this task template"),
+    origin_unit_id: Optional[uuid.UUID] = Query(None, description="Only work that came from this team"),
+    owning_unit_not: Optional[uuid.UUID] = Query(
+        None, description="Only work this team doesn't hold now (with origin_unit_id: what it waits on others for)"
+    ),
 ) -> TaskFilters:
     """The filters the task list, board and queue share; only what the caller may see (services/views.py)."""
     return TaskFilters(
@@ -111,6 +130,12 @@ async def task_filters(
         due_before=due_before,
         overdue=overdue,
         q=q,
+        created_by=created_by,
+        reviewer=reviewer,
+        sources=list(source) if source else None,
+        template_code=template_code,
+        origin_unit_id=origin_unit_id,
+        owning_unit_not=owning_unit_not,
         view=await task_view(session, actor),
     )
 
@@ -120,6 +145,7 @@ Filters = Annotated[TaskFilters, Depends(task_filters)]
 
 @router.get("/tasks", response_model=PageResponse[TaskResponse], dependencies=[CAN_READ])
 async def list_tasks(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
@@ -129,25 +155,39 @@ async def list_tasks(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[TaskResponse]:
     """List tasks, newest first."""
-    return await service.list_tasks(session, org_id, caller_user_id, filters, limit, cursor)
+    return await names(await service.list_tasks(session, org_id, caller_user_id, filters, limit, cursor))
 
 
 @router.get("/tasks/board", response_model=BoardResponse, dependencies=[CAN_READ])
 async def get_task_board(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
     filters: Filters,
-    group_by: Literal["status", "assignee", "priority", "task_type"] = Query("status"),
+    actor: CurrentActor,
+    group_by: Literal["status", "assignee", "priority", "task_type", "stage"] = Query("status"),
+    workflow: Optional[str] = Query(None, description="group_by=stage: the workflow whose stages are the columns"),
+    column: Optional[str] = Query(None, description="group_by=stage: only this stage's column (to page it)"),
+    cursor: Optional[str] = Query(None, description="group_by=stage: a column's next_cursor (send with column)"),
     per_column: int = Query(50, ge=1, le=100),
-    done_within_days: int = Query(14, ge=1, le=365, description="Done tasks finished this recently (status board)"),
+    done_within_days: int = Query(14, ge=1, le=365, description="Done tasks finished this recently (status and stage boards)"),
 ) -> BoardResponse:
-    """The tasks as board columns, each with its count and most urgent tasks first."""
-    return await service.get_board(session, org_id, caller_user_id, filters, group_by, per_column, done_within_days)
+    """
+    The tasks as board columns, each with its count and most urgent tasks first. group_by=stage
+    (with workflow): one column per stage of that workflow, in order; move a card with
+    POST /tasks/{id}/transitions.
+    """
+    if group_by == "stage":
+        return await names(await stage_board(
+            session, org_id, actor, filters, workflow, per_column, done_within_days, column, cursor
+        ))
+    return await names(await service.get_board(session, org_id, caller_user_id, filters, group_by, per_column, done_within_days))
 
 
 @router.get("/tasks/queue", response_model=QueueResponse, dependencies=[CAN_READ])
 async def get_task_queue(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
@@ -155,11 +195,12 @@ async def get_task_queue(
     limit: int = Query(25, ge=1, le=100),
 ) -> QueueResponse:
     """What to work next, nearest due first: your actionable tasks, or a team's unassigned ones (`unassigned=true`)."""
-    return await service.get_queue(session, org_id, caller_user_id, filters, limit)
+    return await names(await service.get_queue(session, org_id, caller_user_id, filters, limit))
 
 
 @router.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE_OR_PERSONAL])
 async def create_task(
+    names: NameUsers,
     payload: TaskCreate,
     session: DatabaseSession,
     org_id: OrgId,
@@ -173,7 +214,7 @@ async def create_task(
     task = await service.create_task(session, org_id, actor.user_id, payload, people)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.get("/tasks/summary")
@@ -181,9 +222,10 @@ async def get_tasks_summary(
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
+    owning_unit_id: Optional[uuid.UUID] = Query(None, description="Only the tasks this team owns"),
 ) -> dict:
-    """Get tasks summary for current user / organization."""
-    return await service.get_tasks_summary(session, org_id, caller_user_id)
+    """The caller's own counts: open, due today, overdue, waiting for their review, and given by them still in progress."""
+    return await service.get_tasks_summary(session, org_id, caller_user_id, owning_unit_id)
 
 
 @router.get("/tasks/stats", response_model=TaskStats, dependencies=[CAN_READ])
@@ -201,6 +243,7 @@ async def get_task_stats(
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def get_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -209,12 +252,13 @@ async def get_task(
     """Get a task."""
     task = await service.get_task(session, org_id, task_id)
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 # CAN_READ: the assignee may fill in their own task; services.tasks.update_task checks the rest.
 @router.patch("/tasks/{task_id}", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def update_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskUpdate,
     session: DatabaseSession,
@@ -227,11 +271,12 @@ async def update_task(
     task = await service.update_task(session, org_id, actor, task_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/assign", response_model=TaskResponse, dependencies=[CAN_WRITE, IN_VIEW])
 async def assign_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskAssign,
     session: DatabaseSession,
@@ -245,11 +290,12 @@ async def assign_task(
     task = await service.assign_task(session, org_id, user_id, task_id, payload, if_match, people)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/claim", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def claim_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -262,11 +308,12 @@ async def claim_task(
     task = await service.claim_task(session, org_id, user_id, task_id, if_match, people)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/start", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def start_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -278,7 +325,7 @@ async def start_task(
     task = await service.start_task(session, org_id, user_id, task_id, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.get("/tasks/{task_id}/transitions", response_model=PageResponse[AvailableTransitionResponse], dependencies=[CAN_READ, IN_VIEW])
@@ -295,6 +342,7 @@ async def list_task_steps(
 
 @router.post("/tasks/{task_id}/transitions", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def take_task_step(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskStepRequest,
     session: DatabaseSession,
@@ -308,11 +356,12 @@ async def take_task_step(
     task = await task_workflows.take_task_step(session, org_id, actor, people, task_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/block", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def block_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskBlock,
     session: DatabaseSession,
@@ -325,11 +374,12 @@ async def block_task(
     task = await service.block_task(session, org_id, actor, task_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/unblock", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def unblock_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -341,11 +391,12 @@ async def unblock_task(
     task = await service.unblock_task(session, org_id, actor, task_id, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/submit", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
 async def submit_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskSubmit,
     session: DatabaseSession,
@@ -359,11 +410,12 @@ async def submit_task(
     task = await service.submit_task(session, org_id, user_id, task_id, payload, if_match, people)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.post("/tasks/{task_id}/reviews", response_model=ReviewResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_READ, IN_VIEW])
 async def review_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: ReviewCreate,
     session: DatabaseSession,
@@ -374,11 +426,12 @@ async def review_task(
     """Review a submitted task (its named reviewer, or anyone allowed to review tasks)."""
     review = await service.review_task(session, org_id, actor, task_id, payload)
     await session.commit()
-    return review
+    return await names(review)
 
 
 @router.get("/tasks/{task_id}/reviews", response_model=PageResponse[ReviewResponse], dependencies=[CAN_READ, IN_VIEW])
 async def list_reviews(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -387,11 +440,12 @@ async def list_reviews(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[ReviewResponse]:
     """Every review round, oldest first."""
-    return await service.list_reviews(session, org_id, task_id, limit, cursor)
+    return await names(await service.list_reviews(session, org_id, task_id, limit, cursor))
 
 
 @router.get("/tasks/{task_id}/assignments", response_model=PageResponse[AssignmentResponse], dependencies=[CAN_READ, IN_VIEW])
 async def list_assignments(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -400,11 +454,12 @@ async def list_assignments(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[AssignmentResponse]:
     """Everyone the task was given to (assignees, reviewers), until when and why it ended."""
-    return await service.list_assignments(session, org_id, task_id, limit, cursor)
+    return await names(await service.list_assignments(session, org_id, task_id, limit, cursor))
 
 
 @router.post("/tasks/{task_id}/cancel", response_model=TaskResponse, dependencies=[CAN_WRITE_OR_PERSONAL, IN_VIEW])
 async def cancel_task(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TaskCancel,
     session: DatabaseSession,
@@ -417,11 +472,12 @@ async def cancel_task(
     task = await service.cancel_task(session, org_id, actor, task_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.patch("/tasks/{task_id}/checklist/{item_id}", response_model=ChecklistItemResponse, dependencies=[CAN_READ, IN_VIEW])
 async def update_checklist_item(
+    names: NameUsers,
     task_id: uuid.UUID,
     item_id: uuid.UUID,
     payload: ChecklistItemUpdate,
@@ -432,11 +488,12 @@ async def update_checklist_item(
     """Tick or untick a checklist item (the task's assignee, or a task manager)."""
     item = await service.update_checklist_item(session, org_id, actor, task_id, item_id, payload)
     await session.commit()
-    return item
+    return await names(item)
 
 
 @router.get("/tasks/{task_id}/history", response_model=PageResponse[TaskHistoryItemResponse], dependencies=[CAN_READ, IN_VIEW])
 async def get_task_history(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -445,7 +502,7 @@ async def get_task_history(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[TaskHistoryItemResponse]:
     """Get the status history."""
-    return await service.get_task_history(session, org_id, task_id, limit, cursor)
+    return await names(await service.get_task_history(session, org_id, task_id, limit, cursor))
 
 
 # --- Time entries ------------------------------------------------------
@@ -453,6 +510,7 @@ async def get_task_history(
 
 @router.get("/tasks/{task_id}/time-entries", response_model=PageResponse[TimeEntryResponse], dependencies=[CAN_READ, IN_VIEW])
 async def list_task_time_entries(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -462,13 +520,14 @@ async def list_task_time_entries(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[TimeEntryResponse]:
     """List time entries for a task (only your own without access to everyone's time)."""
-    return await service.list_task_time_entries(session, org_id, actor, task_id, limit, cursor)
+    return await names(await service.list_task_time_entries(session, org_id, actor, task_id, limit, cursor))
 
 
 @router.post(
     "/tasks/{task_id}/time-entries", response_model=TimeEntryResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_READ, IN_VIEW]
 )
 async def log_time(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: TimeEntryCreate,
     session: DatabaseSession,
@@ -479,11 +538,12 @@ async def log_time(
     """Log time on a task."""
     entry = await service.log_time(session, org_id, user_id, task_id, payload)
     await session.commit()
-    return entry
+    return await names(entry)
 
 
 @router.get("/time-entries", response_model=PageResponse[TimeEntryResponse], dependencies=[CAN_READ])
 async def list_time_entries(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
@@ -495,7 +555,7 @@ async def list_time_entries(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[TimeEntryResponse]:
     """List time entries (timesheet). Another user's time needs access to everyone's time."""
-    return await service.list_time_entries(session, org_id, actor, user_id, date_from, date_to, limit, cursor)
+    return await names(await service.list_time_entries(session, org_id, actor, user_id, date_from, date_to, limit, cursor))
 
 
 @router.get(
@@ -536,6 +596,7 @@ async def remove_time_entry(entry_id: uuid.UUID, session: DatabaseSession, org_i
 
 @router.get("/tasks/{task_id}/comments", response_model=PageResponse[CommentResponse], dependencies=[CAN_READ, IN_VIEW])
 async def list_comments(
+    names: NameUsers,
     task_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
@@ -544,11 +605,12 @@ async def list_comments(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[CommentResponse]:
     """List comments."""
-    return await service.list_comments(session, org_id, task_id, limit, cursor)
+    return await names(await service.list_comments(session, org_id, task_id, limit, cursor))
 
 
 @router.post("/tasks/{task_id}/comments", response_model=CommentResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_READ, IN_VIEW])
 async def add_comment(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: CommentCreate,
     session: DatabaseSession,
@@ -559,11 +621,12 @@ async def add_comment(
     """Add a comment."""
     comment = await service.add_comment(session, org_id, user_id, task_id, payload)
     await session.commit()
-    return comment
+    return await names(comment)
 
 
 @router.post("/tasks/{task_id}/dependencies", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE, IN_VIEW])
 async def add_dependency(
+    names: NameUsers,
     task_id: uuid.UUID,
     payload: DependencyCreate,
     session: DatabaseSession,
@@ -573,7 +636,7 @@ async def add_dependency(
     """Add a dependency."""
     task = await service.add_dependency(session, org_id, task_id, payload)
     await session.commit()
-    return task
+    return await names(task)
 
 
 @router.get("/tasks/{task_id}/dependencies", response_model=PageResponse[DependencyResponse], dependencies=[CAN_READ, IN_VIEW])
@@ -607,6 +670,7 @@ async def remove_dependency(
 
 @router.get("/handovers", response_model=PageResponse[HandoverResponse], dependencies=[CAN_READ_HANDOVERS])
 async def list_handovers(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     to_unit_id: Optional[uuid.UUID] = Query(None),
@@ -619,19 +683,20 @@ async def list_handovers(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[HandoverResponse]:
     """List handovers: to a team (incoming), from a team (outgoing), or about one piece of work."""
-    return await service.list_handovers(
+    return await names(await service.list_handovers(
         session, org_id, to_unit_id, from_unit_id, status_, subject_type, subject_id, limit, cursor
-    )
+    ))
 
 
 @router.get("/handovers/{handover_id}", response_model=HandoverResponse, dependencies=[CAN_READ_HANDOVERS])
-async def get_handover(handover_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> HandoverResponse:
+async def get_handover(names: NameUsers, handover_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> HandoverResponse:
     """Get a handover."""
-    return await service.get_handover(session, org_id, handover_id)
+    return await names(await service.get_handover(session, org_id, handover_id))
 
 
 @router.post("/handovers", response_model=HandoverResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE_HANDOVERS])
 async def request_handover(
+    names: NameUsers,
     payload: HandoverCreate,
     session: DatabaseSession,
     org_id: OrgId,
@@ -641,11 +706,12 @@ async def request_handover(
     """Request a team-to-team handover."""
     handover = await service.request_handover(session, org_id, user_id, payload)
     await session.commit()
-    return handover
+    return await names(handover)
 
 
 @router.post("/handovers/{handover_id}/accept", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
 async def accept_handover(
+    names: NameUsers,
     handover_id: uuid.UUID,
     payload: HandoverAccept,
     session: DatabaseSession,
@@ -657,11 +723,12 @@ async def accept_handover(
     """Accept a handover."""
     handover = await service.accept_handover(session, org_id, user_id, handover_id, payload, if_match, people)
     await session.commit()
-    return handover
+    return await names(handover)
 
 
 @router.post("/handovers/{handover_id}/reject", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
 async def reject_handover(
+    names: NameUsers,
     handover_id: uuid.UUID,
     payload: HandoverReject,
     session: DatabaseSession,
@@ -672,11 +739,44 @@ async def reject_handover(
     """Reject a handover."""
     handover = await service.reject_handover(session, org_id, user_id, handover_id, payload, if_match)
     await session.commit()
-    return handover
+    return await names(handover)
+
+
+@router.post("/handovers/{handover_id}/verify", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
+async def verify_handover(
+    names: NameUsers,
+    handover_id: uuid.UUID,
+    payload: HandoverVerify,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> HandoverResponse:
+    """A linked handover's sender accepts the receiving team's finished result; their own task goes on."""
+    handover = await service.verify_handover(session, org_id, user_id, handover_id, payload, if_match)
+    await session.commit()
+    return await names(handover)
+
+
+@router.post("/handovers/{handover_id}/reject-result", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
+async def reject_handover_result(
+    names: NameUsers,
+    handover_id: uuid.UUID,
+    payload: HandoverResultReject,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> HandoverResponse:
+    """A linked handover's sender sends the result back: the receiving team's task reopens for rework, with the note."""
+    handover = await service.reject_handover_result(session, org_id, user_id, handover_id, payload, if_match)
+    await session.commit()
+    return await names(handover)
 
 
 @router.post("/handovers/{handover_id}/cancel", response_model=HandoverResponse, dependencies=[CAN_WRITE_HANDOVERS])
 async def cancel_handover(
+    names: NameUsers,
     handover_id: uuid.UUID,
     payload: HandoverCancel,
     session: DatabaseSession,
@@ -687,7 +787,7 @@ async def cancel_handover(
     """Withdraw a handover nobody has answered yet."""
     handover = await service.cancel_handover(session, org_id, user_id, handover_id, payload, if_match)
     await session.commit()
-    return handover
+    return await names(handover)
 
 
 # --- Recurring task rules ----------------------------------------------
@@ -695,6 +795,7 @@ async def cancel_handover(
 
 @router.get("/recurring-task-rules", response_model=PageResponse[RecurringRuleResponse], dependencies=[CAN_READ])
 async def list_recurring_rules(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     subject_id: Optional[uuid.UUID] = Query(None),
@@ -703,22 +804,43 @@ async def list_recurring_rules(
     sort: Optional[str] = Query(None),
 ) -> PageResponse[RecurringRuleResponse]:
     """List recurring task rules."""
-    return await service.list_recurring_rules(session, org_id, subject_id, limit, cursor)
+    return await names(await service.list_recurring_rules(session, org_id, subject_id, limit, cursor))
 
 
 @router.post(
     "/recurring-task-rules", response_model=RecurringRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE]
 )
 async def create_recurring_rule(
+    names: NameUsers,
     payload: RecurringRuleCreate,
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> RecurringRuleResponse:
-    """Create a recurring task rule."""
-    rule = await service.create_recurring_rule(session, org_id, payload)
+    """Create a recurring task rule, optionally naming who does and who checks each task, when it is due and its labels."""
+    rule = await service.create_recurring_rule(session, people, org_id, payload)
     await session.commit()
-    return rule
+    return await names(rule)
+
+
+@router.patch("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_WRITE])
+async def update_recurring_rule(
+    names: NameUsers,
+    rule_id: uuid.UUID,
+    payload: RecurringRuleUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    people: People,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> RecurringRuleResponse:
+    """
+    Pause (`status: paused`), resume (`active`) or end (`ended`, for good) a rule, or change its
+    schedule, end date, team, assignee, reviewer, due date or labels. Send its version as If-Match.
+    """
+    rule = await service.update_recurring_rule(session, people, org_id, rule_id, payload, if_match)
+    await session.commit()
+    return await names(rule)
 
 
 # --- Setup: task templates (task types: routes/task_types.py) ---------------------

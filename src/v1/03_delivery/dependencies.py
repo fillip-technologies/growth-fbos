@@ -9,6 +9,7 @@ from config import settings
 from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
+from services.names import UserNamer
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -72,6 +73,14 @@ OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 
 
+async def get_user_namer(identity: People, org_id: OrgId) -> UserNamer:
+    return UserNamer(identity, org_id)
+
+
+# Names the people on a route's result before it goes out (services/names.py): `return await names(result)`.
+NameUsers = Annotated[UserNamer, Depends(get_user_namer)]
+
+
 def verify_internal_caller(x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token")) -> None:
     """Guard for /internal/* endpoints: only other FBOS services may call them."""
     expected = settings.internal_service_token
@@ -97,4 +106,5 @@ __all__ = [
     "require_any_permission",
     "verify_internal_caller",
     "People",
+    "NameUsers",
 ]

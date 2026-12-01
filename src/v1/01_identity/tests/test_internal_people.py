@@ -261,3 +261,79 @@ async def test_permission_narrows_to_people_who_hold_it(async_client, db_session
     assert not {"Bina", "Farid", "Gita", "Esha"} & set(holders)
     # With a unit too: only holders who work there.
     assert await names(async_client, unit_id=structure["ops"], permission="revenue.lead.write") == ["Chetan"]
+
+
+# --- /internal/people/names: the names other services show on their records ---------------
+
+NAMES = f"{PEOPLE}/names"
+
+
+@pytest.mark.asyncio
+async def test_names_are_given_for_the_ids_asked_including_people_who_left(async_client, db_session):
+    asha = await make_person(db_session, "Asha")
+    gone = await make_person(db_session, "Esha", status="deactivated")
+    await make_person(db_session, "Farid")  # not asked for
+    await db_session.commit()
+    res = await async_client.get(
+        NAMES, params={"organization_id": str(TEST_ORG_ID), "user_id": [str(asha.id), str(gone.id), str(uuid.uuid4())]}
+    )
+    assert res.status_code == 200, res.text
+    assert {p["name"] for p in res.json()["data"]} == {"Asha", "Esha"}
+    assert set(res.json()["data"][0]) == {"id", "name"}
+
+
+@pytest.mark.asyncio
+async def test_names_never_cross_organizations(async_client, db_session):
+    other = Organization(
+        id=uuid.uuid4(), client_id=TEST_CLIENT_ID, name="Other", code="OTHER", email="o@o.example.com",
+        base_currency="INR", fiscal_year_start="01-04", timezone="UTC", status="active",
+    )
+    db_session.add(other)
+    await db_session.flush()
+    outsider = await make_person(db_session, "Ravi", org_id=other.id)
+    await db_session.commit()
+    res = await async_client.get(NAMES, params={"organization_id": str(TEST_ORG_ID), "user_id": [str(outsider.id)]})
+    assert res.status_code == 200
+    assert res.json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_names_need_at_least_one_id_and_the_internal_token(async_client, monkeypatch):
+    assert (await async_client.get(NAMES, params={"organization_id": str(TEST_ORG_ID)})).status_code == 422
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    params = {"organization_id": str(TEST_ORG_ID), "user_id": [str(uuid.uuid4())]}
+    assert (await async_client.get(NAMES, params=params)).status_code == 403
+    assert (await async_client.get(NAMES, params=params, headers={"X-FBOS-Internal-Token": "s3cret"})).status_code == 200
+
+
+# --- /internal/org-units: other services check units they are told to use -----------------
+
+UNITS = f"{API}/internal/org-units"
+
+
+@pytest.mark.asyncio
+async def test_units_are_given_with_their_status_and_never_across_organizations(async_client, db_session):
+    branch = await make_unit(async_client, "HQ", "branch")
+    department = await make_unit(async_client, "MKT", "department", branch)
+    team = await make_unit(async_client, "SEO", "team", department)
+    other = Organization(
+        id=uuid.uuid4(), client_id=TEST_CLIENT_ID, name="Other", code="OTHER2", email="o2@o.example.com",
+        base_currency="INR", fiscal_year_start="01-04", timezone="UTC", status="active",
+    )
+    db_session.add(other)
+    await db_session.commit()
+    res = await async_client.get(UNITS, params={"organization_id": str(other.id), "unit_id": [team]})
+    assert res.status_code == 200 and res.json()["data"] == []
+
+    res = await async_client.get(UNITS, params={"organization_id": str(TEST_ORG_ID), "unit_id": [team, str(uuid.uuid4())]})
+    assert res.status_code == 200, res.text
+    [found] = res.json()["data"]
+    assert (found["id"], found["code"], found["unit_type"], found["status"]) == (team, "SEO", "team", "active")
+
+
+@pytest.mark.asyncio
+async def test_units_need_the_internal_token(async_client, monkeypatch):
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    params = {"organization_id": str(TEST_ORG_ID), "unit_id": [str(uuid.uuid4())]}
+    assert (await async_client.get(UNITS, params=params)).status_code == 403
+    assert (await async_client.get(UNITS, params=params, headers={"X-FBOS-Internal-Token": "s3cret"})).status_code == 200

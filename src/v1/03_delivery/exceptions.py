@@ -85,6 +85,17 @@ class TeamMembersUnavailableError(DeliveryServiceError):
         )
 
 
+class PeopleNamesUnavailableError(DeliveryServiceError):
+    """503: Identity could not name people. Never surfaced: their names are left null instead (services/names.py)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_NAMES_UNAVAILABLE",
+            "People's names could not be read right now.",
+        )
+
+
 # --- Not found (404) -----------------------------------------------------
 
 
@@ -204,6 +215,52 @@ class WorkflowGovernsStatusError(DeliveryServiceError):
 class WorkflowTemplateNotFoundError(DeliveryServiceError):
     def __init__(self, template_code: str) -> None:
         super().__init__(status.HTTP_404_NOT_FOUND, "WORKFLOW_TEMPLATE_NOT_FOUND", f"No workflow template '{template_code}'.")
+
+
+class TemplateTeamsMissingError(DeliveryServiceError):
+    """422: The template's stages belong to teams that weren't mapped to the company's units."""
+
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "TEMPLATE_TEAMS_MISSING",
+            "Choose the team for: " + ", ".join(missing) + ".",
+            meta={"missing_refs": missing},
+        )
+
+
+class TemplateTeamInvalidError(DeliveryServiceError):
+    """422: A unit mapped to a template team isn't one of the company's active units."""
+
+    def __init__(self, refs: list[str]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "TEMPLATE_TEAM_INVALID",
+            "These teams aren't active teams of this company: " + ", ".join(refs) + ".",
+            meta={"invalid_refs": refs},
+        )
+
+
+class DocumentsUnavailableError(DeliveryServiceError):
+    """503: The documents service couldn't say which documents a task has (B6): its stage isn't left unchecked."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DOCUMENTS_UNAVAILABLE",
+            "The task's required documents could not be checked right now. Try again shortly.",
+        )
+
+
+class OrgUnitsUnavailableError(DeliveryServiceError):
+    """503: Identity could not confirm the company's units, so nothing that depends on them is saved."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ORG_UNITS_UNAVAILABLE",
+            "The company's teams could not be checked right now. Try again shortly.",
+        )
 
 
 class TaskHasNoWorkflowError(DeliveryServiceError):
@@ -473,6 +530,15 @@ class DependencyCycleError(DeliveryServiceError):
             status.HTTP_409_CONFLICT,
             "DEPENDENCY_CYCLE",
             "Adding this dependency would create a cycle in the task graph.",
+        )
+
+
+class NotHandoverSenderError(DeliveryServiceError):
+    """403: Only whoever sent a linked handover verifies or rejects its result (B12)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN, "NOT_HANDOVER_SENDER", "Only whoever sent the handover decides on its result."
         )
 
 
@@ -750,6 +816,22 @@ class ReviewerNotAllowedError(DeliveryServiceError):
             "REVIEWER_NOT_ALLOWED",
             "Choose someone else in the company to review it, not yourself.",
         )
+
+
+class MakerCheckerRequiredError(DeliveryServiceError):
+    """403: The caller did the work being checked; someone else must check it (the maker-checker setting)."""
+
+    MESSAGE = "You did work on this task, so someone else must check it."
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_403_FORBIDDEN, "MAKER_CHECKER_REQUIRED", self.MESSAGE)
+
+
+class NotStageCheckerError(DeliveryServiceError):
+    """403: The review stage names its checker, and the caller isn't them (B2)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_403_FORBIDDEN, "NOT_STAGE_CHECKER", message)
 
 
 class NotReviewerError(DeliveryServiceError):

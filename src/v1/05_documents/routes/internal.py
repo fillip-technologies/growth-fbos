@@ -1,8 +1,13 @@
-from fastapi import APIRouter, Depends, status
+from datetime import datetime
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Query, status
 
 from dependencies import CurrentCaller, DatabaseSession, verify_internal_caller
-from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, StoredFileCreate
+from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, StoredFileCreate, SubjectDocumentsResponse
 from services.document_service import document_service
+from services.subject_documents import subject_documents
 from services.upload_service import upload_service
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -42,3 +47,22 @@ async def copy_links(data: LinkCopyCreate, session: DatabaseSession, caller: Cur
 )
 async def store_file(data: StoredFileCreate, session: DatabaseSession, caller: CurrentCaller) -> DocumentResponse:
     return await upload_service.store_file(session=session, caller=caller, data=data)
+
+
+@router.get(
+    "/subject-documents",
+    response_model=SubjectDocumentsResponse,
+    summary="The documents attached to a record, with their categories (internal)",
+    description=(
+        "For a service checking a record's evidence, e.g. delivery checking that a workflow stage's required "
+        "document was attached while the task was in that stage. Ids, categories and link times only."
+    ),
+)
+async def list_subject_documents(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(..., description="The organization the record belongs to"),
+    subject_type: str = Query(..., min_length=1, max_length=100),
+    subject_id: uuid.UUID = Query(...),
+    linked_since: Optional[datetime] = Query(None, description="Only documents attached at or after this moment"),
+) -> SubjectDocumentsResponse:
+    return await subject_documents(session, organization_id, subject_type, subject_id, linked_since)

@@ -25,7 +25,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import DuplicateRoutingRuleError, NotRequestableError, RoutingRuleNotFoundError
+from exceptions import DuplicateRoutingRuleError, NotRequestableError, RoutingRuleNotFoundError, ValidationFailedError
 from models.routing import RoutingRule
 from models.task import Task, TaskWatcher
 from models.task_template import TaskType
@@ -237,9 +237,19 @@ async def requestable_types(session: AsyncSession, org_id: uuid.UUID) -> Request
 
 
 async def create_request(
-    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: RequestCreate, people: PeopleDirectory
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: RequestCreate,
+    people: PeopleDirectory,
+    asker_units: frozenset[uuid.UUID] = frozenset(),
 ) -> TaskResponse:
-    """Ask the team that does this kind of work for it: a task in that team's queue, which the asker watches."""
+    """
+    Ask the team that does this kind of work for it: a task in that team's queue, which the asker
+    watches. `from_unit_id`, one of the asker's own teams (`asker_units`), is the work's origin.
+    """
+    if data.from_unit_id is not None and data.from_unit_id not in asker_units:
+        raise ValidationFailedError("from_unit_id", "Choose one of your own teams")
     task_type, profile = await task_type_by_code(session, org_id, data.task_type_code)
     vertical_id = data.vertical_id
     if data.subject and data.subject.type == WORK_UNIT_SUBJECT:
@@ -264,9 +274,11 @@ async def create_request(
             priority=data.priority,
             due_at=data.due_at,
             attributes=data.attributes,
+            parent_task_id=data.parent_task_id,
         ),
         people,
         source="request",
+        origin_unit_id=data.from_unit_id,
     )
     session.add(TaskWatcher(task_id=task.id, user_id=user_id))
     # Nobody has it yet (the team's policy gave it to no one): the team's head hears about it.

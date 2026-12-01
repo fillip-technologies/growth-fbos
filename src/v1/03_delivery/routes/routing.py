@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
-from dependencies import DatabaseSession, OrgId, People, UserId, require_any_permission, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from schemas.common import PageResponse
 from schemas.routing import (
     RequestableTypesResponse,
@@ -89,23 +89,26 @@ async def list_requestable_types(session: DatabaseSession, org_id: OrgId) -> Req
 
 @router.post("/requests", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_REQUEST])
 async def create_request(
+    names: NameUsers,
     payload: RequestCreate,
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    actor: CurrentActor,
     people: People,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> TaskResponse:
     """Ask the team that does this kind of work for it: the task waits in that team's queue."""
-    task = await service.create_request(session, org_id, user_id, payload, people)
+    task = await service.create_request(session, org_id, user_id, payload, people, actor.member_unit_ids)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
-    return task
+    return await names(task)
 
 
 @router.get("/requests", response_model=PageResponse[TaskResponse], dependencies=[CAN_REQUEST])
 async def list_my_requests(
+    names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
@@ -115,4 +118,4 @@ async def list_my_requests(
 ) -> PageResponse[TaskResponse]:
     """The requests you sent to other teams, newest first, to follow them."""
     filters = TaskFilters(requested_by=user_id, statuses=status_)
-    return await tasks.list_tasks(session, org_id, user_id, filters, limit, cursor)
+    return await names(await tasks.list_tasks(session, org_id, user_id, filters, limit, cursor))

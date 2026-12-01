@@ -7,7 +7,8 @@ team, with a task in it); any other read shows the whole company.
 
 With it on:
 - a read held within units (identity's `unit_scopes`) shows the work those units own, plus
-  one's own;
+  one's own, plus (to read only) the work that came from those units and is with another team
+  now (B8);
 - everyone whose task read is limited (own records or units) also sees the unassigned tasks of
   the teams they belong to (identity's `member_unit_ids`): their team's queue, to take work from.
 
@@ -32,7 +33,11 @@ async def task_view(session: AsyncSession, actor: Actor) -> Optional[TaskView]:
         return None
     if not await team_visibility(session, actor.organization_id):
         return TaskView(user_id=actor.user_id) if own_only else None
-    return TaskView(user_id=actor.user_id, unit_ids=units or frozenset(), queue_unit_ids=actor.member_unit_ids)
+    # A unit-limited reader also reads the work their units sent elsewhere (B8), read-only.
+    return TaskView(
+        user_id=actor.user_id, unit_ids=units or frozenset(), queue_unit_ids=actor.member_unit_ids,
+        origin_unit_ids=units or frozenset(),
+    )
 
 
 async def project_view(session: AsyncSession, actor: Actor) -> Optional[ProjectView]:

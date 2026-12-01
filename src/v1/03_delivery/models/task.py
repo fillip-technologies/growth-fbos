@@ -47,6 +47,10 @@ class Task(Base):
 
     # Ownership and assignment
     owning_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # The team the work came from (B8): the team asking for it (a request's from_unit_id), else
+    # the team owning it when it was made. It stays when the task moves to other teams. Null for
+    # tasks made before the migration `d8f0b2c4e6a7`.
+    origin_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
@@ -114,6 +118,11 @@ class ChecklistItem(Base):
     mandatory: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     done_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     done_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A workflow stage's own item (B6): made when the task entered that stage, for that stage run;
+    # it must be done before the task moves on from the stage. Null: the task's own item.
+    # Added by the migration `c7e9a1b3d5f6`.
+    stage_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    stage_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
 
 
 class TaskWatcher(Base):

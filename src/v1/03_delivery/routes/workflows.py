@@ -13,6 +13,7 @@ from schemas.workflows import (
     ApprovalDecision,
     ApprovalRejection,
     AvailableTransitionResponse,
+    BuilderOptions,
     HoldRequest,
     InstanceHistoryItemResponse,
     TransitionRequest,
@@ -37,6 +38,32 @@ CAN_OPERATE = Depends(require_permission(permissions.WORKFLOW_OPERATE))
 CAN_APPROVE = Depends(require_permission(permissions.WORKFLOW_APPROVE))
 
 
+# --- What the builder offers ------------------------------------------------------
+
+
+@router.get("/builder-options", response_model=BuilderOptions, dependencies=[CAN_READ])
+async def get_builder_options() -> BuilderOptions:
+    """The permission codes, condition context and time-limit fields the workflow builder offers (B13)."""
+    return BuilderOptions(
+        permissions=sorted(
+            value for name, value in vars(permissions).items()
+            if name.isupper() and isinstance(value, str) and value.startswith("delivery.")
+        ),
+        condition_context=(
+            "JSON Logic over the workflow instance's context: what it was started with (POST /workflow/instances "
+            "`context`) merged with every step's `context_patch` (POST /workflow/instances/{id}/transitions). A task "
+            "type's workflow starts with an empty context and a task's own steps add nothing, so on task workflows "
+            "conditions and exit criteria see {}: use stage checklists, documents and checkers instead."
+        ),
+        sla=(
+            "Give a stage `sla_minutes` for its own clock: it starts when the task enters the stage, counts working "
+            "time with the working_hours setting, pauses while the task is blocked with the clock paused, and is "
+            "alerted like task time limits (team_alerts). `sla_policy_code` is kept as a reference only: the control "
+            "service's policies (GET /api/control/v1/sla/policies) don't run clocks yet."
+        ),
+    )
+
+
 # --- Ready-made task workflows ---------------------------------------------------
 
 
@@ -59,9 +86,14 @@ async def install_workflow_template(
     payload: WorkflowTemplateInstall,
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
 ) -> WorkflowDefinitionResponse:
-    """Make the template the company's own task workflow, published as version 1."""
-    definition = await templates.install_template(session, org_id, template_code, payload)
+    """
+    Make the template the company's own task workflow, published as version 1. A template with
+    `required_refs` needs `team_map` (each to an active unit of the company): 422 listing what's
+    missing or wrong, and nothing is created.
+    """
+    definition = await templates.install_template(session, people, org_id, template_code, payload)
     await session.commit()
     return definition
 
@@ -177,10 +209,11 @@ async def publish_workflow_version(
     version_no: int,
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> WorkflowVersionResponse:
-    """Publish a version."""
-    version = await service.publish_workflow_version(session, org_id, definition_code, version_no, if_match)
+    """Publish a version. Its review stages' checkers must be this company's active teams and people."""
+    version = await service.publish_workflow_version(session, org_id, definition_code, version_no, if_match, people)
     await session.commit()
     return version
 

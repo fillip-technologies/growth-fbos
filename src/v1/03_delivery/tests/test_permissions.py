@@ -180,7 +180,9 @@ async def test_reading_tasks_does_not_allow_creating_them(client_as):
 async def test_own_task_summary_needs_no_permission(client_as):
     res = await client_as(uuid.uuid4()).get(f"{BASE}/tasks/summary")
     assert res.status_code == 200
-    assert res.json() == {"assigned_open": 0, "due_today": 0, "overdue": 0}
+    assert res.json() == {
+        "assigned_open": 0, "due_today": 0, "overdue": 0, "waiting_for_my_review": 0, "given_by_me_in_progress": 0
+    }
 
 
 async def test_only_the_assignee_or_a_task_manager_blocks_a_task(client_as, db_session):

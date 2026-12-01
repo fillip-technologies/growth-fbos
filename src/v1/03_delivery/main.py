@@ -10,6 +10,8 @@ from config import settings
 from database.session import async_session_factory, dispose_engine, warm_pool
 from router import router
 from services.calendars import working_calendars
+from services import documents_client
+from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
 from services.outbox_worker import start_worker
 from utils.timing import ServerTimingMiddleware
@@ -33,9 +35,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.communication_service_url, timeout=settings.notification_timeout_seconds
     ) as communication_http, httpx.AsyncClient(
         base_url=settings.revenue_service_url, timeout=settings.notification_timeout_seconds
-    ) as revenue_http:
+    ) as revenue_http, httpx.AsyncClient(
+        base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
+    ) as documents_http:
         identity = IdentityClient(http, settings.internal_service_token)
         app.state.identity_client = identity
+        documents_client.configure(DocumentsClient(documents_http, settings.internal_service_token))
         working_calendars.start(identity)
         await warm_pool()
         worker = None
@@ -50,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             with suppress(asyncio.CancelledError):
                 await worker
         working_calendars.stop()
+        documents_client.configure(None)
     await dispose_engine()
 
 

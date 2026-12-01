@@ -44,6 +44,8 @@ from exceptions import (
     HandoverAlreadyOpenError,
     HandoverNotFoundError,
     InvalidStateTransitionError,
+    MakerCheckerRequiredError,
+    NotHandoverSenderError,
     NotAssigneeError,
     NotReviewerError,
     PersonalTaskOwnOnlyError,
@@ -52,6 +54,7 @@ from exceptions import (
     ReviewerNotAllowedError,
     ReviewerRequiredError,
     RRuleInvalidError,
+    RecurringRuleNotFoundError,
     SameUnitError,
     SubjectNotFoundError,
     TaskAlreadyClaimedError,
@@ -61,6 +64,7 @@ from exceptions import (
     TaskTemplateNotFoundError,
     TaskTypeArchivedError,
     TaskTypeNotFoundError,
+    TeamMembersUnavailableError,
     TimeEntryNotFoundError,
     TimeEntryNotOwnError,
     ValidationFailedError,
@@ -95,11 +99,15 @@ from schemas.tasks import (
     HandoverCreate,
     HandoverReject,
     HandoverResponse,
+    HandoverResultReject,
+    HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
     RecurringRuleResponse,
+    RecurringRuleUpdate,
     ReviewCreate,
     ReviewResponse,
+    StageChecker,
     TaskAssign,
     TaskBlock,
     TaskCancel,
@@ -109,6 +117,7 @@ from schemas.tasks import (
     TaskSla,
     TaskSubmit,
     TaskTemplateCreate,
+    TaskTemplateRef,
     TaskTemplateResponse,
     TaskTemplateUpdate,
     TaskTypeRef,
@@ -120,8 +129,9 @@ import permissions
 from services.assignees import PeopleDirectory, ensure_assignable, keep_if_assignable
 from services.assignment_policies import pick_assignee
 from services.calendars import working_calendars
+from services.maker_checker import refuses_self_review, task_review_refusal
 from services.rrules import series
-from services.settings import team_alerts, working_hours
+from services.settings import rework_to_previous, team_alerts, working_hours
 from services.work_calendar import WorkCalendar
 import services.notifications as notify
 from services.revenue_activities import log_finished_task
@@ -144,6 +154,7 @@ from services.task_profiles import (
     resolution_due_at,
     resolution_sla,
     response_sla,
+    stage_sla,
 )
 
 _OPEN_TASK_STATUSES = {"draft", "open", "assigned", "in_progress", "blocked", "submitted", "in_review", "rework"}
@@ -214,6 +225,16 @@ async def ensure_reviewer(people: PeopleDirectory, org_id: uuid.UUID, assignee_i
         raise ReviewerNotAllowedError()
 
 
+async def _refuse_self_review(
+    session: AsyncSession, org_id: uuid.UUID, assignee_id: Optional[uuid.UUID], reviewer_id: Optional[uuid.UUID]
+) -> None:
+    """With review rules on, a team task's reviewer is never its assignee (REVIEWER_NOT_ALLOWED)."""
+    if assignee_id is None or assignee_id != reviewer_id:
+        return
+    if await refuses_self_review(session, org_id):
+        raise ReviewerNotAllowedError()
+
+
 def _may_review(actor: Actor, task: Task) -> bool:
     """The task's named reviewer, or anyone allowed to review tasks in general."""
     return task.reviewer_user_id == actor.user_id or actor.has(permissions.TASK_REVIEW)
@@ -244,6 +265,12 @@ class TaskFilters:
     view: Optional["TaskView"] = None
     # Only the requests this person sent to other teams ("My requests"); not a query parameter.
     requested_by: Optional[uuid.UUID] = None
+    created_by: Optional[str] = None  # 'me' or a user id: the tasks someone gave
+    reviewer: Optional[str] = None  # 'me' or a user id: the tasks someone checks
+    sources: Optional[list[str]] = None  # how the tasks came about (request, manual, recurring, workflow, ...)
+    template_code: Optional[str] = None  # only tasks made from this task template (a checklist)
+    origin_unit_id: Optional[uuid.UUID] = None  # only work that came from this team (B8)
+    owning_unit_not: Optional[uuid.UUID] = None  # only work this team doesn't hold now (with origin: "waiting on others")
 
 
 # --- Response builders -----------------------------------------------------
@@ -258,6 +285,7 @@ def _checklist_item_response(item: ChecklistItem) -> ChecklistItemResponse:
         done=item.done_at is not None,
         done_by=user_ref(item.done_by),
         done_at=item.done_at,
+        stage_code=item.stage_code,
     )
 
 
@@ -272,19 +300,65 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     items = await session.execute(
         select(ChecklistItem).where(ChecklistItem.task_id.in_(checklists)).order_by(ChecklistItem.seq)
     )
-    for item in items.scalars().all():
-        checklists[item.task_id].append(_checklist_item_response(item))
+    page_items = list(items.scalars().all())
+    # A stage's items show while the task is in that stage run; earlier runs' are history.
+    run_ids = {item.stage_run_id for item in page_items if item.stage_run_id}
+    open_runs = (
+        set((await session.execute(select(StageRun.id).where(StageRun.id.in_(run_ids), StageRun.exited_at.is_(None)))).scalars())
+        if run_ids
+        else set()
+    )
+    for item in page_items:
+        if item.stage_run_id is None or item.stage_run_id in open_runs:
+            checklists[item.task_id].append(_checklist_item_response(item))
     project_verticals = await _project_verticals(session, {t.work_unit_id for t in tasks if t.work_unit_id})
     calendars = await _page_calendars(session, tasks)
     governing = await _governing_workflows(session, [t.id for t in tasks])
+    templates = await _template_refs(session, {t.template_id for t in tasks if t.template_id})
     now = datetime.now(timezone.utc)
+    for task in tasks:
+        workflow = governing.get(task.id)
+        if workflow is not None and workflow.stage._clock is not None:
+            target, entered_at, paused_base = workflow.stage._clock
+            clock = stage_sla(task, target, entered_at, paused_base, now, calendars.get(task.owning_unit_id))
+            workflow.stage.sla = TaskSla(**{k: v for k, v in clock.items() if k != "started_at"}) if clock else None
     return [
         _task_response(
             task, task_types[task.task_type_id], profiles[task.task_type_id], checklists[task.id], now,
             _custom_field_scope(task, project_verticals), calendars.get(task.owning_unit_id), governing.get(task.id),
+            templates.get(task.template_id) if task.template_id else None,
         )
         for task in tasks
     ]
+
+
+def _current_checker(task: Task, governing: Optional[GoverningWorkflow]):
+    """Who checks the task now: its review stage's named checker, else its reviewer."""
+    checker = governing.stage.checker if governing is not None else None
+    if checker is not None and checker.user is not None:
+        return checker.user
+    return user_ref(task.reviewer_user_id)
+
+
+def _stage_checker(category: Optional[str], selector: Optional[dict]) -> Optional[StageChecker]:
+    if category != "in_review" or not selector:
+        return None
+    user_id, unit_id = selector.get("user_id"), selector.get("unit_id")
+    return StageChecker(
+        user=user_ref(uuid.UUID(str(user_id))) if user_id else None,
+        unit=unit_ref(uuid.UUID(str(unit_id))) if unit_id else None,
+        permission=selector.get("permission") or (permissions.TASK_REVIEW if unit_id else None),
+    )
+
+
+async def _template_refs(session: AsyncSession, template_ids: set[uuid.UUID]) -> dict[uuid.UUID, TaskTemplateRef]:
+    """The templates a page of tasks was made from (no query when none was)."""
+    if not template_ids:
+        return {}
+    rows = await session.execute(
+        select(TaskTemplate.id, TaskTemplate.code, TaskTemplate.title_template).where(TaskTemplate.id.in_(template_ids))
+    )
+    return {row.id: TaskTemplateRef(id=row.id, code=row.code, title=row.title_template) for row in rows}
 
 
 async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, GoverningWorkflow]:
@@ -304,10 +378,13 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     if not instances:
         return {}
     stages = {
-        instance_id: (code, name, category)
-        for instance_id, code, name, category in (
+        row.instance_id: row
+        for row in (
             await session.execute(
-                select(StageRun.instance_id, Stage.code, Stage.name, Stage.status_category)
+                select(
+                    StageRun.instance_id, StageRun.entered_at, StageRun.paused_base,
+                    Stage.code, Stage.name, Stage.status_category, Stage.reviewer_selector, Stage.sla_minutes,
+                )
                 .join(Stage, Stage.id == StageRun.stage_id)
                 .where(StageRun.instance_id.in_([i.id for i in instances]), StageRun.exited_at.is_(None))
             )
@@ -326,11 +403,17 @@ async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID])
     for instance in instances:
         if instance.id not in stages:
             continue
-        code, name, category = stages[instance.id]
+        row = stages[instance.id]
+        stage = GoverningStage(
+            code=row.code, name=row.name, status_category=row.status_category,
+            checker=_stage_checker(row.status_category, row.reviewer_selector),
+        )
+        if row.sla_minutes:
+            stage._clock = (row.sla_minutes, row.entered_at, row.paused_base)
         governing[instance.subject_id] = GoverningWorkflow(
             instance_id=instance.id,
             definition_code=definitions.get(instance.version_id, ""),
-            stage=GoverningStage(code=code, name=name, status_category=category),
+            stage=stage,
             waiting_approval=instance.status == "waiting_approval",
         )
     return governing
@@ -378,6 +461,7 @@ def _task_response(
     custom_field_scope: CustomFieldScope,
     calendar: Optional[WorkCalendar] = None,
     governing_workflow: Optional[GoverningWorkflow] = None,
+    template: Optional[TaskTemplateRef] = None,
 ) -> TaskResponse:
     attributes = task.attributes or {}
     resolution = resolution_sla(task, profile, now, calendar)
@@ -403,6 +487,11 @@ def _task_response(
         if task.workflow_instance_id
         else None,
         owning_unit=unit_ref(task.owning_unit_id),
+        origin_unit=unit_ref(task.origin_unit_id),
+        current_unit=unit_ref(task.owning_unit_id),
+        requested_by=user_ref(task.created_by) if task.source == "request" else None,
+        current_performer=user_ref(task.assignee_user_id),
+        current_checker=_current_checker(task, governing_workflow),
         assignee=user_ref(task.assignee_user_id),
         reviewer=user_ref(task.reviewer_user_id),
         parent_task_id=task.parent_task_id,
@@ -424,6 +513,7 @@ def _task_response(
         attributes={k: v for k, v in attributes.items() if k != "labels"},
         custom_field_scope=custom_field_scope,
         governing_workflow=governing_workflow,
+        template=template,
         version=task.version,
         created_by=user_ref(task.created_by),
         created_at=task.created_at,
@@ -449,6 +539,12 @@ class TaskView:
     unit_ids: frozenset[uuid.UUID] = frozenset()
     # Unassigned tasks these units own: the queues of the teams the user belongs to.
     queue_unit_ids: frozenset[uuid.UUID] = frozenset()
+    # Tasks that came from these units, wherever they are now (B8): to read only. Writes and
+    # workload counts drop them (`for_writing`).
+    origin_unit_ids: frozenset[uuid.UUID] = frozenset()
+
+    def for_writing(self) -> "TaskView":
+        return replace(self, origin_unit_ids=frozenset())
 
 
 def visible_tasks(view: TaskView) -> ColumnElement[bool]:
@@ -458,6 +554,8 @@ def visible_tasks(view: TaskView) -> ColumnElement[bool]:
         conditions.append(Task.owning_unit_id.in_(view.unit_ids))
     if view.queue_unit_ids:
         conditions.append(and_(Task.assignee_user_id.is_(None), Task.owning_unit_id.in_(view.queue_unit_ids)))
+    if view.origin_unit_ids:
+        conditions.append(Task.origin_unit_id.in_(view.origin_unit_ids))
     return or_(*conditions)
 
 
@@ -607,6 +705,21 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.assignee_user_id == _user_id_filter("assignee", filters.assignee))
     if filters.unassigned:
         query = query.where(Task.assignee_user_id.is_(None))
+    if filters.created_by is not None:
+        query = query.where(Task.created_by == _me_or_user_id("created_by", filters.created_by, caller_user_id))
+    if filters.reviewer is not None:
+        query = query.where(Task.reviewer_user_id == _me_or_user_id("reviewer", filters.reviewer, caller_user_id))
+    if filters.sources:
+        query = query.where(Task.source.in_(filters.sources))
+    if filters.origin_unit_id is not None:
+        query = query.where(Task.origin_unit_id == filters.origin_unit_id)
+    if filters.owning_unit_not is not None:
+        query = query.where(or_(Task.owning_unit_id.is_(None), Task.owning_unit_id != filters.owning_unit_not))
+    if filters.template_code is not None:
+        templates = select(TaskTemplate.id).where(
+            TaskTemplate.organization_id == org_id, TaskTemplate.code == filters.template_code
+        )
+        query = query.where(Task.template_id.in_(templates))
     if filters.owning_unit_ids is not None:
         query = query.where(Task.owning_unit_id.in_(filters.owning_unit_ids))
     if filters.owning_unit_id is not None:
@@ -740,6 +853,10 @@ async def get_queue(
     return QueueResponse(data=await _task_responses(session, rows), total=total)
 
 
+def _me_or_user_id(field: str, value: str, caller_user_id: uuid.UUID) -> uuid.UUID:
+    return caller_user_id if value == "me" else _user_id_filter(field, value)
+
+
 def _user_id_filter(field: str, value: str) -> uuid.UUID:
     try:
         return uuid.UUID(value)
@@ -786,6 +903,7 @@ async def create_task(
     data: TaskCreate,
     people: PeopleDirectory,
     source: str = "manual",
+    origin_unit_id: Optional[uuid.UUID] = None,
 ) -> TaskResponse:
     task_type = await _find_task_type(session, org_id, data.task_type_code)
     profile = await load_profile(session, task_type.id)
@@ -797,6 +915,7 @@ async def create_task(
         await _get_task(session, org_id, data.parent_task_id)
     if data.assignee_user_id is not None:
         await ensure_assignable(session, people, org_id, data.owning_unit_id, data.assignee_user_id)
+    await _refuse_self_review(session, org_id, data.assignee_user_id, data.reviewer_user_id)
 
     task = await _insert_task(
         session,
@@ -825,6 +944,7 @@ async def create_task(
             else datetime.now(timezone.utc)
         ),
         checklist=[(item.text, item.mandatory if item.mandatory is not None else True) for item in data.checklist or []],
+        origin_unit_id=origin_unit_id,
     )
     if task.assignee_user_id is not None:
         notify.assigned(session, task, user_id)
@@ -882,6 +1002,7 @@ async def _insert_task(
     source: str,
     created_at: datetime,
     checklist: list[tuple[str, bool]],
+    origin_unit_id: Optional[uuid.UUID] = None,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
@@ -903,6 +1024,7 @@ async def _insert_task(
         title=title,
         description=description,
         owning_unit_id=owning_unit_id,
+        origin_unit_id=origin_unit_id or owning_unit_id,
         assignee_user_id=assignee_user_id,
         reviewer_user_id=reviewer_user_id,
         task_type_id=task_type.id,
@@ -968,6 +1090,7 @@ async def create_stage_task(
         title=title or template.title_template,
         description=template.description,
         owning_unit_id=owning_unit_id,
+        origin_unit_id=owning_unit_id,
         assignee_user_id=assignee_user_id,
         task_type_id=template.task_type_id,
         template_id=template.id,
@@ -1084,6 +1207,10 @@ async def assign_task(
         raise InvalidStateTransitionError(task.status, "assigned")
 
     from_status = task.status
+    await _refuse_self_review(
+        session, org_id, data.assignee_user_id,
+        data.reviewer_user_id if data.reviewer_user_id is not None else task.reviewer_user_id,
+    )
     newly_assigned = task.assignee_user_id != data.assignee_user_id
     if newly_assigned:
         await ensure_assignable(session, people, org_id, task.owning_unit_id, data.assignee_user_id)
@@ -1148,6 +1275,7 @@ async def claim_task(
         raise TaskAlreadyClaimedError()
     if task.status not in ("draft", "open"):
         raise InvalidStateTransitionError(task.status, "assigned")
+    await _refuse_self_review(session, org_id, user_id, task.reviewer_user_id)
 
     from_status = task.status
     task.assignee_user_id = user_id
@@ -1338,8 +1466,11 @@ async def enter_task_stage(
         await _end_assignments(session, task.id, "assignee", reason)
         task.owning_unit_id = unit_id
         task.assignee_user_id = None
+    given_back = await _give_back_rework(session, people, task, stage)
+    if stage.sla_minutes:
+        await _start_stage_clock(session, task, stage)
     await _follow_stage(session, task, stage.status_category, user_id, reason, now, note)
-    if moved:
+    if moved and not given_back:
         if people is not None:
             await _give_out_by_team_policy(session, people, task.organization_id, task)
             await _follow_stage(session, task, stage.status_category, user_id, reason, now)
@@ -1348,6 +1479,90 @@ async def enter_task_stage(
     task.updated_at = now
     task.version += 1
     await session.flush()
+
+
+async def _in_timed_stage(session: AsyncSession, task: Task) -> bool:
+    """Whether the task is in a workflow stage with its own time limit (B13)."""
+    found = await session.scalar(
+        select(Stage.id)
+        .join(StageRun, StageRun.stage_id == Stage.id)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task.id,
+            WorkflowInstance.governs_status.is_(True), StageRun.exited_at.is_(None), Stage.sla_minutes.is_not(None),
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _start_stage_clock(session: AsyncSession, task: Task, stage: Stage) -> None:
+    """The stage's clock counts only pauses from now on: remember the task's paused minutes so far."""
+    run = await session.scalar(
+        select(StageRun)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task.id,
+            StageRun.stage_id == stage.id, StageRun.exited_at.is_(None),
+        )
+        .order_by(StageRun.entered_at.desc())
+        .limit(1)
+    )
+    if run is not None:
+        run.paused_base = int((task.attributes or {}).get("sla_paused_minutes") or 0)
+
+
+async def _rework_performer(
+    session: AsyncSession, people: PeopleDirectory, task: Task, stage: Stage
+) -> Optional[uuid.UUID]:
+    """
+    Who did this work stage of the task's workflow last time, if they may have it again: still
+    active, and allowed the stage team's work. None otherwise, or if identity can't say now.
+    """
+    performer = await session.scalar(
+        select(StageRun.performed_by)
+        .join(WorkflowInstance, WorkflowInstance.id == StageRun.instance_id)
+        .where(
+            WorkflowInstance.subject_type == TASK_SUBJECT,
+            WorkflowInstance.subject_id == task.id,
+            StageRun.stage_id == stage.id,
+            StageRun.status == "completed",
+            StageRun.performed_by.is_not(None),
+        )
+        .order_by(StageRun.exited_at.desc())
+        .limit(1)
+    )
+    if performer is None:
+        return None
+    try:
+        still_here = await people.people(task.organization_id, user_id=performer)
+    except TeamMembersUnavailableError:
+        return None
+    if not still_here:
+        return None
+    return await keep_if_assignable(session, people, task.organization_id, task.owning_unit_id, performer)
+
+
+async def _give_back_rework(
+    session: AsyncSession, people: Optional[PeopleDirectory], task: Task, stage: Stage
+) -> bool:
+    """
+    With rework_to_previous on, a work stage the task comes back to goes to whoever did it last
+    time (B7). Whether it was given back; when not, the task is given out as before.
+    """
+    if people is None or stage.status_category in (None, "in_review", "done", "cancelled"):
+        return False
+    if not await rework_to_previous(session, task.organization_id):
+        return False
+    performer = await _rework_performer(session, people, task, stage)
+    if performer is None or performer == task.assignee_user_id:
+        return performer is not None
+    if task.assignee_user_id is not None:
+        await _end_assignments(session, task.id, "assignee", f"Rework: back to who did {stage.name}")
+    task.assignee_user_id = performer
+    session.add(TaskAssignment(task_id=task.id, unit_id=task.owning_unit_id, user_id=performer, assigned_by=None))
+    notify.assigned(session, task, None)
+    return True
 
 
 async def workflow_step_waits(session: AsyncSession, task_id: uuid.UUID) -> None:
@@ -1399,7 +1614,9 @@ async def stage_entry_issues(session: AsyncSession, task: Task, category: Option
             reasons.append("Fill in first: " + ", ".join(issue["field"] for issue in missing))
         open_items = await session.execute(
             select(func.count()).select_from(ChecklistItem).where(
-                ChecklistItem.task_id == task.id, ChecklistItem.mandatory == True, ChecklistItem.done_at.is_(None)  # noqa: E712
+                ChecklistItem.task_id == task.id, ChecklistItem.mandatory == True, ChecklistItem.done_at.is_(None),  # noqa: E712
+                # A stage's own items hold up leaving that stage only (services/stage_requirements.py).
+                ChecklistItem.stage_run_id.is_(None),
             )
         )
         count = open_items.scalar_one()
@@ -1450,7 +1667,7 @@ async def block_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, tas
     if data.blocked_by_task_id:
         attrs["blocked_by_task_id"] = str(data.blocked_by_task_id)
     profile = await load_profile(session, task.task_type_id)
-    if data.pause_sla and profile.resolution_sla_minutes.get(task.priority):
+    if data.pause_sla and (profile.resolution_sla_minutes.get(task.priority) or await _in_timed_stage(session, task)):
         # Waiting on the client: the resolution clock stops until the task is unblocked.
         attrs["sla_paused_since"] = now.isoformat()
     task.attributes = attrs
@@ -1577,6 +1794,10 @@ async def _reviewer_for_hand_in(
     if not is_personal(task):
         if data.reviewer_user_id is not None:
             raise ValidationFailedError("reviewer_user_id", "Only a personal task names its reviewer when handed in")
+        # With review rules on, a team task whose reviewer was named goes to them even when its
+        # kind needs no review: naming a reviewer means the work is checked.
+        if task.reviewer_user_id is not None and await refuses_self_review(session, org_id):
+            return True
         return needs_review
 
     if data.reviewer_user_id is not None and data.reviewer_user_id != task.reviewer_user_id:
@@ -1669,6 +1890,8 @@ async def review_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
     if not _may_review(actor, task):
         raise NotReviewerError()
     await _refuse_if_governed(session, task)
+    if await task_review_refusal(session, org_id, user_id, task):
+        raise MakerCheckerRequiredError()
     if task.status not in ("submitted", "in_review"):
         raise InvalidStateTransitionError(task.status, "reviewed")
     if data.result == "fail" and not data.feedback:
@@ -1693,6 +1916,7 @@ async def review_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
         task_id=task.id,
         round=round_no,
         reviewer_id=user_id,
+        maker_user_id=task.assignee_user_id,
         result=data.result,
         rating=data.rating,
         feedback=data.feedback,
@@ -1774,6 +1998,7 @@ def _to_review_response(review: TaskReview) -> ReviewResponse:
         id=review.id,
         round=review.round,
         reviewer=user_ref(review.reviewer_id),
+        maker=user_ref(review.maker_user_id),
         result=review.result,
         rating=review.rating,
         feedback=review.feedback,
@@ -2021,7 +2246,16 @@ def _to_db_dependency_type(value: Optional[str]) -> str:
 # --- Handovers -------------------------------------------------------------
 
 
-def _to_handover_response(h: Handover) -> HandoverResponse:
+def _result_status(h: Handover, child_status: Optional[str]) -> Optional[str]:
+    """Where a linked handover's result stands for the sender."""
+    if h.mode != "link" or h.child_task_id is None:
+        return None
+    if h.status == "completed":
+        return "verified"
+    return "awaiting_verification" if child_status == "done" else "in_progress"
+
+
+def _to_handover_response(h: Handover, child_status: Optional[str] = None) -> HandoverResponse:
     return HandoverResponse(
         id=h.id,
         subject={"type": h.subject_type, "id": h.subject_id},
@@ -2035,7 +2269,27 @@ def _to_handover_response(h: Handover) -> HandoverResponse:
         responded_at=h.responded_at,
         rejection_reason=h.rejection_reason,
         created_at=h.created_at,
+        mode=h.mode or "move",
+        due_at=h.due_at,
+        child_task_id=h.child_task_id,
+        result_status=_result_status(h, child_status),
+        verified_by=user_ref(h.verified_by),
+        verified_at=h.verified_at,
+        result_note=h.result_note,
     )
+
+
+async def _child_statuses(session: AsyncSession, handovers: list[Handover]) -> dict[uuid.UUID, str]:
+    """The status of each linked handover's child task (no query when none is linked)."""
+    child_ids = {h.child_task_id for h in handovers if h.child_task_id}
+    if not child_ids:
+        return {}
+    return dict((await session.execute(select(Task.id, Task.status).where(Task.id.in_(child_ids)))).all())
+
+
+async def _handover_response(session: AsyncSession, h: Handover) -> HandoverResponse:
+    statuses = await _child_statuses(session, [h])
+    return _to_handover_response(h, statuses.get(h.child_task_id) if h.child_task_id else None)
 
 
 async def list_handovers(
@@ -2061,7 +2315,8 @@ async def list_handovers(
     if subject_id is not None:
         query = query.where(Handover.subject_id == subject_id)
     rows, page = await paginate(session, query, Handover, limit, cursor, order_by=Handover.created_at, descending=True)
-    return PageResponse(data=[_to_handover_response(h) for h in rows], page=page)
+    statuses = await _child_statuses(session, list(rows))
+    return PageResponse(data=[_to_handover_response(h, statuses.get(h.child_task_id)) for h in rows], page=page)
 
 
 async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: HandoverCreate) -> HandoverResponse:
@@ -2071,13 +2326,17 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
     handed_over = await _handover_subject(session, org_id, data.subject.type, data.subject.id)
     if handed_over.owning_unit_id is not None and handed_over.owning_unit_id != data.from_unit_id:
         raise ValidationFailedError("from_unit_id", "The work isn't owned by this unit")
+    if data.mode == "link" and not isinstance(handed_over, Task):
+        raise ValidationFailedError("mode", "Only a task is handed over linked: a project moves")
 
+    # One open handover per piece of work: one waiting for an answer, or a linked one whose
+    # result the sender hasn't verified yet (a retried request finds it and is refused).
     open_res = await session.execute(
         select(Handover).where(
             Handover.organization_id == org_id,
             Handover.subject_type == data.subject.type,
             Handover.subject_id == data.subject.id,
-            Handover.status == "requested",
+            or_(Handover.status == "requested", and_(Handover.mode == "link", Handover.status == "accepted")),
         )
     )
     if open_res.scalars().first():
@@ -2094,6 +2353,8 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
         notes=data.notes,
         status="requested",
         created_at=datetime.now(timezone.utc),
+        mode=data.mode,
+        due_at=data.due_at,
     )
     session.add(handover)
     if await team_alerts(session, org_id):
@@ -2102,11 +2363,11 @@ async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uu
             session, org_id, data.to_unit_id, {"type": data.subject.type, "id": str(data.subject.id)}, label, data.reason, user_id
         )
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 async def get_handover(session: AsyncSession, org_id: uuid.UUID, handover_id: uuid.UUID) -> HandoverResponse:
-    return _to_handover_response(await _get_handover(session, org_id, handover_id))
+    return await _handover_response(session, await _get_handover(session, org_id, handover_id))
 
 
 async def _get_handover(session: AsyncSession, org_id: uuid.UUID, handover_id: uuid.UUID) -> Handover:
@@ -2197,15 +2458,150 @@ async def accept_handover(
     handover.status = "accepted"
     handover.responded_by = user_id
     handover.responded_at = datetime.now(timezone.utc)
-    task = await _move_to_receiving_unit(session, org_id, handover, user_id, data.assignee_user_id)
-    if task is not None:
-        # Back in a queue (not waiting for review): the receiving team's policy may give it out.
-        await _give_out_by_team_policy(session, people, org_id, task)
+    if handover.mode == "link":
+        await _link_child_task(session, people, org_id, handover, user_id, data.assignee_user_id)
+    else:
+        task = await _move_to_receiving_unit(session, org_id, handover, user_id, data.assignee_user_id)
+        if task is not None:
+            # Back in a queue (not waiting for review): the receiving team's policy may give it out.
+            await _give_out_by_team_policy(session, people, org_id, task)
     if data.note:
         handover.notes = f"{handover.notes}\n{data.note}" if handover.notes else data.note
 
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
+
+
+async def _link_child_task(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    handover: Handover,
+    user_id: uuid.UUID,
+    assignee_user_id: Optional[uuid.UUID],
+) -> None:
+    """
+    A linked handover accepted: the receiving team's own task under the sender's (parent_task_id),
+    from the sending team (origin), given by the sender, due when the handover said. The sender's
+    task waits for it (blocked by it) until they verify the result.
+    """
+    original = await _get_task(session, org_id, handover.subject_id)
+    task_type = await session.get(TaskType, original.task_type_id)
+    profile = await load_profile(session, original.task_type_id)
+    child = await _insert_task(
+        session, org_id, handover.requested_by,
+        task_type=task_type, profile=profile,
+        subject_type=original.subject_type, subject_id=original.subject_id, work_unit_id=original.work_unit_id,
+        title=original.title, description=original.description,
+        owning_unit_id=handover.to_unit_id, assignee_user_id=assignee_user_id, reviewer_user_id=None,
+        priority=original.priority, start_at=None, due_at=handover.due_at, estimate_minutes=original.estimate_minutes,
+        parent_task_id=original.id, attributes={"labels": list((original.attributes or {}).get("labels", []))},
+        source="handover", created_at=datetime.now(timezone.utc), checklist=[],
+        origin_unit_id=handover.from_unit_id,
+    )
+    handover.child_task_id = child.id
+    if child.assignee_user_id is not None:
+        notify.assigned(session, child, user_id)
+    await _give_out_by_team_policy(session, people, org_id, child)
+    await _start_type_workflow(session, people, child, user_id)
+
+    if original.status not in _TERMINAL_TASK_STATUSES and original.status != "blocked":
+        from_status = original.status
+        attrs = dict(original.attributes or {})
+        attrs["blocked_reason"] = f"Waiting on another team (handover {child.code})"
+        attrs["blocked_by_task_id"] = str(child.id)
+        original.attributes = attrs
+        original.status = "blocked"
+        await _record_status_history(session, original, from_status, "blocked", user_id, attrs["blocked_reason"])
+        original.updated_at = datetime.now(timezone.utc)
+        original.version += 1
+
+
+async def verify_handover(
+    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, data: HandoverVerify, if_match: Optional[str]
+) -> HandoverResponse:
+    """The sender accepts the receiving team's finished result: the handover is complete and their own task goes on."""
+    handover, child = await _linked_result(session, org_id, user_id, handover_id, if_match)
+    if child.status != "done":
+        raise InvalidStateTransitionError(child.status, "verified", "The receiving team hasn't finished it yet")
+    now = datetime.now(timezone.utc)
+    handover.status = "completed"
+    handover.verified_by = user_id
+    handover.verified_at = now
+    handover.result_note = data.note
+    original = await _get_task(session, org_id, handover.subject_id)
+    if original.status == "blocked" and (original.attributes or {}).get("blocked_by_task_id") == str(child.id):
+        attrs = dict(original.attributes or {})
+        attrs.pop("blocked_reason", None)
+        attrs.pop("blocked_by_task_id", None)
+        original.attributes = attrs
+        governed = await governing_stage(session, original.id)
+        category = governed[1].status_category if governed else None
+        original.status = status_in_stage(category, original.assignee_user_id) if category else (
+            "in_progress" if original.assignee_user_id else "open"
+        )
+        await _record_status_history(session, original, "blocked", original.status, user_id, "Handover result verified")
+        original.updated_at = now
+        original.version += 1
+    await session.flush()
+    return await _handover_response(session, handover)
+
+
+async def reject_handover_result(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    handover_id: uuid.UUID,
+    data: HandoverResultReject,
+    if_match: Optional[str],
+) -> HandoverResponse:
+    """The sender sends the result back: the receiving team's task reopens for rework, with the note."""
+    handover, child = await _linked_result(session, org_id, user_id, handover_id, if_match)
+    if child.status != "done":
+        raise InvalidStateTransitionError(child.status, "rework", "The receiving team hasn't finished it yet")
+    if await governing_stage(session, child.id) is not None or await _followed_a_workflow(session, child.id):
+        raise InvalidStateTransitionError(
+            "done", "rework", "Their task followed a workflow to its end: ask them again with a new handover"
+        )
+    now = datetime.now(timezone.utc)
+    child.status = "rework"
+    child.completed_at = None
+    child.progress_pct = 0
+    child.review_round += 1
+    await _record_status_history(session, child, "done", "rework", user_id, data.note)
+    notify.sent_back(session, child, user_id, data.note)
+    child.updated_at = now
+    child.version += 1
+    handover.result_note = data.note
+    await session.flush()
+    return await _handover_response(session, handover)
+
+
+async def _followed_a_workflow(session: AsyncSession, task_id: uuid.UUID) -> bool:
+    found = await session.scalar(
+        select(WorkflowInstance.id).where(
+            WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == task_id,
+            WorkflowInstance.governs_status.is_(True),
+        ).limit(1)
+    )
+    return found is not None
+
+
+async def _linked_result(
+    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, if_match: Optional[str]
+) -> tuple[Handover, Task]:
+    """A linked, accepted handover whose result the caller, its sender, may now decide on."""
+    handover = await _get_handover(session, org_id, handover_id)
+    if if_match is None:
+        raise PreconditionRequiredError()
+    if handover.mode != "link" or handover.child_task_id is None:
+        raise InvalidStateTransitionError(handover.status, "verified", "Only a linked handover has a result to verify")
+    if handover.status != "accepted":
+        raise InvalidStateTransitionError(handover.status, "verified")
+    if handover.requested_by != user_id:
+        raise NotHandoverSenderError()
+    child = await _get_task(session, org_id, handover.child_task_id)
+    return handover, child
 
 
 async def reject_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, handover_id: uuid.UUID, data: HandoverReject, if_match: Optional[str]) -> HandoverResponse:
@@ -2221,7 +2617,7 @@ async def reject_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uui
     handover.rejection_reason = data.reason
 
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 async def cancel_handover(
@@ -2240,7 +2636,7 @@ async def cancel_handover(
     withdrawn = f"Withdrawn: {data.reason}"
     handover.notes = f"{handover.notes}\n{withdrawn}" if handover.notes else withdrawn
     await session.flush()
-    return _to_handover_response(handover)
+    return await _handover_response(session, handover)
 
 
 # --- Recurring task rules ------------------------------------------------
@@ -2258,6 +2654,11 @@ def _to_recurring_rule_response(rule: RecurringTaskRule, template_code: str) -> 
         ends_at=rule.ends_at,
         status=rule.status,
         last_run_at=rule.last_run_at,
+        assignee=user_ref(rule.assignee_user_id),
+        reviewer=user_ref(rule.reviewer_user_id),
+        due_in_days=rule.due_in_days,
+        labels=list(rule.labels or []),
+        version=rule.version or 1,
     )
 
 
@@ -2278,7 +2679,26 @@ async def list_recurring_rules(session: AsyncSession, org_id: uuid.UUID, subject
     return PageResponse(data=[_to_recurring_rule_response(r, template_codes[r.template_id]) for r in rows], page=page)
 
 
-async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: RecurringRuleCreate) -> RecurringRuleResponse:
+async def _check_rule_people(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    unit_id: Optional[uuid.UUID],
+    assignee_id: Optional[uuid.UUID],
+    reviewer_id: Optional[uuid.UUID],
+) -> None:
+    """A rule's assignee may be given the team's work; its reviewer is someone else, active in the company."""
+    if assignee_id is not None:
+        await ensure_assignable(session, people, org_id, unit_id, assignee_id)
+    if reviewer_id is None:
+        return
+    if reviewer_id == assignee_id or not await people.people(org_id, user_id=reviewer_id):
+        raise ReviewerNotAllowedError()
+
+
+async def create_recurring_rule(
+    session: AsyncSession, people: PeopleDirectory, org_id: uuid.UUID, data: RecurringRuleCreate
+) -> RecurringRuleResponse:
     try:
         occurrences = series(data.rrule, data.starts_at, data.timezone or "UTC")
     except ValueError as exc:
@@ -2293,6 +2713,7 @@ async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: 
     template = template_res.scalars().first()
     if not template:
         raise TaskTemplateNotFoundError(data.template_code)
+    await _check_rule_people(session, people, org_id, data.owning_unit_id, data.assignee_user_id, data.reviewer_user_id)
 
     rule = RecurringTaskRule(
         template_id=template.id,
@@ -2306,10 +2727,155 @@ async def create_recurring_rule(session: AsyncSession, org_id: uuid.UUID, data: 
         next_run_at=first,
         ends_at=data.ends_at,
         status="active",
+        assignee_user_id=data.assignee_user_id,
+        reviewer_user_id=data.reviewer_user_id,
+        due_in_days=data.due_in_days,
+        labels=data.labels,
+        version=1,
     )
     session.add(rule)
     await session.flush()
     return _to_recurring_rule_response(rule, template.code)
+
+
+async def update_recurring_rule(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    org_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    data: RecurringRuleUpdate,
+    if_match: Optional[str],
+) -> RecurringRuleResponse:
+    """
+    Pause, resume, end or change a rule. The write is conditional on the version, status and
+    next run that were read, so it never crosses the worker making a task at the same moment
+    (the worker's own move is conditional the same way, services/recurring.py): one of them
+    wins, the other finds nothing to do (worker) or a version conflict (here, read again).
+    """
+    rule = (
+        await session.execute(
+            select(RecurringTaskRule).where(RecurringTaskRule.id == rule_id, RecurringTaskRule.organization_id == org_id)
+        )
+    ).scalars().first()
+    if rule is None:
+        raise RecurringRuleNotFoundError(str(rule_id))
+    _check_if_match(if_match, rule.version or 1)
+    if rule.status == "ended":
+        raise InvalidStateTransitionError("ended", data.status or "changed", "An ended rule stays ended: make a new one")
+
+    sent = data.model_fields_set
+    if "owning_unit_id" in sent and data.owning_unit_id is None:
+        raise ValidationFailedError("owning_unit_id", "A rule's tasks need a team")
+    values: dict = {
+        field: getattr(data, field)
+        for field in ("owning_unit_id", "assignee_user_id", "reviewer_user_id", "due_in_days", "ends_at")
+        if field in sent
+    }
+    if "labels" in sent:
+        values["labels"] = data.labels or []
+
+    unit_id = values.get("owning_unit_id", rule.owning_unit_id)
+    assignee_id = values.get("assignee_user_id", rule.assignee_user_id)
+    reviewer_id = values.get("reviewer_user_id", rule.reviewer_user_id)
+    if sent & {"owning_unit_id", "assignee_user_id", "reviewer_user_id"}:
+        await _check_rule_people(session, people, org_id, unit_id, assignee_id, reviewer_id)
+
+    status_to = data.status if "status" in sent and data.status else rule.status
+    values["status"] = status_to
+    if status_to != "ended":
+        values.update(_rescheduled(rule, data, sent, status_to, values.get("ends_at", rule.ends_at)))
+
+    values["version"] = (rule.version or 1) + 1
+    moved = await session.execute(
+        update(RecurringTaskRule)
+        .where(
+            RecurringTaskRule.id == rule.id,
+            RecurringTaskRule.version == rule.version,
+            RecurringTaskRule.status == rule.status,
+            RecurringTaskRule.next_run_at == rule.next_run_at,
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if moved.rowcount != 1:
+        raise VersionConflictError(rule.version or 1)
+    await session.refresh(rule)
+    template_code = (await session.execute(select(TaskTemplate.code).where(TaskTemplate.id == rule.template_id))).scalar_one()
+    return _to_recurring_rule_response(rule, template_code)
+
+
+def _rescheduled(
+    rule: RecurringTaskRule, data: RecurringRuleUpdate, sent: set[str], status_to: str, ends_at: Optional[datetime]
+) -> dict:
+    """
+    When the next task comes, for a rule that stays (or becomes) active or paused: a new rule or
+    time zone starts the series again from now; resuming skips what was missed while paused.
+    RRULE_INVALID when nothing would come before `ends_at`.
+    """
+    now = datetime.now(timezone.utc)
+    new_schedule = bool(sent & {"rrule", "timezone"})
+    resumed = rule.status == "paused" and status_to == "active"
+    if not new_schedule and not resumed and "ends_at" not in sent:
+        return {}
+    rrule = data.rrule if "rrule" in sent and data.rrule else rule.rrule
+    zone = data.timezone if "timezone" in sent and data.timezone else rule.timezone
+    start = now if new_schedule else (rule.series_start or rule.next_run_at)
+    try:
+        occurrences = series(rrule, start, zone)
+    except ValueError as exc:
+        raise RRuleInvalidError() from exc
+    if new_schedule:
+        following = occurrences.first_from(now)
+    elif resumed:
+        following = occurrences.next_after(now)
+    else:
+        following = as_utc(rule.next_run_at)
+    if following is None or (ends_at is not None and following > as_utc(ends_at)):
+        raise RRuleInvalidError()
+    values: dict = {"next_run_at": following}
+    if new_schedule:
+        values.update(rrule=rrule, timezone=zone, series_start=now)
+    return values
+
+
+_MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def recurring_title(title_template: str, day: date) -> str:
+    """
+    A recurring task's title: the template's `{date}` (2026-12-01), `{month}` (12),
+    `{month_name}` (December) and `{year}` (2026) filled in; with none of them, the day after it.
+    """
+    placeholders = {
+        "{date}": day.isoformat(),
+        "{month_name}": _MONTH_NAMES[day.month - 1],
+        "{month}": f"{day.month:02d}",
+        "{year}": str(day.year),
+    }
+    if not any(key in title_template for key in placeholders):
+        return f"{title_template} · {day.isoformat()}"
+    title = title_template
+    for key, value in placeholders.items():
+        title = title.replace(key, value)
+    return title
+
+
+async def _still_a_reviewer(
+    people: PeopleDirectory, org_id: uuid.UUID, reviewer_id: Optional[uuid.UUID], assignee_id: Optional[uuid.UUID]
+) -> Optional[uuid.UUID]:
+    """
+    The rule's reviewer for this task, unless they now do the task themselves or have left. If
+    identity can't say right now, they stay: the task is made either way.
+    """
+    if reviewer_id is None or reviewer_id == assignee_id:
+        return None
+    try:
+        return reviewer_id if await people.people(org_id, user_id=reviewer_id) else None
+    except TeamMembersUnavailableError:
+        return reviewer_id
 
 
 async def create_recurring_task(
@@ -2333,8 +2899,9 @@ async def create_recurring_task(
     profile = await load_profile(session, template.task_type_id)
     if task_type is None or profile.archived:
         return None
-    day = local_day.isoformat()
-    title = template.title_template.replace("{date}", day) if "{date}" in template.title_template else f"{template.title_template} · {day}"
+    title = recurring_title(template.title_template, local_day)
+    assignee_id = await keep_if_assignable(session, people, rule.organization_id, rule.owning_unit_id, rule.assignee_user_id)
+    reviewer_id = await _still_a_reviewer(people, rule.organization_id, rule.reviewer_user_id, assignee_id)
     task = await _insert_task(
         session,
         rule.organization_id,
@@ -2347,14 +2914,14 @@ async def create_recurring_task(
         title=title[:255],
         description=template.description,
         owning_unit_id=rule.owning_unit_id,
-        assignee_user_id=None,
-        reviewer_user_id=None,
+        assignee_user_id=assignee_id,
+        reviewer_user_id=reviewer_id,
         priority=template.default_priority,
         start_at=occurrence,
-        due_at=None,
+        due_at=occurrence + timedelta(days=rule.due_in_days) if rule.due_in_days is not None else None,
         estimate_minutes=template.estimate_minutes,
         parent_task_id=None,
-        attributes={"labels": []},
+        attributes={"labels": list(rule.labels or [])},
         source="recurring",
         created_at=now,
         checklist=[(item["text"], item.get("mandatory", True)) for item in template.checklist or []],
@@ -2369,43 +2936,39 @@ async def create_recurring_task(
 # --- Tasks Summary for Home/Gateway ------------------------------------------
 
 
-async def get_tasks_summary(session: AsyncSession, org_id: uuid.UUID, caller_user_id: uuid.UUID) -> dict:
+async def get_tasks_summary(
+    session: AsyncSession, org_id: uuid.UUID, caller_user_id: uuid.UUID, owning_unit_id: Optional[uuid.UUID] = None
+) -> dict:
+    """
+    The caller's own counts for Home: open work assigned to them (and of it, due today and
+    overdue), work waiting for their review, and work they gave someone else that is still open.
+    With `owning_unit_id`, only that team's tasks. Only their own tasks are counted, so no view
+    rule is needed.
+    """
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, 0, 0, 0, tzinfo=timezone.utc)
     today_end = datetime(now.year, now.month, now.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
-
     open_statuses = sorted(_OPEN_TASK_STATUSES)
 
-    open_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-    )
-    open_res = await session.execute(open_q)
-    assigned_open = int(open_res.scalar_one() or 0)
+    async def count(*conditions: ColumnElement[bool]) -> int:
+        query = select(func.count(Task.id)).where(Task.organization_id == org_id, *conditions)
+        if owning_unit_id is not None:
+            query = query.where(Task.owning_unit_id == owning_unit_id)
+        return int((await session.execute(query)).scalar_one() or 0)
 
-    due_today_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-        Task.due_at >= today_start,
-        Task.due_at <= today_end,
-    )
-    due_today_res = await session.execute(due_today_q)
-    due_today = int(due_today_res.scalar_one() or 0)
-
-    overdue_q = select(func.count(Task.id)).where(
-        Task.organization_id == org_id,
-        Task.assignee_user_id == caller_user_id,
-        Task.status.in_(open_statuses),
-        Task.due_at < now,
-    )
-    overdue_res = await session.execute(overdue_q)
-    overdue = int(overdue_res.scalar_one() or 0)
-
+    mine_open = (Task.assignee_user_id == caller_user_id, Task.status.in_(open_statuses))
     return {
-        "assigned_open": assigned_open,
-        "due_today": due_today,
-        "overdue": overdue,
+        "assigned_open": await count(*mine_open),
+        "due_today": await count(*mine_open, Task.due_at >= today_start, Task.due_at <= today_end),
+        "overdue": await count(*mine_open, Task.due_at < now),
+        "waiting_for_my_review": await count(
+            Task.reviewer_user_id == caller_user_id, Task.status.in_(sorted(_WAITING_FOR_REVIEW))
+        ),
+        # Given to someone else or to a team's queue, and not finished yet.
+        "given_by_me_in_progress": await count(
+            Task.created_by == caller_user_id,
+            or_(Task.assignee_user_id.is_(None), Task.assignee_user_id != caller_user_id),
+            Task.status.in_(open_statuses),
+        ),
     }
 

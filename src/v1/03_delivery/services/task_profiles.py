@@ -291,6 +291,25 @@ def response_sla(task: Task, profile: Profile, now: datetime, calendar: Optional
     }
 
 
+def stage_sla(
+    task: Task, target: Optional[int], entered_at: datetime, paused_base: Optional[int], now: datetime,
+    calendar: Optional[WorkCalendar] = None,
+) -> Optional[dict]:
+    """A workflow stage's own clock (B13): from entering the stage, less the pauses since then."""
+    if not target or task.status in ("done", "cancelled"):
+        return None
+    started = as_utc(entered_at)
+    paused = max(0, paused_minutes(task, now, calendar) - int(paused_base or 0))
+    due_at = clock_add(started, target + paused, calendar)
+    elapsed = clock_minutes(started, now, calendar) - paused
+    consumed = round(max(0.0, elapsed) / target * 100, 1)
+    state = "paused" if (task.attributes or {}).get("sla_paused_since") else _running_state(consumed)
+    return {
+        "kind": "stage", "state": state, "due_at": due_at, "consumed_pct": consumed, "target_minutes": target,
+        "paused_minutes": paused, "working_hours": calendar is not None, "started_at": started,
+    }
+
+
 def _running_state(consumed_pct: float) -> str:
     if consumed_pct >= 100:
         return "breached"

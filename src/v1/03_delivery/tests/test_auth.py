@@ -12,8 +12,8 @@ from dependencies import get_identity_client
 from main import app
 from models.task import Task
 from models.task_template import TaskType
-from exceptions import TeamMembersUnavailableError
-from services.identity_client import ACTOR_PATH, PEOPLE_PATH, IdentityClient
+from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, TeamMembersUnavailableError
+from services.identity_client import ACTOR_PATH, ORG_UNITS_PATH, PEOPLE_NAMES_PATH, PEOPLE_PATH, IdentityClient
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -239,3 +239,57 @@ async def test_an_identity_without_units_limits_nothing():
 
     actor = await _people_client(handler).resolve_actor(TOKEN, None)
     assert (actor.units_for("delivery.task.read"), actor.member_unit_ids) == (None, frozenset())
+
+
+async def test_names_are_asked_of_identity_for_the_ids_given():
+    asha, ravi = uuid.uuid4(), uuid.uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": str(asha), "name": "Asha"}, {"id": str(ravi), "name": "Ravi"}]})
+
+    assert await _people_client(handler).people_names(TEST_ORG_ID, [asha, ravi]) == {asha: "Asha", ravi: "Ravi"}
+    assert seen[0].url.path == PEOPLE_NAMES_PATH
+    assert seen[0].url.params.get_list("user_id") == [str(asha), str(ravi)]
+    assert seen[0].url.params["organization_id"] == str(TEST_ORG_ID)
+    assert seen[0].headers["X-FBOS-Internal-Token"] == "internal-secret"
+
+
+async def test_no_ids_asks_nothing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("identity should not be asked")
+
+    assert await _people_client(handler).people_names(TEST_ORG_ID, []) == {}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(404, json={"detail": "Not Found"}),  # an identity that predates /internal/people/names
+        httpx.Response(503, json={"code": "SERVICE_UNAVAILABLE"}),
+        httpx.Response(200, json={"unexpected": True}),
+    ],
+)
+async def test_names_identity_cannot_give_are_unavailable(answer):
+    with pytest.raises(PeopleNamesUnavailableError):
+        await _people_client(lambda request: answer).people_names(TEST_ORG_ID, [uuid.uuid4()])
+
+
+async def test_units_are_asked_of_identity_with_their_status():
+    team = uuid.uuid4()
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"id": str(team), "code": "DEV", "name": "Dev", "unit_type": "team", "status": "active"}]})
+
+    found = await _people_client(handler).org_units(TEST_ORG_ID, [team])
+    assert (found[team].name, found[team].status) == ("Dev", "active")
+    assert seen[0].url.path == ORG_UNITS_PATH
+    assert seen[0].url.params.get_list("unit_id") == [str(team)]
+
+
+async def test_units_identity_cannot_give_are_unavailable():
+    with pytest.raises(OrgUnitsUnavailableError):
+        await _people_client(lambda request: httpx.Response(503, json={})).org_units(TEST_ORG_ID, [uuid.uuid4()])

@@ -48,6 +48,37 @@ class StageTaskDef(BaseModel):
 StatusCategory = Literal["open", "in_progress", "in_review", "done", "cancelled"]
 
 
+class ReviewerSelector(BaseModel):
+    """
+    Who checks a review stage (B2): a named person, or a pool: the people of `unit_id` (or below)
+    who hold `permission` (default: delivery.task.review). Both may be given: the named person or
+    the pool. Whoever did the work never checks it when the maker-checker setting is on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: Optional[uuid.UUID] = None
+    unit_id: Optional[uuid.UUID] = None
+    permission: Optional[str] = Field(None, min_length=1, max_length=200)
+
+
+class StageChecklistItemDef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(..., min_length=1, max_length=500)
+    mandatory: bool = True
+
+
+class StageEvidenceDef(BaseModel):
+    """A document the stage needs attached to the task while it is in the stage (documents service category)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(..., min_length=1, max_length=200)
+    document_category_code: str = Field(..., min_length=1, max_length=100)
+    mandatory: bool = True
+
+
 class StageDef(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -62,6 +93,18 @@ class StageDef(BaseModel):
     task_templates: list[StageTaskDef] = Field(default_factory=list)
     status_category: Optional[StatusCategory] = Field(
         None, description="For a workflow tasks follow: the task's status while it is in this stage."
+    )
+    reviewer_selector: Optional[ReviewerSelector] = Field(
+        None, description="A review stage's checker; without one, the task's reviewer or anyone allowed to review."
+    )
+    sla_minutes: Optional[int] = Field(
+        None, ge=1, le=525600, description="How long a task may stay in the stage, in minutes (working time with working_hours)."
+    )
+    checklist: list[StageChecklistItemDef] = Field(
+        default_factory=list, max_length=50, description="Items made on the task each time it enters the stage."
+    )
+    evidence: list[StageEvidenceDef] = Field(
+        default_factory=list, max_length=20, description="Documents to attach to the task while it is in the stage."
     )
 
 
@@ -83,6 +126,8 @@ class WorkflowTemplateStage(BaseModel):
     code: str
     name: str
     status_category: StatusCategory
+    # The template's name for the team doing this stage (e.g. DEV_TEAM); null: the workflow's own team.
+    team_ref: Optional[str] = None
 
 
 class WorkflowTemplateResponse(BaseModel):
@@ -95,6 +140,8 @@ class WorkflowTemplateResponse(BaseModel):
     stages: list[WorkflowTemplateStage]
     # The steps' names, in order.
     steps: list[str]
+    # The teams to map to the company's units when installing (team_map), each once.
+    required_refs: list[str] = Field(default_factory=list)
 
 
 class WorkflowTemplateInstall(BaseModel):
@@ -102,6 +149,9 @@ class WorkflowTemplateInstall(BaseModel):
 
     code: Optional[str] = Field(None, pattern=r"^[a-z0-9\-]+$", description="The workflow's code in the company; default: the template's")
     name: Optional[str] = Field(None, min_length=1, max_length=255, description="Default: the template's name")
+    team_map: dict[str, uuid.UUID] = Field(
+        default_factory=dict, description="Each of the template's required_refs → the company unit that does those stages."
+    )
 
 
 class WorkflowVersionContent(BaseModel):
@@ -241,3 +291,14 @@ class InstanceHistoryItemResponse(BaseModel):
     type: InstanceHistoryEventType
     stage_code: Optional[str] = None
     details: dict = Field(default_factory=dict)
+
+
+class BuilderOptions(BaseModel):
+    """What the workflow builder needs to offer for a stage's and a step's fields (B13)."""
+
+    # Codes a step's allowed_permission and a stage checker's permission may name.
+    permissions: list[str]
+    # What a step's `condition` and a stage's `exit_criteria` (JSON Logic) are evaluated against.
+    condition_context: str
+    # A stage's time limit: `sla_minutes` runs a clock; `sla_policy_code` only names a policy.
+    sla: str

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
@@ -36,6 +36,8 @@ class ChecklistItemResponse(BaseModel):
     done: bool
     done_by: Optional[UserRef] = None
     done_at: Optional[datetime] = None
+    # The workflow stage the item belongs to (B6); null: the task's own item.
+    stage_code: Optional[str] = None
 
 
 class ChecklistItemUpdate(BaseModel):
@@ -48,9 +50,12 @@ class ChecklistItemUpdate(BaseModel):
 
 
 class TaskSla(BaseModel):
-    """A clock from the task type's SLA targets: response (until started) or resolution (until done)."""
+    """
+    A clock: from the task type's SLA targets, response (until started) or resolution (until
+    done); or a workflow stage's own limit, stage (until the task moves on from the stage).
+    """
 
-    kind: Literal["response", "resolution"] = "resolution"
+    kind: Literal["response", "resolution", "stage"] = "resolution"
     state: Literal["running", "paused", "at_risk", "breached", "met", "breached_closed"]
     due_at: datetime
     consumed_pct: float
@@ -203,10 +208,24 @@ class CustomFieldScope(BaseModel):
     vertical_id: Optional[uuid.UUID] = None
 
 
+class StageChecker(BaseModel):
+    """Who checks the review stage the task is in (B2): a named person, and/or a team's pool holding `permission`."""
+
+    user: Optional[UserRef] = None
+    unit: Optional[UnitRef] = None
+    permission: Optional[str] = None
+
+
 class GoverningStage(BaseModel):
     code: str
     name: str
     status_category: Optional[str] = None
+    # Set when the stage is a review that names its checker; null: the task's reviewer or anyone allowed to review.
+    checker: Optional[StageChecker] = None
+    # The stage's own time limit (B13), when it has one.
+    sla: Optional[TaskSla] = None
+    # What the stage's clock is measured from (target minutes, entered at, paused base); not sent.
+    _clock: Optional[tuple] = PrivateAttr(default=None)
 
 
 class GoverningWorkflow(BaseModel):
@@ -217,6 +236,8 @@ class GoverningWorkflow(BaseModel):
     stage: GoverningStage
     # A step waits for its approval: the task stays where it is until it's decided.
     waiting_approval: bool = False
+    # On the stage board only: whether the caller may move the task on from its stage.
+    can_move: Optional[bool] = None
 
 
 class TaskStepRequest(BaseModel):
@@ -226,6 +247,14 @@ class TaskStepRequest(BaseModel):
 
     transition_code: str
     reason: Optional[str] = None
+
+
+class TaskTemplateRef(BaseModel):
+    """The task template (checklist) a task was made from, e.g. by a monthly rule."""
+
+    id: uuid.UUID
+    code: str
+    title: str
 
 
 class TaskResponse(BaseModel):
@@ -242,6 +271,13 @@ class TaskResponse(BaseModel):
     work_unit_id: Optional[uuid.UUID] = None
     workflow: Optional[dict] = None
     owning_unit: Optional[UnitRef] = None
+    # Across teams (B8): where the work came from, where it is now (= owning_unit), who asked for
+    # it (a request's sender), who does it now and who checks it now.
+    origin_unit: Optional[UnitRef] = None
+    current_unit: Optional[UnitRef] = None
+    requested_by: Optional[UserRef] = None
+    current_performer: Optional[UserRef] = None
+    current_checker: Optional[UserRef] = None
     assignee: Optional[UserRef] = None
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None
@@ -263,6 +299,9 @@ class TaskResponse(BaseModel):
     attributes: dict = Field(default_factory=dict)
     custom_field_scope: CustomFieldScope = Field(default_factory=CustomFieldScope)
     governing_workflow: Optional[GoverningWorkflow] = None
+    template: Optional[TaskTemplateRef] = None
+    # On the stage board only: how many tasks it still waits for (unfinished dependencies).
+    dependencies_open: Optional[int] = None
     version: int
     created_by: Optional[UserRef] = None
     created_at: datetime
@@ -292,6 +331,14 @@ class DependencyResponse(BaseModel):
     dependency_type: DependencyType
 
 
+class BoardStep(BaseModel):
+    """A step out of a stage column (group_by=stage): taken with POST /tasks/{id}/transitions."""
+
+    code: str
+    name: str
+    to_stage: str
+
+
 class BoardColumn(BaseModel):
     key: str
     label: Optional[str] = None
@@ -299,10 +346,21 @@ class BoardColumn(BaseModel):
     count: int
     tasks: list[TaskResponse] = Field(default_factory=list)
     has_more: bool = False
+    # A workflow stage's column (group_by=stage, B5): its order, status, team, checker, SLA
+    # policy and steps; next_cursor pages this column alone (column=<key>&cursor=<it>).
+    seq: Optional[int] = None
+    status_category: Optional[str] = None
+    team: Optional[UnitRef] = None
+    checker: Optional[StageChecker] = None
+    sla: Optional[str] = None
+    steps: list[BoardStep] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
 
 
 class BoardResponse(BaseModel):
-    group_by: Literal["status", "assignee", "priority", "task_type"]
+    group_by: Literal["status", "assignee", "priority", "task_type", "stage"]
+    # The workflow whose stages are the columns (group_by=stage).
+    workflow: Optional[str] = None
     columns: list[BoardColumn]
 
 
@@ -340,6 +398,8 @@ class ReviewResponse(BaseModel):
     id: uuid.UUID
     round: int
     reviewer: UserRef
+    # Whose work was checked (the assignee then); null for reviews made before this was kept.
+    maker: Optional[UserRef] = None
     result: Literal["pass", "fail"]
     rating: Optional[int] = None
     feedback: Optional[str] = None
@@ -417,6 +477,11 @@ class HandoverCreate(BaseModel):
     reason: str = Field(..., min_length=1)
     notes: Optional[str] = None
     attach_document_ids: Optional[list[uuid.UUID]] = None
+    mode: Literal["move", "link"] = Field(
+        "move",
+        description="move: the task goes to the receiving team. link (tasks only): they get a child task; you keep yours and verify their result.",
+    )
+    due_at: Optional[datetime] = Field(None, description="link: when the receiving team's task is due.")
 
 
 class HandoverResponse(BaseModel):
@@ -426,7 +491,7 @@ class HandoverResponse(BaseModel):
     subject: SubjectRef
     from_unit: UnitRef
     to_unit: UnitRef
-    status: Literal["requested", "accepted", "rejected", "returned", "cancelled"]
+    status: Literal["requested", "accepted", "rejected", "returned", "cancelled", "completed"]
     requested_by: UserRef
     reason: str
     notes: Optional[str] = None
@@ -434,6 +499,14 @@ class HandoverResponse(BaseModel):
     responded_at: Optional[datetime] = None
     rejection_reason: Optional[str] = None
     created_at: datetime
+    mode: Literal["move", "link"] = "move"
+    due_at: Optional[datetime] = None
+    # link: the receiving team's task, and where its result stands for the sender.
+    child_task_id: Optional[uuid.UUID] = None
+    result_status: Optional[Literal["in_progress", "awaiting_verification", "verified"]] = None
+    verified_by: Optional[UserRef] = None
+    verified_at: Optional[datetime] = None
+    result_note: Optional[str] = None
 
 
 class HandoverAccept(BaseModel):
@@ -457,6 +530,20 @@ class HandoverReject(BaseModel):
     reason: str = Field(..., min_length=1)
 
 
+class HandoverVerify(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: Optional[str] = None
+
+
+class HandoverResultReject(BaseModel):
+    """The sender sends the receiving team's result back: their task reopens with the note."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(..., min_length=1)
+
+
 # --- Recurring task rules ----------------------------------------------
 
 
@@ -470,6 +557,31 @@ class RecurringRuleCreate(BaseModel):
     timezone: Optional[str] = "UTC"
     starts_at: datetime
     ends_at: Optional[datetime] = None
+    # For each task the rule makes (all optional; without them the team's policy gives it out).
+    assignee_user_id: Optional[uuid.UUID] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
+    labels: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RecurringRuleUpdate(BaseModel):
+    """
+    A change to a rule (send its `version` as If-Match). Only the fields sent change; send null
+    to clear an optional one. `status`: pause or resume it, or end it for good (`ended`).
+    A new `rrule` or `timezone` starts the series again from now.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Optional[Literal["active", "paused", "ended"]] = None
+    rrule: Optional[str] = Field(None, min_length=1, max_length=255)
+    timezone: Optional[str] = None
+    ends_at: Optional[datetime] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    assignee_user_id: Optional[uuid.UUID] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    due_in_days: Optional[int] = Field(None, ge=0, le=366)
+    labels: Optional[list[str]] = Field(None, max_length=20)
 
 
 class RecurringRuleResponse(BaseModel):
@@ -486,3 +598,8 @@ class RecurringRuleResponse(BaseModel):
     status: Literal["active", "paused", "ended"]
     # When the worker last made a task from the rule.
     last_run_at: Optional[datetime] = None
+    assignee: Optional[UserRef] = None
+    reviewer: Optional[UserRef] = None
+    due_in_days: Optional[int] = None
+    labels: list[str] = Field(default_factory=list)
+    version: int = 1

@@ -30,6 +30,19 @@ class Stage(Base):
     # In a workflow a task type follows: the task's status while it is here (open, in_progress,
     # in_review, done or cancelled). Added by the migration `e7c2a5d8f3b1`.
     status_category: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # A review stage's checker (schemas/workflows.py ReviewerSelector): {user_id?, unit_id?,
+    # permission?}. Null: the task's reviewer or anyone allowed to review, as before. B2,
+    # added by the migration `a4c6e8f0b2d3`.
+    reviewer_selector: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # What the stage needs before the task moves on (B6, migration `c7e9a1b3d5f6`): checklist
+    # items [{text, mandatory}] made on the task when it enters, and documents [{label,
+    # document_category_code, mandatory}] attached while it is here.
+    checklist: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    evidence: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # The stage's own time limit (B13, migration `e9a1c3d5f7b8`): minutes the task may stay in the
+    # stage, counted like its type's time limits (working time with the `working_hours` setting,
+    # paused while it is blocked with the clock paused), alerted like them (`team_alerts`).
+    sla_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class Transition(Base):

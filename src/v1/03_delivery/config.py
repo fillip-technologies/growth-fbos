@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
 
+    # A workflow stage's required documents (B6) are checked with the documents service's
+    # /internal/subject-documents. Unreachable: such a stage can't be left (never passed unchecked).
+    documents_service_url: str = "http://localhost:8005"
+    documents_timeout_seconds: float = 5.0
+
     # Notifications about tasks go to the communication service's /internal/notifications,
     # sent by the background worker (services/outbox_worker.py) from the outbox.
     communication_service_url: str = ""

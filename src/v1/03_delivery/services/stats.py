@@ -1,6 +1,7 @@
 """Counts over the tasks and projects someone may see: GROUP BY queries on the same filtered
 queries the task list, board and project list use, so the numbers match those screens."""
 import uuid
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -53,6 +54,9 @@ async def task_stats(
     now: Optional[datetime] = None,
 ) -> TaskStats:
     now = now or datetime.now(timezone.utc)
+    # Workload counts a task for the team holding it, never also for the team it came from (B8).
+    if filters.view is not None:
+        filters = replace(filters, view=filters.view.for_writing())
     tasks = _filtered_tasks(org_id, caller_user_id, filters).subquery()
     is_late = and_(tasks.c.due_at.is_not(None), tasks.c.due_at < now)
 
