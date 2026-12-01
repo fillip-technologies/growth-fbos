@@ -199,6 +199,9 @@ class WorkUnitResponse(BaseModel):
     actual_end: Optional[date] = None
     billable: bool
     budget: dict = Field(default_factory=dict)
+    # Its plan (T5/T6): when its template was installed, and whether its team head still has to.
+    plan_installed_at: Optional[datetime] = None
+    needs_setup: bool = False
     attributes: dict = Field(default_factory=dict)
     # The project this is a workstream of, and how many workstreams this one has.
     parent: Optional["WorkUnitRef"] = None

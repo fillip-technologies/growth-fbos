@@ -2410,10 +2410,14 @@ async def _move_to_receiving_unit(
     handed_over = await _handover_subject(session, org_id, handover.subject_type, handover.subject_id)
     if assignee_user_id is not None and not isinstance(handed_over, Task):
         raise ValidationFailedError("assignee_user_id", "Only a handed-over task takes an assignee")
+    now = datetime.now(timezone.utc)
     handed_over.owning_unit_id = handover.to_unit_id
     handed_over.version += 1
-    handed_over.updated_at = datetime.now(timezone.utc)
+    handed_over.updated_at = now
     if not isinstance(handed_over, Task):
+        # A project without a plan yet waits for the receiving team head to install one (T6).
+        if handed_over.template_installed_at is None:
+            handed_over.setup_requested_at = now
         return None
     task = handed_over
     if assignee_user_id is not None:

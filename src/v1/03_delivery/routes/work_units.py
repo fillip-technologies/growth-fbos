@@ -152,11 +152,13 @@ async def list_work_units(
     sort: Optional[str] = Query(None),
     top_level: bool = Query(False, description="Projects only: their workstreams show under them"),
     parent_id: Optional[uuid.UUID] = Query(None, description="One project's workstreams"),
+    needs_setup: Optional[bool] = Query(None, description="Only projects waiting for their team head to install a template"),
 ) -> PageResponse[WorkUnitResponse]:
     """List work units: only those the caller may see (services/views.py)."""
     return await names(await service.list_work_units(
         session, org_id, status_, owning_unit_id, vertical_id, client_id, manager_user_id, health, q, limit, cursor,
         view=await project_view(session, actor), contract_id=contract_id, top_level=top_level, parent_id=parent_id,
+        setup_needed=needs_setup,
     ))
 
 

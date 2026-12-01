@@ -42,6 +42,9 @@ class WorkUnit(Base):
     )
     template_installed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     template_installed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # Waiting for its team head to install a template (T6): set when it is made from a template
+    # to install, or handed over to another team before it has a plan.
+    setup_requested_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Cross-service references (no foreign key constraints across microservices)
     vertical_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)

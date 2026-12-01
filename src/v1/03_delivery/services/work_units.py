@@ -483,6 +483,8 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
                 actual_end=work_unit.actual_end,
                 billable=work_unit.billable,
                 budget=_budget_amounts(budget),
+                plan_installed_at=work_unit.template_installed_at,
+                needs_setup=needs_setup(work_unit),
                 attributes=work_unit.attributes or {},
                 parent=_parent_ref(parents.get(work_unit.parent_work_unit_id)),
                 workstream_count=int(workstream_counts.get(work_unit.id, 0)),
@@ -511,6 +513,18 @@ async def _work_unit_response(session: AsyncSession, work_unit: WorkUnit) -> Wor
     return (await _work_unit_responses(session, [work_unit]))[0]
 
 
+_SETUP_DONE_STATUSES = ("completed", "closed", "cancelled")
+
+
+def needs_setup(work_unit: WorkUnit) -> bool:
+    """Waiting for its team head to install a template (T6)."""
+    return (
+        work_unit.setup_requested_at is not None
+        and work_unit.template_installed_at is None
+        and work_unit.status not in _SETUP_DONE_STATUSES
+    )
+
+
 async def list_work_units(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -527,6 +541,7 @@ async def list_work_units(
     contract_id: Optional[uuid.UUID] = None,
     top_level: bool = False,
     parent_id: Optional[uuid.UUID] = None,
+    setup_needed: Optional[bool] = None,
 ) -> PageResponse[WorkUnitResponse]:
     """
     Projects matching the filters; only those in `view` when someone may not see every project.
@@ -536,6 +551,12 @@ async def list_work_units(
     query = select(WorkUnit).where(WorkUnit.organization_id == org_id)
     if top_level:
         query = query.where(WorkUnit.parent_work_unit_id.is_(None))
+    if setup_needed:
+        query = query.where(
+            WorkUnit.setup_requested_at.is_not(None),
+            WorkUnit.template_installed_at.is_(None),
+            WorkUnit.status.notin_(_SETUP_DONE_STATUSES),
+        )
     if parent_id is not None:
         query = query.where(WorkUnit.parent_work_unit_id == parent_id)
     if view is not None:
@@ -635,6 +656,8 @@ async def _new_work_unit(
         objective=data.objective,
         work_unit_type_id=unit_type.id,
         template_version_id=template_version.id if template_version else None,
+        # Made from a template to install (T5): it waits for its team head to set it up.
+        setup_requested_at=datetime.now(timezone.utc) if template_version and is_structure_v2(template_version.structure) else None,
         vertical_id=data.vertical_id,
         owning_unit_id=data.owning_unit_id,
         client_id=client_id,
@@ -656,7 +679,8 @@ async def _new_work_unit(
     await session.flush()
     session.add(StatusHistory(work_unit_id=work_unit.id, from_status=None, to_status=work_unit.status, changed_by=user_id))
 
-    # Versions in the older shape are copied as before; a version 2 one is installed (T5).
+    # Versions in the older shape are copied as before; a version 2 one is installed by the
+    # team head (T5), so the project waits for that.
     if template_version and not is_structure_v2(template_version.structure):
         await _copy_template_structure(session, work_unit, template_version.structure or {})
     return work_unit

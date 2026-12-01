@@ -214,3 +214,36 @@ async def test_an_old_shape_template_has_nothing_to_install(async_client, db_ses
 
 def test_plan_fixture_is_not_changed_by_tests():
     assert copy.deepcopy(PLAN) == PLAN
+
+
+async def test_a_handed_over_project_waits_for_its_new_team_to_set_it_up(async_client, db_session):
+    from tests.test_smoke import legacy_template_version
+
+    sales, delivery = uuid.uuid4(), uuid.uuid4()
+    await template(async_client, "SITE", delivery)
+    project = await project_of(async_client, sales)
+    assert project["needs_setup"] is False
+    body = {"subject": {"type": "work.work_unit", "id": project["id"]}, "from_unit_id": str(sales), "to_unit_id": str(delivery), "reason": "Sold"}
+    handover = await ok(await async_client.post(f"{BASE}/handovers", json=body), 201)
+    await ok(await async_client.post(f"{BASE}/handovers/{handover['id']}/accept", json={}, headers={"If-Match": '"1"'}))
+
+    project = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}"))
+    assert (project["owning_unit"]["id"], project["needs_setup"], project["plan_installed_at"]) == (str(delivery), True, None)
+    waiting = await ok(await async_client.get(f"{BASE}/work-units", params={"needs_setup": "true"}))
+    assert [p["id"] for p in waiting["data"]] == [project["id"]]
+
+    # The receiving team's template is offered and installed; the project stops waiting.
+    await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs", json={"template_code": "SITE"}), 201)
+    project = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}"))
+    assert project["needs_setup"] is False and project["plan_installed_at"] is not None
+    assert (await ok(await async_client.get(f"{BASE}/work-units", params={"needs_setup": "true"})))["data"] == []
+
+    # Made from a template to install, a project waits too; from an old-shape one, it doesn't.
+    made = await project_of(async_client, delivery, work_unit_type_code=None, template_code="SITE")
+    assert made["needs_setup"] is True
+    await ok(await async_client.post(
+        f"{BASE}/templates", json={"code": "OLD", "name": "Old", "work_unit_type_code": "internal", "owning_unit_id": str(delivery)}
+    ), 201)
+    await legacy_template_version(db_session, "OLD", {"milestones": [{"code": "A", "name": "A"}]})
+    copied = await project_of(async_client, delivery, work_unit_type_code=None, template_code="OLD")
+    assert copied["needs_setup"] is False
