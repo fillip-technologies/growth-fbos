@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.boards as service
-from dependencies import CurrentActor, DatabaseSession, NameUsers, require_permission
+import services.template_installs as installs
+from dependencies import CurrentActor, DatabaseSession, NameUsers, People, require_permission
 from schemas.boards import (
     BoardColumnCreate,
     BoardColumnOrder,
@@ -27,6 +28,7 @@ from schemas.boards import (
     ModuleUpdate,
 )
 from schemas.common import PageMeta, PageResponse
+from schemas.template_installs import PlanTaskCard, TaskBoardPlace
 
 router = APIRouter(tags=["boards"])
 
@@ -192,3 +194,13 @@ async def unlink_task(board_id: uuid.UUID, module_id: uuid.UUID, task_id: uuid.U
     """Unlink a task from the module; the task doesn't change."""
     await service.unlink_task(session, actor, board_id, module_id, task_id)
     await session.commit()
+
+
+@router.put("/tasks/{task_id}/board-position", response_model=PlanTaskCard, dependencies=[CAN_READ])
+async def place_task_card(
+    names: NameUsers, task_id: uuid.UUID, payload: TaskBoardPlace, session: DatabaseSession, actor: CurrentActor, people: People
+) -> PlanTaskCard:
+    """Move a task card to a stage of its milestone's board (T5). The stage plans the work; the task's status is its own."""
+    card = await installs.place_task(session, actor, people, task_id, payload)
+    await session.commit()
+    return await names(card)

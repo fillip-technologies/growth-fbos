@@ -5,11 +5,13 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.stats as stats
+import services.template_installs as installs
 import services.work_units as service
 from services.views import project_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
+from schemas.template_installs import InstallPreview, ProjectPlan, TemplateChoice, TemplateInstall
 from schemas.work_units import (
     ChangeRequestApprove,
     ChangeRequestCreate,
@@ -563,3 +565,40 @@ async def reject_change_request(
     change_request = await service.reject_change_request(session, org_id, user_id, change_request_id, payload.reason, if_match)
     await session.commit()
     return await names(change_request)
+
+
+# --- Setting a project up from its team's template (T5) -------------------------------------
+
+CAN_INSTALL_TEMPLATE = Depends(require_permission(permissions.WORK_UNIT_INSTALL_TEMPLATE))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/template-installs/preview", response_model=InstallPreview,
+    dependencies=[CAN_INSTALL_TEMPLATE, CAN_READ],
+)
+async def preview_template_install(
+    names: NameUsers, work_unit_id: uuid.UUID, payload: TemplateChoice, session: DatabaseSession, actor: CurrentActor, people: People
+) -> InstallPreview:
+    """What installing the template would make: milestones, stages and tasks with their dates and suggested people. Saves nothing."""
+    return await names(await installs.preview_install(session, actor, people, work_unit_id, payload))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/template-installs", response_model=ProjectPlan, status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_INSTALL_TEMPLATE, CAN_READ],
+)
+async def install_template(
+    names: NameUsers, work_unit_id: uuid.UUID, payload: TemplateInstall, session: DatabaseSession, actor: CurrentActor, people: People
+) -> ProjectPlan:
+    """Install the template once, with the team head's people and dates: the project's milestones, stage boards and tasks."""
+    plan = await installs.install_template(session, actor, people, work_unit_id, payload)
+    await session.commit()
+    return await names(plan)
+
+
+@router.get("/work-units/{work_unit_id}/plan", response_model=ProjectPlan, dependencies=[CAN_READ])
+async def get_project_plan(
+    names: NameUsers, work_unit_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor, people: People
+) -> ProjectPlan:
+    """The project's milestones with their progress, each with its board of stages and task cards."""
+    return await names(await installs.project_plan(session, actor, people, work_unit_id))
