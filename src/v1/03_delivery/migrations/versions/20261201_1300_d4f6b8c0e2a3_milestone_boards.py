@@ -79,8 +79,9 @@ def downgrade() -> None:
             continue
         with op.batch_alter_table(table) as batch:
             for column, foreign_key, index in reversed(dropping):
-                if index and index in indexes:
-                    batch.drop_index(index)
+                # The foreign key first: MySQL keeps an index while a foreign key needs it.
                 if foreign_key and _foreign_key(table, column.name) in foreign_keys:
                     batch.drop_constraint(_foreign_key(table, column.name), type_='foreignkey')
+                if index and index in indexes:
+                    batch.drop_index(index)
                 batch.drop_column(column.name)
