@@ -19,6 +19,7 @@ import models  # noqa: F401 — registers every ORM class on Base.metadata
 from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, TeamMembersUnavailableError
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, OrgUnit, Person
+from services.names import name_cache
 from utils.timing import track_queries
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
@@ -96,6 +97,7 @@ def people() -> Iterator[FakePeopleDirectory]:
     identity client) doesn't run under the test client; tests/test_auth.py covers that client."""
     directory = FakePeopleDirectory()
     app.state.identity_client = directory
+    name_cache.clear()  # names kept from another test would hide this one's directory
     yield directory
     del app.state.identity_client
 
