@@ -53,14 +53,16 @@ class WorkTemplateCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=100, pattern=CODE_PATTERN)
     name: str = Field(..., min_length=1, max_length=255)
     work_unit_type_code: str
+    owning_unit_id: uuid.UUID = Field(..., description="The team that keeps the template and installs it")
 
 
 class WorkTemplateUpdate(BaseModel):
-    """Rename a template, or retire it so no new project uses it."""
+    """Rename a template, give it to another team, or retire it so no new project uses it."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = Field(None, min_length=1, max_length=255)
+    owning_unit_id: Optional[uuid.UUID] = None
     status: Optional[Literal["active", "retired"]] = None
 
 
@@ -71,6 +73,7 @@ class WorkTemplateResponse(BaseModel):
     code: str
     name: str
     work_unit_type_code: str
+    owning_unit: Optional[UnitRef] = None
     status: Literal["active", "retired"]
     published_version_no: Optional[int] = None
 

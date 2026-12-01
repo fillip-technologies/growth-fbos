@@ -10,6 +10,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.task_tracking import TimeEntry
+from models.work_unit_template import WorkTemplate
+from services.builtins import BUILTIN_WORK_UNIT_TYPE_IDS
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_smoke import BASE, create_project, create_task, if_match, ok
 
@@ -43,7 +45,7 @@ async def test_own_types_sit_next_to_the_built_in_ones(async_client, path, flag)
 
 async def test_project_templates_and_their_versions(async_client):
     template = await ok(
-        await async_client.post(f"{BASE}/templates", json={"code": "FIT-OUT", "name": "Office fit-out", "work_unit_type_code": "project"}),
+        await async_client.post(f"{BASE}/templates", json={"code": "FIT-OUT", "name": "Office fit-out", "work_unit_type_code": "project", "owning_unit_id": str(uuid.uuid4())}),
         201,
     )
     assert (template["work_unit_type_code"], template["published_version_no"]) == ("project", None)
@@ -54,7 +56,7 @@ async def test_project_templates_and_their_versions(async_client):
 
 
 async def test_a_template_is_renamed_retired_and_brought_back(async_client):
-    await ok(await async_client.post(f"{BASE}/templates", json={"code": "AUDIT", "name": "Audit", "work_unit_type_code": "internal"}), 201)
+    await ok(await async_client.post(f"{BASE}/templates", json={"code": "AUDIT", "name": "Audit", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
     await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": {}}), 201)
     await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions/1/publish", headers={"If-Match": '"1"'}))
 
@@ -97,7 +99,7 @@ async def test_a_template_is_renamed_retired_and_brought_back(async_client):
 
 
 async def test_templated_milestones_are_planned_from_the_project_start(async_client):
-    await ok(await async_client.post(f"{BASE}/templates", json={"code": "SITE", "name": "Website", "work_unit_type_code": "internal"}), 201)
+    await ok(await async_client.post(f"{BASE}/templates", json={"code": "SITE", "name": "Website", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
     fixed = (date.today() + timedelta(days=3)).isoformat()
     structure = {
         "milestones": [
@@ -140,7 +142,7 @@ async def test_templated_milestones_are_planned_from_the_project_start(async_cli
 
 
 async def test_templated_work_packages_are_read_back_phase_by_phase(async_client):
-    await ok(await async_client.post(f"{BASE}/templates", json={"code": "SHOP", "name": "Shop", "work_unit_type_code": "internal"}), 201)
+    await ok(await async_client.post(f"{BASE}/templates", json={"code": "SHOP", "name": "Shop", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
     team = str(uuid.uuid4())
     structure = {
         "phases": [{"seq": 1, "name": "Build"}, {"seq": 2, "name": "Launch"}],
@@ -338,3 +340,30 @@ async def test_a_handed_over_task_comes_off_its_assignee_and_keeps_the_history(a
         (reviewer, "reviewer", "Reviewer changed"),
         (next_reviewer, "reviewer", None),
     ]
+
+
+async def test_a_template_is_kept_by_a_team(async_client, db_session: AsyncSession):
+    design, build, other = (str(uuid.uuid4()) for _ in range(3))
+    made = await ok(await async_client.post(
+        f"{BASE}/templates", json={"code": "BRAND", "name": "Brand kit", "work_unit_type_code": "internal", "owning_unit_id": design}
+    ), 201)
+    assert made["owning_unit"]["id"] == design
+    missing = await async_client.post(f"{BASE}/templates", json={"code": "NOTEAM", "name": "No team", "work_unit_type_code": "internal"})
+    assert missing.status_code == 422
+    await ok(await async_client.post(
+        f"{BASE}/templates", json={"code": "SITE2", "name": "Site", "work_unit_type_code": "internal", "owning_unit_id": build}
+    ), 201)
+    # A template made before teams kept them belongs to the whole company: every team sees it.
+    db_session.add(WorkTemplate(organization_id=TEST_ORG_ID, work_unit_type_id=BUILTIN_WORK_UNIT_TYPE_IDS["internal"], code="OLD", name="Old"))
+    await db_session.commit()
+
+    def codes(page):
+        return sorted(t["code"] for t in page["data"])
+
+    assert codes(await ok(await async_client.get(f"{BASE}/templates", params={"owning_unit_id": design}))) == ["BRAND", "OLD"]
+    both = await ok(await async_client.get(f"{BASE}/templates", params=[("owning_unit_id", design), ("owning_unit_id", build)]))
+    assert codes(both) == ["BRAND", "OLD", "SITE2"]
+
+    moved = await ok(await async_client.patch(f"{BASE}/templates/BRAND", json={"owning_unit_id": other}))
+    assert moved["owning_unit"]["id"] == other
+    assert codes(await ok(await async_client.get(f"{BASE}/templates", params={"owning_unit_id": design}))) == ["OLD"]

@@ -82,12 +82,13 @@ async def list_templates(
     session: DatabaseSession,
     org_id: OrgId,
     status_: Optional[str] = Query(None, alias="status"),
+    owning_unit_id: Optional[list[uuid.UUID]] = Query(None, description="Only these teams' templates (and the company's)"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[WorkTemplateResponse]:
-    """List work templates."""
-    return await service.list_templates(session, org_id, status_, limit, cursor)
+    """List project templates, optionally only those kept by some teams (plus the company's own)."""
+    return await service.list_templates(session, org_id, status_, limit, cursor, owning_unit_ids=owning_unit_id)
 
 
 @router.post(
@@ -446,7 +447,7 @@ async def create_template(payload: WorkTemplateCreate, session: DatabaseSession,
 async def update_template(
     template_code: str, payload: WorkTemplateUpdate, session: DatabaseSession, org_id: OrgId
 ) -> WorkTemplateResponse:
-    """Rename a project template, or retire it so no new project starts from it."""
+    """Rename a project template, give it to another team, or retire it so no new project starts from it."""
     template = await service.update_template(session, org_id, template_code, payload)
     await session.commit()
     return template

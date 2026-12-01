@@ -195,7 +195,7 @@ async def create_template(session: AsyncSession, org_id: uuid.UUID, data: WorkTe
         raise DuplicateCodeError(data.code)
     unit_type = await _find_work_unit_type(session, org_id, data.work_unit_type_code)
     template = WorkTemplate(
-        organization_id=org_id, work_unit_type_id=unit_type.id,
+        organization_id=org_id, work_unit_type_id=unit_type.id, owning_unit_id=data.owning_unit_id,
         code=data.code, name=data.name, status="active",
     )
     session.add(template)
@@ -206,12 +206,14 @@ async def create_template(session: AsyncSession, org_id: uuid.UUID, data: WorkTe
 async def update_template(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateUpdate
 ) -> WorkTemplateResponse:
-    """Rename a template, or retire it (or bring it back). Its code, its
+    """Rename a template, give it to another team, or retire it (or bring it back). Its code, its
     kind of project and its versions don't change; projects already made from it keep theirs."""
     template = await _get_template_by_code(session, org_id, template_code)
     changes = data.model_dump(exclude_unset=True)
     if changes.get("name") is not None:
         template.name = changes["name"]
+    if changes.get("owning_unit_id") is not None:
+        template.owning_unit_id = changes["owning_unit_id"]
     if changes.get("status") is not None:
         template.status = changes["status"]
     await session.flush()
@@ -235,8 +237,12 @@ async def list_templates(
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
+    owning_unit_ids: Optional[list[uuid.UUID]] = None,
 ) -> PageResponse[WorkTemplateResponse]:
     query = select(WorkTemplate).where(WorkTemplate.organization_id == org_id)
+    if owning_unit_ids:
+        # Those teams' templates, and the whole company's (made before teams kept them).
+        query = query.where(or_(WorkTemplate.owning_unit_id.in_(owning_unit_ids), WorkTemplate.owning_unit_id.is_(None)))
     if status is not None:
         query = query.where(WorkTemplate.status == status)
     rows, page = await paginate(session, query, WorkTemplate, limit, cursor, order_by=WorkTemplate.code)
@@ -284,6 +290,7 @@ async def _template_responses(session: AsyncSession, templates: list[WorkTemplat
             code=template.code,
             name=template.name,
             work_unit_type_code=type_codes[template.work_unit_type_id],
+            owning_unit=unit_ref(template.owning_unit_id),
             status=template.status,
             published_version_no=published.get(template.id),
         )
