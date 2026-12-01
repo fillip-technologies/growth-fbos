@@ -57,13 +57,13 @@ async def test_a_template_is_renamed_retired_and_brought_back(async_client):
     await ok(await async_client.post(f"{BASE}/templates", json={"code": "AUDIT", "name": "Audit", "work_unit_type_code": "internal"}), 201)
     await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": {}}), 201)
     await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions/1/publish", headers={"If-Match": '"1"'}))
-    vertical_id = str(uuid.uuid4())
 
-    renamed = await ok(await async_client.patch(f"{BASE}/templates/AUDIT", json={"name": "Yearly audit", "vertical_id": vertical_id}))
-    assert (renamed["name"], renamed["vertical"]["id"], renamed["status"]) == ("Yearly audit", vertical_id, "active")
-    # Sending null clears the vertical; leaving a field out keeps it.
-    cleared = await ok(await async_client.patch(f"{BASE}/templates/AUDIT", json={"vertical_id": None}))
-    assert (cleared["name"], cleared["vertical"]) == ("Yearly audit", None)
+    renamed = await ok(await async_client.patch(f"{BASE}/templates/AUDIT", json={"name": "Yearly audit"}))
+    assert (renamed["name"], renamed["status"]) == ("Yearly audit", "active")
+    assert "vertical" not in renamed
+    # A template has no vertical any more: the company structure scopes projects.
+    refused_vertical = await async_client.patch(f"{BASE}/templates/AUDIT", json={"vertical_id": str(uuid.uuid4())})
+    assert refused_vertical.status_code == 422
 
     retired = await ok(await async_client.patch(f"{BASE}/templates/AUDIT", json={"status": "retired"}))
     assert retired["status"] == "retired"

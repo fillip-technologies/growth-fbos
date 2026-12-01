@@ -82,14 +82,13 @@ async def list_work_unit_types(
 async def list_templates(
     session: DatabaseSession,
     org_id: OrgId,
-    vertical_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[WorkTemplateResponse]:
     """List work templates."""
-    return await service.list_templates(session, org_id, vertical_id, status_, limit, cursor)
+    return await service.list_templates(session, org_id, status_, limit, cursor)
 
 
 @router.post(
@@ -451,7 +450,7 @@ async def create_template(payload: WorkTemplateCreate, session: DatabaseSession,
 async def update_template(
     template_code: str, payload: WorkTemplateUpdate, session: DatabaseSession, org_id: OrgId
 ) -> WorkTemplateResponse:
-    """Rename a project template, change its vertical, or retire it so no new project starts from it."""
+    """Rename a project template, or retire it so no new project starts from it."""
     template = await service.update_template(session, org_id, template_code, payload)
     await session.commit()
     return template

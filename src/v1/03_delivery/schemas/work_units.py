@@ -53,16 +53,14 @@ class WorkTemplateCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=100, pattern=CODE_PATTERN)
     name: str = Field(..., min_length=1, max_length=255)
     work_unit_type_code: str
-    vertical_id: Optional[uuid.UUID] = None
 
 
 class WorkTemplateUpdate(BaseModel):
-    """Rename a template, change its vertical (null: any), or retire it so no new project uses it."""
+    """Rename a template, or retire it so no new project uses it."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = Field(None, min_length=1, max_length=255)
-    vertical_id: Optional[uuid.UUID] = None
     status: Optional[Literal["active", "retired"]] = None
 
 
@@ -72,7 +70,6 @@ class WorkTemplateResponse(BaseModel):
     id: uuid.UUID
     code: str
     name: str
-    vertical: Optional[VerticalRef] = None
     work_unit_type_code: str
     status: Literal["active", "retired"]
     published_version_no: Optional[int] = None

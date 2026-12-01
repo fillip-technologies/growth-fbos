@@ -198,7 +198,7 @@ async def create_template(session: AsyncSession, org_id: uuid.UUID, data: WorkTe
         raise DuplicateCodeError(data.code)
     unit_type = await _find_work_unit_type(session, org_id, data.work_unit_type_code)
     template = WorkTemplate(
-        organization_id=org_id, work_unit_type_id=unit_type.id, vertical_id=data.vertical_id,
+        organization_id=org_id, work_unit_type_id=unit_type.id,
         code=data.code, name=data.name, status="active",
     )
     session.add(template)
@@ -209,14 +209,12 @@ async def create_template(session: AsyncSession, org_id: uuid.UUID, data: WorkTe
 async def update_template(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateUpdate
 ) -> WorkTemplateResponse:
-    """Rename a template, change its vertical, or retire it (or bring it back). Its code, its
+    """Rename a template, or retire it (or bring it back). Its code, its
     kind of project and its versions don't change; projects already made from it keep theirs."""
     template = await _get_template_by_code(session, org_id, template_code)
     changes = data.model_dump(exclude_unset=True)
     if changes.get("name") is not None:
         template.name = changes["name"]
-    if "vertical_id" in changes:
-        template.vertical_id = changes["vertical_id"]
     if changes.get("status") is not None:
         template.status = changes["status"]
     await session.flush()
@@ -237,14 +235,11 @@ async def list_template_versions(
 async def list_templates(
     session: AsyncSession,
     org_id: uuid.UUID,
-    vertical_id: Optional[uuid.UUID],
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
 ) -> PageResponse[WorkTemplateResponse]:
     query = select(WorkTemplate).where(WorkTemplate.organization_id == org_id)
-    if vertical_id is not None:
-        query = query.where(WorkTemplate.vertical_id == vertical_id)
     if status is not None:
         query = query.where(WorkTemplate.status == status)
     rows, page = await paginate(session, query, WorkTemplate, limit, cursor, order_by=WorkTemplate.code)
@@ -291,7 +286,6 @@ async def _template_responses(session: AsyncSession, templates: list[WorkTemplat
             id=template.id,
             code=template.code,
             name=template.name,
-            vertical=vertical_ref(template.vertical_id),
             work_unit_type_code=type_codes[template.work_unit_type_id],
             status=template.status,
             published_version_no=published.get(template.id, (None, None))[0],
@@ -578,10 +572,10 @@ async def list_work_units(
 
 async def _type_and_template_version(
     session: AsyncSession, org_id: uuid.UUID, data: WorkUnitCreate
-) -> tuple[WorkUnitType, Optional[WorkTemplateVersion], Optional[uuid.UUID]]:
+) -> tuple[WorkUnitType, Optional[WorkTemplateVersion]]:
     """What a new work unit is: a template's type and published version, or just a type."""
     if not data.template_code:
-        return await _find_work_unit_type(session, org_id, data.work_unit_type_code), None, None
+        return await _find_work_unit_type(session, org_id, data.work_unit_type_code), None
 
     template = await _get_template_by_code(session, org_id, data.template_code)
     if template.status != "active":
@@ -590,7 +584,7 @@ async def _type_and_template_version(
     unit_type = await session.get(WorkUnitType, template.work_unit_type_id)
     if data.work_unit_type_code and data.work_unit_type_code != unit_type.code:
         raise ValidationFailedError("work_unit_type_code", f"The template makes '{unit_type.code}' projects")
-    return unit_type, version, template.vertical_id
+    return unit_type, version
 
 
 async def create_work_unit(
@@ -636,7 +630,7 @@ def _workstream_create(project: WorkUnitCreate, stream: WorkstreamCreate, projec
 async def _new_work_unit(
     session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: WorkUnitCreate, parent: Optional[WorkUnit]
 ) -> WorkUnit:
-    unit_type, template_version, template_vertical_id = await _type_and_template_version(session, org_id, data)
+    unit_type, template_version = await _type_and_template_version(session, org_id, data)
     workflow_code = template_version.workflow_definition_code if template_version else None
     if data.start_workflow and not workflow_code:
         raise ValidationFailedError("start_workflow", "Only a project made from a template with a workflow can start one")
@@ -652,7 +646,7 @@ async def _new_work_unit(
         objective=data.objective,
         work_unit_type_id=unit_type.id,
         template_version_id=template_version.id if template_version else None,
-        vertical_id=data.vertical_id or template_vertical_id,
+        vertical_id=data.vertical_id,
         owning_unit_id=data.owning_unit_id,
         client_id=client_id,
         contract_id=data.contract_id or (parent.contract_id if parent else None),

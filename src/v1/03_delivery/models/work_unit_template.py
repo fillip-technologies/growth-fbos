@@ -32,7 +32,7 @@ class WorkUnitType(Base):
 
 class WorkTemplate(Base):
     """
-    Delivery process template definition tied to an organization, vertical, and work unit type.
+    Delivery process template definition tied to an organization and a work unit type.
     """
 
     __tablename__ = "work_templates"
@@ -43,7 +43,6 @@ class WorkTemplate(Base):
         UUIDType, ForeignKey("work_unit_types.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
-    vertical_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
