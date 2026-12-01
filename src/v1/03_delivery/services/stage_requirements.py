@@ -23,7 +23,9 @@ from models.workflow_stage import Stage
 from services import documents_client
 from services.task_profiles import as_utc
 
-TASK_SUBJECT = "task.task"
+# How the documents service knows a task's files: it sends each record type to the service its
+# first part names (delivery), and the console attaches a task's files as "delivery.task".
+DOCUMENTS_TASK_SUBJECT = "delivery.task"
 
 
 async def add_stage_items(session: AsyncSession, task: Task, stage: Stage, run: StageRun) -> None:
@@ -75,7 +77,7 @@ async def _missing_documents(task: Task, stage: Stage, since: Optional[datetime]
     if source is None:
         return "The required documents can't be checked right now"
     try:
-        attached = await source.subject_documents(task.organization_id, TASK_SUBJECT, task.id, since)
+        attached = await source.subject_documents(task.organization_id, DOCUMENTS_TASK_SUBJECT, task.id, since)
     except DocumentsUnavailableError:
         return "The required documents can't be checked right now"
     categories = {doc.category_code for doc in attached}

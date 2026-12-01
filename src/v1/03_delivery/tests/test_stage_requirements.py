@@ -49,6 +49,8 @@ class FakeDocuments:
     async def subject_documents(self, organization_id, subject_type, subject_id, linked_since):
         if self.unavailable:
             raise DocumentsUnavailableError()
+        # A task's files are kept as "delivery.task" (documents routes by the first part).
+        assert subject_type == "delivery.task", subject_type
         return [d for task_id, d in self.attached if task_id == subject_id and (linked_since is None or d.linked_at >= linked_since)]
 
 
@@ -171,7 +173,7 @@ async def test_the_client_asks_documents_for_a_tasks_documents_since_a_moment():
         ]})
 
     client = DocumentsClient(httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://documents"), "secret")
-    [found] = await client.subject_documents(TEST_ORG_ID, "task.task", task_id, since)
+    [found] = await client.subject_documents(TEST_ORG_ID, "delivery.task", task_id, since)
     assert (found.document_id, found.category_code) == (doc_id, "client_approval")
     assert seen[0].url.path == SUBJECT_DOCUMENTS_PATH
     assert seen[0].url.params["linked_since"] == since.isoformat()
@@ -182,4 +184,4 @@ async def test_the_client_asks_documents_for_a_tasks_documents_since_a_moment():
 async def test_the_client_reports_documents_it_cannot_get(answer):
     client = DocumentsClient(httpx.AsyncClient(transport=httpx.MockTransport(lambda r: answer), base_url="http://documents"), "")
     with pytest.raises(DocumentsUnavailableError):
-        await client.subject_documents(TEST_ORG_ID, "task.task", uuid.uuid4(), None)
+        await client.subject_documents(TEST_ORG_ID, "delivery.task", uuid.uuid4(), None)
