@@ -357,7 +357,7 @@ FLOW = {
 
 async def test_workflow_design_and_run(async_client):
     definition = await ok(
-        await async_client.post(f"{BASE}/workflow/definitions", json={"code": "delivery", "name": "Delivery", "subject_type": "work.work_unit"}),
+        await async_client.post(f"{BASE}/workflow/definitions", json={"code": "delivery", "name": "Delivery", "subject_type": "task.task"}),
         201,
     )
     assert definition["current_version_no"] is None
@@ -377,16 +377,16 @@ async def test_workflow_design_and_run(async_client):
     [listed] = (await ok(await async_client.get(f"{BASE}/workflow/definitions")))["data"]
     assert listed["current_version_no"] == 1
 
-    project = await create_project(async_client)
+    subject = await create_task(async_client)
     instance = await ok(
         await async_client.post(
             f"{BASE}/workflow/instances",
-            json={"definition_code": "delivery", "subject": {"type": "work.work_unit", "id": project["id"]}},
+            json={"definition_code": "delivery", "subject": {"type": "task.task", "id": subject["id"]}},
         ),
         201,
     )
     assert [s["stage_code"] for s in instance["current_stages"]] == ["intake"]
-    assert (await ok(await async_client.get(f"{BASE}/workflow/instances", params={"subject_id": project["id"]})))["data"][0]["id"] == instance["id"]
+    assert (await ok(await async_client.get(f"{BASE}/workflow/instances", params={"subject_id": subject["id"]})))["data"][0]["id"] == instance["id"]
     assert (await ok(await async_client.get(f"{BASE}/workflow/instances/{instance['id']}")))["status"] == "running"
     [available] = (await ok(await async_client.get(f"{BASE}/workflow/instances/{instance['id']}/transitions")))["data"]
     assert (available["code"], available["to_stage"], available["allowed"]) == ("accept", "build", True)

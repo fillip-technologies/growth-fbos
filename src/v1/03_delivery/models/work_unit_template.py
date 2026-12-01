@@ -61,7 +61,6 @@ class WorkTemplateVersion(Base):
     )
     version_no: Mapped[int] = mapped_column(Integer, nullable=False)
     structure: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
-    workflow_definition_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="draft")
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     published_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)

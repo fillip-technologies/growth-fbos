@@ -72,8 +72,8 @@ async def test_a_type_follows_only_a_workflow_ready_for_tasks(act_as):
     admin = act_as(ADMIN)
     defect = await defect_type(admin)
 
-    await publish(admin, "project-flow", subject_type="work.work_unit")
-    assert error_code(await link(admin, defect, "project-flow", 422)) == "WORKFLOW_NOT_READY_FOR_TASKS"
+    await publish(admin, "contract-flow", subject_type="revenue.contract")
+    assert error_code(await link(admin, defect, "contract-flow", 422)) == "WORKFLOW_NOT_READY_FOR_TASKS"
     unready = [{k: v for k, v in s.items() if k != "status_category"} for s in STAGES]
     await publish(admin, "rough-flow", stages=unready)
     refused = await link(admin, defect, "rough-flow", 422)

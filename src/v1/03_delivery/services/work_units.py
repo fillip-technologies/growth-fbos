@@ -57,8 +57,7 @@ from models.task import Task
 from models.work_unit import WorkUnit, WorkUnitMember
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import ProgressSnapshot, StatusHistory
-from models.workflow_definition import WorkflowDefinition
-from schemas.common import Money, PageResponse, SubjectRefInput
+from schemas.common import Money, PageResponse
 from schemas.work_units import (
     ChangeRequestApprove,
     ChangeRequestCreate,
@@ -93,12 +92,10 @@ from schemas.work_units import (
     WorkUnitTypeUpdate,
     WorkUnitUpdate,
 )
-from schemas.workflows import WorkflowInstanceStart
-from services import workflow_instances
 from services.codes import next_change_request_no, next_work_unit_code
 from services.pagination import paginate
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
-from services.tasks import WORK_UNIT_SUBJECT, own_tasks
+from services.tasks import own_tasks
 
 WORK_UNIT_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"planned", "active", "cancelled"},
@@ -270,17 +267,17 @@ async def _template_responses(session: AsyncSession, templates: list[WorkTemplat
         ).all()
     )
     # The version a new project copies is each template's latest published one.
-    published: dict[uuid.UUID, tuple[int, Optional[str]]] = {}
+    published: dict[uuid.UUID, int] = {}
     rows = await session.execute(
-        select(WorkTemplateVersion.template_id, WorkTemplateVersion.version_no, WorkTemplateVersion.workflow_definition_code)
+        select(WorkTemplateVersion.template_id, WorkTemplateVersion.version_no)
         .where(
             WorkTemplateVersion.template_id.in_({t.id for t in templates}),
             WorkTemplateVersion.status == "published",
         )
         .order_by(WorkTemplateVersion.version_no)
     )
-    for template_id, version_no, workflow_code in rows.all():
-        published[template_id] = (version_no, workflow_code)
+    for template_id, version_no in rows.all():
+        published[template_id] = version_no
     return [
         WorkTemplateResponse(
             id=template.id,
@@ -288,8 +285,7 @@ async def _template_responses(session: AsyncSession, templates: list[WorkTemplat
             name=template.name,
             work_unit_type_code=type_codes[template.work_unit_type_id],
             status=template.status,
-            published_version_no=published.get(template.id, (None, None))[0],
-            published_workflow_definition_code=published.get(template.id, (None, None))[1],
+            published_version_no=published.get(template.id),
         )
         for template in templates
     ]
@@ -299,9 +295,6 @@ async def create_template_version(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateVersionCreate
 ) -> WorkTemplateVersionResponse:
     template = await _get_template_by_code(session, org_id, template_code)
-    if data.workflow_definition_code is not None:
-        await _require_project_workflow(session, org_id, data.workflow_definition_code)
-
     res = await session.execute(
         select(func.max(WorkTemplateVersion.version_no)).where(WorkTemplateVersion.template_id == template.id)
     )
@@ -311,31 +304,11 @@ async def create_template_version(
         template_id=template.id,
         version_no=last_version_no + 1,
         structure=data.structure,
-        workflow_definition_code=data.workflow_definition_code,
         status="draft",
     )
     session.add(version)
     await session.flush()
     return _to_template_version_response(version, template.code)
-
-
-async def _require_project_workflow(session: AsyncSession, org_id: uuid.UUID, definition_code: str) -> None:
-    """A template's workflow starts with each new project, so it must be a project workflow of the
-    organization that has a published version and isn't retired; anything else would only fail
-    later, when someone creates a project with it."""
-    definition = (
-        await session.execute(
-            select(WorkflowDefinition).where(
-                WorkflowDefinition.organization_id == org_id, WorkflowDefinition.code == definition_code
-            )
-        )
-    ).scalars().first()
-    if definition is None:
-        raise ValidationFailedError("workflow_definition_code", f"There is no workflow '{definition_code}'")
-    if definition.subject_type != WORK_UNIT_SUBJECT:
-        raise ValidationFailedError("workflow_definition_code", f"'{definition_code}' isn't a project workflow")
-    if definition.status != "active" or definition.current_version_id is None:
-        raise ValidationFailedError("workflow_definition_code", f"'{definition_code}' has no published version in use")
 
 
 async def publish_template_version(
@@ -396,7 +369,6 @@ def _to_template_version_response(version: WorkTemplateVersion, template_code: s
         template_code=template_code,
         version_no=version.version_no,
         status=version.status,
-        workflow_definition_code=version.workflow_definition_code,
         structure=version.structure or {},
         published_at=version.published_at,
     )
@@ -444,7 +416,6 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
         ).scalars()
     }
 
-    running_workflows = await workflow_instances.running_instance_ids(session, WORK_UNIT_SUBJECT, work_unit_ids)
     progress = dict((await session.execute(select(WorkUnit.id, progress_pct()).where(WorkUnit.id.in_(work_unit_ids)))).all())
     parent_ids = {w.parent_work_unit_id for w in work_units if w.parent_work_unit_id}
     parents = (
@@ -490,7 +461,6 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
                 actual_end=work_unit.actual_end,
                 billable=work_unit.billable,
                 budget=_budget_amounts(budget),
-                workflow_instance_id=running_workflows.get(work_unit.id),
                 attributes=work_unit.attributes or {},
                 parent=_parent_ref(parents.get(work_unit.parent_work_unit_id)),
                 workstream_count=int(workstream_counts.get(work_unit.id, 0)),
@@ -631,9 +601,6 @@ async def _new_work_unit(
     session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: WorkUnitCreate, parent: Optional[WorkUnit]
 ) -> WorkUnit:
     unit_type, template_version = await _type_and_template_version(session, org_id, data)
-    workflow_code = template_version.workflow_definition_code if template_version else None
-    if data.start_workflow and not workflow_code:
-        raise ValidationFailedError("start_workflow", "Only a project made from a template with a workflow can start one")
     client_id = data.client_id or (parent.client_id if parent else None)
     if unit_type.requires_client and client_id is None:
         raise ClientRequiredError()
@@ -669,11 +636,6 @@ async def _new_work_unit(
 
     if template_version:
         await _copy_template_structure(session, work_unit, template_version.structure or {})
-    if data.start_workflow:
-        start = WorkflowInstanceStart(
-            definition_code=workflow_code, subject=SubjectRefInput(type=WORK_UNIT_SUBJECT, id=work_unit.id)
-        )
-        await workflow_instances.start_workflow_instance(session, org_id, user_id, start)
     return work_unit
 
 

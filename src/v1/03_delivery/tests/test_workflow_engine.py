@@ -1,7 +1,7 @@
 """
-Running workflows: conditions and exit criteria hold a transition back, stages create their
-tasks (and wait for the required ones), approval steps wait for a decision, and a project
-can start its template's workflow when it is created.
+Running workflows (on tasks: projects no longer run them): conditions and exit criteria hold a
+transition back, stages create their tasks (and wait for the required ones), and approval steps
+wait for a decision.
 """
 import uuid
 
@@ -10,11 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.task_template import TaskTemplate
 from models.work_unit_template import WorkTemplate
-import permissions
 from services.builtins import BUILTIN_TASK_TYPE_IDS, BUILTIN_WORK_UNIT_TYPE_IDS
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
-from tests.test_permissions import client_as  # noqa: F401 — fixture
-from tests.test_smoke import BASE, create_project, if_match, ok
+from tests.test_smoke import BASE, create_project, create_task, if_match, ok
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,13 +28,13 @@ def flow(**intake_extras) -> dict:
 
 
 async def publish(client, code: str, content: dict) -> None:
-    await ok(await client.post(f"{BASE}/workflow/definitions", json={"code": code, "name": code.title(), "subject_type": "work.work_unit"}), 201)
+    await ok(await client.post(f"{BASE}/workflow/definitions", json={"code": code, "name": code.title(), "subject_type": "task.task"}), 201)
     await ok(await client.post(f"{BASE}/workflow/definitions/{code}/versions", json=content), 201)
     await ok(await client.post(f"{BASE}/workflow/definitions/{code}/versions/1/publish", headers={"If-Match": '"1"'}))
 
 
-async def start(client, code: str, project: dict, context=None) -> dict:
-    body = {"definition_code": code, "subject": {"type": "work.work_unit", "id": project["id"]}, **({"context": context} if context else {})}
+async def start(client, code: str, task: dict, context=None) -> dict:
+    body = {"definition_code": code, "subject": {"type": "task.task", "id": task["id"]}, **({"context": context} if context else {})}
     return await ok(await client.post(f"{BASE}/workflow/instances", json=body), 201)
 
 
@@ -51,7 +49,7 @@ async def test_conditions_and_exit_criteria_hold_a_transition_back(async_client)
         transition("finish", "build", "done"),
     ]
     await publish(async_client, "gated", content)
-    instance = await start(async_client, "gated", await create_project(async_client), context={"budget": 500})
+    instance = await start(async_client, "gated", await create_task(async_client), context={"budget": 500})
 
     [accept] = (await ok(await async_client.get(f"{BASE}/workflow/instances/{instance['id']}/transitions")))["data"]
     assert accept["allowed"] is False
@@ -71,7 +69,7 @@ async def test_conditions_and_exit_criteria_hold_a_transition_back(async_client)
 async def test_publishing_checks_operators_and_task_templates(async_client):
     content = flow(task_templates=[{"task_template_code": "MISSING"}])
     content["transitions"] = [transition("accept", "intake", "build", condition={"regex": ["a", "b"]}), transition("finish", "build", "done")]
-    await ok(await async_client.post(f"{BASE}/workflow/definitions", json={"code": "broken", "name": "Broken", "subject_type": "work.work_unit"}), 201)
+    await ok(await async_client.post(f"{BASE}/workflow/definitions", json={"code": "broken", "name": "Broken", "subject_type": "task.task"}), 201)
     await ok(await async_client.post(f"{BASE}/workflow/definitions/broken/versions", json=content), 201)
 
     validation = await ok(await async_client.post(f"{BASE}/workflow/definitions/broken/versions/1/validate"))
@@ -92,14 +90,14 @@ async def test_entering_a_stage_creates_its_tasks_and_waits_for_the_required_one
     ])
     content["transitions"] = [transition("accept", "intake", "build"), transition("finish", "build", "done")]
     await publish(async_client, "briefed", content)
-    project = await create_project(async_client)
-    instance = await start(async_client, "briefed", project)
+    subject = await create_task(async_client)
+    instance = await start(async_client, "briefed", subject)
 
-    tasks = (await ok(await async_client.get(f"{BASE}/tasks", params={"subject_id": project["id"]})))["data"]
+    tasks = (await ok(await async_client.get(f"{BASE}/tasks", params={"subject_id": subject["id"]})))["data"]
     brief = next(t for t in tasks if t["title"] == "Write the brief")
     extras = next(t for t in tasks if t["title"] == "Optional extras")
     assert (brief["source"], brief["status"], brief["priority"]) == ("workflow", "assigned", "p2")
-    assert (brief["assignee"]["id"], brief["owning_unit"]["id"], brief["created_by"]) == (str(TEST_USER_ID), project["owning_unit"]["id"], None)
+    assert (brief["assignee"]["id"], brief["owning_unit"]["id"], brief["created_by"]) == (str(TEST_USER_ID), subject["owning_unit"]["id"], None)
     assert brief["due_at"] is not None and brief["workflow"]["instance_id"] == instance["id"]
     assert [i["text"] for i in brief["checklist"]] == ["Agree scope"]
     assert (extras["status"], extras["assignee"]) == ("open", None)
@@ -120,7 +118,7 @@ async def test_entering_a_stage_creates_its_tasks_and_waits_for_the_required_one
 async def test_an_approval_step_waits_for_a_decision(async_client):
     content = {"stages": [STAGES[0], STAGES[2]], "transitions": [transition("sign-off", "intake", "done", approval_policy_code="manager")]}
     await publish(async_client, "approved", content)
-    instance = await start(async_client, "approved", await create_project(async_client))
+    instance = await start(async_client, "approved", await create_task(async_client))
     path = f"{BASE}/workflow/instances/{instance['id']}"
 
     asked = await ok(await async_client.post(f"{path}/transitions", json={"transition_code": "sign-off"}, headers=if_match(instance)))
@@ -149,59 +147,32 @@ async def test_an_approval_step_waits_for_a_decision(async_client):
     ]
 
 
-async def test_a_project_can_start_its_templates_workflow(async_client, db_session: AsyncSession):
-    content = {"stages": [STAGES[0], STAGES[2]], "transitions": [transition("finish", "intake", "done")]}
-    await publish(async_client, "launch-flow", content)
-    for code, workflow in (("WITH-FLOW", "launch-flow"), ("NO-FLOW", None)):
-        db_session.add(WorkTemplate(organization_id=TEST_ORG_ID, work_unit_type_id=BUILTIN_WORK_UNIT_TYPE_IDS["internal"], code=code, name=code))
-        await db_session.commit()
-        await ok(await async_client.post(f"{BASE}/templates/{code}/versions", json={"workflow_definition_code": workflow}), 201)
-        await ok(await async_client.post(f"{BASE}/templates/{code}/versions/1/publish", headers={"If-Match": '"1"'}))
+async def test_projects_no_longer_run_workflows(async_client):
+    refused = await async_client.post(f"{BASE}/workflow/definitions", json={"code": "launch", "name": "Launch", "subject_type": "work.work_unit"})
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "PROJECT_WORKFLOWS_REMOVED")
 
-    project = await create_project(async_client, work_unit_type_code=None, template_code="WITH-FLOW", start_workflow=True)
-    assert project["workflow_instance_id"] is not None
-    instance = await ok(await async_client.get(f"{BASE}/workflow/instances/{project['workflow_instance_id']}"))
-    assert (instance["definition"]["code"], instance["subject"]["id"]) == ("launch-flow", project["id"])
+    await publish(async_client, "task-flow", {"stages": [STAGES[0], STAGES[2]], "transitions": [transition("finish", "intake", "done")]})
+    project = await create_project(async_client)
+    body = {"definition_code": "task-flow", "subject": {"type": "work.work_unit", "id": project["id"]}}
+    refused = await async_client.post(f"{BASE}/workflow/instances", json=body)
+    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "PROJECT_WORKFLOWS_REMOVED")
+    assert "workflow_instance_id" not in project
+
+
+async def test_a_template_and_a_new_project_take_no_workflow(async_client, db_session: AsyncSession):
+    db_session.add(WorkTemplate(organization_id=TEST_ORG_ID, work_unit_type_id=BUILTIN_WORK_UNIT_TYPE_IDS["internal"], code="PLAIN", name="Plain"))
+    await db_session.commit()
+    refused = await async_client.post(f"{BASE}/templates/PLAIN/versions", json={"workflow_definition_code": "anything"})
+    assert refused.status_code == 422
+    version = await ok(await async_client.post(f"{BASE}/templates/PLAIN/versions", json={}), 201)
+    assert "workflow_definition_code" not in version
+    await ok(await async_client.post(f"{BASE}/templates/PLAIN/versions/1/publish", headers={"If-Match": '"1"'}))
+    [listed] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "PLAIN"]
+    assert listed["published_version_no"] == 1 and "published_workflow_definition_code" not in listed
 
     refused = await async_client.post(
         f"{BASE}/work-units",
-        json={"template_code": "NO-FLOW", "start_workflow": True, "name": "X", "owning_unit_id": str(uuid.uuid4()),
+        json={"template_code": "PLAIN", "start_workflow": True, "name": "X", "owning_unit_id": str(uuid.uuid4()),
               "manager_user_id": str(TEST_USER_ID), "planned_start": "2026-01-01", "planned_end": "2026-02-01"},
     )
-    assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "VALIDATION_ERROR")
-
-
-async def test_a_templates_workflow_must_be_a_published_project_workflow(async_client, db_session: AsyncSession):
-    content = {"stages": [STAGES[0], STAGES[2]], "transitions": [transition("finish", "intake", "done")]}
-    await publish(async_client, "delivery-flow", content)
-    await ok(await async_client.post(f"{BASE}/workflow/definitions", json={"code": "unpublished", "name": "Draft", "subject_type": "work.work_unit"}), 201)
-    await ok(await async_client.post(f"{BASE}/workflow/definitions", json={"code": "task-flow", "name": "Tasks", "subject_type": "task.task"}), 201)
-    db_session.add(WorkTemplate(organization_id=TEST_ORG_ID, work_unit_type_id=BUILTIN_WORK_UNIT_TYPE_IDS["internal"], code="FLOWS", name="Flows"))
-    await db_session.commit()
-
-    for workflow in ("nothing-like-it", "task-flow", "unpublished"):
-        refused = await async_client.post(f"{BASE}/templates/FLOWS/versions", json={"workflow_definition_code": workflow})
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (422, "VALIDATION_ERROR"), workflow
-
-    [listed] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "FLOWS"]
-    assert (listed["published_version_no"], listed["published_workflow_definition_code"]) == (None, None)
-    await ok(await async_client.post(f"{BASE}/templates/FLOWS/versions", json={"workflow_definition_code": "delivery-flow"}), 201)
-    await ok(await async_client.post(f"{BASE}/templates/FLOWS/versions/1/publish", headers={"If-Match": '"1"'}))
-    # A newer draft doesn't change what new projects get: the latest published version does.
-    await ok(await async_client.post(f"{BASE}/templates/FLOWS/versions", json={}), 201)
-    [listed] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "FLOWS"]
-    assert (listed["published_version_no"], listed["published_workflow_definition_code"]) == (1, "delivery-flow")
-    await ok(await async_client.post(f"{BASE}/templates/FLOWS/versions/2/publish", headers={"If-Match": '"1"'}))
-    [listed] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "FLOWS"]
-    assert (listed["published_version_no"], listed["published_workflow_definition_code"]) == (2, None)
-
-
-async def test_starting_a_workflow_with_a_project_needs_the_operate_permission(client_as):  # noqa: F811
-    planner = client_as(uuid.uuid4(), permissions.WORK_UNIT_WRITE, permissions.WORK_UNIT_READ)
-    forbidden = await planner.post(
-        f"{BASE}/work-units",
-        json={"template_code": "WITH-FLOW", "start_workflow": True, "name": "Y", "owning_unit_id": str(uuid.uuid4()),
-              "manager_user_id": str(TEST_USER_ID), "planned_start": "2026-01-01", "planned_end": "2026-02-01"},
-    )
-    assert forbidden.status_code == 403
-    assert forbidden.json()["detail"]["meta"] == {"required_permission": permissions.WORKFLOW_OPERATE}
+    assert refused.status_code == 422

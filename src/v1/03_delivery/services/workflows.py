@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import (
     DuplicateCodeError,
     PreconditionRequiredError,
+    ProjectWorkflowsRemovedError,
     VersionNotDraftError,
     WorkflowDefinitionNotFoundError,
     WorkflowVersionInvalidError,
@@ -42,6 +43,7 @@ from services.json_logic import unknown_operators
 from services.stage_checker import SelectorDirectory, selector_issues
 from services.pagination import paginate
 from services.refs import vertical_ref
+from services.tasks import WORK_UNIT_SUBJECT
 
 
 def _require_if_match(if_match: Optional[str]) -> None:
@@ -107,6 +109,9 @@ async def create_workflow_definition(
     )
     if existing.scalars().first():
         raise DuplicateCodeError(data.code)
+    # A project's plan (milestones, stages, tasks) comes from its template, not a workflow.
+    if data.subject_type == WORK_UNIT_SUBJECT:
+        raise ProjectWorkflowsRemovedError()
 
     definition = WorkflowDefinition(
         organization_id=org_id,

@@ -73,15 +73,11 @@ class WorkTemplateResponse(BaseModel):
     work_unit_type_code: str
     status: Literal["active", "retired"]
     published_version_no: Optional[int] = None
-    published_workflow_definition_code: Optional[str] = Field(
-        None, description="The project workflow the published version can start with a new project."
-    )
 
 
 class WorkTemplateVersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    workflow_definition_code: Optional[str] = None
     structure: dict = Field(default_factory=dict)
 
 
@@ -92,7 +88,6 @@ class WorkTemplateVersionResponse(BaseModel):
     template_code: str
     version_no: int
     status: Literal["draft", "published", "retired"]
-    workflow_definition_code: Optional[str] = None
     structure: dict = Field(default_factory=dict)
     published_at: Optional[datetime] = None
 
@@ -138,7 +133,6 @@ class WorkUnitCreate(BaseModel):
     priority: Optional[WorkUnitPriority] = "medium"
     billable: Optional[bool] = True
     attributes: Optional[dict] = None
-    start_workflow: Optional[bool] = Field(False, description="Start the template's workflow immediately.")
     # The project this is a workstream of (one level only), or the workstreams to create with it.
     parent_work_unit_id: Optional[uuid.UUID] = None
     workstreams: list[WorkstreamCreate] = Field(default_factory=list, max_length=20)
@@ -200,7 +194,6 @@ class WorkUnitResponse(BaseModel):
     actual_end: Optional[date] = None
     billable: bool
     budget: dict = Field(default_factory=dict)
-    workflow_instance_id: Optional[uuid.UUID] = None
     attributes: dict = Field(default_factory=dict)
     # The project this is a workstream of, and how many workstreams this one has.
     parent: Optional["WorkUnitRef"] = None

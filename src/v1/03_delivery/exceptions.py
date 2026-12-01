@@ -648,6 +648,17 @@ class NoApprovalPolicyError(DeliveryServiceError):
         )
 
 
+class ProjectWorkflowsRemovedError(DeliveryServiceError):
+    """422: Projects don't run workflows any more: a project's plan comes from its template."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "PROJECT_WORKFLOWS_REMOVED",
+            "Projects don't run workflows any more: a project's milestones, stages and tasks come from its template.",
+        )
+
+
 class SubjectTypeMismatchError(DeliveryServiceError):
     """422: definition.subject_type differs from subject.type."""
 

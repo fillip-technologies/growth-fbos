@@ -8,7 +8,6 @@ import services.stats as stats
 import services.work_units as service
 from services.views import project_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, UserId, require_permission
-from exceptions import PermissionDeniedError
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
 from schemas.work_units import (
@@ -172,9 +171,6 @@ async def create_work_unit(
     Create a work unit, from a template or of a given type: a project, with `workstreams` (one per
     department or team, each with its own manager), or a workstream of a project (`parent_work_unit_id`).
     """
-    # Starting the template's workflow with it is also operating a workflow.
-    if payload.start_workflow and not actor.has(permissions.WORKFLOW_OPERATE):
-        raise PermissionDeniedError(permissions.WORKFLOW_OPERATE)
     work_unit = await service.create_work_unit(session, org_id, actor.user_id, payload)
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
