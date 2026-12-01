@@ -1025,6 +1025,7 @@ async def _milestone_responses(session: AsyncSession, milestones: list[Milestone
             phase_id=milestone.phase_id,
             seq=milestone.seq,
             weight=float(milestone.weight),
+            planned_start=milestone.planned_start,
             planned_date=milestone.planned_date,
             forecast_date=milestone.forecast_date,
             actual_date=milestone.actual_date,

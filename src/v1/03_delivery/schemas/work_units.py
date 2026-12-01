@@ -261,6 +261,7 @@ class MilestoneResponse(BaseModel):
     phase_id: Optional[uuid.UUID] = None
     seq: int
     weight: float
+    planned_start: Optional[date] = None
     planned_date: date
     forecast_date: Optional[date] = None
     actual_date: Optional[date] = None

@@ -483,6 +483,8 @@ def _task_response(
         ),
         subject={"type": task.subject_type, "id": task.subject_id} if task.subject_type and task.subject_id else None,
         work_unit_id=task.work_unit_id,
+        milestone_id=task.milestone_id,
+        board_column_id=task.board_column_id,
         workflow={"instance_id": str(task.workflow_instance_id), "stage_run_id": str(task.stage_run_id)}
         if task.workflow_instance_id
         else None,

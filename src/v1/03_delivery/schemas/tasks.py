@@ -269,6 +269,9 @@ class TaskResponse(BaseModel):
     task_type: TaskTypeRef
     subject: Optional[SubjectRef] = None
     work_unit_id: Optional[uuid.UUID] = None
+    # Installed from the project's template: its milestone and its stage column on that board.
+    milestone_id: Optional[uuid.UUID] = None
+    board_column_id: Optional[uuid.UUID] = None
     workflow: Optional[dict] = None
     owning_unit: Optional[UnitRef] = None
     # Across teams (B8): where the work came from, where it is now (= owning_unit), who asked for
