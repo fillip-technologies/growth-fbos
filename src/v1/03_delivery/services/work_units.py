@@ -39,6 +39,8 @@ from exceptions import (
     PhaseNotFoundError,
     PreconditionRequiredError,
     RiskNotFoundError,
+    TaskTypeNotFoundError,
+    TemplateInvalidError,
     TemplateNotFoundError,
     TemplateNotPublishedError,
     TemplateRetiredError,
@@ -95,7 +97,8 @@ from schemas.work_units import (
 from services.codes import next_change_request_no, next_work_unit_code
 from services.pagination import paginate
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
-from services.tasks import own_tasks
+from services.tasks import own_tasks, task_type_by_code
+from schemas.template_structure import TemplateStructure, is_structure_v2
 
 WORK_UNIT_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"planned", "active", "cancelled"},
@@ -302,6 +305,7 @@ async def create_template_version(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateVersionCreate
 ) -> WorkTemplateVersionResponse:
     template = await _get_template_by_code(session, org_id, template_code)
+    await _check_task_types(session, org_id, data.structure)
     res = await session.execute(
         select(func.max(WorkTemplateVersion.version_no)).where(WorkTemplateVersion.template_id == template.id)
     )
@@ -310,12 +314,21 @@ async def create_template_version(
     version = WorkTemplateVersion(
         template_id=template.id,
         version_no=last_version_no + 1,
-        structure=data.structure,
+        structure=data.structure.model_dump(mode="json"),
         status="draft",
     )
     session.add(version)
     await session.flush()
     return _to_template_version_response(version, template.code)
+
+
+async def _check_task_types(session: AsyncSession, org_id: uuid.UUID, structure: TemplateStructure) -> None:
+    """Every task's type is one the organization can use, so installing never fails on it."""
+    for code in sorted(structure.task_type_codes()):
+        try:
+            await task_type_by_code(session, org_id, code)
+        except TaskTypeNotFoundError:
+            raise TemplateInvalidError(f"There is no task type '{code}'.") from None
 
 
 async def publish_template_version(
@@ -329,6 +342,8 @@ async def publish_template_version(
 
     if version.status != "draft":
         raise VersionNotDraftError(version_no)
+    if is_structure_v2(version.structure) and not version.structure.get("milestones"):
+        raise TemplateInvalidError("Add at least one milestone before publishing.")
 
     # A retired template stays retired: bringing it back is a decision of its own (PATCH).
     version.status = "published"
@@ -641,7 +656,8 @@ async def _new_work_unit(
     await session.flush()
     session.add(StatusHistory(work_unit_id=work_unit.id, from_status=None, to_status=work_unit.status, changed_by=user_id))
 
-    if template_version:
+    # Versions in the older shape are copied as before; a version 2 one is installed (T5).
+    if template_version and not is_structure_v2(template_version.structure):
         await _copy_template_structure(session, work_unit, template_version.structure or {})
     return work_unit
 

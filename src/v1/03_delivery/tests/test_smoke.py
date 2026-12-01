@@ -43,6 +43,23 @@ async def create_project(client: httpx.AsyncClient, **overrides) -> dict:
     return await ok(await client.post(f"{BASE}/work-units", json=body), 201)
 
 
+# The smallest template a version can be published with: one milestone, one stage, one task.
+ONE_MILESTONE = {
+    "milestones": [{"key": "m1", "name": "Kick-off", "stages": [{"key": "s1", "name": "To do", "tasks": [{"key": "t1", "title": "Plan"}]}]}]
+}
+
+
+async def legacy_template_version(session, template_code: str, structure: dict) -> None:
+    """A published version saved in the older { phases, milestones, packages } shape, which the
+    API no longer takes but projects made from it still copy."""
+    from sqlalchemy import select
+    from models.work_unit_template import WorkTemplate, WorkTemplateVersion
+
+    template = (await session.execute(select(WorkTemplate).where(WorkTemplate.code == template_code))).scalars().one()
+    session.add(WorkTemplateVersion(template_id=template.id, version_no=1, structure=structure, status="published"))
+    await session.commit()
+
+
 async def create_task(client: httpx.AsyncClient, **overrides) -> dict:
     body = {
         "title": "Draft the homepage copy",
@@ -149,12 +166,7 @@ async def test_templates_shape_new_projects(async_client, db_session: AsyncSessi
             {"seq": 2, "code": "GA", "name": "General availability", "requires_client_acceptance": True},
         ],
     }
-    draft = await ok(await async_client.post(f"{BASE}/templates/LAUNCH/versions", json={"structure": structure}), 201)
-    assert (draft["version_no"], draft["status"]) == (1, "draft")
-    published = await ok(
-        await async_client.post(f"{BASE}/templates/LAUNCH/versions/1/publish", headers={"If-Match": '"1"'})
-    )
-    assert published["status"] == "published"
+    await legacy_template_version(db_session, "LAUNCH", structure)
     [listed] = (await ok(await async_client.get(f"{BASE}/templates")))["data"]
     assert (listed["code"], listed["published_version_no"], listed["work_unit_type_code"]) == ("LAUNCH", 1, "internal")
 

@@ -13,7 +13,7 @@ from models.task_tracking import TimeEntry
 from models.work_unit_template import WorkTemplate
 from services.builtins import BUILTIN_WORK_UNIT_TYPE_IDS
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
-from tests.test_smoke import BASE, create_project, create_task, if_match, ok
+from tests.test_smoke import BASE, ONE_MILESTONE, create_project, create_task, if_match, legacy_template_version, ok
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,7 +57,7 @@ async def test_project_templates_and_their_versions(async_client):
 
 async def test_a_template_is_renamed_retired_and_brought_back(async_client):
     await ok(await async_client.post(f"{BASE}/templates", json={"code": "AUDIT", "name": "Audit", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
-    await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": {}}), 201)
+    await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": ONE_MILESTONE}), 201)
     await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions/1/publish", headers={"If-Match": '"1"'}))
 
     renamed = await ok(await async_client.patch(f"{BASE}/templates/AUDIT", json={"name": "Yearly audit"}))
@@ -82,7 +82,7 @@ async def test_a_template_is_renamed_retired_and_brought_back(async_client):
     assert "AUDIT" not in [t["code"] for t in listed]
 
     # Publishing a new version doesn't bring it back: that is its own decision.
-    await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": {}}), 201)
+    await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions", json={"structure": ONE_MILESTONE}), 201)
     published = await ok(await async_client.post(f"{BASE}/templates/AUDIT/versions/2/publish", headers={"If-Match": '"1"'}))
     assert published["status"] == "published"
     [still_retired] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "AUDIT"]
@@ -98,7 +98,7 @@ async def test_a_template_is_renamed_retired_and_brought_back(async_client):
     assert bad_status.status_code == 422
 
 
-async def test_templated_milestones_are_planned_from_the_project_start(async_client):
+async def test_templated_milestones_are_planned_from_the_project_start(async_client, db_session: AsyncSession):
     await ok(await async_client.post(f"{BASE}/templates", json={"code": "SITE", "name": "Website", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
     fixed = (date.today() + timedelta(days=3)).isoformat()
     structure = {
@@ -116,8 +116,7 @@ async def test_templated_milestones_are_planned_from_the_project_start(async_cli
         ],
         "phases": [{"seq": 1, "name": "Build", "planned_start": fixed, "planned_end": "soon"}],
     }
-    await ok(await async_client.post(f"{BASE}/templates/SITE/versions", json={"structure": structure}), 201)
-    await ok(await async_client.post(f"{BASE}/templates/SITE/versions/1/publish", headers={"If-Match": '"1"'}))
+    await legacy_template_version(db_session, "SITE", structure)
 
     start, due = date.today(), date.today() + timedelta(days=30)
     project = await create_project(
@@ -141,7 +140,7 @@ async def test_templated_milestones_are_planned_from_the_project_start(async_cli
     assert (phase["planned_start"], phase["planned_end"]) == (fixed, None)
 
 
-async def test_templated_work_packages_are_read_back_phase_by_phase(async_client):
+async def test_templated_work_packages_are_read_back_phase_by_phase(async_client, db_session: AsyncSession):
     await ok(await async_client.post(f"{BASE}/templates", json={"code": "SHOP", "name": "Shop", "work_unit_type_code": "internal", "owning_unit_id": str(uuid.uuid4())}), 201)
     team = str(uuid.uuid4())
     structure = {
@@ -156,8 +155,7 @@ async def test_templated_work_packages_are_read_back_phase_by_phase(async_client
             {"name": "Backwards", "estimated_hours": -3},
         ],
     }
-    await ok(await async_client.post(f"{BASE}/templates/SHOP/versions", json={"structure": structure}), 201)
-    await ok(await async_client.post(f"{BASE}/templates/SHOP/versions/1/publish", headers={"If-Match": '"1"'}))
+    await legacy_template_version(db_session, "SHOP", structure)
     project = await create_project(async_client, work_unit_type_code=None, template_code="SHOP")
 
     packages = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/work-packages"))

@@ -12,7 +12,7 @@ from models.task_template import TaskTemplate
 from models.work_unit_template import WorkTemplate
 from services.builtins import BUILTIN_TASK_TYPE_IDS, BUILTIN_WORK_UNIT_TYPE_IDS
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
-from tests.test_smoke import BASE, create_project, create_task, if_match, ok
+from tests.test_smoke import BASE, ONE_MILESTONE, create_project, create_task, if_match, ok
 
 pytestmark = pytest.mark.asyncio
 
@@ -164,7 +164,7 @@ async def test_a_template_and_a_new_project_take_no_workflow(async_client, db_se
     await db_session.commit()
     refused = await async_client.post(f"{BASE}/templates/PLAIN/versions", json={"workflow_definition_code": "anything"})
     assert refused.status_code == 422
-    version = await ok(await async_client.post(f"{BASE}/templates/PLAIN/versions", json={}), 201)
+    version = await ok(await async_client.post(f"{BASE}/templates/PLAIN/versions", json={"structure": ONE_MILESTONE}), 201)
     assert "workflow_definition_code" not in version
     await ok(await async_client.post(f"{BASE}/templates/PLAIN/versions/1/publish", headers={"If-Match": '"1"'}))
     [listed] = [t for t in (await ok(await async_client.get(f"{BASE}/templates")))["data"] if t["code"] == "PLAIN"]

@@ -5,6 +5,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.common import ClientRef, Money, PastDate, UnitRef, UserRef, VerticalRef
+from schemas.template_structure import TemplateStructure
 
 WorkUnitStatus = Literal["draft", "planned", "active", "on_hold", "completed", "closed", "cancelled"]
 WorkUnitPriority = Literal["low", "medium", "high", "critical"]
@@ -81,7 +82,8 @@ class WorkTemplateResponse(BaseModel):
 class WorkTemplateVersionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    structure: dict = Field(default_factory=dict)
+    # Milestones → stages → tasks (schemas/template_structure.py); checked as it is saved.
+    structure: TemplateStructure = Field(default_factory=TemplateStructure)
 
 
 class WorkTemplateVersionResponse(BaseModel):
