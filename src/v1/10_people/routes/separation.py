@@ -12,6 +12,7 @@ from schemas.separation import (
     FullAndFinalSettlementResponse,
     SeparationCaseResponse,
     SeparationInitiateRequest,
+    SeparationUpdateRequest,
     SeparationWithdrawRequest,
     UpdateClearanceRequest,
 )
@@ -22,6 +23,7 @@ from services.separation_service import (
     initiate_separation,
     list_separations,
     update_department_clearance,
+    update_separation,
     withdraw_separation,
 )
 
@@ -80,6 +82,22 @@ async def get_separation_endpoint(
     case = await get_separation_case(session, org_id, id)
     await worker_in_scope(session, actor, case.worker_id, SEPARATION_MANAGE)
     return case
+
+
+@router.patch("/separations/{id}", response_model=SeparationCaseResponse)
+async def update_separation_endpoint(
+    id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    data: SeparationUpdateRequest,
+):
+    """Correct an exit's details (dates, type, reason, notice shortfall), also after it is finalized."""
+    actor.require_permission(SEPARATION_MANAGE)
+    await _case_in_reach(session, actor, id)
+    result = await update_separation(session, org_id, id, data)
+    await session.commit()
+    return result
 
 
 @router.patch("/separations/{id}/clearance", response_model=SeparationCaseResponse)

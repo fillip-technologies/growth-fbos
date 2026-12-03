@@ -33,7 +33,7 @@ class SalaryStructure(Base):
     id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id = Column(UUIDType, nullable=False, index=True)
     worker_id = Column(UUIDType, ForeignKey("workers.id"), nullable=False, index=True)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     basic_salary = Column(Numeric(14, 2), nullable=False)
     hra = Column(Numeric(14, 2), nullable=False, default=0.0)
     special_allowance = Column(Numeric(14, 2), nullable=False, default=0.0)
@@ -99,7 +99,7 @@ class Payslip(Base):
     gross_earned = Column(Numeric(14, 2), nullable=False)
     total_deductions = Column(Numeric(14, 2), nullable=False, default=0.0)
     net_payable = Column(Numeric(14, 2), nullable=False)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     pdf_doc_id = Column(UUIDType, nullable=True)
     status = Column(String(32), nullable=False, default="generated", index=True)  # generated, paid
 
@@ -120,7 +120,7 @@ class ReimbursementClaim(Base):
     claim_code = Column(String(64), nullable=False, index=True)
     category = Column(String(64), nullable=False)  # travel, food, broadband, medical, office_supplies, other
     amount = Column(Numeric(14, 2), nullable=False)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     spent_date = Column(Date, nullable=False)  # Past dates allowed for back-dated claims
     receipt_doc_id = Column(UUIDType, nullable=True)
     description = Column(Text, nullable=False)

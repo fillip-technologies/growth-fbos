@@ -20,7 +20,7 @@ from schemas.progression import (
     CompensationRevisionCreate,
 )
 from services.identity_client import Actor
-from services.payroll_service import get_worker_salary_structure
+from services.payroll_service import get_worker_salary_structure, pay_currency
 
 
 async def record_compensation_revision(
@@ -151,7 +151,7 @@ async def award_bonus(
         worker_id=worker_id,
         bonus_type=data.bonus_type,
         amount=data.amount,
-        currency=data.currency,
+        currency=data.currency or await pay_currency(session, organization_id, worker_id),
         payout_month=data.payout_month,
         reason=data.reason,
         status="pending",  # paid only once someone else approves it

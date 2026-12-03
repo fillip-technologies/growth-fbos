@@ -169,7 +169,7 @@ class JobOfferCreate(BaseModel):
     position_id: Optional[uuid.UUID] = None
     base_annual_salary: Decimal = Field(..., ge=0)
     sign_on_bonus: Decimal = Field(default=Decimal("0.0"), ge=0)
-    currency: str = "USD"
+    currency: str = "INR"
     expected_start_date: date
     out_of_band_reason: Optional[str] = None
     offer_letter_doc_id: Optional[uuid.UUID] = None

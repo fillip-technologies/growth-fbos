@@ -86,7 +86,7 @@ class FullAndFinalSettlement(Base):
     notice_shortfall_deduction = Column(Numeric(14, 2), nullable=False, default=0.0)
     asset_damage_deductions = Column(Numeric(14, 2), nullable=False, default=0.0)
     net_payable = Column(Numeric(14, 2), nullable=False)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     relieving_letter_doc_id = Column(UUIDType, nullable=True)
     status = Column(String(32), nullable=False, default="draft", index=True)  # draft, approved, disbursed
 
