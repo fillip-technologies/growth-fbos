@@ -29,6 +29,16 @@ class SeparationInitiateRequest(BaseModel):
         return self
 
 
+class SeparationUpdateRequest(BaseModel):
+    """Correct an exit: any field left out stays as it is."""
+    separation_type: Optional[str] = None
+    resignation_date: Optional[date] = None
+    contractual_lwd: Optional[date] = None
+    agreed_lwd: Optional[date] = None
+    notice_shortfall_days: Optional[int] = Field(default=None, ge=0)
+    reason: Optional[str] = Field(None, max_length=2000)
+
+
 class ExitClearanceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # ---------------------------------------------------------
 class SalaryStructureCreate(BaseModel):
     worker_id: uuid.UUID
-    currency: str = "USD"
+    currency: str = "INR"
     basic_salary: Decimal = Field(..., ge=0)
     hra: Decimal = Field(default=Decimal("0.0"), ge=0)
     special_allowance: Decimal = Field(default=Decimal("0.0"), ge=0)
@@ -42,7 +42,7 @@ class ReimbursementClaimCreate(BaseModel):
     worker_id: uuid.UUID
     category: str = "travel"  # travel, food, broadband, medical, office_supplies, other
     amount: Decimal = Field(..., gt=0)
-    currency: str = "USD"
+    currency: Optional[str] = None  # left out: the employee's salary currency
     spent_date: date  # Supports historical back-dated claims
     receipt_doc_id: Optional[uuid.UUID] = None
     description: str

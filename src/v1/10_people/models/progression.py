@@ -53,7 +53,7 @@ class BonusDisbursement(Base):
     worker_id = Column(UUIDType, ForeignKey("workers.id"), nullable=False, index=True)
     bonus_type = Column(String(64), nullable=False, default="performance")  # performance, spot_award, referral, retention, festival
     amount = Column(Numeric(14, 2), nullable=False)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     payout_month = Column(String(16), nullable=False)  # e.g. "2026-04"
     reason = Column(Text, nullable=False)
     status = Column(String(32), nullable=False, default="pending", index=True)  # pending, approved, rejected, paid

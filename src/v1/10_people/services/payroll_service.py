@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from config import settings
 from exceptions import ConflictError, ValidationFailedError, WorkerNotFoundError
 from models.attendance import DailyAttendance, OvertimeRecord
 from models.payroll import (
@@ -92,6 +93,12 @@ async def get_worker_salary_structure(
     return result.scalars().first()
 
 
+async def pay_currency(session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID) -> str:
+    """The currency the employee is paid in: their current salary's, or the default when they have none."""
+    struct = await get_worker_salary_structure(session, organization_id, worker_id)
+    return struct.currency if struct else settings.default_currency
+
+
 async def salary_structure_as_of(
     session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID, as_of: date
 ) -> Optional[SalaryStructure]:
@@ -124,7 +131,7 @@ async def submit_reimbursement(
         claim_code=claim_code,
         category=data.category,
         amount=data.amount,
-        currency=data.currency,
+        currency=data.currency or await pay_currency(session, organization_id, data.worker_id),
         spent_date=data.spent_date,
         receipt_doc_id=data.receipt_doc_id,
         description=data.description,

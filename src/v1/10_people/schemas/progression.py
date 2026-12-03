@@ -46,7 +46,7 @@ class CompensationRevisionResponse(BaseModel):
 class BonusDisbursementCreate(BaseModel):
     bonus_type: str = "performance"  # performance, spot_award, referral, retention, festival
     amount: Decimal = Field(..., gt=0)
-    currency: str = "USD"
+    currency: Optional[str] = None  # left out: the employee's salary currency
     payout_month: str = "2026-04"  # YYYY-MM
     reason: str
 

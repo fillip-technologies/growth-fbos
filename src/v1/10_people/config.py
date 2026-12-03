@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     notifications_enabled: bool = False
     notification_timeout_seconds: float = 3.0
 
+    # Money with no currency of its own (a settlement for an employee without a salary) is in this one.
+    default_currency: str = "INR"
+
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0

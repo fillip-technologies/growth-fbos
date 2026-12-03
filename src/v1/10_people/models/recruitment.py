@@ -120,7 +120,7 @@ class JobOffer(Base):
     position_id = Column(UUIDType, ForeignKey("positions.id"), nullable=True, index=True)
     base_annual_salary = Column(Numeric(14, 2), nullable=False)
     sign_on_bonus = Column(Numeric(14, 2), nullable=False, default=0.0)
-    currency = Column(String(3), nullable=False, default="USD")
+    currency = Column(String(3), nullable=False, default="INR")
     expected_start_date = Column(Date, nullable=False)
     is_out_of_band = Column(Boolean, nullable=False, default=False)
     out_of_band_reason = Column(Text, nullable=True)
