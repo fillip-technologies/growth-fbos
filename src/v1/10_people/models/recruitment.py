@@ -76,7 +76,7 @@ class JobApplication(Base):
     organization_id = Column(UUIDType, nullable=False, index=True)
     candidate_id = Column(UUIDType, ForeignKey("candidates.id"), nullable=False, index=True)
     requisition_id = Column(UUIDType, ForeignKey("job_requisitions.id"), nullable=False, index=True)
-    current_stage = Column(String(64), nullable=False, default="applied", index=True)  # applied, screening, interview, offer, hired, rejected
+    current_stage = Column(String(64), nullable=False, default="applied", index=True)  # applied, screening, interview, selected, offer, hired, rejected
     status = Column(String(32), nullable=False, default="active", index=True)  # active, offered, hired, rejected, withdrawn
     rejection_reason = Column(Text, nullable=True)
     rating = Column(Numeric(3, 2), nullable=True)  # aggregate score 1.0 - 5.0

@@ -107,9 +107,19 @@ class JobApplicationCreate(BaseModel):
     requisition_id: uuid.UUID
 
 
+# An application's pipeline, in order; "rejected" can be reached from any stage.
+APPLICATION_STAGES = ("applied", "screening", "interview", "selected", "offer", "hired", "rejected")
+
+
 class StageTransitionRequest(BaseModel):
-    stage: str  # applied, screening, interview, offer, hired, rejected
+    stage: str  # one of APPLICATION_STAGES
     rejection_reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_stage(self) -> "StageTransitionRequest":
+        if self.stage not in APPLICATION_STAGES:
+            raise ValueError(f"stage must be one of {', '.join(APPLICATION_STAGES)}")
+        return self
 
 
 class JobApplicationResponse(BaseModel):
