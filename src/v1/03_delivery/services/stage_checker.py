@@ -15,6 +15,7 @@ from typing import Optional, Protocol
 
 import permissions
 from exceptions import OrgUnitsUnavailableError
+from models.workflow_stage import Stage
 from schemas.workflows import ValidationIssue, WorkflowVersionContent
 from services.identity_client import Actor
 
@@ -94,3 +95,14 @@ async def selector_issues(
                 message="The checker of " + ", ".join(stage_names) + " isn't an active person of this company",
             ))
     return issues
+
+
+def is_send_back_transition(from_stage: Optional[Stage], to_stage: Optional[Stage]) -> bool:
+    """True when a workflow step sends work backwards (or returns from review to working/open)."""
+    if from_stage is None or to_stage is None:
+        return False
+    if to_stage.status_category in ("done", "cancelled"):
+        return False
+    if from_stage.status_category == REVIEW_CATEGORY and to_stage.status_category in ("open", "in_progress"):
+        return True
+    return to_stage.seq < from_stage.seq

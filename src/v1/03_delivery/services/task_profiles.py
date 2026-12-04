@@ -15,7 +15,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import TaskAttributesInvalidError
 from models.task import Task
 from models.task_type_profile import TaskTypeProfile
-from schemas.task_types import RESERVED_ATTRIBUTE_KEYS, TaskField, TaskOutcome, TaskTypeBehaviour
+from schemas.task_types import (
+    CUSTOM_ENTRIES_KEY,
+    CUSTOM_FIELDS_KEY,
+    RESERVED_ATTRIBUTE_KEYS,
+    EntrySubField,
+    TaskField,
+    TaskOutcome,
+    TaskTypeBehaviour,
+)
 from services.work_calendar import WorkCalendar
 
 AT_RISK_PCT = 75.0
@@ -31,6 +39,18 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _PHONE_RE = re.compile(r"^\+?[0-9 ()./-]{5,30}$")
 _LONG_TEXT_MAX = 10_000
 _TEXT_MAX = 500
+_MAX_CUSTOM_FIELDS = 50
+_MAX_CUSTOM_NAME = 120
+_MAX_ENTRIES = 200
+_CUSTOM_FIELD_TYPES = frozenset(
+    {"text", "long_text", "number", "integer", "boolean", "date", "datetime", "url", "email", "phone"}
+)
+
+
+@dataclass(frozen=True)
+class _ScalarSpec:
+    type: str
+    options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,13 +115,236 @@ async def load_profile(session: AsyncSession, task_type_id: uuid.UUID) -> Profil
 # --- Attributes ----------------------------------------------------------
 
 
-def clean_attributes(fields: list[TaskField], attributes: Optional[dict], *, enforce_required: bool) -> dict:
+def _condition_text(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _is_field_shown(
+    definition: Union[TaskField, EntrySubField], values: dict[str, Any], context: Optional[dict[str, Any]] = None
+) -> bool:
+    rule = definition.show_when
+    if rule is None:
+        return True
+    if rule.input in values and values[rule.input] is not None:
+        current = values[rule.input]
+    elif context is not None:
+        current = context.get(rule.input)
+    else:
+        current = None
+    if _is_empty(current):
+        return False
+    if isinstance(current, list):
+        return any(_condition_text(item) in rule.values for item in current)
+    return _condition_text(current) in rule.values
+
+
+def _sub_field_shown(
+    sf: EntrySubField,
+    row: dict[str, Any],
+    sub_keys: set[str],
+    task_attrs: dict[str, Any],
+    context: Optional[dict[str, Any]],
+) -> bool:
+    if sf.show_when is None:
+        return True
+    # Conditions referencing a column of the same entry evaluate solely against that row.
+    if sf.show_when.input in sub_keys:
+        return _is_field_shown(sf, row, None)
+    outer = {**(context or {}), **task_attrs}
+    return _is_field_shown(sf, outer, None)
+
+
+def _clean_custom_fields(raw_items: Any, path_prefix: str) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    if not isinstance(raw_items, list):
+        return [], [_issue(path_prefix, "must be a list of custom fields")]
+    if len(raw_items) > _MAX_CUSTOM_FIELDS:
+        return [], [_issue(path_prefix, f"at most {_MAX_CUSTOM_FIELDS} custom fields allowed")]
+    cleaned: list[dict[str, Any]] = []
+    issues: list[dict[str, str]] = []
+    seen_names: set[str] = set()
+    allowed_keys = {"name", "type", "value"}
+    for idx, raw in enumerate(raw_items):
+        item_path = f"{path_prefix}.{idx}"
+        if not isinstance(raw, dict):
+            issues.append(_issue(item_path, "must be an object with name and value"))
+            continue
+        extra = set(raw) - allowed_keys
+        if extra:
+            issues.append(_issue(item_path, f"unexpected field(s): {', '.join(sorted(extra))}"))
+            continue
+        raw_name = raw.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            issues.append(_issue(f"{item_path}.name", "enter a custom field name"))
+            continue
+        name = raw_name.strip()
+        if len(name) > _MAX_CUSTOM_NAME:
+            issues.append(_issue(f"{item_path}.name", f"must be at most {_MAX_CUSTOM_NAME} characters"))
+            continue
+        lowered = name.lower()
+        if lowered in seen_names:
+            issues.append(_issue(f"{item_path}.name", f"'{name}' is used more than once"))
+            continue
+        seen_names.add(lowered)
+
+        ftype = raw.get("type") or "text"
+        if not isinstance(ftype, str) or ftype not in _CUSTOM_FIELD_TYPES:
+            issues.append(_issue(f"{item_path}.type", "unsupported custom field type"))
+            continue
+
+        value = raw.get("value")
+        if not _is_empty(value):
+            problem = _value_problem(_ScalarSpec(type=ftype), value)
+            if problem:
+                issues.append(_issue(f"{item_path}.value", problem))
+                continue
+            stored_val = value
+        else:
+            stored_val = None
+        cleaned.append({"name": name, "type": ftype, "value": stored_val})
+    return cleaned, issues
+
+
+def _clean_custom_entries(raw_entries: Any) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    if not isinstance(raw_entries, list):
+        return [], [_issue(CUSTOM_ENTRIES_KEY, "must be a list of entries")]
+    if len(raw_entries) > _MAX_ENTRIES:
+        return [], [_issue(CUSTOM_ENTRIES_KEY, f"at most {_MAX_ENTRIES} entries allowed")]
+    cleaned: list[dict[str, Any]] = []
+    issues: list[dict[str, str]] = []
+    allowed_keys = {"entry_type", "title", CUSTOM_FIELDS_KEY}
+    for idx, raw in enumerate(raw_entries):
+        item_path = f"{CUSTOM_ENTRIES_KEY}.{idx}"
+        if not isinstance(raw, dict):
+            issues.append(_issue(item_path, "each entry must be an object"))
+            continue
+        extra = set(raw) - allowed_keys
+        if extra:
+            issues.append(_issue(item_path, f"unexpected field(s): {', '.join(sorted(extra))}"))
+            continue
+
+        entry_type = ""
+        if raw.get("entry_type") is not None:
+            if not isinstance(raw["entry_type"], str):
+                issues.append(_issue(f"{item_path}.entry_type", "must be text"))
+                continue
+            entry_type = raw["entry_type"].strip()
+            if len(entry_type) > _MAX_CUSTOM_NAME:
+                issues.append(_issue(f"{item_path}.entry_type", f"must be at most {_MAX_CUSTOM_NAME} characters"))
+                continue
+
+        title = ""
+        if raw.get("title") is not None:
+            if not isinstance(raw["title"], str):
+                issues.append(_issue(f"{item_path}.title", "must be text"))
+                continue
+            title = raw["title"].strip()
+            if len(title) > 255:
+                issues.append(_issue(f"{item_path}.title", "must be at most 255 characters"))
+                continue
+
+        raw_cf = raw.get(CUSTOM_FIELDS_KEY)
+        if raw_cf is not None:
+            cleaned_cf, cf_issues = _clean_custom_fields(raw_cf, f"{item_path}.{CUSTOM_FIELDS_KEY}")
+            if cf_issues:
+                issues.extend(cf_issues)
+                continue
+        else:
+            cleaned_cf = []
+
+        if not entry_type and not title and not cleaned_cf:
+            issues.append(_issue(item_path, "enter an entry type, title or custom fields"))
+            continue
+
+        row_out: dict[str, Any] = {CUSTOM_FIELDS_KEY: cleaned_cf}
+        if entry_type:
+            row_out["entry_type"] = entry_type
+        if title:
+            row_out["title"] = title
+        cleaned.append(row_out)
+    return cleaned, issues
+
+
+def _clean_entries(
+    field: TaskField,
+    raw_rows: Any,
+    *,
+    task_attrs: dict[str, Any],
+    context: Optional[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    if not isinstance(raw_rows, list):
+        return [], [_issue(field.key, "must be a list of items")]
+    if len(raw_rows) > _MAX_ENTRIES:
+        return [], [_issue(field.key, f"at most {_MAX_ENTRIES} items allowed")]
+    sub_by_key = {sf.key: sf for sf in field.fields}
+    sub_keys = set(sub_by_key)
+    cleaned_rows: list[dict[str, Any]] = []
+    issues: list[dict[str, str]] = []
+    for idx, raw_row in enumerate(raw_rows):
+        row_path = f"{field.key}.{idx}"
+        if not isinstance(raw_row, dict):
+            issues.append(_issue(row_path, "each item must be an object"))
+            continue
+        cleaned_row: dict[str, Any] = {}
+        row_issues: list[dict[str, str]] = []
+
+        if CUSTOM_FIELDS_KEY in raw_row:
+            raw_cf = raw_row[CUSTOM_FIELDS_KEY]
+            if not _is_empty(raw_cf):
+                if not field.allow_custom_fields:
+                    row_issues.append(_issue(f"{row_path}.{CUSTOM_FIELDS_KEY}", "this field does not allow custom fields"))
+                else:
+                    cleaned_cf, cf_issues = _clean_custom_fields(raw_cf, f"{row_path}.{CUSTOM_FIELDS_KEY}")
+                    row_issues.extend(cf_issues)
+                    if cleaned_cf:
+                        cleaned_row[CUSTOM_FIELDS_KEY] = cleaned_cf
+
+        for key, value in raw_row.items():
+            if key == CUSTOM_FIELDS_KEY:
+                continue
+            if key in RESERVED_ATTRIBUTE_KEYS or key == CUSTOM_ENTRIES_KEY:
+                row_issues.append(_issue(f"{row_path}.{key}", "is not allowed inside an item"))
+                continue
+            if _is_empty(value):
+                continue
+            sf = sub_by_key.get(key)
+            if sf is not None:
+                problem = _value_problem(sf, value)
+                if problem:
+                    row_issues.append(_issue(f"{row_path}.{key}", problem))
+                    continue
+            cleaned_row[key] = value
+
+        for sf in field.fields:
+            if sf.required and _sub_field_shown(sf, raw_row, sub_keys, task_attrs, context) and sf.key not in cleaned_row:
+                row_issues.append(_issue(f"{row_path}.{sf.key}", f"{sf.label} is required"))
+
+        if not cleaned_row and not row_issues:
+            row_issues.append(_issue(row_path, "enter at least one field in this item"))
+
+        if row_issues:
+            issues.extend(row_issues)
+        else:
+            cleaned_rows.append(cleaned_row)
+    return cleaned_rows, issues
+
+
+def clean_attributes(
+    fields: list[TaskField],
+    attributes: Optional[dict],
+    *,
+    enforce_required: bool,
+    context: Optional[dict[str, Any]] = None,
+    state: Optional[dict[str, Any]] = None,
+) -> dict:
     """
     The caller's attributes checked against the type's fields: values of the right kind, no
-    reserved keys and, when `enforce_required`, every required field present. An empty value
-    (None, "", []) means "not set" and is dropped. Raises TaskAttributesInvalidError listing
+    reserved keys and, when `enforce_required`, every visible required field present. An empty
+    value (None, "", []) means "not set" and is dropped. Raises TaskAttributesInvalidError listing
     every problem at once.
     """
+    full_state = dict(state if state is not None else (attributes or {}))
     by_key = {f.key: f for f in fields}
     cleaned: dict[str, Any] = {}
     issues: list[dict[str, str]] = []
@@ -111,27 +354,65 @@ def clean_attributes(fields: list[TaskField], attributes: Optional[dict], *, enf
             continue
         if _is_empty(value):
             continue
+        if key == CUSTOM_FIELDS_KEY:
+            cleaned_cf, cf_issues = _clean_custom_fields(value, CUSTOM_FIELDS_KEY)
+            if cf_issues:
+                issues.extend(cf_issues)
+            else:
+                cleaned[key] = cleaned_cf
+            continue
+        if key == CUSTOM_ENTRIES_KEY:
+            cleaned_ce, ce_issues = _clean_custom_entries(value)
+            if ce_issues:
+                issues.extend(ce_issues)
+            else:
+                cleaned[key] = cleaned_ce
+            continue
         definition = by_key.get(key)
+        if definition is not None and definition.type == "entries":
+            cleaned_rows, entry_issues = _clean_entries(
+                definition, value, task_attrs=full_state, context=context
+            )
+            if entry_issues:
+                issues.extend(entry_issues)
+            else:
+                cleaned[key] = cleaned_rows
+            continue
         problem = _value_problem(definition, value) if definition else None
         if problem:
             issues.append(_issue(key, problem))
             continue
         cleaned[key] = value
     if enforce_required:
-        issues.extend(_issue(f.key, f"{f.label} is required") for f in fields if f.required and f.key not in cleaned)
+        issues.extend(
+            _issue(f.key, f"{f.label} is required")
+            for f in fields
+            if f.required and _is_field_shown(f, full_state, context) and f.key not in cleaned
+        )
     if issues:
         raise TaskAttributesInvalidError(issues)
     return cleaned
 
 
-def merge_attributes(stored: dict, changes: dict, fields: list[TaskField]) -> dict:
+def merge_attributes(
+    stored: dict,
+    changes: dict,
+    fields: list[TaskField],
+    *,
+    context: Optional[dict[str, Any]] = None,
+) -> dict:
     """
     `changes` applied over the stored attributes: an empty value removes the key. Refuses to
-    remove a field the type requires. Returns the new attributes.
+    remove a visible field the type requires. Returns the new attributes.
     """
     removed = {key for key, value in changes.items() if _is_empty(value)}
-    cleaned = clean_attributes(fields, {k: v for k, v in changes.items() if k not in removed}, enforce_required=False)
-    blocked_removals = [f for f in fields if f.required and f.key in removed]
+    non_empty_changes = {k: v for k, v in changes.items() if k not in removed}
+    preview = {k: v for k, v in stored.items() if k not in removed}
+    preview.update(non_empty_changes)
+    cleaned = clean_attributes(fields, non_empty_changes, enforce_required=False, context=context, state=preview)
+    blocked_removals = [
+        f for f in fields if f.required and f.key in removed and _is_field_shown(f, preview, context)
+    ]
     reserved_removals = removed & RESERVED_ATTRIBUTE_KEYS
     issues = [_issue(f.key, f"{f.label} is required") for f in blocked_removals]
     issues += [_issue(key, "is set by the service itself") for key in sorted(reserved_removals)]
@@ -142,13 +423,44 @@ def merge_attributes(stored: dict, changes: dict, fields: list[TaskField]) -> di
     return merged
 
 
-def missing_on_submit(fields: list[TaskField], attributes: dict) -> list[dict[str, str]]:
-    return [_issue(f.key, f"{f.label} is needed before submitting") for f in fields if f.required_on_submit and _is_empty(attributes.get(f.key))]
+def missing_on_submit(
+    fields: list[TaskField],
+    attributes: dict,
+    *,
+    context: Optional[dict[str, Any]] = None,
+) -> list[dict[str, str]]:
+    issues: list[dict[str, str]] = []
+    for f in fields:
+        if not _is_field_shown(f, attributes, context):
+            continue
+        val = attributes.get(f.key)
+        if f.required_on_submit and _is_empty(val):
+            issues.append(_issue(f.key, f"{f.label} is needed before submitting"))
+            continue
+        if f.type == "entries" and isinstance(val, list):
+            sub_keys = {sf.key for sf in f.fields}
+            for idx, row in enumerate(val):
+                if not isinstance(row, dict):
+                    continue
+                for sf in f.fields:
+                    if (
+                        sf.required_on_submit
+                        and _sub_field_shown(sf, row, sub_keys, attributes, context)
+                        and _is_empty(row.get(sf.key))
+                    ):
+                        issues.append(
+                            _issue(f"{f.key}.{idx}.{sf.key}", f"{sf.label} is needed before submitting (item {idx + 1})")
+                        )
+    return issues
 
 
 def carried_attributes(fields: list[TaskField], attributes: dict) -> dict:
     """What a follow-up inherits: the context fields (who to call, where), not what the last touch recorded."""
-    return {f.key: attributes[f.key] for f in fields if not f.required_on_submit and f.key in attributes and f.type != "long_text"}
+    return {
+        f.key: attributes[f.key]
+        for f in fields
+        if not f.required_on_submit and f.key in attributes and f.type not in ("long_text", "entries")
+    }
 
 
 def _issue(key: str, problem: str) -> dict[str, str]:
@@ -159,7 +471,7 @@ def _is_empty(value: Any) -> bool:
     return value is None or value == "" or value == []
 
 
-def _value_problem(definition: TaskField, value: Any) -> Optional[str]:
+def _value_problem(definition: Union[TaskField, EntrySubField, _ScalarSpec], value: Any) -> Optional[str]:
     """Why `value` doesn't fit the field, or None."""
     kind = definition.type
     if kind in ("text", "long_text"):
