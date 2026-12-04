@@ -105,6 +105,15 @@ async def test_full_recruitment_and_onboarding_lifecycle(async_client: AsyncClie
     assert score_res.status_code == 201, score_res.text
     assert score_res.json()["overall_recommendation"] == "strong_yes"
 
+    # 6b. After the interview the candidate is selected; an unknown stage is refused
+    for stage in ("interview", "selected"):
+        stage_res = await client.post(f"/api/people/v1/applications/{app_id}/stage", json={"stage": stage})
+        assert stage_res.status_code == 200, stage_res.text
+        assert stage_res.json()["current_stage"] == stage
+        assert stage_res.json()["status"] == "active"
+    bad_stage = await client.post(f"/api/people/v1/applications/{app_id}/stage", json={"stage": "shortlisted"})
+    assert bad_stage.status_code == 422, bad_stage.text
+
     # 7. Issue offer within pay band
     offer_res = await client.post(
         f"/api/people/v1/applications/{app_id}/offers",
