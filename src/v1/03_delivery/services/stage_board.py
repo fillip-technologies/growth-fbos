@@ -29,7 +29,7 @@ from models.workflow_stage import Stage, Transition
 from schemas.tasks import BoardColumn, BoardResponse, BoardStep
 from services.identity_client import Actor
 from services.refs import unit_ref
-from services.stage_checker import checker_refusal
+from services.stage_checker import checker_refusal, is_send_back_transition
 from services.tasks import (
     TASK_SUBJECT,
     TaskFilters,
@@ -88,16 +88,23 @@ def _in_stage(stage_code: str, version_ids, live: bool):
 async def _steps_by_stage(session: AsyncSession, stages: list[Stage]) -> dict[uuid.UUID, list[BoardStep]]:
     if not stages:
         return {}
-    code_of = {stage.id: stage.code for stage in stages}
+    stage_of = {stage.id: stage for stage in stages}
     rows = (
         await session.execute(
-            select(Transition).where(Transition.from_stage_id.in_(code_of)).order_by(Transition.priority.desc(), Transition.code)
+            select(Transition).where(Transition.from_stage_id.in_(stage_of)).order_by(Transition.priority.desc(), Transition.code)
         )
     ).scalars().all()
     steps: dict[uuid.UUID, list[BoardStep]] = {stage.id: [] for stage in stages}
     for transition in rows:
+        from_stage = stage_of.get(transition.from_stage_id)
+        to_stage = stage_of.get(transition.to_stage_id)
         steps[transition.from_stage_id].append(
-            BoardStep(code=transition.code, name=transition.name, to_stage=code_of.get(transition.to_stage_id, ""))
+            BoardStep(
+                code=transition.code,
+                name=transition.name,
+                to_stage=to_stage.code if to_stage else "",
+                sends_back=is_send_back_transition(from_stage, to_stage),
+            )
         )
     return steps
 

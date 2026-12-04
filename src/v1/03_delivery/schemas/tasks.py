@@ -340,6 +340,7 @@ class BoardStep(BaseModel):
     code: str
     name: str
     to_stage: str
+    sends_back: bool = False
 
 
 class BoardColumn(BaseModel):

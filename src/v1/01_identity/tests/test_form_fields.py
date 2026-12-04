@@ -27,7 +27,14 @@ VISIT_NOTES = {"key": "visit_notes", "label": "Visit notes", "type": "long_text"
 def as_answered(field: dict) -> dict:
     """A field as the API answers it: every attribute present."""
     return {
-        "type": "text", "required": False, "options": [], "help": None, "vertical_ids": [], "show_when": None,
+        "type": "text",
+        "required": False,
+        "options": [],
+        "help": None,
+        "vertical_ids": [],
+        "show_when": None,
+        "fields": [],
+        "allow_custom_fields": False,
         **field,
     }
 
@@ -220,9 +227,10 @@ async def test_keys_the_system_uses_and_wrong_fields_are_refused(async_client):
     assert "budget" in budget.json()["detail"]
 
     task_form = f"{API}/field-definitions/forms/task.task"
-    outcome = await save(async_client, task_form, [{"key": "outcome", "label": "Outcome"}], 0)
-    assert outcome.status_code == 422
-    assert outcome.json()["code"] == "FIELD_SCHEMA_INVALID"
+    for reserved in ("outcome", "custom_fields", "custom_entries"):
+        rejected = await save(async_client, task_form, [{"key": reserved, "label": reserved}], 0)
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "FIELD_SCHEMA_INVALID"
 
     elsewhere = [{"key": "permit", "label": "Permit", "vertical_ids": [str(uuid.uuid4())]}]
     unknown_vertical = await save(async_client, LEAD_FORM, elsewhere, 0)
@@ -249,6 +257,65 @@ async def test_keys_the_system_uses_and_wrong_fields_are_refused(async_client):
     assert (await async_client.get(f"{API}/field-definitions/forms/nope.thing")).status_code == 404
     assert (await save(async_client, f"{API}/field-definitions/forms/nope.thing", [], 0)).status_code == 404
     assert await stored(async_client, "revenue.lead") == []
+
+
+@pytest.mark.asyncio
+async def test_entries_field_with_conditional_subfields_and_custom_fields(async_client):
+    task_form = f"{API}/field-definitions/forms/task.task"
+    audit_findings = {
+        "key": "findings",
+        "label": "SEO Findings",
+        "type": "entries",
+        "allow_custom_fields": True,
+        "fields": [
+            {
+                "key": "problem_type",
+                "label": "Problem type",
+                "type": "choice",
+                "required": True,
+                "options": ["Technical", "On-page"],
+            },
+            {
+                "key": "page_url",
+                "label": "Affected URL",
+                "type": "url",
+                "show_when": {"input": "problem_type", "values": ["Technical"]},
+            },
+        ],
+    }
+
+    bad_entries = [
+        [{"key": "findings", "label": "Findings", "type": "entries", "fields": []}],
+        [{"key": "notes", "label": "Notes", "type": "text", "allow_custom_fields": True}],
+        [
+            audit_findings,
+            {"key": "summary", "label": "Summary", "show_when": {"input": "findings", "values": ["Technical"]}},
+        ],
+    ]
+    for bad in bad_entries:
+        assert (await save(async_client, task_form, bad, 0)).status_code == 422
+
+    res = await save(async_client, task_form, [audit_findings], 0)
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["fields"]) == 1
+    saved_field = body["fields"][0]
+    assert saved_field["type"] == "entries"
+    assert saved_field["allow_custom_fields"] is True
+    assert [sf["key"] for sf in saved_field["fields"]] == ["problem_type", "page_url"]
+    assert saved_field["fields"][1]["show_when"] == {"input": "problem_type", "values": ["Technical"]}
+
+    scoped = await async_client.get(f"{API}/field-definitions", params={"object_type": "task.task", "scoped": True})
+    assert scoped.status_code == 200
+    items = scoped.json()["data"]
+    assert len(items) == 1
+    schema_prop = items[0]["json_schema"]["properties"]["findings"]
+    assert schema_prop["type"] == "array"
+    assert schema_prop["items"]["type"] == "object"
+    assert schema_prop["items"]["required"] == ["problem_type"]
+    ui = items[0]["ui_schema"]["findings"]
+    assert ui["ui:allow_custom_fields"] is True
+    assert ui["items"]["page_url"]["ui:show_when"] == {"input": "problem_type", "values": ["Technical"]}
 
 
 @pytest.mark.asyncio

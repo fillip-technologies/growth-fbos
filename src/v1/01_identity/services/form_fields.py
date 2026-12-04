@@ -11,14 +11,15 @@ from typing import Any, Optional
 import uuid
 
 from models.vertical import FieldDefinition
-from schemas.vertical import FormField, ShowWhen
+from schemas.vertical import FormEntryField, FormField, ShowWhen
 
 # Keys a service already keeps in a record's `attributes`; a custom field can't take them.
 RESERVED_KEYS: dict[str, frozenset[str]] = {
-    # Delivery refuses these on tasks (RESERVED_ATTRIBUTE_KEYS in 03_delivery/schemas/task_types.py).
+    # Delivery refuses these on tasks (RESERVED_FIELD_KEYS in 03_delivery/schemas/task_types.py).
     "task.task": frozenset({
         "labels", "blocked_reason", "blocked_by_task_id", "outcome", "follow_up_of", "follow_up_task_id",
         "cadence_step", "responded_at", "due_from_sla", "sla_paused_since", "sla_paused_minutes",
+        "custom_fields", "custom_entries",
     }),
     # Revenue keeps the lead score here, and the website import its enquiry details.
     "revenue.lead": frozenset({"score", "website_lead_id", "website_form", "package", "budget", "message", "location"}),
@@ -69,30 +70,61 @@ def _schemas(fields: list[FormField], form_order: list[str]) -> tuple[dict[str, 
     return json_schema, ui_schema
 
 
-def _property(field: FormField) -> dict[str, Any]:
-    prop: dict[str, Any] = {"title": field.label}
-    if field.help:
-        prop["description"] = field.help
-    if field.type in ("number", "integer", "boolean"):
-        prop["type"] = field.type
-    elif field.type == "choice":
-        prop.update(type="string", enum=list(field.options))
-    elif field.type == "multi_choice":
-        prop.update(type="array", items={"type": "string", "enum": list(field.options)}, uniqueItems=True)
+def _scalar_property(label: str, help_text: Optional[str], field_type: str, options: list[str]) -> dict[str, Any]:
+    prop: dict[str, Any] = {"title": label}
+    if help_text:
+        prop["description"] = help_text
+    if field_type in ("number", "integer", "boolean"):
+        prop["type"] = field_type
+    elif field_type == "choice":
+        prop.update(type="string", enum=list(options))
+    elif field_type == "multi_choice":
+        prop.update(type="array", items={"type": "string", "enum": list(options)}, uniqueItems=True)
     else:
         prop["type"] = "string"
-        if field.type in _FORMATS:
-            prop["format"] = _FORMATS[field.type]
+        if field_type in _FORMATS:
+            prop["format"] = _FORMATS[field_type]
     return prop
 
 
-def _ui_options(field: FormField) -> dict[str, Any]:
+def _property(field: FormField) -> dict[str, Any]:
+    if field.type == "entries":
+        prop: dict[str, Any] = {"title": field.label, "type": "array"}
+        if field.help:
+            prop["description"] = field.help
+        items_schema: dict[str, Any] = {
+            "type": "object",
+            "properties": {sf.key: _scalar_property(sf.label, sf.help, sf.type, sf.options) for sf in field.fields},
+        }
+        items_required = [sf.key for sf in field.fields if sf.required]
+        if items_required:
+            items_schema["required"] = items_required
+        prop["items"] = items_schema
+        return prop
+    return _scalar_property(field.label, field.help, field.type, field.options)
+
+
+def _scalar_ui_options(field_type: str, show_when: Optional[ShowWhen]) -> dict[str, Any]:
     ui_options: dict[str, Any] = {}
-    if field.type == "long_text":
+    if field_type == "long_text":
         ui_options["ui:widget"] = "textarea"
-    if field.show_when:
-        ui_options["ui:show_when"] = field.show_when.model_dump()
+    if show_when:
+        ui_options["ui:show_when"] = show_when.model_dump()
     return ui_options
+
+
+def _ui_options(field: FormField) -> dict[str, Any]:
+    if field.type == "entries":
+        ui_options: dict[str, Any] = {"ui:order": [sf.key for sf in field.fields]}
+        if field.allow_custom_fields:
+            ui_options["ui:allow_custom_fields"] = True
+        if field.show_when:
+            ui_options["ui:show_when"] = field.show_when.model_dump()
+        items_ui = {sf.key: opts for sf in field.fields if (opts := _scalar_ui_options(sf.type, sf.show_when))}
+        if items_ui:
+            ui_options["items"] = items_ui
+        return ui_options
+    return _scalar_ui_options(field.type, field.show_when)
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +177,34 @@ def _fields_of(definition: FieldDefinition) -> list[FormField]:
     ]
 
 
+def _entry_fields(prop: dict[str, Any], ui_options: dict[str, Any]) -> list[FormEntryField]:
+    items = _as_dict(prop.get("items"))
+    sub_props = _as_dict(items.get("properties"))
+    sub_required = set(items.get("required") or [])
+    items_ui = _as_dict(ui_options.get("items"))
+    raw_order = ui_options.get("ui:order") or []
+    ordered_keys = [k for k in raw_order if k in sub_props] + [k for k in sub_props if k not in raw_order]
+    result: list[FormEntryField] = []
+    for sub_key in ordered_keys:
+        sub_prop = _as_dict(sub_props[sub_key])
+        sub_ui = _as_dict(items_ui.get(sub_key))
+        sub_type = _field_type(sub_prop, sub_ui)
+        if sub_type == "entries":
+            sub_type = "text"
+        result.append(
+            FormEntryField(
+                key=sub_key,
+                label=sub_prop.get("title") or sub_key,
+                type=sub_type,
+                required=sub_key in sub_required,
+                options=_options(sub_prop, sub_type),
+                help=sub_prop.get("description"),
+                show_when=_show_when(sub_ui.get("ui:show_when")),
+            )
+        )
+    return result
+
+
 def _field(
     key: str, prop: dict[str, Any], ui_options: dict[str, Any], required: bool, vertical_id: Optional[uuid.UUID]
 ) -> FormField:
@@ -158,12 +218,17 @@ def _field(
         help=prop.get("description"),
         vertical_ids=[vertical_id] if vertical_id else [],
         show_when=_show_when(ui_options.get("ui:show_when")),
+        fields=_entry_fields(prop, ui_options) if field_type == "entries" else [],
+        allow_custom_fields=bool(ui_options.get("ui:allow_custom_fields")) if field_type == "entries" else False,
     )
 
 
 def _field_type(prop: dict[str, Any], ui_options: dict[str, Any]) -> str:
     if prop.get("type") == "array":
-        return "multi_choice" if _as_dict(prop.get("items")).get("enum") else "text"
+        items = _as_dict(prop.get("items"))
+        if items.get("type") == "object" or "properties" in items:
+            return "entries"
+        return "multi_choice" if items.get("enum") else "text"
     if "enum" in prop:
         return "choice"
     if prop.get("type") in ("number", "integer", "boolean"):

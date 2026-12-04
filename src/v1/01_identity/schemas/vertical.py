@@ -73,9 +73,13 @@ class FieldDefinitionResponse(BaseModel):
 # Stored, they stay field definitions (see services/form_fields.py).
 # ---------------------------------------------------------------------------
 
-FormFieldType = Literal[
+FormScalarFieldType = Literal[
     "text", "long_text", "number", "integer", "boolean", "date", "datetime",
     "choice", "multi_choice", "url", "email", "phone",
+]
+FormFieldType = Literal[
+    "text", "long_text", "number", "integer", "boolean", "date", "datetime",
+    "choice", "multi_choice", "url", "email", "phone", "entries",
 ]
 CHOICE_TYPES = ("choice", "multi_choice")
 
@@ -97,22 +101,7 @@ class ShowWhen(BaseModel):
         return cleaned
 
 
-class FormField(BaseModel):
-    """One custom field of a form."""
-
-    key: str
-    label: str
-    type: FormFieldType = "text"
-    required: bool = False
-    options: list[str] = Field(default_factory=list, description="The choices, for choice and multi_choice only")
-    help: Optional[str] = None
-    vertical_ids: list[uuid.UUID] = Field(
-        default_factory=list, description="Only on records of these verticals; empty means every vertical"
-    )
-    show_when: Optional[ShowWhen] = None
-
-
-class FormFieldInput(FormField):
+class _BaseFormFieldInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
@@ -131,20 +120,78 @@ class FormFieldInput(FormField):
     def strip_help(cls, value: Optional[str]) -> Optional[str]:
         return value.strip() or None if value else None
 
+
+def _normalize_choice_and_self_rule(field: Any) -> None:
+    field.options = list(dict.fromkeys(o.strip() for o in field.options if o.strip()))
+    if field.type in CHOICE_TYPES and len(field.options) < 2:
+        raise ValueError(f"'{field.key}': a choice list needs at least two options")
+    if field.type not in CHOICE_TYPES and field.options:
+        raise ValueError(f"'{field.key}': only choice fields take options")
+    if field.show_when and field.show_when.input == field.key:
+        raise ValueError(f"'{field.key}': a field can't depend on itself")
+
+
+class FormEntryField(BaseModel):
+    """One column inside an `entries` custom field."""
+
+    key: str
+    label: str
+    type: FormScalarFieldType = "text"
+    required: bool = False
+    options: list[str] = Field(default_factory=list, description="The choices, for choice and multi_choice only")
+    help: Optional[str] = None
+    show_when: Optional[ShowWhen] = None
+
+
+class FormEntryFieldInput(_BaseFormFieldInput, FormEntryField):
+    @model_validator(mode="after")
+    def check_entry_field(self) -> "FormEntryFieldInput":
+        if self.key == "custom_fields":
+            raise ValueError("'custom_fields' is reserved for per-row custom fields")
+        _normalize_choice_and_self_rule(self)
+        return self
+
+
+class FormField(BaseModel):
+    """One custom field of a form."""
+
+    key: str
+    label: str
+    type: FormFieldType = "text"
+    required: bool = False
+    options: list[str] = Field(default_factory=list, description="The choices, for choice and multi_choice only")
+    help: Optional[str] = None
+    vertical_ids: list[uuid.UUID] = Field(
+        default_factory=list, description="Only on records of these verticals; empty means every vertical"
+    )
+    show_when: Optional[ShowWhen] = None
+    fields: list[FormEntryField] = Field(default_factory=list, description="Sub-fields per row, for entries only")
+    allow_custom_fields: bool = False
+
+
+class FormFieldInput(_BaseFormFieldInput, FormField):
+    fields: list[FormEntryFieldInput] = Field(default_factory=list, max_length=50)
+
     @model_validator(mode="after")
     def check_rules(self) -> "FormFieldInput":
-        self.options = list(dict.fromkeys(o.strip() for o in self.options if o.strip()))
-        if self.type in CHOICE_TYPES and len(self.options) < 2:
-            raise ValueError(f"'{self.key}': a choice list needs at least two options")
-        if self.type not in CHOICE_TYPES and self.options:
-            raise ValueError(f"'{self.key}': only choice fields take options")
+        _normalize_choice_and_self_rule(self)
         self.vertical_ids = list(dict.fromkeys(self.vertical_ids))
         # One rule per field: a vertical rule is which stored list the field sits in, so it
         # can't be combined with a show/hide rule on another input.
         if self.vertical_ids and self.show_when:
             raise ValueError(f"'{self.key}': a field takes one rule, either verticals or another input")
-        if self.show_when and self.show_when.input == self.key:
-            raise ValueError(f"'{self.key}': a field can't depend on itself")
+        if self.type == "entries":
+            if not self.fields:
+                raise ValueError(f"'{self.key}': an entries field needs at least one sub-field")
+            sub_keys = [sf.key for sf in self.fields]
+            duplicates = sorted({k for k in sub_keys if sub_keys.count(k) > 1})
+            if duplicates:
+                raise ValueError(f"'{self.key}': sub-field keys used twice: {', '.join(duplicates)}")
+        else:
+            if self.fields:
+                raise ValueError(f"'{self.key}': only entries fields take sub-fields")
+            if self.allow_custom_fields:
+                raise ValueError(f"'{self.key}': only entries fields take allow_custom_fields")
         return self
 
 
@@ -161,6 +208,10 @@ class FormFieldsUpdate(BaseModel):
         duplicates = sorted({k for k in keys if keys.count(k) > 1})
         if duplicates:
             raise ValueError(f"Field keys used twice: {', '.join(duplicates)}")
+        entries_keys = {f.key for f in self.fields if f.type == "entries"}
+        for field in self.fields:
+            if field.show_when and field.show_when.input in entries_keys:
+                raise ValueError(f"'{field.key}': a field cannot depend on entries field '{field.show_when.input}'")
         return self
 
 

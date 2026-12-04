@@ -27,7 +27,7 @@ import re
 import uuid
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,6 +81,7 @@ from models.workflow_definition import WorkflowDefinition, WorkflowVersion
 from models.workflow_instance import StageRun, WorkflowInstance
 from models.workflow_stage import Stage
 from schemas.common import PageResponse
+from schemas.task_types import TaskField
 from schemas.tasks import (
     AssignmentResponse,
     BoardColumn,
@@ -932,7 +933,12 @@ async def create_task(
     profile = await load_profile(session, task_type.id)
     if profile.archived:
         raise TaskTypeArchivedError(task_type.code)
-    attributes = clean_attributes(profile.fields, data.attributes, enforce_required=True)
+    attributes = clean_attributes(
+        profile.fields,
+        data.attributes,
+        enforce_required=True,
+        context={"priority": data.priority or "p3", "task_type_code": task_type.code},
+    )
     work_unit = await subject_work_unit(session, org_id, data.subject.type, data.subject.id) if data.subject else None
     parent_task = await _get_task(session, org_id, data.parent_task_id) if data.parent_task_id is not None else None
     if data.assignee_user_id is not None:
@@ -1177,7 +1183,10 @@ async def update_task(
     profile = await load_profile(session, task.task_type_id)
     attrs = dict(task.attributes or {})
     if data.attributes is not None:
-        attrs = merge_attributes(attrs, data.attributes, profile.fields)
+        attr_context = await _task_attribute_context(
+            session, task, profile.fields, priority=data.priority or task.priority
+        )
+        attrs = merge_attributes(attrs, data.attributes, profile.fields, context=attr_context)
     if data.labels is not None:
         attrs["labels"] = data.labels
     if data.due_at is not None:
@@ -1338,11 +1347,47 @@ def _picked_up(task: Task, now: datetime) -> None:
     task.attributes = attrs
 
 
+def _uses_context_key(fields: list[TaskField], target: str) -> bool:
+    return any(
+        (f.show_when and f.show_when.input == target)
+        or any(sf.show_when and sf.show_when.input == target for sf in f.fields)
+        for f in fields
+    )
+
+
+async def _task_attribute_context(
+    session: AsyncSession,
+    task: Task,
+    fields: list[TaskField],
+    *,
+    priority: Optional[str] = None,
+    task_type_code: Optional[str] = None,
+) -> dict[str, Any]:
+    ctx: dict[str, Any] = {"priority": priority or task.priority}
+    if task_type_code is not None:
+        ctx["task_type_code"] = task_type_code
+    elif _uses_context_key(fields, "task_type_code"):
+        task_type = await session.get(TaskType, task.task_type_id)
+        if task_type is not None:
+            ctx["task_type_code"] = task_type.code
+    if _uses_context_key(fields, "stage_code"):
+        governed = await governing_stage(session, task.id)
+        if governed is not None:
+            ctx["stage_code"] = governed[1].code
+    return ctx
+
+
 async def _ensure_ready_to_hand_in(
-    session: AsyncSession, task: Task, profile: Profile, attrs: dict, more_issues: list[dict[str, str]]
+    session: AsyncSession,
+    task: Task,
+    profile: Profile,
+    attrs: dict,
+    more_issues: list[dict[str, str]],
+    *,
+    context: Optional[dict[str, Any]] = None,
 ) -> None:
     """Refuses to hand the work in while fields required on submit are empty or mandatory checklist items open."""
-    issues = missing_on_submit(profile.fields, attrs) + more_issues
+    issues = missing_on_submit(profile.fields, attrs, context=context) + more_issues
     if issues:
         raise TaskAttributesInvalidError(issues)
     pending = await session.execute(
@@ -1451,7 +1496,8 @@ async def _follow_stage(
         await _complete(session, task, now, user_id, note)
     elif to_status == "cancelled":
         await notify.cancelled(session, task, user_id, reason)
-    await _record_status_history(session, task, from_status, to_status, user_id, reason)
+    history_reason = f"{reason}: {note.strip()}" if note and note.strip() else reason
+    await _record_status_history(session, task, from_status, to_status, user_id, history_reason)
 
 
 async def _restate_governed(session: AsyncSession, task: Task, user_id: Optional[uuid.UUID]) -> None:
@@ -1631,7 +1677,8 @@ async def stage_entry_issues(session: AsyncSession, task: Task, category: Option
         reasons.append("It waits for tasks that aren't finished yet")
     if category in ("in_review", "done"):
         profile = await load_profile(session, task.task_type_id)
-        missing = missing_on_submit(profile.fields, task.attributes or {})
+        attr_context = await _task_attribute_context(session, task, profile.fields)
+        missing = missing_on_submit(profile.fields, task.attributes or {}, context=attr_context)
         if missing:
             reasons.append("Fill in first: " + ", ".join(issue["field"] for issue in missing))
         open_items = await session.execute(
@@ -1763,8 +1810,11 @@ async def submit_task(
 
     task_type = await session.get(TaskType, task.task_type_id)
     profile = await load_profile(session, task.task_type_id)
-    attrs = merge_attributes(dict(task.attributes or {}), data.attributes or {}, profile.fields)
-    await _ensure_ready_to_hand_in(session, task, profile, attrs, _outcome_issues(profile, data.outcome))
+    attr_context = {"priority": task.priority, "task_type_code": task_type.code if task_type else None}
+    attrs = merge_attributes(dict(task.attributes or {}), data.attributes or {}, profile.fields, context=attr_context)
+    await _ensure_ready_to_hand_in(
+        session, task, profile, attrs, _outcome_issues(profile, data.outcome), context=attr_context
+    )
 
     goes_for_review = await _reviewer_for_hand_in(session, people, org_id, user_id, task, task_type, data)
 

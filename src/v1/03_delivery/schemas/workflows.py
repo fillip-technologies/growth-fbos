@@ -234,6 +234,7 @@ class AvailableTransitionResponse(BaseModel):
     requires_approval: bool
     allowed: bool
     blocked_reasons: list[str] = Field(default_factory=list)
+    sends_back: bool = False
 
 
 class TransitionRequest(BaseModel):

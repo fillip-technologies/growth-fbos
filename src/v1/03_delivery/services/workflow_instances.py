@@ -65,7 +65,7 @@ from schemas.workflows import (
 from services.identity_client import Actor
 from services.json_logic import evaluate, truthy
 from services.maker_checker import REVIEW_CATEGORY, stage_review_refusal
-from services.stage_checker import checker_refusal
+from services.stage_checker import checker_refusal, is_send_back_transition
 from services.stage_requirements import add_stage_items, leaving_issues
 from services.pagination import paginate
 from services.refs import unit_ref
@@ -477,24 +477,27 @@ async def list_available_transitions(
         transitions = list(transitions_res.scalars().all())
 
     page_rows = transitions[:limit]
-    stage_codes = {}
+    stages_by_id: dict[uuid.UUID, Stage] = {}
     if page_rows:
-        stage_codes = dict(
-            (await session.execute(select(Stage.id, Stage.code).where(Stage.id.in_({t.to_stage_id for t in page_rows})))).all()
-        )
+        stage_ids = {t.from_stage_id for t in page_rows} | {t.to_stage_id for t in page_rows}
+        stage_rows = (await session.execute(select(Stage).where(Stage.id.in_(stage_ids)))).scalars().all()
+        stages_by_id = {s.id: s for s in stage_rows}
     data = []
     for transition in page_rows:
         reasons = await _blocked_reasons(
             session, actor, transition, open_runs[transition.from_stage_id], instance.context or {}, instance
         )
+        from_stage = stages_by_id.get(transition.from_stage_id)
+        to_stage = stages_by_id.get(transition.to_stage_id)
         data.append(
             AvailableTransitionResponse(
                 code=transition.code,
                 name=transition.name,
-                to_stage=stage_codes[transition.to_stage_id],
+                to_stage=to_stage.code if to_stage else "",
                 requires_approval=bool(transition.approval_policy_code),
                 allowed=not reasons,
                 blocked_reasons=reasons,
+                sends_back=is_send_back_transition(from_stage, to_stage),
             )
         )
     return PageResponse(data=data, page=PageMeta(next_cursor=None, has_more=len(transitions) > limit, limit=limit))
