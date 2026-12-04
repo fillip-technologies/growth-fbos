@@ -256,6 +256,7 @@ class TaskFilters:
     subject_type: Optional[str] = None
     subject_id: Optional[uuid.UUID] = None
     work_unit_id: Optional[uuid.UUID] = None
+    include_workstreams: bool = False
     task_types: Optional[list[str]] = None  # codes
     discipline: Optional[str] = None
     due_before: Optional[datetime] = None
@@ -737,7 +738,22 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
     if filters.subject_id is not None:
         query = query.where(Task.subject_id == filters.subject_id)
     if filters.work_unit_id is not None:
-        query = query.where(Task.work_unit_id == filters.work_unit_id)
+        workstreams = (
+            select(WorkUnit.id).where(
+                WorkUnit.organization_id == org_id, WorkUnit.parent_work_unit_id == filters.work_unit_id
+            )
+            if filters.include_workstreams
+            else None
+        )
+        query = query.where(
+            or_(
+                _matches_work_unit(Task.work_unit_id, filters.work_unit_id, workstreams),
+                and_(
+                    Task.subject_type == WORK_UNIT_SUBJECT,
+                    _matches_work_unit(Task.subject_id, filters.work_unit_id, workstreams),
+                ),
+            )
+        )
     if filters.task_types:
         type_ids = select(TaskType.id).where(
             or_(TaskType.organization_id == org_id, TaskType.organization_id.is_(None)), TaskType.code.in_(filters.task_types)
@@ -753,6 +769,11 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         term = f"%{filters.q}%"
         query = query.where((Task.title.ilike(term)) | (Task.code.ilike(term)) | (Task.description.ilike(term)))
     return query
+
+
+def _matches_work_unit(column, work_unit_id: uuid.UUID, workstreams) -> ColumnElement[bool]:
+    direct = column == work_unit_id
+    return or_(direct, column.in_(workstreams)) if workstreams is not None else direct
 
 
 def _in_discipline(discipline: str):
@@ -913,8 +934,7 @@ async def create_task(
         raise TaskTypeArchivedError(task_type.code)
     attributes = clean_attributes(profile.fields, data.attributes, enforce_required=True)
     work_unit = await subject_work_unit(session, org_id, data.subject.type, data.subject.id) if data.subject else None
-    if data.parent_task_id is not None:
-        await _get_task(session, org_id, data.parent_task_id)
+    parent_task = await _get_task(session, org_id, data.parent_task_id) if data.parent_task_id is not None else None
     if data.assignee_user_id is not None:
         await ensure_assignable(session, people, org_id, data.owning_unit_id, data.assignee_user_id)
     await _refuse_self_review(session, org_id, data.assignee_user_id, data.reviewer_user_id)
@@ -927,7 +947,7 @@ async def create_task(
         profile=profile,
         subject_type=data.subject.type if data.subject else None,
         subject_id=data.subject.id if data.subject else None,
-        work_unit_id=work_unit.id if work_unit else None,
+        work_unit_id=work_unit.id if work_unit else (parent_task.work_unit_id if parent_task and data.subject is None else None),
         title=data.title,
         description=data.description,
         owning_unit_id=data.owning_unit_id,
