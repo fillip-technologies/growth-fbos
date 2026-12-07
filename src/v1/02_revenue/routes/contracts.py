@@ -27,6 +27,7 @@ async def list_contracts(
     client_id: Optional[uuid.UUID] = Query(None, description="Filter by client id"),
     opportunity_id: Optional[uuid.UUID] = Query(None, description="Filter by opportunity id"),
     status: Optional[str] = Query(None, description="Filter by status: pending_signature, active, ..."),
+    q: Optional[str] = Query(None, description="Contract number, customer or opportunity name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[ContractResponse]:
@@ -39,6 +40,7 @@ async def list_contracts(
         status=status,
         limit=limit,
         cursor=cursor,
+        q=q,
     )
 
 

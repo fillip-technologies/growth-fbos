@@ -30,6 +30,7 @@ async def list_payments(
     received_from: Optional[date] = Query(None, description="Payment receipt date start"),
     received_to: Optional[date] = Query(None, description="Payment receipt date end"),
     unallocated: Optional[bool] = Query(None, description="Only payments with unallocated funds"),
+    q: Optional[str] = Query(None, description="Receipt number, bank reference or customer name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[PaymentResponse]:
@@ -43,6 +44,7 @@ async def list_payments(
         unallocated=unallocated,
         limit=limit,
         cursor=cursor,
+        q=q,
     )
 
 

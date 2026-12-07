@@ -1,6 +1,6 @@
 import uuid
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
@@ -37,6 +37,8 @@ async def list_invoices(
     contract_id: Optional[uuid.UUID] = Query(None, description="Filter by contract id"),
     issue_from: Optional[date] = Query(None, description="Issue date range start"),
     issue_to: Optional[date] = Query(None, description="Issue date range end"),
+    doc_type: Optional[Literal["tax_invoice", "credit_note", "debit_note", "proforma"]] = Query(None, description="Filter by document type"),
+    q: Optional[str] = Query(None, description="Invoice number, customer or opportunity name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[InvoiceResponse]:
@@ -51,6 +53,8 @@ async def list_invoices(
         issue_to=issue_to,
         limit=limit,
         cursor=cursor,
+        doc_type=doc_type,
+        q=q,
     )
 
 

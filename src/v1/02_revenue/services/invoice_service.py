@@ -12,7 +12,9 @@ from datetime import date
 from typing import Iterable, List, Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+
+from services.list_search import contains, contract_ids_from_opportunities_matching, customer_matches, search_term
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -383,8 +385,18 @@ class InvoiceService:
         issue_to: Optional[date] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        doc_type: Optional[str] = None,
+        q: Optional[str] = None,
     ) -> PageResponse[InvoiceResponse]:
         query = select(Invoice, Client).join(Client, Client.id == Invoice.client_id).where(Invoice.organization_id == org_id)
+        if doc_type:
+            query = query.where(Invoice.doc_type == doc_type)
+        term = search_term(q)
+        if term:
+            query = query.where(or_(
+                contains(term, Invoice.invoice_no), customer_matches(term),
+                Invoice.contract_id.in_(contract_ids_from_opportunities_matching(term)),
+            ))
         if status:
             query = query.where(Invoice.status == status)
         if client_id:
