@@ -248,9 +248,16 @@ async def get_task_stats(
     filters: Filters,
     done_within_days: int = Query(30, ge=1, le=365, description="Count done tasks finished this recently"),
     weeks: int = Query(8, ge=1, le=26, description="How many weeks the created / completed series covers"),
+    compare: Literal["previous_period", "none"] = Query("none", description="previous_period: add `previous`"),
 ) -> TaskStats:
-    """Counts over the tasks the caller may see: per board column, per person, per priority, and per week."""
-    return await stats.task_stats(session, org_id, caller_user_id, filters, done_within_days, weeks)
+    """
+    Counts over the tasks the caller may see: per board column, per person (with their task in
+    progress), per priority, per workflow stage and per week; with compare=previous_period, the
+    window just before in `previous`.
+    """
+    return await stats.task_stats(
+        session, org_id, caller_user_id, filters, done_within_days, weeks, compare=compare == "previous_period"
+    )
 
 
 @router.get("/tasks/performance", response_model=TaskPerformance, dependencies=[CAN_READ])

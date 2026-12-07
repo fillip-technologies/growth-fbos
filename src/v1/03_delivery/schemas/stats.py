@@ -12,6 +12,30 @@ class CountBucket(BaseModel):
     count: int
 
 
+class CurrentTaskRef(BaseModel):
+    id: uuid.UUID
+    code: str
+    title: str
+
+
+class StageCount(BaseModel):
+    stage_name: str
+    count: int
+
+
+class PreviousTaskCounts(BaseModel):
+    """
+    The same counts for the window just before (compare=previous_period): `completed` in the
+    `done_within_days` days before the current window; `open` and `overdue` as they stood when the
+    current window began, rebuilt from the status history. Null when the history can't tell
+    (tasks older than their history, or whose due date has moved since).
+    """
+
+    open: Optional[int] = None
+    completed: int = 0
+    overdue: Optional[int] = None
+
+
 class PersonWork(BaseModel):
     """One assignee's open work per board column, what of it is late, and what they finished lately.
     `user_id` is null for the tasks nobody has taken yet."""
@@ -24,6 +48,8 @@ class PersonWork(BaseModel):
     open: int = 0
     overdue: int = 0
     done_recent: int = 0
+    # Their task in progress, the one started most recently (null: none in progress).
+    current_task: Optional[CurrentTaskRef] = None
 
 
 class UnitWork(BaseModel):
@@ -57,6 +83,10 @@ class TaskStats(BaseModel):
     people: list[PersonWork]  # most open work first; the unassigned row last
     units: list[UnitWork] = []  # per owning team, most open work first; tasks no team owns last
     weekly: list[WeekFlow]  # oldest first
+    completed: int = 0  # done within `done_within_days` (the "done" column)
+    # Open tasks per stage their workflow is in now, by stage name (tasks in no workflow left out).
+    by_stage: list[StageCount] = []
+    previous: Optional[PreviousTaskCounts] = None  # compare=previous_period
 
 
 class ProjectRef(BaseModel):

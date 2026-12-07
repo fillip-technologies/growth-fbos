@@ -9,13 +9,18 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.task import Task
-from models.task_tracking import TimeEntry
+from models.task_tracking import TaskStatusHistory, TimeEntry
+from models.workflow_instance import StageRun, WorkflowInstance
+from models.workflow_stage import Stage
 from models.work_unit import WorkUnit
 from schemas.stats import (
     CountBucket,
+    CurrentTaskRef,
     PersonWork,
+    PreviousTaskCounts,
     ProjectRef,
     ProjectStats,
+    StageCount,
     TaskStats,
     TimeSummary,
     UnitProjects,
@@ -24,13 +29,24 @@ from schemas.stats import (
     WeekMinutes,
     WhoseTime,
 )
-from services.tasks import _OPEN_TASK_STATUSES, _STATUS_COLUMNS, TaskFilters, _filtered_tasks
+from services.task_profiles import as_utc
+from services.tasks import (
+    _OPEN_TASK_STATUSES,
+    _STATUS_COLUMNS,
+    _TERMINAL_TASK_STATUSES,
+    TASK_SUBJECT,
+    TaskFilters,
+    _filtered_tasks,
+)
 from services.work_units import ProjectView, progress_pct, visible_work_units
 
 # Board column of each open status ("done" is counted separately, over a recent window).
 COLUMN_OF = {status: key for key, _, statuses in _STATUS_COLUMNS if key != "done" for status in statuses}
 OPEN_COLUMNS = [key for key, _, _ in _STATUS_COLUMNS if key != "done"]
 RUNNING_PROJECT_STATUSES = ("planned", "active", "on_hold")
+# A workflow instance still under way (as services/stage_board.py counts them).
+LIVE_INSTANCE_STATUSES = ("running", "waiting_approval", "on_hold")
+_UNKNOWN = object()  # a due date at a past moment that can't be known
 HEALTH_ORDER = ("red", "amber", "green", "unknown")
 NEEDS_ATTENTION = 6
 RUNNING_LIMIT = 300
@@ -52,6 +68,7 @@ async def task_stats(
     done_within_days: int,
     weeks: int,
     now: Optional[datetime] = None,
+    compare: bool = False,
 ) -> TaskStats:
     now = now or datetime.now(timezone.utc)
     # Workload counts a task for the team holding it, never also for the team it came from (B8).
@@ -136,6 +153,7 @@ async def task_stats(
         if week in completed:
             completed[week] += int(count)
 
+    await _add_current_tasks(session, tasks, people)
     labels = {key: label for key, label, _ in _STATUS_COLUMNS}
     unassigned = people.get(None)
     ranked = sorted((p for uid, p in people.items() if uid is not None), key=lambda p: (-p.open, -p.done_recent, str(p.user_id)))
@@ -152,7 +170,97 @@ async def task_stats(
         people=ranked + ([unassigned] if unassigned else []),
         units=sorted(units.values(), key=lambda u: (u.unit_id is None, -u.open, -u.done_recent, str(u.unit_id))),
         weekly=[WeekFlow(week_start=w, created=created[w], completed=completed[w]) for w in week_starts],
+        completed=done_total,
+        by_stage=await _by_stage(session, tasks),
+        previous=await _previous_counts(session, tasks, recent, done_within_days) if compare else None,
     )
+
+
+async def _by_stage(session: AsyncSession, tasks) -> list[StageCount]:
+    """Open tasks per stage their governing workflow is in now, by stage name, most first."""
+    rows = (
+        await session.execute(
+            select(Stage.name, func.count(func.distinct(tasks.c.id)))
+            .select_from(tasks)
+            .join(WorkflowInstance, and_(
+                WorkflowInstance.subject_type == TASK_SUBJECT, WorkflowInstance.subject_id == tasks.c.id,
+                WorkflowInstance.governs_status.is_(True), WorkflowInstance.status.in_(LIVE_INSTANCE_STATUSES),
+            ))
+            .join(StageRun, and_(StageRun.instance_id == WorkflowInstance.id, StageRun.exited_at.is_(None)))
+            .join(Stage, Stage.id == StageRun.stage_id)
+            .where(tasks.c.status.in_(_OPEN_TASK_STATUSES))
+            .group_by(Stage.name)
+        )
+    ).all()
+    return [StageCount(stage_name=name, count=int(count)) for name, count in sorted(rows, key=lambda r: (-r[1], r[0]))]
+
+
+async def _add_current_tasks(session: AsyncSession, tasks, people: dict) -> None:
+    """Each person's task in progress, the one started most recently (one query for everyone)."""
+    user_ids = [user_id for user_id in people if user_id is not None]
+    if not user_ids:
+        return
+    rows = (
+        await session.execute(
+            select(tasks.c.assignee_user_id, tasks.c.id, tasks.c.code, tasks.c.title)
+            .where(tasks.c.status == "in_progress", tasks.c.assignee_user_id.in_(user_ids))
+            .order_by(tasks.c.start_at.is_(None), tasks.c.start_at.desc(), tasks.c.updated_at.desc(), tasks.c.id)
+        )
+    ).all()
+    for user_id, task_id, code, title in rows:
+        if people[user_id].current_task is None:
+            people[user_id].current_task = CurrentTaskRef(id=task_id, code=code, title=title)
+
+
+async def _previous_counts(session: AsyncSession, tasks, window_start: datetime, days: int) -> PreviousTaskCounts:
+    """
+    The window before: tasks done in it, and open and late tasks as they stood at its end (the
+    current window's start), from each task's last status change before then. Null when a task
+    made before then has no status recorded before then, or when a task open then has had its
+    due date moved (its due date then isn't known).
+    """
+    completed = (
+        await session.execute(
+            select(func.count()).where(
+                tasks.c.status == "done",
+                tasks.c.completed_at >= window_start - timedelta(days=days),
+                tasks.c.completed_at < window_start,
+            )
+        )
+    ).scalar_one()
+    last_change = (
+        select(TaskStatusHistory.task_id, func.max(TaskStatusHistory.changed_at).label("at"))
+        .where(TaskStatusHistory.changed_at < window_start, TaskStatusHistory.task_id.in_(select(tasks.c.id)))
+        .group_by(TaskStatusHistory.task_id)
+        .subquery()
+    )
+    rows = (
+        await session.execute(
+            select(tasks.c.id, TaskStatusHistory.to_status, tasks.c.due_at, tasks.c.original_due_at)
+            .select_from(tasks)
+            .outerjoin(last_change, last_change.c.task_id == tasks.c.id)
+            .outerjoin(TaskStatusHistory, and_(
+                TaskStatusHistory.task_id == last_change.c.task_id, TaskStatusHistory.changed_at == last_change.c.at,
+            ))
+            .where(tasks.c.created_at < window_start)
+        )
+    ).all()
+    status_then: dict = {}
+    due_then: dict = {}
+    for task_id, status, due_at, original_due_at in rows:
+        if status is None:
+            return PreviousTaskCounts(completed=int(completed or 0))  # older than its history
+        if status in _TERMINAL_TASK_STATUSES:
+            status_then.setdefault(task_id, status)
+            continue
+        status_then.setdefault(task_id, status)
+        due_then[task_id] = due_at if due_at == original_due_at else _UNKNOWN
+    open_ids = [task_id for task_id, status in status_then.items() if status not in _TERMINAL_TASK_STATUSES]
+    dues = [due_then[task_id] for task_id in open_ids]
+    if any(due is _UNKNOWN for due in dues):
+        return PreviousTaskCounts(open=len(open_ids), completed=int(completed or 0))
+    late = sum(1 for due in dues if due is not None and as_utc(due) < window_start)
+    return PreviousTaskCounts(open=len(open_ids), completed=int(completed or 0), overdue=late)
 
 
 async def project_stats(
