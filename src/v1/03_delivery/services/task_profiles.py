@@ -121,6 +121,19 @@ def _condition_text(value: Any) -> str:
     return str(value)
 
 
+def _matches_condition(value: Any, wanted: list[str]) -> bool:
+    """Whether one watched value is among a rule's values; numbers compare by value (1 == "1.0")."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        for option in wanted:
+            try:
+                if float(option) == float(value):
+                    return True
+            except ValueError:
+                continue
+        return False
+    return _condition_text(value) in wanted
+
+
 def _is_field_shown(
     definition: Union[TaskField, EntrySubField], values: dict[str, Any], context: Optional[dict[str, Any]] = None
 ) -> bool:
@@ -136,8 +149,8 @@ def _is_field_shown(
     if _is_empty(current):
         return False
     if isinstance(current, list):
-        return any(_condition_text(item) in rule.values for item in current)
-    return _condition_text(current) in rule.values
+        return any(_matches_condition(item, rule.values) for item in current)
+    return _matches_condition(current, rule.values)
 
 
 def _sub_field_shown(
@@ -288,6 +301,8 @@ def _clean_entries(
             continue
         cleaned_row: dict[str, Any] = {}
         row_issues: list[dict[str, str]] = []
+        # Columns already reported as wrong, so they aren't also reported as missing.
+        invalid_keys: set[str] = set()
 
         if CUSTOM_FIELDS_KEY in raw_row:
             raw_cf = raw_row[CUSTOM_FIELDS_KEY]
@@ -313,11 +328,14 @@ def _clean_entries(
                 problem = _value_problem(sf, value)
                 if problem:
                     row_issues.append(_issue(f"{row_path}.{key}", problem))
+                    invalid_keys.add(key)
                     continue
             cleaned_row[key] = value
 
         for sf in field.fields:
-            if sf.required and _sub_field_shown(sf, raw_row, sub_keys, task_attrs, context) and sf.key not in cleaned_row:
+            if sf.key in cleaned_row or sf.key in invalid_keys:
+                continue
+            if sf.required and _sub_field_shown(sf, raw_row, sub_keys, task_attrs, context):
                 row_issues.append(_issue(f"{row_path}.{sf.key}", f"{sf.label} is required"))
 
         if not cleaned_row and not row_issues:
