@@ -25,6 +25,7 @@ from exceptions import (
     InvoicePdfNotAvailableError,
     OfferingNotFoundError,
     PreconditionRequiredError,
+    ProformaNotIssuableError,
     VersionConflictError,
 )
 from finance import policies
@@ -32,7 +33,9 @@ from finance.deadlines import Deadline, deadlines_for
 from finance.errors import FinanceConflictError, TaxConfigError
 from finance.money import ZERO, as_float, to_decimal
 from finance.numbering import next_document_number
+from finance.packs import get_pack
 from finance.receivables import settlement
+from finance.tax.config_schema import SeriesTemplateData
 from finance.tax.result import TaxResult
 from finance.tax.store import load_snapshot
 from models.billing import BillingSchedule
@@ -78,6 +81,7 @@ from services.tax_service import (
 
 TAX_DOCUMENT = "invoice"  # DocumentTaxLine.document_type for every invoice doc_type
 CREDITABLE_STATUSES = ("issued", "partially_paid", "paid", "overdue")
+PROFORMA = "proforma"
 
 
 @dataclass(frozen=True)
@@ -307,6 +311,9 @@ def format_invoice_response(
         schedule_line_id=invoice.schedule_line_id,
         note_reason=invoice.note_reason,
         deadlines=deadlines or [],
+        sent_at=invoice.sent_at,
+        converted_to_id=invoice.converted_to_id,
+        converted_from_id=invoice.converted_from_id,
     )
 
 
@@ -355,6 +362,34 @@ async def _issue_number(
         registration_id=registration_id,
         number_rules=regime.document_number if regime else None,
         jurisdiction=registration.jurisdiction_code if registration else None,
+    )
+    return number
+
+
+def _shipped_template(doc_type: str) -> Optional[SeriesTemplateData]:
+    """The number format the service ships for a document type (the latest core pack)."""
+    entry = next(
+        (e for e in get_pack("core").entries if e.kind == "series_template" and e.code == doc_type), None
+    )
+    return SeriesTemplateData(**entry.data) if entry else None
+
+
+async def _proforma_number(session: AsyncSession, org_id: uuid.UUID, on: date) -> str:
+    """The next proforma number (PF-2026-0001): the organization's own series, never the tax invoices'."""
+    snapshot = await load_snapshot(session, org_id, on)
+    settings = await policies.load_settings(session, org_id)
+
+    async def used() -> list[str]:
+        rows = await session.execute(
+            select(Invoice.invoice_no).where(
+                Invoice.organization_id == org_id, Invoice.doc_type == PROFORMA, Invoice.invoice_no.is_not(None)
+            )
+        )
+        return [number for number in rows.scalars().all() if number]
+
+    _, number = await next_document_number(
+        session, org_id, PROFORMA, on, snapshot, policies.fiscal_year_start(settings, None),
+        existing_numbers=used, default_template=_shipped_template(PROFORMA),
     )
     return number
 
@@ -458,6 +493,7 @@ class InvoiceService:
         return await create_draft(
             session, org_id, user_id, client, draft_lines_from_inputs(payload.lines, offerings),
             contract_id=payload.contract_id, due_date=payload.due_date, registration_id=payload.tax_registration_id,
+            doc_type=payload.doc_type,
         )
 
     @staticmethod
@@ -482,6 +518,8 @@ class InvoiceService:
     ) -> InvoiceResponse:
         invoice = await _invoice_in_org(session, org_id, invoice_id)
         _check_version(if_match, invoice.version)
+        if invoice.doc_type == PROFORMA:
+            raise ProformaNotIssuableError()
         if invoice.status == "issued":
             raise InvoiceAlreadyIssuedError(invoice.invoice_no or str(invoice_id))
         if invoice.status != "draft":
@@ -613,20 +651,28 @@ async def create_draft(
     registration_id: Optional[uuid.UUID] = None,
     schedule_line_id: Optional[uuid.UUID] = None,
     currency: str = "INR",
+    doc_type: str = "tax_invoice",
+    converted_from_id: Optional[uuid.UUID] = None,
 ) -> InvoiceResponse:
-    """A draft tax invoice, taxed as of today (it is taxed again as of its issue date)."""
+    """
+    A draft tax invoice, taxed as of today (it is taxed again as of its issue date). A proforma
+    is taxed the same way to show the customer, numbered now in its own series, and owes nothing.
+    """
     require_billing_address(client, "invoicing them")
     today = date.today()
     calculation = await calculate_document(
         session, org_id, client, [draft.spec for draft in drafted], today, "tax_invoice", currency, registration_id
     )
     invoice = Invoice(
-        organization_id=org_id, client_id=client.id, contract_id=contract_id, doc_type="tax_invoice", status="draft",
+        organization_id=org_id, client_id=client.id, contract_id=contract_id, doc_type=doc_type, status="draft",
         due_date=policies.due_date(calculation.settings, today, due_date), currency=currency, amount_settled=ZERO,
-        issued_by=user_id, schedule_line_id=schedule_line_id, version=1,
+        issued_by=user_id, schedule_line_id=schedule_line_id, converted_from_id=converted_from_id, version=1,
     )
     _write_header(invoice, calculation, client, today)
     invoice.balance_due = invoice.grand_total
+    if doc_type == PROFORMA:
+        invoice.invoice_no = await _proforma_number(session, org_id, today)
+        invoice.balance_due = ZERO
     session.add(invoice)
     await session.flush()
 

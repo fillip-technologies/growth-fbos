@@ -88,8 +88,11 @@ async def next_document_number(
     registration_id: Optional[uuid.UUID] = None,
     number_rules: Optional[DocumentNumberRules] = None,
     jurisdiction: Optional[str] = None,
+    default_template: Optional[SeriesTemplateData] = None,
 ) -> tuple[InvoiceSeries, str]:
-    template: Optional[SeriesTemplateData] = snapshot.series_template(doc_type)
+    # `default_template`: the shipped format, for a document type added after the organization's
+    # configuration was started (it applies the newer pack to take it over).
+    template: Optional[SeriesTemplateData] = snapshot.series_template(doc_type) or default_template
     if template is None:
         raise TaxConfigError(
             "SERIES_TEMPLATE_MISSING", f"No number format is set for {doc_type.replace('_', ' ')}s.", meta={"doc_type": doc_type}

@@ -15,6 +15,7 @@ from models.payment import Payment, PaymentAllocation
 from models.receivables import TdsReceivable
 from schemas.common import Money
 from schemas.tax import GstVsCashReport, TdsReceivableResponse, TdsReceivableUpdate
+from services.revenue_rules import REVENUE_DOC_TYPES
 from services.versioning import check_version
 
 CHARGED = ("added", "collected")
@@ -83,6 +84,7 @@ class ReceivablesService:
                 Invoice.issue_date >= first,
                 Invoice.issue_date < next_month,
                 Invoice.status.not_in(("draft", "pending_approval")),
+                Invoice.doc_type.in_(REVENUE_DOC_TYPES),  # never a proforma: it carries no GST
                 Invoice.currency == currency,
             )
         )).scalars().all()

@@ -16,6 +16,7 @@ from schemas.invoice import (
     InvoiceResponse,
     WriteOffCreate,
 )
+from services import proforma_service
 from services.invoice_service import InvoiceService
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
@@ -70,7 +71,7 @@ async def create_draft_invoice(
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
-    """Create a draft GST invoice with calculated line totals."""
+    """Create a draft GST invoice with calculated line totals, or a proforma invoice (doc_type "proforma")."""
     invoice = await InvoiceService.create_draft_invoice(
         session=session,
         org_id=org_id,
@@ -213,17 +214,86 @@ async def write_off_balance(
 
 
 @router.get(
-    "/{invoice_id}/pdf", response_model=DownloadUrl,
+    "/{invoice_id}/pdf", response_model=None,
     dependencies=[CAN_READ],
+    responses={
+        200: {
+            "content": {"application/pdf": {}, "application/json": {"schema": DownloadUrl.model_json_schema()}},
+            "description": "A proforma invoice as a PDF (marked Draft until sent); for other invoices, a download link",
+        },
+    },
 )
 async def get_invoice_pdf(
     invoice_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
-) -> DownloadUrl:
-    """Get a secure download link for the invoice PDF document."""
+) -> DownloadUrl | Response:
+    """A proforma invoice's PDF, titled "Proforma invoice"; for other invoices, a secure download link."""
+    invoice = await InvoiceService.get_invoice(session, invoice_id, org_id)
+    if invoice.doc_type == "proforma":
+        content, name = await proforma_service.pdf(session, org_id, invoice_id)
+        return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
     return await InvoiceService.get_invoice_pdf(
         session=session,
         invoice_id=invoice_id,
         org_id=org_id,
     )
+
+
+# --- Proforma invoices (services/proforma_service.py) -------------------------------
+
+
+@router.post("/{invoice_id}/send", response_model=InvoiceResponse, dependencies=[CAN_WRITE])
+async def send_proforma(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> InvoiceResponse:
+    """Mark a draft proforma invoice sent to the customer (proformas only)."""
+    invoice = await proforma_service.send(session, org_id, invoice_id, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{invoice.version}"'
+    return invoice
+
+
+@router.post("/{invoice_id}/cancel", response_model=InvoiceResponse, dependencies=[CAN_WRITE])
+async def cancel_proforma(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> InvoiceResponse:
+    """Cancel a draft or sent proforma invoice (proformas only: a tax invoice is reversed by a credit note)."""
+    invoice = await proforma_service.cancel(session, org_id, invoice_id, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{invoice.version}"'
+    return invoice
+
+
+@router.post(
+    "/{invoice_id}/convert", response_model=InvoiceResponse, status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def convert_proforma(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+) -> InvoiceResponse:
+    """
+    Turn a proforma invoice into a draft tax invoice with the same lines (taxed again as of today),
+    to issue as usual. Both are linked (converted_to_id / converted_from_id) and the proforma is
+    marked converted; converting it again is refused (409 PROFORMA_ALREADY_CONVERTED).
+    """
+    require_idempotency_key(idempotency_key)
+    invoice = await proforma_service.convert(session, org_id, user_id, invoice_id, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{invoice.version}"'
+    response.headers["Location"] = f"/api/revenue/v1/invoices/{invoice.id}"
+    return invoice

@@ -23,6 +23,9 @@ class InvoiceLineInput(BaseModel):
 
 
 class InvoiceDraftCreate(BaseModel):
+    # proforma: a bill to be paid before the tax invoice, numbered in its own series and kept out
+    # of GST, receivables and revenue; converted into a tax invoice later.
+    doc_type: Literal["tax_invoice", "proforma"] = "tax_invoice"
     client_id: uuid.UUID
     contract_id: Optional[uuid.UUID] = None
     tax_registration_id: Optional[uuid.UUID] = None
@@ -94,7 +97,11 @@ class InvoiceResponse(BaseModel):
     id: uuid.UUID
     invoice_no: Optional[str] = None
     doc_type: Literal["tax_invoice", "credit_note", "debit_note", "proforma"]
-    status: Literal["draft", "pending_approval", "issued", "partially_paid", "paid", "overdue", "cancelled", "written_off"]
+    # A proforma is draft, sent, converted (into a tax invoice) or cancelled.
+    status: Literal[
+        "draft", "pending_approval", "issued", "partially_paid", "paid", "overdue", "cancelled", "written_off",
+        "sent", "converted",
+    ]
     client: ClientRef
     contract_id: Optional[uuid.UUID] = None
     work_unit_id: Optional[uuid.UUID] = None
@@ -127,6 +134,10 @@ class InvoiceResponse(BaseModel):
     schedule_line_id: Optional[uuid.UUID] = None
     note_reason: Optional[str] = None
     deadlines: List[DeadlineInfo] = []
+    # Proformas: when it went to the customer, and the tax invoice it became (that one points back).
+    sent_at: Optional[datetime] = None
+    converted_to_id: Optional[uuid.UUID] = None
+    converted_from_id: Optional[uuid.UUID] = None
 
 
 class DownloadUrl(BaseModel):

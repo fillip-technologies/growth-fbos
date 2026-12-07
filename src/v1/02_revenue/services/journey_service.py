@@ -27,6 +27,7 @@ from schemas.common import Money
 from schemas.journey import JourneyClient, JourneyRecord, JourneyResponse, JourneySubject, JourneyTotals
 from services.identity_client import Actor
 from services.quotation_service import get_quote_in_org
+from services.revenue_rules import REVENUE_DOC_TYPES
 
 # Who may see each stage: the read permission of its list.
 STAGE_PERMISSIONS = {
@@ -153,7 +154,8 @@ class JourneyService:
         invoices = await _invoices(session, org_id, contracts, anchors.invoice)
         payments = await _payments(session, org_id, invoices)
 
-        billed = [i for i in invoices if i.status not in NOT_BILLED]
+        # A proforma shows on the timeline but bills nothing.
+        billed = [i for i in invoices if i.status not in NOT_BILLED and i.doc_type in REVENUE_DOC_TYPES]
         currency = next((i.currency for i in billed), None) or next((c.currency for c in contracts), "INR")
         received = sum(applied for _, applied in payments)
         totals = JourneyTotals(

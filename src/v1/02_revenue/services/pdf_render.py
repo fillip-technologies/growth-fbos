@@ -1,5 +1,5 @@
 """
-Proposal and quotation PDFs: an HTML page per document, drawn into a PDF by WeasyPrint.
+Proposal, quotation and proforma invoice PDFs: an HTML page per document, drawn into a PDF by WeasyPrint.
 
 The letterhead is text only (no logo is stored anywhere): the organization's default tax
 registration gives its legal name, address and GSTIN. A preview is marked "Draft" and never
@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.client import Client
 from models.proposal import Proposal
 from models.tax_registration import OrgTaxRegistration
+from schemas.invoice import InvoiceResponse
 from schemas.proposal import ProposalItemResponse
 from schemas.quotation import QuotationResponse
 from services.tax_service import parse_address
@@ -204,6 +205,46 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
         + (f"<h2>Terms</h2>{_text(quote.terms)}" if (quote.terms or "").strip() else "")
     )
     return _page(f"Quotation {number}", body, draft)
+
+
+def proforma_html(org: Optional[Party], to: Party, invoice: InvoiceResponse, dated: Optional[date], draft: bool) -> str:
+    """A proforma invoice: what the customer will be billed, with its taxes shown, and plainly not a tax invoice."""
+    number = invoice.invoice_no or ""
+    currency = invoice.currency
+    rows = "".join(
+        f"<tr><td>{escape(line.description or '')}</td>"
+        f'<td class="num">{_quantity(line.quantity)}</td>'
+        f'<td class="num">{_money(line.unit_price.amount, currency)}</td>'
+        f'<td class="num">{_money(line.taxable_value.amount, currency)}</td>'
+        f'<td class="num">{line.gst_rate:g}%</td>'
+        f'<td class="num">{_money(line.line_total.amount, currency)}</td></tr>'
+        for line in invoice.lines
+    )
+    totals = invoice.totals
+    tax_rows = "".join(
+        f'<tr><td colspan="5">{escape(t.label)} ({t.rate:g}%)</td><td class="num">{_money(t.amount.amount, currency)}</td></tr>'
+        for t in totals.taxes
+    )
+    round_off = (
+        f'<tr><td colspan="5">Round off</td><td class="num">{_money(totals.round_off.amount, currency)}</td></tr>'
+        if totals.round_off and totals.round_off.amount
+        else ""
+    )
+    due = f"<p>Payment requested by {invoice.due_date:%d %b %Y}.</p>" if invoice.due_date else ""
+    body = (
+        _head(org, "PROFORMA INVOICE", number, dated)
+        + f'<div class="parties">{_party("From", org)}{_party("Bill to", to)}</div>'
+        + '<table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th>'
+        '<th class="num">Taxable</th><th class="num">Tax</th><th class="num">Amount</th></tr></thead>'
+        f"<tbody>{rows}"
+        f'<tr><td colspan="5">Taxable value</td><td class="num">{_money(totals.taxable_total.amount, currency)}</td></tr>'
+        f"{tax_rows}{round_off}"
+        f'<tr class="total"><td colspan="5">Total</td><td class="num">{_money(totals.grand_total.amount, currency)}</td></tr>'
+        "</tbody></table>"
+        + due
+        + '<p class="note">This is a proforma invoice, not a tax invoice. A tax invoice will follow.</p>'
+    )
+    return _page(f"Proforma invoice {number}", body, draft)
 
 
 def _write_pdf(html: str) -> bytes:
