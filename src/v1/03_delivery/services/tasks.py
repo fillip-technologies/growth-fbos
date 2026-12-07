@@ -504,6 +504,7 @@ def _task_response(
         source=task.source,
         start_at=task.start_at,
         due_at=task.due_at,
+        original_due_at=task.original_due_at,
         completed_at=task.completed_at,
         estimate_minutes=task.estimate_minutes,
         logged_minutes=task.logged_minutes,
@@ -1412,6 +1413,8 @@ async def _ensure_ready_to_hand_in(
 
 def _finished(task: Task, at: datetime) -> None:
     task.completed_at = at
+    # Credit stays with whoever had it when it was done, whatever happens to it later.
+    task.completed_by_assignee_id = task.assignee_user_id
     task.progress_pct = 100
 
 
@@ -2652,6 +2655,7 @@ async def reject_handover_result(
     now = datetime.now(timezone.utc)
     child.status = "rework"
     child.completed_at = None
+    child.completed_by_assignee_id = None
     child.progress_pct = 0
     child.review_round += 1
     await _record_status_history(session, child, "done", "rework", user_id, data.note)
