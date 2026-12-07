@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 import permissions
 import services.performance as performance
+import services.task_activity as task_activity
 import services.stats as stats
 import services.tasks as service
 from services.stage_board import stage_board
@@ -14,6 +15,7 @@ from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
 from schemas.performance import TaskPerformance, TeamAverage
+from schemas.task_activity import ActivityItem
 from schemas.stats import TaskStats, TimeSummary
 from schemas.tasks import (
     AssignmentResponse,
@@ -285,6 +287,28 @@ async def get_team_average(
     never a task or a person, and nothing at all (`reason: too_few_people`) under 3 people.
     """
     return await performance.team_average(session, actor, owning_unit_id, date_from, date_to, compare == "previous_period")
+
+
+@router.get("/tasks/activity", response_model=PageResponse[ActivityItem], dependencies=[CAN_READ])
+async def get_task_activity(
+    names: NameUsers,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    assignee: Optional[str] = Query(None, description="'me' or a user id: events on the tasks credited to that person"),
+    owning_unit_id: Optional[uuid.UUID] = Query(None, description="Events on this team's tasks"),
+    actor_user_id: Optional[uuid.UUID] = Query(None, description="Only what this person did"),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ActivityItem]:
+    """
+    Who did what on the tasks the caller may see, newest first: created, assigned, started,
+    submitted, completed, sent back, cancelled, other status changes and comments. Someone
+    else's or a team's activity also needs delivery.performance.read.
+    """
+    filters = TaskFilters(view=await task_view(session, actor))
+    return await names(await task_activity.activity(
+        session, actor, filters, assignee, owning_unit_id, actor_user_id, limit, cursor
+    ))
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
