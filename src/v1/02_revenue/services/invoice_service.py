@@ -13,8 +13,6 @@ from typing import Iterable, List, Optional
 import uuid
 
 from sqlalchemy import or_, select
-
-from services.list_search import contains, contract_ids_from_opportunities_matching, customer_matches, search_term
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -60,6 +58,8 @@ from schemas.invoice import (
 )
 from schemas.opportunity import ClientRef
 from schemas.tax import DeadlineInfo, LineTax, TaxAmount, WithholdingPreview
+from services.client_service import require_billing_address
+from services.list_search import contains, contract_ids_from_opportunities_matching, customer_matches, search_term
 from services.tax_service import (
     DocumentLineSpec,
     TaxCalculation,
@@ -488,6 +488,7 @@ class InvoiceService:
             raise InvalidStateTransitionError(invoice.status, "issue")
 
         client = await session.get(Client, invoice.client_id)
+        require_billing_address(client, "issuing the invoice")
         issue_date = (payload.issue_date if payload else None) or date.today()
         stored_lines = await _lines_of(session, invoice.id)
         # Rates and rules as of the issue date, then frozen.
@@ -614,6 +615,7 @@ async def create_draft(
     currency: str = "INR",
 ) -> InvoiceResponse:
     """A draft tax invoice, taxed as of today (it is taxed again as of its issue date)."""
+    require_billing_address(client, "invoicing them")
     today = date.today()
     calculation = await calculate_document(
         session, org_id, client, [draft.spec for draft in drafted], today, "tax_invoice", currency, registration_id

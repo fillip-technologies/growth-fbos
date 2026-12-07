@@ -4,7 +4,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.activity import ActivityTaskChoice, ActivityTaskRef
-from schemas.client import ClientCreate, ClientResponse
+from schemas.client import ClientResponse, ProspectCreate
 from schemas.common import Consent, Money, PastDate
 from schemas.opportunity import OpportunityDetailResponse, UserRef, VerticalRef
 
@@ -76,7 +76,8 @@ class LeadQualifyRequest(BaseModel):
     """Who the customer is (an existing one, or a new prospect) and the opportunity to work."""
 
     existing_client_id: Optional[uuid.UUID] = None
-    new_client: Optional[ClientCreate] = None
+    # A new prospect, with or without its billing address yet.
+    new_client: Optional[ProspectCreate] = None
     opportunity: OpportunityInput
 
 

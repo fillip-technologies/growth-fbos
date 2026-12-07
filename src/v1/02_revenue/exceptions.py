@@ -168,6 +168,18 @@ class GSTINInvalidError(RevenueServiceError):
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "GSTIN_INVALID", detail_msg)
 
 
+class ClientAddressRequiredError(RevenueServiceError):
+    """422: The customer has no billing address yet, and the document needs one (tax, the customer's copy)."""
+
+    def __init__(self, client_id: uuid.UUID, client_name: str, action: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CLIENT_ADDRESS_REQUIRED",
+            f"Add {client_name}'s billing address before {action}.",
+            meta={"client_id": str(client_id)},
+        )
+
+
 class DuplicateClientError(RevenueServiceError):
     """409: Same GSTIN, PAN or email domain as an existing client."""
 
