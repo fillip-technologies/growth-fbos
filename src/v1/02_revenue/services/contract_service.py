@@ -3,8 +3,6 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from sqlalchemy import func, or_, select
-
-from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -29,6 +27,7 @@ from schemas.contract import (
     PaymentTermResponse,
 )
 from schemas.opportunity import ClientRef
+from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule
 from services.documents_client import DocumentsClient
 from services.quotation_service import get_quote_in_org

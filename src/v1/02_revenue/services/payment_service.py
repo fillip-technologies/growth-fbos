@@ -4,8 +4,6 @@ from decimal import Decimal
 from typing import List, Optional
 
 from sqlalchemy import or_, select
-
-from services.list_search import contains, customer_matches, search_term
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -40,6 +38,7 @@ from schemas.payment import (
     PaymentCreate,
     PaymentResponse,
 )
+from services.list_search import contains, customer_matches, search_term
 
 
 def format_payment_response(

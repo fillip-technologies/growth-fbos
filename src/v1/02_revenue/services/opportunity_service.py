@@ -3,8 +3,6 @@ from datetime import date
 from typing import Optional
 
 from sqlalchemy import or_, select
-
-from services.list_search import contains, customer_matches, search_term
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -26,6 +24,7 @@ from schemas.opportunity import (
     OpportunityUpdate,
     UserRef,
 )
+from services.list_search import contains, customer_matches, search_term
 
 
 def format_opportunity_detail(opp: Opportunity, client_name: str) -> OpportunityDetailResponse:
