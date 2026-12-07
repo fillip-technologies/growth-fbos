@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 import permissions
+import services.performance as performance
 import services.stats as stats
 import services.tasks as service
 from services.stage_board import stage_board
@@ -12,6 +13,7 @@ from services.views import task_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
+from schemas.performance import TaskPerformance, TeamAverage
 from schemas.stats import TaskStats, TimeSummary
 from schemas.tasks import (
     AssignmentResponse,
@@ -247,6 +249,42 @@ async def get_task_stats(
 ) -> TaskStats:
     """Counts over the tasks the caller may see: per board column, per person, per priority, and per week."""
     return await stats.task_stats(session, org_id, caller_user_id, filters, done_within_days, weeks)
+
+
+@router.get("/tasks/performance", response_model=TaskPerformance, dependencies=[CAN_READ])
+async def get_task_performance(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    date_from: date = Query(..., alias="from", description="First day of the period (UTC)"),
+    date_to: date = Query(..., alias="to", description="Last day of the period (UTC), at most 366 days after `from`"),
+    assignee: Optional[str] = Query(None, description="'me' or a user id; with neither this nor owning_unit_id: 'me'"),
+    owning_unit_id: Optional[uuid.UUID] = Query(None, description="A team's figures instead of one person's"),
+    compare: Literal["previous_period", "none"] = Query("previous_period"),
+) -> TaskPerformance:
+    """
+    What one person or one team finished in the period: on time (by the due date then and by the
+    first one given), time taken, rework and review ratings, with the period just before in
+    `previous`. Your own figures need nothing more; anyone else's need delivery.performance.read.
+    """
+    return await performance.task_performance(
+        session, actor, assignee, owning_unit_id, date_from, date_to, compare == "previous_period"
+    )
+
+
+@router.get("/tasks/performance/team-average", response_model=TeamAverage, dependencies=[CAN_READ])
+async def get_team_average(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    owning_unit_id: uuid.UUID = Query(..., description="A team the caller belongs to"),
+    date_from: date = Query(..., alias="from"),
+    date_to: date = Query(..., alias="to"),
+    compare: Literal["previous_period", "none"] = Query("previous_period"),
+) -> TeamAverage:
+    """
+    Your team's figures per person who finished work, to compare your own with: averages only,
+    never a task or a person, and nothing at all (`reason: too_few_people`) under 3 people.
+    """
+    return await performance.team_average(session, actor, owning_unit_id, date_from, date_to, compare == "previous_period")
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
