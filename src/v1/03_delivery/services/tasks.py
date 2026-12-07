@@ -261,6 +261,8 @@ class TaskFilters:
     task_types: Optional[list[str]] = None  # codes
     discipline: Optional[str] = None
     due_before: Optional[datetime] = None
+    due_from: Optional[date] = None  # due on or after this day (UTC)
+    due_to: Optional[date] = None  # due on or before this day (UTC)
     overdue: Optional[bool] = None
     q: Optional[str] = None
     # Set for someone who may not see every task (services/views.py); not a query parameter.
@@ -764,12 +766,20 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(_in_discipline(filters.discipline))
     if filters.due_before is not None:
         query = query.where(Task.due_at <= filters.due_before)
+    if filters.due_from is not None:
+        query = query.where(Task.due_at >= _day_start(filters.due_from))
+    if filters.due_to is not None:
+        query = query.where(Task.due_at < _day_start(filters.due_to + timedelta(days=1)))
     if filters.overdue:
         query = query.where(Task.due_at < datetime.now(timezone.utc), Task.status.notin_(_TERMINAL_TASK_STATUSES))
     if filters.q:
         term = f"%{filters.q}%"
         query = query.where((Task.title.ilike(term)) | (Task.code.ilike(term)) | (Task.description.ilike(term)))
     return query
+
+
+def _day_start(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
 
 
 def _matches_work_unit(column, work_unit_id: uuid.UUID, workstreams) -> ColumnElement[bool]:

@@ -103,6 +103,8 @@ async def task_filters(
     task_type: Optional[list[str]] = Query(None, description="Task type codes"),
     discipline: Optional[str] = Query(None, description="general, software, sales, creative, operations, ..."),
     due_before: Optional[datetime] = Query(None),
+    due_from: Optional[date] = Query(None, description="Due on or after this day (UTC)"),
+    due_to: Optional[date] = Query(None, description="Due on or before this day (UTC)"),
     overdue: Optional[bool] = Query(None),
     q: Optional[str] = Query(None),
     created_by: Optional[str] = Query(None, description="'me' or a user id: the tasks someone gave"),
@@ -115,6 +117,8 @@ async def task_filters(
     ),
 ) -> TaskFilters:
     """The filters the task list, board and queue share; only what the caller may see (services/views.py)."""
+    if due_from is not None and due_to is not None and due_from > due_to:
+        raise ValidationFailedError("due_from", "due_from is after due_to")
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
@@ -130,6 +134,8 @@ async def task_filters(
         task_types=task_type,
         discipline=discipline,
         due_before=due_before,
+        due_from=due_from,
+        due_to=due_to,
         overdue=overdue,
         q=q,
         created_by=created_by,
