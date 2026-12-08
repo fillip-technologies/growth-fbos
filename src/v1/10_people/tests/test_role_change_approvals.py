@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from models.role_change import RoleChangeStep
+from models.role_change import RoleChange, RoleChangeDelegation, RoleChangeStep
 from services import role_changes
 from tests.test_role_changes import APPROVER_ID, PAST, act_as, as_approver, as_requester, make_worker, request, set_salary
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
@@ -174,21 +174,29 @@ async def test_an_ended_or_expired_delegation_gives_no_power(async_client, ident
 
 
 @pytest.mark.asyncio
-async def test_a_stalled_step_escalates_to_anyone_who_may_approve(async_client, db_session, identity):
+async def test_a_stalled_step_escalates_to_anyone_who_may_approve(async_client, db_session, identity, control):
     identity.heads = {UNIT_A: HEAD_A}
     worker_id = await make_worker(async_client, unit_id=str(UNIT_A))
     change = await new_post(async_client, worker_id, new_unit_id=str(UNIT_A))
     await decide(async_client, change["id"], APPROVER_ID)
 
     now = datetime.now(timezone.utc)
-    assert await role_changes.escalate_stalled_steps(db_session, now) == []  # only just activated
+    assert await role_changes.escalate_stalled_steps(db_session, now, control) == []  # only just activated
 
     step = (await db_session.execute(select(RoleChangeStep).where(RoleChangeStep.status == "active"))).scalar_one()
     step.activated_at = now - timedelta(days=4)
     await db_session.flush()
-    escalated = await role_changes.escalate_stalled_steps(db_session, now)
+    # Approvals can't be reached (or isn't given): the step waits for the next round, unchanged
+    control.down = True
+    assert await role_changes.escalate_stalled_steps(db_session, now, control) == []
+    control.down = False
+    assert await role_changes.escalate_stalled_steps(db_session, now) == []
+    assert step.open_to_pool is False and control.escalations == []
+
+    escalated = await role_changes.escalate_stalled_steps(db_session, now, control)
     assert [s.id for _, s in escalated] == [step.id]
-    assert await role_changes.escalate_stalled_steps(db_session, now) == []  # once only
+    assert [str(r) for r in control.escalations] == [change["approval_request_id"]]
+    assert await role_changes.escalate_stalled_steps(db_session, now, control) == []  # once only
 
     shown = (await async_client.get("/v1/role-changes", params={"status": "pending"})).json()["data"][0]["steps"][1]
     assert shown["escalated_at"] is not None and shown["open_to_pool"] is True
@@ -232,11 +240,19 @@ async def _awaiting(client, user_id, *codes: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_awaiting_me_lists_the_steps_waiting_on_me_and_on_those_who_delegated_to_me(async_client, identity):
-    """C4.4a, R3: named, open to approvers, or delegated to me; never my own change."""
+async def test_awaiting_me_lists_the_steps_waiting_on_me_and_on_those_who_delegated_to_me(async_client, db_session, identity):
+    """
+    C4.4a, R3: named, open to approvers, or delegated to me; never my own change. Only for a change
+    requested before role changes went through Approvals (C4.5): the newer ones wait in its inbox.
+    """
     identity.heads = {UNIT_A: HEAD_A, UNIT_B: HEAD_B}
     worker_id = await make_worker(async_client, unit_id=str(UNIT_A))
     change = await new_post(async_client, worker_id, new_unit_id=str(UNIT_A))  # Approval (open), then HEAD_A
+    assert change["id"] not in await _awaiting(async_client, APPROVER_ID)  # in Approvals' inbox instead
+
+    older = await db_session.get(RoleChange, uuid.UUID(change["id"]))
+    older.approval_request_id = None  # as if requested before
+    await db_session.flush()
 
     # Step 1 is open to every approver: it waits on APPROVER_ID, not yet on the department head's delegate.
     assert change["id"] in await _awaiting(async_client, APPROVER_ID)
@@ -250,10 +266,14 @@ async def test_awaiting_me_lists_the_steps_waiting_on_me_and_on_those_who_delega
     assert change["id"] not in await _awaiting(async_client, APPROVER_ID)
     assert change["id"] not in await _awaiting(async_client, HEAD_B)
 
-    act_as(HEAD_A)
-    week = {"to_user_id": str(DELEGATE), "valid_from": TODAY, "valid_to": (date.today() + timedelta(days=7)).isoformat(), "reason": "Away"}
-    assert (await async_client.post("/v1/role-change-delegations", json=week)).status_code == 201
+    # A delegation made in People before still serves it.
+    db_session.add(RoleChangeDelegation(
+        organization_id=TEST_ORG_ID, from_user_id=HEAD_A, to_user_id=DELEGATE,
+        valid_from=date.today(), valid_to=date.today() + timedelta(days=7),
+    ))
+    await db_session.flush()
     assert change["id"] in await _awaiting(async_client, DELEGATE, "people.employee.manage")
 
-    await decide(async_client, change["id"], DELEGATE)
+    done = (await decide(async_client, change["id"], DELEGATE)).json()
+    assert done["status"] == "applied" and done["steps"][1]["acted_for"] == str(HEAD_A)
     assert change["id"] not in await _awaiting(async_client, HEAD_A)

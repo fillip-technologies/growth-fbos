@@ -149,35 +149,8 @@ async def replace_standing_approvers(
 
 
 # --- Delegation -----------------------------------------------------------------------------------
-
-
-async def create_delegation(
-    session: AsyncSession, organization_id: uuid.UUID, from_user_id: uuid.UUID, to_user_id: uuid.UUID,
-    valid_from: date, valid_to: date, reason: Optional[str],
-) -> RoleChangeDelegation:
-    if to_user_id == from_user_id:
-        raise ValidationFailedError("to_user_id", "You cannot delegate to yourself")
-    if valid_to < valid_from:
-        raise ValidationFailedError("valid_to", "Cannot be before the start")
-    overlapping = (
-        await session.execute(
-            select(RoleChangeDelegation.id).where(
-                RoleChangeDelegation.organization_id == organization_id,
-                RoleChangeDelegation.from_user_id == from_user_id,
-                RoleChangeDelegation.valid_from <= valid_to,
-                RoleChangeDelegation.valid_to >= valid_from,
-            )
-        )
-    ).first()
-    if overlapping:
-        raise ConflictError("You already have a delegation in that period", code="DELEGATION_OVERLAP")
-    delegation = RoleChangeDelegation(
-        organization_id=organization_id, from_user_id=from_user_id, to_user_id=to_user_id,
-        valid_from=valid_from, valid_to=valid_to, reason=(reason or "").strip() or None,
-    )
-    session.add(delegation)
-    await session.flush()
-    return delegation
+# New delegations are control's (C9, see routes/role_changes.py); those made here before still serve
+# the changes requested before role changes went through control.
 
 
 async def delegators_to(session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, today: date) -> set[uuid.UUID]:

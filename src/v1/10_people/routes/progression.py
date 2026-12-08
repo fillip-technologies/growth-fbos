@@ -18,6 +18,7 @@ from services.access_scope import refuse_self_decision, scoped_worker_ids, worke
 from services.identity_client import IdentityClient
 from services.payroll_service import get_worker_salary_structure
 import services.role_changes as role_changes
+from routes.role_changes import Approvals
 from schemas.progression import (
     BonusDisbursementCreate,
     BonusDisbursementResponse,
@@ -62,6 +63,7 @@ async def record_compensation_revision_endpoint(
     actor: CurrentActor,
     data: CompensationRevisionCreate,
     identity: Annotated[IdentityClient, Depends(get_identity_client)],
+    approvals: Approvals,
 ):
     """
     Ask for a salary revision. It is a role change: others approve it (finance among them) before the new
@@ -80,7 +82,7 @@ async def record_compensation_revision_endpoint(
         new_annual_ctc=revised_ctc(current.annual_ctc, data),
         letter_doc_id=data.increment_letter_doc_id,
     )
-    change = await role_changes.request_change(session, actor, identity, id, request)
+    change = await role_changes.request_change(session, actor, identity, id, request, approvals)
     await session.commit()
     return (await role_changes.to_responses(session, actor, [change]))[0]
 
@@ -114,6 +116,7 @@ async def record_promotion_endpoint(
     actor: CurrentActor,
     data: PromotionCreate,
     identity: Annotated[IdentityClient, Depends(get_identity_client)],
+    approvals: Approvals,
 ):
     """
     Ask for a promotion. It is a role change: approved step by step, it then changes the title and leaves the
@@ -130,7 +133,7 @@ async def record_promotion_endpoint(
         new_level=data.new_level,
         letter_doc_id=data.promotion_letter_doc_id,
     )
-    change = await role_changes.request_change(session, actor, identity, id, request)
+    change = await role_changes.request_change(session, actor, identity, id, request, approvals)
     await session.commit()
     return (await role_changes.to_responses(session, actor, [change]))[0]
 

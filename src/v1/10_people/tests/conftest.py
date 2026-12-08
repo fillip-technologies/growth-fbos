@@ -132,6 +132,8 @@ class FakeControl:
         self.approvers: set[uuid.UUID] = set()
         self.steps_left = 0
         self.down = False
+        self.escalations: list[uuid.UUID] = []
+        self.delegations: dict[uuid.UUID, object] = {}  # id -> services.control_client.Delegation
 
     async def raise_request(self, actor, *, subject_type, subject_id, subject_version, request_type, title, context):
         from exceptions import ApprovalsUnavailableError
@@ -144,7 +146,107 @@ class FakeControl:
                   "subject_version": subject_version, "request_type": request_type, "title": title, "context": context}
         self.raised.append(raised)
         self.requests[request_id] = raised
+        if request_type == "role_change":
+            raised["steps"] = self._role_change_steps(context)
+            raised["active"], raised["approved_by"] = 0, set()
         return ApprovalState(id=request_id, status="in_progress")
+
+    # --- Role changes: control's default policy (an open Approval step, then each named slot) ---------
+
+    @staticmethod
+    def _role_change_steps(context) -> list[dict]:
+        from services.role_change_approvals import ALL_SLOT_KEYS
+
+        barred = set(context.get("no_approve_user_ids", []))
+        steps = [{"named": set(), "pool": True}]
+        for key in ALL_SLOT_KEYS:
+            named = context.get(key) or []
+            if named:  # control skips a slot People left empty
+                allowed = {uuid.UUID(u) for u in named if u not in barred}
+                steps.append({"named": allowed, "pool": not allowed})
+        return steps
+
+    def _stands_in_for(self, step, user_id):
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        return next(
+            (d.from_user_id for d in self.delegations.values()
+             if d.to_user_id == user_id and d.from_user_id in step["named"] and d.valid_from <= now < d.valid_to
+             and (not d.request_types or "role_change" in d.request_types)),
+            None,
+        )
+
+    def _decide_role_change(self, request, actor, decision):
+        from exceptions import PeopleServiceError
+        from services.control_client import ApprovalState, DecisionOutcome
+
+        if request.get("status") in ("approved", "rejected"):
+            raise PeopleServiceError(409, "INVALID_STATE_TRANSITION", "The request is finished")
+        if actor.user_id in request["approved_by"]:
+            raise PeopleServiceError(403, "NOT_ALLOWED_TO_DECIDE", "You approved an earlier step.")
+        step = request["steps"][request["active"]]
+        acted_for = None
+        if actor.user_id not in step["named"]:
+            acted_for = self._stands_in_for(step, actor.user_id)
+            in_pool = step["pool"] and "people.role_change.approve" in actor.permissions
+            if acted_for is None and not in_pool:
+                raise PeopleServiceError(403, "NOT_AN_APPROVER", "You are not an approver of this step.")
+        if decision == "reject":
+            request["status"] = "rejected"
+            return DecisionOutcome(ApprovalState(request["id"], "rejected"), True, True, acted_for)
+        request["approved_by"].add(actor.user_id)
+        request["active"] += 1
+        if request["active"] < len(request["steps"]):
+            return DecisionOutcome(ApprovalState(request["id"], "in_progress"), True, False, acted_for)
+        request["status"] = "approved"
+        return DecisionOutcome(ApprovalState(request["id"], "approved"), True, True, acted_for)
+
+    async def withdraw(self, organization_id, request_id, reason):
+        from exceptions import ApprovalsUnavailableError
+        from services.control_client import ApprovalState
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        request = self.requests[request_id]
+        request["status"] = request.get("status") or "cancelled"
+        return ApprovalState(request_id, request["status"])
+
+    async def escalate(self, organization_id, request_id):
+        from exceptions import ApprovalsUnavailableError
+        from services.control_client import ApprovalState
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        request = self.requests[request_id]
+        if request.get("status") is None:
+            request["steps"][request["active"]]["pool"] = True
+        self.escalations.append(request_id)
+        return ApprovalState(request_id, request.get("status") or "in_progress")
+
+    async def list_delegations(self, organization_id, from_user_id, request_type=None):
+        rows = [d for d in self.delegations.values() if d.from_user_id == from_user_id]
+        return sorted(rows, key=lambda d: d.valid_from, reverse=True)
+
+    async def create_delegation(self, organization_id, from_user_id, *, to_user_id, request_types, valid_from, valid_to, reason):
+        from exceptions import ApprovalsUnavailableError, PeopleServiceError
+        from services.control_client import Delegation
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        if any(d.from_user_id == from_user_id and d.valid_from < valid_to and d.valid_to > valid_from for d in self.delegations.values()):
+            raise PeopleServiceError(409, "DELEGATION_OVERLAP", "Two delegations for the same user overlap in time.")
+        delegation = Delegation(uuid.uuid4(), from_user_id, to_user_id, list(request_types), valid_from, valid_to, reason)
+        self.delegations[delegation.id] = delegation
+        return delegation
+
+    async def end_delegation(self, organization_id, from_user_id, delegation_id):
+        from exceptions import PeopleServiceError
+
+        delegation = self.delegations.get(delegation_id)
+        if delegation is None or delegation.from_user_id != from_user_id:
+            raise PeopleServiceError(404, "NOT_FOUND", "Delegation not found")
+        del self.delegations[delegation_id]
 
     async def decide(self, actor, request_id, *, decision, subject_version, comment=None):
         from exceptions import ApprovalsUnavailableError, PeopleServiceError
@@ -157,6 +259,10 @@ class FakeControl:
             raise PeopleServiceError(404, "NOT_FOUND", "Approval request not found")
         if str(actor.user_id) in request["context"].get("no_approve_user_ids", []):
             raise PeopleServiceError(403, "SELF_APPROVAL_NOT_ALLOWED", "Someone else must decide this.")
+        if request["request_type"] == "role_change":
+            outcome = self._decide_role_change(request, actor, decision)
+            self.decisions.append({"request_id": request_id, "actor": actor.user_id, "decision": decision, "comment": comment})
+            return outcome
         allowed = actor.is_superuser or actor.user_id in self.approvers or any(
             code in actor.permissions for code in ("people.leave.approve", "finance.expense.approve")
         )

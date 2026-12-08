@@ -164,6 +164,8 @@ class RoleChangeResponse(BaseModel):
     previous_annual_ctc: Optional[Decimal] = None
 
     requested_by: uuid.UUID
+    # The Approvals request that decides who approves each step; empty for a change requested before (C4.5).
+    approval_request_id: Optional[uuid.UUID] = None
     decided_by: Optional[uuid.UUID] = None
     decided_at: Optional[datetime] = None
     decision_note: Optional[str] = None

@@ -65,6 +65,9 @@ class RoleChange(Base):
     previous_annual_ctc: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
 
     requested_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    # The control request that decides who approves each step (gap plan C4.5). Empty for a change
+    # requested before role changes went through control: it finishes under People's own rules.
+    approval_request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     decided_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

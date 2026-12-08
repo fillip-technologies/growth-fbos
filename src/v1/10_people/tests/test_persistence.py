@@ -21,6 +21,8 @@ from tests.conftest import TEST_ORG_ID, TEST_USER_ID, FakeIdentity
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # POST because they carry a body, but they only check and answer: nothing to commit.
 READ_ONLY_POSTS = {"/workers/{worker_id}/role-change-previews", "/internal/workers/presence"}
+# Their write is made in another service (a role change delegation is Approvals', gap plan C9).
+WRITES_ELSEWHERE = {"/role-change-delegations"}
 
 
 def _all_routes(routes):
@@ -39,7 +41,7 @@ def test_every_write_route_commits():
         for route in _all_routes(app.routes)
         if getattr(route, "endpoint", None)
         and WRITE_METHODS & set(getattr(route, "methods", ()))
-        and not any(route.path.endswith(read_only) for read_only in READ_ONLY_POSTS)
+        and not any(route.path.endswith(read_only) for read_only in READ_ONLY_POSTS | WRITES_ELSEWHERE)
     ]
     assert len(write_routes) > 30, "found too few write routes: the test is not looking at the app"
     missing = [

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import permissions
 from exceptions import (
     ConflictError,
+    PeopleServiceError,
     NotAnApproverError,
     PermissionDeniedError,
     PostNotFoundError,
@@ -40,7 +41,10 @@ from schemas.role_change import RoleChangeCreate
 from services.identity_client import Actor, IdentityClient
 import services.designation as designation
 import services.identity_sync as identity_sync
+import services.role_change_approvals as approvals_flow
 import services.role_change_routing as routing
+from services.control_client import ControlClient
+from services.role_change_approvals import RoleChangeApprovals
 from services.notification_client import notification_client
 import services.post_roles as post_roles
 import services.posts as posts
@@ -496,16 +500,27 @@ async def _plan_steps(session: AsyncSession, identity: IdentityClient, change: R
 
 
 async def request_change(
-    session: AsyncSession, actor: Actor, identity: IdentityClient, worker_id: uuid.UUID, data: RoleChangeCreate
+    session: AsyncSession, actor: Actor, identity: IdentityClient, worker_id: uuid.UUID, data: RoleChangeCreate,
+    approvals: Optional[RoleChangeApprovals] = None,
 ) -> RoleChange:
+    """
+    Raise the change's control request, then save the change with its planned steps (gap plan C4.5).
+    When control can't be reached this fails with 503 before anything is saved.
+    """
     change, worker = await _draft_change(session, actor, identity, worker_id, data)
     planned = await _plan_steps(session, identity, change, worker)
-    session.add(change)
-    await session.flush()
-
+    change.id = uuid.uuid4()  # the steps and the control request refer to it before it is saved
     steps = routing.build_steps(change, worker, planned)
     steps[0].status = "active"
     steps[0].activated_at = datetime.now(timezone.utc)
+
+    # A step left open because everyone meant for it may not decide: control is told who they were.
+    meant_for = {(spec.kind, spec.unit_id): spec.candidates for spec in planned}
+    candidates = {step.seq: meant_for.get((step.kind, step.unit_id), []) for step in steps}
+    change.approval_request_id = await approvals_flow.raise_request(approvals, change, worker, steps, candidates)
+
+    session.add(change)
+    await session.flush()
     session.add_all(steps)
     await session.flush()
     return change
@@ -557,12 +572,75 @@ async def _step_to_decide(session: AsyncSession, actor: Actor, change: RoleChang
     return step, delegator
 
 
-async def approve_change(session: AsyncSession, actor: Actor, change_id: uuid.UUID, note: Optional[str]) -> RoleChange:
+async def _active_step(session: AsyncSession, actor: Actor, change: RoleChange, worker: Worker) -> RoleChangeStep:
+    """
+    The step waiting for a decision on a change that goes through control: control decides who may
+    decide it; people refuses only what is plainly wrong here (own change, nothing waiting).
+    """
+    if actor.user_id in (change.requested_by, worker.user_id):
+        raise SelfApprovalError()
+    if change.status != PENDING:
+        raise ConflictError(f"This role change is {change.status}", code="ROLE_CHANGE_STATE")
+    step = next((s for s in await _steps_of(session, change) if s.status == "active"), None)
+    if step is None:
+        raise ConflictError("This role change has no approval waiting", code="ROLE_CHANGE_STATE")
+    return step
+
+
+def _record_step(step: RoleChangeStep, actor: Actor, acted_for: Optional[uuid.UUID], status: str, note: Optional[str], now: datetime) -> None:
+    step.status = status
+    step.decided_by, step.acted_for, step.decided_at = actor.user_id, acted_for, now
+    step.decision_note = (note or "").strip() or None
+
+
+async def _finish_approved(session: AsyncSession, actor: Actor, change: RoleChange, worker: Worker, note: Optional[str], now: datetime) -> None:
+    change.status = APPROVED
+    change.decided_by = actor.user_id
+    change.decided_at = now
+    change.decision_note = note
+    if change.effective_date <= _today():
+        await apply_change(session, change, worker)
+
+
+async def _approve_through_control(
+    session: AsyncSession, actor: Actor, approvals: Optional[RoleChangeApprovals], change: RoleChange, note: Optional[str]
+) -> RoleChange:
+    worker = await ensure_worker(session, actor.organization_id, change.worker_id)
+    step = await _active_step(session, actor, change, worker)
+    await validate_change(session, change, worker)
+    outcome = await approvals_flow.decide(approvals, change, "approve", (note or "").strip() or None)
+
+    now = datetime.now(timezone.utc)
+    if outcome.step_completed or outcome.request_completed:
+        _record_step(step, actor, outcome.acted_for, "approved", note, now)
+    if outcome.request_completed:
+        if outcome.request.status != "approved":
+            raise ConflictError(f"The approval request is {outcome.request.status}", code="ROLE_CHANGE_STATE")
+        for later in await _steps_of(session, change):
+            if later.status == "waiting":
+                later.status = "skipped"  # control left it out
+        await _finish_approved(session, actor, change, worker, step.decision_note, now)
+    elif outcome.step_completed:
+        following = next((s for s in await _steps_of(session, change) if s.status == "waiting"), None)
+        if following is not None:
+            following.status = "active"
+            following.activated_at = now
+    await session.flush()
+    return change
+
+
+async def approve_change(
+    session: AsyncSession, actor: Actor, change_id: uuid.UUID, note: Optional[str],
+    approvals: Optional[RoleChangeApprovals] = None,
+) -> RoleChange:
     """
     Decide the step that is waiting. The last step's approval approves the change: a change already
-    past its date then applies, a future one waits for `apply_due_role_changes`.
+    past its date then applies, a future one waits for `apply_due_role_changes`. A change requested
+    before role changes went through control finishes under People's own rules.
     """
     change = await _get(session, actor.organization_id, change_id, lock=True)
+    if change.approval_request_id is not None:
+        return await _approve_through_control(session, actor, approvals, change, note)
     worker = await ensure_worker(session, actor.organization_id, change.worker_id)
     step, acted_for = await _step_to_decide(session, actor, change, worker)
     await validate_change(session, change, worker)
@@ -589,11 +667,20 @@ async def approve_change(session: AsyncSession, actor: Actor, change_id: uuid.UU
     return change
 
 
-async def reject_change(session: AsyncSession, actor: Actor, change_id: uuid.UUID, note: str) -> RoleChange:
+async def reject_change(
+    session: AsyncSession, actor: Actor, change_id: uuid.UUID, note: str, approvals: Optional[RoleChangeApprovals] = None
+) -> RoleChange:
     """Whoever may decide the waiting step may reject; one rejection ends the request."""
     change = await _get(session, actor.organization_id, change_id, lock=True)
     worker = await ensure_worker(session, actor.organization_id, change.worker_id)
-    step, acted_for = await _step_to_decide(session, actor, change, worker)
+    if change.approval_request_id is not None:
+        step = await _active_step(session, actor, change, worker)
+        outcome = await approvals_flow.decide(approvals, change, "reject", note.strip())
+        acted_for = outcome.acted_for
+        if not outcome.request_completed:
+            raise ConflictError(f"The approval request is {outcome.request.status}", code="ROLE_CHANGE_STATE")
+    else:
+        step, acted_for = await _step_to_decide(session, actor, change, worker)
 
     now = datetime.now(timezone.utc)
     step.status = "rejected"
@@ -610,8 +697,14 @@ async def reject_change(session: AsyncSession, actor: Actor, change_id: uuid.UUI
     return change
 
 
-async def escalate_stalled_steps(session: AsyncSession, now: datetime) -> list[tuple[RoleChange, RoleChangeStep]]:
-    """A named approver who has not decided within the escalation period: the step opens to anyone who may approve."""
+async def escalate_stalled_steps(
+    session: AsyncSession, now: datetime, control: Optional[ControlClient] = None
+) -> list[tuple[RoleChange, RoleChangeStep]]:
+    """
+    A named approver who has not decided within the escalation period: the step opens to anyone who
+    may approve. A change that goes through control is opened there first; when control can't be
+    reached (or isn't given) it is left for the next round.
+    """
     cutoff = now - timedelta(days=settings.role_change_escalation_days)
     stalled = (
         await session.execute(
@@ -626,19 +719,33 @@ async def escalate_stalled_steps(session: AsyncSession, now: datetime) -> list[t
     ).scalars().all()
     escalated = []
     for step in stalled:
+        change = await session.get(RoleChange, step.role_change_id)
+        if change.approval_request_id is not None:
+            if control is None:
+                continue
+            try:
+                await control.escalate(change.organization_id, change.approval_request_id)
+            except PeopleServiceError as exc:
+                logger.warning("Role change %s not escalated in control (%s); trying next round", change.id, exc.detail)
+                continue
         step.escalated_at = now
         step.open_to_pool = True
-        escalated.append((await session.get(RoleChange, step.role_change_id), step))
+        escalated.append((change, step))
     await session.flush()
     return escalated
 
 
-async def cancel_change(session: AsyncSession, actor: Actor, change_id: uuid.UUID) -> RoleChange:
+async def cancel_change(
+    session: AsyncSession, actor: Actor, change_id: uuid.UUID, approvals: Optional[RoleChangeApprovals] = None
+) -> RoleChange:
+    """Withdraw a change not yet applied; its approval request is withdrawn too (503, nothing changed, when it can't be)."""
     change = await _get(session, actor.organization_id, change_id, lock=True)
     if change.requested_by != actor.user_id and not actor.has(permissions.ROLE_CHANGE_APPROVE):
         raise PermissionDeniedError(permissions.ROLE_CHANGE_APPROVE)
     if change.status not in OPEN_STATUSES:
         raise ConflictError(f"This role change is {change.status}", code="ROLE_CHANGE_STATE")
+    if change.status == PENDING:
+        await approvals_flow.withdraw(approvals, change)
     change.status = CANCELLED
     await session.flush()
     return change
@@ -883,7 +990,8 @@ async def awaiting(session: AsyncSession, actor: Actor, changes: list[RoleChange
     is open to the pool. The same rules as deciding: never their own change or one about
     themselves, and never a second step of a change they already approved.
     """
-    pending = [c for c in changes if c.status == PENDING]
+    # A change that goes through control waits in control's inbox; only the older ones are listed here.
+    pending = [c for c in changes if c.status == PENDING and c.approval_request_id is None]
     if not pending:
         return []
     steps_by_change: dict[uuid.UUID, list[RoleChangeStep]] = {}
@@ -1014,6 +1122,7 @@ async def to_responses(session: AsyncSession, actor: Actor, changes: list[RoleCh
             "new_annual_ctc": c.new_annual_ctc if see_pay else None,
             "previous_annual_ctc": c.previous_annual_ctc if see_pay else None,
             "requested_by": c.requested_by,
+            "approval_request_id": c.approval_request_id,
             "decided_by": c.decided_by,
             "decided_at": c.decided_at,
             "decision_note": c.decision_note,
@@ -1040,6 +1149,8 @@ async def announce(session: AsyncSession, change: RoleChange, event: str, by_use
     org = change.organization_id
 
     if event == "step":
+        if change.approval_request_id is not None:
+            return  # control tells the approvers of each step it starts
         waiting = next((step for step in await _steps_of(session, change) if step.status == "active"), None)
         if waiting is not None:
             notification_client.notify(
