@@ -93,6 +93,22 @@ async def get_worker_salary_structure(
     return result.scalars().first()
 
 
+async def list_own_payslips(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    worker_id: uuid.UUID,
+) -> List[Payslip]:
+    """The employee's payslips from runs already paid out, newest month first (a run still being worked on stays hidden)."""
+    result = await session.execute(
+        select(Payslip).where(
+            Payslip.organization_id == organization_id,
+            Payslip.worker_id == worker_id,
+            Payslip.status == "paid",
+        ).order_by(desc(Payslip.year), desc(Payslip.month))
+    )
+    return list(result.scalars().all())
+
+
 async def pay_currency(session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID) -> str:
     """The currency the employee is paid in: their current salary's, or the default when they have none."""
     struct = await get_worker_salary_structure(session, organization_id, worker_id)

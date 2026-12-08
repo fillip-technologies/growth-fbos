@@ -25,3 +25,9 @@ def test_members_do_not_get_company_wide_totals():
 def test_members_do_not_see_company_expenses_or_investments():
     members = set(member_permission_codes([code for code, _, _ in PERMISSION_CATALOG]))
     assert not {"finance.expense.read", "finance.investment.read"} & members
+
+
+def test_members_do_not_read_everyones_pay():
+    """Pay runs and payslips are sensitive: everyone reads their own pay through People's /workers/me routes."""
+    members = set(member_permission_codes([code for code, _, _ in PERMISSION_CATALOG]))
+    assert "people.compensation.read" not in members

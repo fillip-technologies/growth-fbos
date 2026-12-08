@@ -91,8 +91,8 @@ async def submit_reimbursement_endpoint(
     actor: CurrentActor,
     data: ReimbursementClaimCreate,
 ):
-    actor.require_permission(COMPENSATION_READ)
-    await own_or_managed_worker(session, actor, data.worker_id, COMPENSATION_MANAGE)  # your own, or one you file for
+    # No pay permission: anyone files their own claim; filing for someone else needs COMPENSATION_MANAGE over them.
+    await own_or_managed_worker(session, actor, data.worker_id, COMPENSATION_MANAGE)
     result = await submit_reimbursement(session, org_id, data)
     await session.commit()
     return result
@@ -106,8 +106,8 @@ async def list_reimbursements_endpoint(
     worker_id: Optional[uuid.UUID] = Query(None),
     status: Optional[str] = Query(None),
 ):
-    actor.require_permission(COMPENSATION_READ)
-    worker_ids = worker_ids_in(self_service_scope(actor, COMPENSATION_MANAGE), org_id)  # own, plus whom they manage pay for
+    # No pay permission: everyone sees their own claims, plus those of whom they manage pay for.
+    worker_ids = worker_ids_in(self_service_scope(actor, COMPENSATION_MANAGE), org_id)
     return await list_reimbursements(session, org_id, worker_id=worker_id, status=status, worker_ids=worker_ids)
 
 

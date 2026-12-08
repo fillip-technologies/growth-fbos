@@ -263,6 +263,9 @@ SENSITIVE_READ_CODES = {
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",
+    # People: every pay run, payslip and salary structure. Everyone reads their own pay through
+    # /workers/me/payslips and /workers/me/salary-structure without it.
+    "people.compensation.read",
 }
 
 
