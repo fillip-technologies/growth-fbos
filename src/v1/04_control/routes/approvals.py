@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.approvals as service
+import services.inbox as inbox_service
 from services.approval_notices import after_change
 from dependencies import CurrentActor, DatabaseSession, Identity, OrgId, UserId, require_permission
 from services.approval_engine import Decider
@@ -18,6 +19,7 @@ from schemas.approvals import (
     DecisionResult,
     DelegationCreate,
     DelegationResponse,
+    InboxResponse,
 )
 from schemas.common import PageResponse
 
@@ -55,6 +57,24 @@ async def create_approval_request(
     await session.commit()
     await after_change(session, identity, org_id, req.id, step_started=req.status == "in_progress")
     return req
+
+
+@router.get("/inbox", response_model=InboxResponse)
+async def approvals_inbox(
+    session: DatabaseSession,
+    identity: Identity,
+    actor: CurrentActor,
+    kind: Optional[str] = Query(None, description="Only this subject type, e.g. finance.expense"),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> InboxResponse:
+    """
+    What waits for the caller's decision now, oldest first, with the exact `total` (gap plan C4.1).
+    Open to every signed-in user: it shows only requests the caller is asked to decide (their own
+    data, like a "my counts" summary), so no permission code is needed. `link` opens the screen
+    where it is decided.
+    """
+    return await inbox_service.inbox(session, identity, actor, kind, limit, offset)
 
 
 @router.get("/requests", response_model=PageResponse[ApprovalRequestResponse], dependencies=[CAN_READ])

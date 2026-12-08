@@ -168,3 +168,30 @@ class InternalCancel(BaseModel):
 
     organization_id: uuid.UUID
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class InboxItem(BaseModel):
+    """One request waiting on the caller (C4.1, R4)."""
+
+    id: uuid.UUID  # the approval request
+    kind: str  # the subject type, e.g. revenue.quotation, people.leave_request, finance.expense
+    request_type: str
+    subject_id: uuid.UUID
+    title: str
+    requested_by: UserRef
+    requested_at: datetime
+    amount: Optional[float] = None
+    currency: Optional[str] = None
+    # The subject's version the request was raised on (send it back when deciding).
+    version: Optional[str] = None
+    step: str
+    # "service": decide it on its own screen (`link`); "control": decide it here.
+    decided_in: str
+    link: str
+
+
+class InboxResponse(BaseModel):
+    data: list[InboxItem]
+    total: int  # everything waiting on the caller, all pages
+    limit: int
+    offset: int

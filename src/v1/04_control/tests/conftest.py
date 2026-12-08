@@ -35,6 +35,9 @@ class FakeIdentity:
     async def holders_of(self, organization_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
         return list(self.holders.get(permission, []))
 
+    async def names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        return {user_id: f"Person {str(user_id)[:4]}" for user_id in user_ids}
+
 
 @pytest.fixture(autouse=True)
 def fake_identity() -> FakeIdentity:

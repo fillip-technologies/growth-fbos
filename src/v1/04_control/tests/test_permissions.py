@@ -23,7 +23,8 @@ from tests.conftest import TEST_ORG_ID
 pytestmark = pytest.mark.asyncio
 
 BASE = "/api/control/v1"
-OPEN_PATHS = {"/health"}
+# The inbox shows only what waits for the caller (their own data): no permission code (C4.1).
+OPEN_PATHS = {"/health", "/v1/approvals/inbox", "/api/control/v1/approvals/inbox"}
 
 ClientAs = Callable[..., httpx.AsyncClient]
 
