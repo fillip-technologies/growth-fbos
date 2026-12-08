@@ -614,6 +614,17 @@ class NotLeadOwnerError(RevenueServiceError):
         )
 
 
+class QuotationSelfApprovalError(RevenueServiceError):
+    """403: The person who submitted a quotation for approval may not approve it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "SELF_APPROVAL_NOT_ALLOWED",
+            "Someone else must approve a quotation you submitted.",
+        )
+
+
 class LeadAssigneeNotAllowedError(RevenueServiceError):
     """422: The person can't be given leads: inactive, or without lead write access."""
 

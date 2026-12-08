@@ -18,6 +18,7 @@ from exceptions import (
     QuotationApprovalRequiredError,
     QuotationFrozenError,
     QuotationNotFoundError,
+    QuotationSelfApprovalError,
     ValidityInPastError,
     VersionConflictError,
 )
@@ -763,6 +764,8 @@ class QuotationService:
         _check_version(if_match, quote.version)
         if quote.status != "pending_approval":
             raise InvalidStateTransitionError(quote.status, "approve")
+        if actor_user_id and actor_user_id == await quotation_events.last_actor(session, quote.id, "submitted"):
+            raise QuotationSelfApprovalError()
 
         quote.status = "approved"
         quote.version += 1

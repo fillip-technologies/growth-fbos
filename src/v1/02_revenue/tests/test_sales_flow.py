@@ -6,7 +6,7 @@ import pytest
 from dependencies import get_actor
 from main import app
 from services.identity_client import Actor
-from tests.conftest import TEST_ORG_ID, TEST_USER_ID
+from tests.conftest import AS_APPROVER, TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
 
@@ -116,9 +116,11 @@ async def _quotation(client: httpx.AsyncClient, opportunity_id: str, discount_pc
     return res.json()
 
 
-async def _act(client: httpx.AsyncClient, quote: dict, action: str, **kwargs) -> httpx.Response:
+async def _act(client: httpx.AsyncClient, quote: dict, action: str, headers: dict | None = None, **kwargs) -> httpx.Response:
     return await client.post(
-        f"{BASE}/quotations/{quote['id']}/{action}", headers={"If-Match": f'"{quote["version"]}"'}, **kwargs
+        f"{BASE}/quotations/{quote['id']}/{action}",
+        headers={"If-Match": f'"{quote["version"]}"', **(headers or {})},
+        **kwargs,
     )
 
 
@@ -160,10 +162,32 @@ async def test_large_discount_waits_for_approval(async_client: httpx.AsyncClient
     assert submitted.json()["status"] == "pending_approval"
     assert (await _act(async_client, submitted.json(), "send")).status_code == 409
 
-    approved = await _act(async_client, submitted.json(), "approve")
+    approved = await _act(async_client, submitted.json(), "approve", headers=AS_APPROVER)
     assert approved.status_code == 200
     assert approved.json()["status"] == "approved"
-    assert (await _act(async_client, approved.json(), "approve")).status_code == 409
+    assert (await _act(async_client, approved.json(), "approve", headers=AS_APPROVER)).status_code == 409
+
+
+async def test_the_submitter_cannot_approve_their_own_quotation(async_client: httpx.AsyncClient):
+    converted = await _qualified_lead(async_client)
+    quote = await _quotation(async_client, converted["opportunity"]["id"], discount_pct=30)
+    submitted = (await _act(async_client, quote, "submit")).json()
+
+    refused = await _act(async_client, submitted, "approve")
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["code"] == "SELF_APPROVAL_NOT_ALLOWED"
+    assert (await async_client.get(f"{BASE}/quotations/{quote['id']}")).json()["status"] == "pending_approval"
+
+    assert (await _act(async_client, submitted, "approve", headers=AS_APPROVER)).status_code == 200
+
+
+async def test_sending_a_held_quotation_counts_as_submitting_it(async_client: httpx.AsyncClient):
+    converted = await _qualified_lead(async_client)
+    quote = await _quotation(async_client, converted["opportunity"]["id"], discount_pct=30)
+    held = (await _act(async_client, quote, "send")).json()
+    assert held["status"] == "pending_approval"
+
+    assert (await _act(async_client, held, "approve")).status_code == 403
 
 
 async def test_opportunity_lists_its_quotations_and_contract(async_client: httpx.AsyncClient):

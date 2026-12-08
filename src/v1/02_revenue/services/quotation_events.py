@@ -98,3 +98,15 @@ async def last_sent_at(session: AsyncSession, quotation_id: uuid.UUID) -> Option
             )
         )
     ).scalar()
+
+
+async def last_actor(session: AsyncSession, quotation_id: uuid.UUID, event: str) -> Optional[uuid.UUID]:
+    """Who recorded the latest `event` on the quotation (e.g. who submitted it for approval)."""
+    return (
+        await session.execute(
+            select(QuotationEvent.actor_user_id)
+            .where(QuotationEvent.quotation_id == quotation_id, QuotationEvent.event == event)
+            .order_by(QuotationEvent.occurred_at.desc(), QuotationEvent.id.desc())
+            .limit(1)
+        )
+    ).scalar()

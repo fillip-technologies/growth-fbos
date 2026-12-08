@@ -24,6 +24,8 @@ from services.identity_client import Actor, Person
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
 TEST_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-000000218f0d")
+APPROVER_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-0000000a9900")
+AS_APPROVER = {"X-Test-User-Id": str(APPROVER_USER_ID)}
 
 
 def valid_gstin(state_code: str, pan: str = "AABCF9876L") -> str:
@@ -194,9 +196,11 @@ async def async_client(
     # client, chosen with X-Organization-Id. tests/test_auth.py covers the real lookup.
     async def override_get_actor(
         x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+        x_test_user_id: Optional[uuid.UUID] = Header(None, alias="X-Test-User-Id"),
     ) -> Actor:
+        # X-Test-User-Id: act as a second person (e.g. an approver who is not the submitter).
         return Actor(
-            user_id=TEST_USER_ID,
+            user_id=x_test_user_id or TEST_USER_ID,
             organization_id=x_organization_id or TEST_ORG_ID,
             user_type="client_admin",
             name="Test Admin",
