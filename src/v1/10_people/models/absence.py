@@ -73,6 +73,8 @@ class LeaveRequest(Base):
     reason = Column(Text, nullable=False)
     status = Column(String(32), nullable=False, default="pending", index=True)  # pending, approved, rejected, cancelled
     approved_by = Column(UUIDType, nullable=True)
+    # The control request it waits on (gap plan C4.3); none on requests made before leave went through control.
+    approval_request_id = Column(UUIDType, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

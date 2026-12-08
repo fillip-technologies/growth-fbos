@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
+from tests.conftest import AS_APPROVER
 
 from dependencies import get_actor
 from main import app
@@ -116,9 +117,9 @@ async def test_leave_request_cannot_be_processed_twice(async_client):
         },
     )
     req_id = req.json()["id"]
-    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve")).status_code == 200
-    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve")).status_code == 409
-    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve?approved=false")).status_code == 409
+    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve", headers=AS_APPROVER)).status_code == 200
+    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve", headers=AS_APPROVER)).status_code == 409
+    assert (await async_client.patch(f"/v1/leaves/requests/{req_id}/approve?approved=false", headers=AS_APPROVER)).status_code == 409
 
     balances = (await async_client.get(f"/v1/leaves/balances/{worker_id}")).json()
     assert Decimal(str(balances[0]["current_balance"])) == Decimal("3.0")

@@ -8,11 +8,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from services.control_client import ControlClient
 from services.identity_client import Actor, IdentityClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_control_client(request: Request) -> ControlClient:
+    return request.app.state.control_client
 
 
 async def get_actor(

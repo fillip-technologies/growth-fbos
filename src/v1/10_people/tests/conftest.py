@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from database.base import Base
 from database.session import get_db
-from dependencies import get_actor, get_identity_client
+from dependencies import get_actor, get_control_client, get_identity_client
 from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from exceptions import AuthServiceUnavailableError
@@ -34,6 +34,8 @@ from services.identity_client import (
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
 TEST_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-000000218f0d")
+APPROVER_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-0000000a9910")
+AS_APPROVER = {"X-Test-User-Id": str(APPROVER_USER_ID)}
 
 
 class FakeIdentity:
@@ -115,6 +117,64 @@ def identity() -> FakeIdentity:
     return FakeIdentity()
 
 
+class FakeControl:
+    """
+    Stands in for control's approvals (C4.3). A raised request is open; a decision finishes it unless
+    `steps_left` says more approvers come first. Who may decide mirrors control's last resort: the
+    holders of people.leave.approve (or a superuser), plus anyone named in `approvers`; nobody in the
+    request's no-approve list. `down` makes control unreachable.
+    """
+
+    def __init__(self) -> None:
+        self.raised: list[dict] = []
+        self.decisions: list[dict] = []
+        self.requests: dict[uuid.UUID, dict] = {}
+        self.approvers: set[uuid.UUID] = set()
+        self.steps_left = 0
+        self.down = False
+
+    async def raise_request(self, actor, *, subject_type, subject_id, subject_version, request_type, title, context):
+        from exceptions import ApprovalsUnavailableError
+        from services.control_client import ApprovalState
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        request_id = uuid.uuid4()
+        raised = {"id": request_id, "requester": actor.user_id, "subject_type": subject_type, "subject_id": subject_id,
+                  "subject_version": subject_version, "request_type": request_type, "title": title, "context": context}
+        self.raised.append(raised)
+        self.requests[request_id] = raised
+        return ApprovalState(id=request_id, status="in_progress")
+
+    async def decide(self, actor, request_id, *, decision, subject_version, comment=None):
+        from exceptions import ApprovalsUnavailableError, PeopleServiceError
+        from services.control_client import ApprovalState, DecisionOutcome
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        request = self.requests.get(request_id)
+        if request is None:
+            raise PeopleServiceError(404, "NOT_FOUND", "Approval request not found")
+        if str(actor.user_id) in request["context"].get("no_approve_user_ids", []):
+            raise PeopleServiceError(403, "SELF_APPROVAL_NOT_ALLOWED", "Someone else must decide this.")
+        allowed = actor.is_superuser or actor.user_id in self.approvers or any(
+            code in actor.permissions for code in ("people.leave.approve", "finance.expense.approve")
+        )
+        if not allowed:
+            raise PeopleServiceError(403, "NOT_ALLOWED_TO_DECIDE", "You are not an approver of this request.")
+        self.decisions.append({"request_id": request_id, "actor": actor.user_id, "decision": decision, "comment": comment})
+        if decision == "approve" and self.steps_left > 0:
+            self.steps_left -= 1
+            return DecisionOutcome(ApprovalState(request_id, "in_progress"), step_completed=True, request_completed=False)
+        status = {"approve": "approved", "reject": "rejected", "request_revision": "revision_required"}[decision]
+        return DecisionOutcome(ApprovalState(request_id, status), step_completed=True, request_completed=True)
+
+
+@pytest.fixture
+def control() -> FakeControl:
+    return FakeControl()
+
+
 @pytest.fixture(autouse=True)
 def fresh_time_zones():
     from services.local_time import clear_cache
@@ -148,15 +208,19 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 
 
 @pytest_asyncio.fixture(scope="function")
-async def async_client(db_session: AsyncSession, identity: FakeIdentity) -> AsyncGenerator[httpx.AsyncClient, None]:
+async def async_client(
+    db_session: AsyncSession, identity: FakeIdentity, control: FakeControl
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     async def override_get_db():
         yield db_session
 
     async def override_get_actor(
         x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+        x_test_user_id: Optional[uuid.UUID] = Header(None, alias="X-Test-User-Id"),
     ) -> Actor:
+        # X-Test-User-Id: act as a second person (an approver who is not the one who submitted).
         return Actor(
-            user_id=TEST_USER_ID,
+            user_id=x_test_user_id or TEST_USER_ID,
             organization_id=x_organization_id or TEST_ORG_ID,
             user_type="client_admin",
             name="Test Admin",
@@ -167,6 +231,7 @@ async def async_client(db_session: AsyncSession, identity: FakeIdentity) -> Asyn
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_actor] = override_get_actor
     app.dependency_overrides[get_identity_client] = lambda: identity
+    app.dependency_overrides[get_control_client] = lambda: control
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

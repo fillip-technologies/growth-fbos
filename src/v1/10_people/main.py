@@ -15,6 +15,7 @@ from config import settings
 from database.base import Base
 from database.session import dispose_engine, engine
 from router import router
+from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 from services.notification_client import notification_client
 from services.role_change_worker import run_forever
@@ -30,8 +31,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.identity_service_url, timeout=settings.identity_timeout_seconds
     ) as http, httpx.AsyncClient(
         base_url=settings.communication_service_url, timeout=settings.notification_timeout_seconds
-    ) as communication_http:
+    ) as communication_http, httpx.AsyncClient(
+        base_url=settings.control_service_url, timeout=settings.control_timeout_seconds
+    ) as control_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
+        app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         if settings.notifications_enabled:
             notification_client.start(communication_http, settings.internal_service_token)
         worker_task = asyncio.create_task(run_forever(app.state.identity_client)) if settings.role_change_worker_enabled else None

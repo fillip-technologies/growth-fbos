@@ -3,9 +3,11 @@
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_control_client
+from services.control_client import ControlClient
+from services.leave_approvals import LeaveApprovals
 from permissions import LEAVE_APPLY, LEAVE_APPROVE
 from schemas.absence import (
     BalanceAdjustmentRequest,
@@ -16,6 +18,7 @@ from schemas.absence import (
     LeaveRequestCreate,
     LeaveRequestResponse,
 )
+from models.worker import Worker
 from services.access_scope import (
     own_or_managed_worker,
     refuse_self_decision,
@@ -36,6 +39,13 @@ from services.leave_service import (
 )
 
 router = APIRouter(tags=["Leaves & Time Off"])
+
+
+def get_leave_approvals(actor: CurrentActor, control: ControlClient = Depends(get_control_client)) -> LeaveApprovals:
+    return LeaveApprovals(control=control, actor=actor)
+
+
+Approvals = Depends(get_leave_approvals)
 
 
 # ---------------------------------------------------------
@@ -124,10 +134,12 @@ async def submit_leave_request_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: LeaveRequestCreate,
+    approvals: LeaveApprovals = Approvals,
 ):
+    """Ask for leave; it waits in control for its approver. 503 APPROVALS_UNAVAILABLE (nothing saved) when control is down."""
     actor.require_permission(LEAVE_APPLY)
     await own_or_managed_worker(session, actor, data.worker_id, LEAVE_APPROVE)  # your own, or someone you approve for
-    result = await submit_leave_request(session, org_id, data)
+    result = await submit_leave_request(session, org_id, data, approvals)
     await session.commit()
     return result
 
@@ -137,12 +149,25 @@ async def list_leave_requests_endpoint(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    response: Response,
     worker_id: Optional[uuid.UUID] = Query(None),
     status: Optional[str] = Query(None),
+    limit: Optional[int] = Query(None, ge=1, le=500, description="Page size; none: every match"),
+    offset: int = Query(0, ge=0),
 ):
+    """
+    Leave requests newest first, each with the employee's name. The total matching (all pages) is in
+    the `X-Total-Count` header.
+    """
     actor.require_permission(LEAVE_APPLY)
     worker_ids = worker_ids_in(self_service_scope(actor, LEAVE_APPROVE), org_id)  # own, plus whom they approve for
-    return await list_leave_requests(session, org_id, worker_id=worker_id, status=status, worker_ids=worker_ids)
+    rows, total = await list_leave_requests(
+        session, org_id, worker_id=worker_id, status=status, worker_ids=worker_ids, limit=limit, offset=offset
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return [
+        LeaveRequestResponse.model_validate(leave).model_copy(update={"worker_name": name}) for leave, name in rows
+    ]
 
 
 @router.patch("/leaves/requests/{id}/approve", response_model=LeaveRequestResponse)
@@ -153,11 +178,17 @@ async def approve_leave_request_endpoint(
     user_id: UserId,
     actor: CurrentActor,
     approved: bool = Query(True),
+    approvals: LeaveApprovals = Approvals,
 ):
-    actor.require_permission(LEAVE_APPROVE)
+    """
+    Approve or reject. Control decides whether the caller is the approver (the manager, the unit
+    head, a leave approver, a delegate): 403 NOT_ALLOWED_TO_DECIDE otherwise. Still `pending` while
+    another step of the policy waits.
+    """
+    actor.require_permission(LEAVE_APPLY)
     leave_req = await get_leave_request(session, org_id, id, lock=True)
-    worker = await worker_in_scope(session, actor, leave_req.worker_id, LEAVE_APPROVE)
+    worker = await session.get(Worker, leave_req.worker_id)
     refuse_self_decision(actor, worker, "leave request")
-    result = await approve_leave_request(session, org_id, id, user_id, approved)
+    result = await approve_leave_request(session, org_id, id, user_id, approved, approvals)
     await session.commit()
     return result

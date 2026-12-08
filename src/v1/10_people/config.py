@@ -77,7 +77,9 @@ class Settings(BaseSettings):
 
     assets_service_url: str = "http://localhost:8009"
     delivery_service_url: str = "http://localhost:8003"
+    # Leave is approved through control's /internal/approvals routes (gap plan C4.3).
     control_service_url: str = "http://localhost:8004"
+    control_timeout_seconds: float = 5.0
     documents_service_url: str = "http://localhost:8005"
     communication_service_url: str = "http://localhost:8006"
     management_service_url: str = "http://localhost:8007"

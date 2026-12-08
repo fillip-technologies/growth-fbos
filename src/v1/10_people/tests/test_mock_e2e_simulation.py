@@ -16,6 +16,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import pytest
+from tests.conftest import AS_APPROVER
 import httpx
 
 
@@ -247,7 +248,7 @@ async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClie
 
     # Manager approves leave request
     approve_leave_res = await async_client.patch(
-        f"/v1/leaves/requests/{leave_req_id}/approve?approved=true"
+        f"/v1/leaves/requests/{leave_req_id}/approve?approved=true", headers=AS_APPROVER
     )
     assert approve_leave_res.status_code == 200
 
