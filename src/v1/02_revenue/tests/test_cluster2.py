@@ -210,7 +210,7 @@ async def test_quotation_and_contract_workflow(async_client: httpx.AsyncClient, 
                 "description": "Cloud migration expanded scope",
                 "quantity": 2,
                 "unit_price": {"amount": 500000.0, "currency": "INR"},
-                "discount_pct": 20.0,
+                "discount_pct": 10.0,  # at the organization's limit (10%): no approval needed
             }
         ]
     }
@@ -221,7 +221,7 @@ async def test_quotation_and_contract_workflow(async_client: httpx.AsyncClient, 
     )
     assert rep_res.status_code == 200
     assert rep_res.json()["totals"]["subtotal"]["amount"] == "1000000.00"
-    assert rep_res.json()["totals"]["discount_total"]["amount"] == "200000.00"
+    assert rep_res.json()["totals"]["discount_total"]["amount"] == "100000.00"
     q_etag = rep_res.headers["ETag"]
 
     # 4. Submit quotation

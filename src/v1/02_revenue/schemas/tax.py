@@ -213,6 +213,8 @@ class FinanceSettingsResponse(BaseModel):
     fiscal_year_start: Optional[str] = None
     default_tax_category: Optional[str] = None
     deductee_type: Optional[str] = None
+    # Over this discount (% of the subtotal) a quotation is approved before it is sent.
+    quotation_approval_discount_pct: float = 10.0
     version: int
 
 
@@ -225,6 +227,7 @@ class FinanceSettingsUpdate(BaseModel):
     fiscal_year_start: Optional[str] = Field(None, pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
     default_tax_category: Optional[str] = Field(None, max_length=100)
     deductee_type: Optional[str] = Field(None, max_length=40)
+    quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
 
 
 # ------------------------------------------------------------------ customer tax profile

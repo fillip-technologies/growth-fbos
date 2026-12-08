@@ -2,7 +2,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from decimal import Decimal
+
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -43,6 +45,11 @@ class FinanceSettings(Base):
     # What the organization is when customers withhold TDS from it (company, firm, individual…):
     # some sections deduct at different rates by deductee. None: the sections' default rate.
     deductee_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    # A quotation whose discount is over this share of its subtotal (%) is approved before it is sent
+    # (gap plan C4.4, A2). Who approves is Control's policy (the unit head up to 20%, then the sales pool).
+    quotation_approval_discount_pct: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("10"), server_default="10"
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

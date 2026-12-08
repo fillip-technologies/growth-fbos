@@ -179,6 +179,18 @@ class PeopleResponse(BaseModel):
     has_more: bool = False
 
 
+class ActivePerson(PersonRef):
+    # The person's home unit (revenue sends a quotation to the head of its owner's unit).
+    home_unit_id: Optional[uuid.UUID] = None
+
+
+class ActivePeopleResponse(BaseModel):
+    """Active people of an organization, or of one of its units, with their home units (internal)."""
+
+    data: list[ActivePerson]
+    has_more: bool = False
+
+
 class PersonByEmail(BaseModel):
     id: uuid.UUID
     name: str

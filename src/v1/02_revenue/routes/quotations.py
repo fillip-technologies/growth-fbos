@@ -3,7 +3,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import Authorization, CurrentActor, DatabaseSession, Documents, OrgId, require_permission
+from dependencies import (
+    Authorization, CurrentActor, DatabaseSession, Documents, OrgId, get_control_client, get_identity_client,
+    require_permission,
+)
+from services.control_client import ControlClient
+from services.identity_client import IdentityClient
+from services.quotation_approvals import QuotationApprovals
 from schemas.quotation import (
     QuotationEmailCreate,
     QuotationEmailDraft,
@@ -14,6 +20,7 @@ from schemas.quotation import (
     QuotationListItem,
     QuotationReject,
     QuotationResponse,
+    QuotationSendBack,
     QuotationUpdate,
     QuotationValidityUpdate,
     QuotationWithdrawal,
@@ -29,7 +36,21 @@ router = APIRouter(prefix="/quotations", tags=["quotations"])
 
 CAN_READ = Depends(require_permission("revenue.opportunity.read"))
 CAN_WRITE = Depends(require_permission("revenue.opportunity.write"))
-CAN_APPROVE = Depends(require_permission("revenue.quotation.approve"))
+# Approving or sending back a discount: anyone who can see the quotation reaches the route, and
+# control decides whether they are its approver (the head of the owner's unit, the holders of
+# revenue.quotation.approve above 20%, a delegate). Gap plan C4.4.
+CAN_DECIDE = CAN_READ
+
+
+def get_approvals(
+    actor: CurrentActor,
+    control: ControlClient = Depends(get_control_client),
+    identity: IdentityClient = Depends(get_identity_client),
+) -> QuotationApprovals:
+    return QuotationApprovals(control=control, identity=identity, actor=actor)
+
+
+Approvals = Depends(get_approvals)
 
 
 @router.get("", response_model=PageResponse[QuotationListItem], dependencies=[CAN_READ])
@@ -128,14 +149,20 @@ async def submit_quotation(
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    approvals: QuotationApprovals = Approvals,
 ) -> QuotationResponse:
-    """Submit quotation for internal review and discount approval."""
+    """
+    Submit the quotation. A discount over the organization's limit (finance settings
+    `quotation_approval_discount_pct`, default 10%) waits for approval (`pending_approval`); 503
+    APPROVALS_UNAVAILABLE when approvals can't be reached, and nothing changes.
+    """
     quotation = await QuotationService.submit_quotation(
         session=session,
         quotation_id=quotation_id,
         org_id=org_id,
         if_match=if_match,
         actor_user_id=actor.user_id,
+        approvals=approvals,
     )
     await session.commit()
     response.headers["ETag"] = f'"{quotation.version}"'
@@ -145,7 +172,7 @@ async def submit_quotation(
 @router.post(
     "/{quotation_id}/approve",
     response_model=QuotationResponse,
-    dependencies=[CAN_APPROVE],
+    dependencies=[CAN_DECIDE],
 )
 async def approve_quotation(
     quotation_id: uuid.UUID,
@@ -154,13 +181,49 @@ async def approve_quotation(
     actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: QuotationApprovals = Approvals,
 ) -> QuotationResponse:
-    """Approve a quotation held for its discount, so it can be sent."""
+    """
+    Approve a quotation held for its discount. Status `approved` once every approval the policy
+    asks for is in; until then it stays `pending_approval`. 403 SELF_APPROVAL_NOT_ALLOWED for the
+    submitter or the opportunity owner, 403 NOT_ALLOWED_TO_DECIDE for someone who isn't its approver.
+    """
     quotation = await QuotationService.approve_quotation(
-        session=session, quotation_id=quotation_id, org_id=org_id, if_match=if_match, actor_user_id=actor.user_id
+        session=session, quotation_id=quotation_id, org_id=org_id, if_match=if_match, actor_user_id=actor.user_id,
+        approvals=approvals,
     )
     await session.commit()
-    await notifications.quotation_approved(session, actor, quotation)
+    if quotation.status == "approved":
+        await notifications.quotation_approved(session, actor, quotation)
+    response.headers["ETag"] = f'"{quotation.version}"'
+    return quotation
+
+
+@router.post(
+    "/{quotation_id}/send-back",
+    response_model=QuotationResponse,
+    dependencies=[CAN_DECIDE],
+)
+async def send_back_quotation(
+    quotation_id: uuid.UUID,
+    payload: QuotationSendBack,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: QuotationApprovals = Approvals,
+) -> QuotationResponse:
+    """
+    Send a quotation held for its discount back to its author: status `draft`, the reason in
+    `status_note`. Submitting it again asks for approval afresh. Same approver rules as approve.
+    """
+    quotation = await QuotationService.send_back_quotation(
+        session=session, quotation_id=quotation_id, org_id=org_id, reason=payload.reason, if_match=if_match,
+        actor_user_id=actor.user_id, approvals=approvals,
+    )
+    await session.commit()
+    await notifications.quotation_sent_back(session, actor, quotation, payload.reason)
     response.headers["ETag"] = f'"{quotation.version}"'
     return quotation
 
@@ -179,10 +242,11 @@ async def send_quotation(
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    approvals: QuotationApprovals = Approvals,
 ) -> QuotationResponse:
     """
     Send the quotation: marked sent and frozen, its PDF stored as the customer's copy. A draft
-    whose discount is over 20% goes for approval instead (status `pending_approval`).
+    whose discount is over the organization's limit goes for approval instead (status `pending_approval`).
     """
     quotation = await QuotationService.send_quotation(
         session=session,
@@ -190,6 +254,7 @@ async def send_quotation(
         org_id=org_id,
         if_match=if_match,
         actor_user_id=actor.user_id,
+        approvals=approvals,
     )
     if quotation.status == "sent":
         quote = await get_quote_in_org(session, org_id, quotation_id)

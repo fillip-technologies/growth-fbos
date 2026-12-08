@@ -13,6 +13,7 @@ from schemas.rbac import (
     EmployeesResponse,
     GrantsResponse,
     PeopleByEmailResponse,
+    ActivePeopleResponse,
     PeopleResponse,
     PermissionResponse,
     RoleAssignmentCreate,
@@ -304,7 +305,7 @@ async def _unit_scopes(db: AsyncSession, actor: Actor) -> dict[str, list[uuid.UU
 
 @internal_router.get(
     "/people",
-    response_model=PeopleResponse,
+    response_model=ActivePeopleResponse,
     status_code=status.HTTP_200_OK,
     summary="Active people of an organization, or of one of its units (internal)",
 )
@@ -319,7 +320,7 @@ async def list_people(
     ),
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
     db: AsyncSession = Depends(get_db_session),
-) -> PeopleResponse:
+) -> ActivePeopleResponse:
     """
     Other services ask who may be given work in a unit (delivery) or who holds a permission
     (revenue hands leads only to people who may work them), and whether one person may.

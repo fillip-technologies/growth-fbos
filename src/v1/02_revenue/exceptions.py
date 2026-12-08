@@ -614,6 +614,28 @@ class NotLeadOwnerError(RevenueServiceError):
         )
 
 
+class ApprovalsUnavailableError(RevenueServiceError):
+    """503: Approvals (the control service) could not be reached; nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "APPROVALS_UNAVAILABLE",
+            "Approvals could not be reached right now, so nothing was changed. Try again shortly.",
+        )
+
+
+class SendBackReasonRequiredError(RevenueServiceError):
+    """422: A quotation is sent back with the reason the submitter should fix."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "SEND_BACK_REASON_REQUIRED",
+            "Say what should change before the quotation is sent back.",
+        )
+
+
 class QuotationSelfApprovalError(RevenueServiceError):
     """403: The person who submitted a quotation for approval may not approve it."""
 

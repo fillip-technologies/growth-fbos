@@ -27,6 +27,8 @@ class Person:
 
     id: uuid.UUID
     name: str
+    # Their home unit, when identity's /internal/people gives it.
+    home_unit_id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,13 @@ class IdentityClient:
             raise PeopleUnavailableError() from exc
         if response.status_code >= 400:
             raise PeopleUnavailableError()
-        return [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]]
+        return [
+            Person(
+                id=uuid.UUID(p["id"]), name=p["name"],
+                home_unit_id=uuid.UUID(p["home_unit_id"]) if p.get("home_unit_id") else None,
+            )
+            for p in response.json()["data"]
+        ]
 
     async def people_by_email(
         self, organization_id: uuid.UUID, emails: list[str], permission: Optional[str] = None

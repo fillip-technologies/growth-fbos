@@ -9,6 +9,7 @@ from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, IdempotencyKeyRequiredError, PermissionDeniedError
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
+from services.control_client import ControlClient
 from services.identity_client import Actor, IdentityClient
 
 
@@ -22,6 +23,10 @@ def get_documents_client(request: Request) -> DocumentsClient:
 
 def get_delivery_client(request: Request) -> DeliveryClient:
     return request.app.state.delivery_client
+
+
+def get_control_client(request: Request) -> ControlClient:
+    return request.app.state.control_client
 
 
 def get_authorization(authorization: Optional[str] = Header(None)) -> str:
