@@ -757,3 +757,70 @@ class ProposalHasNoServicesError(RevenueServiceError):
             "PROPOSAL_HAS_NO_SERVICES",
             "The proposal lists no services to copy. Add a quotation with its items on the opportunity instead.",
         )
+
+
+class LeadImportNotFoundError(RevenueServiceError):
+    """404: No such lead import in the organization."""
+
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "LEAD_IMPORT_NOT_FOUND", f"Lead import '{import_id}' not found")
+
+
+class LeadImportClosedError(RevenueServiceError):
+    """409: The import already ran (or failed); start a new one to import the file again."""
+
+    def __init__(self, import_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "LEAD_IMPORT_CLOSED",
+            f"This import is already {import_status}. Start a new import to bring the file in again.",
+            meta={"status": import_status},
+        )
+
+
+class LeadImportTooManyRowsError(RevenueServiceError):
+    """422: More rows sent than the file was said to have when the import started."""
+
+    def __init__(self, total_rows: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "LEAD_IMPORT_TOO_MANY_ROWS",
+            f"This import was started for {total_rows} rows, and more were sent. Start a new import for the whole file.",
+            meta={"total_rows": total_rows},
+        )
+
+
+class LeadImportNotCheckedError(RevenueServiceError):
+    """409: Some rows of the file have not been checked yet; nothing is imported until all are."""
+
+    def __init__(self, checked: int, total: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "LEAD_IMPORT_NOT_CHECKED",
+            f"Only {checked} of {total} rows are checked. Check the whole file before importing it.",
+            meta={"checked": checked, "total": total},
+        )
+
+
+class LeadImportHasErrorsError(RevenueServiceError):
+    """409: Rows with errors, and the person did not ask to skip them."""
+
+    def __init__(self, error_rows: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "LEAD_IMPORT_HAS_ERRORS",
+            f"{error_rows} row(s) have errors. Fix them in the file and check it again, or import with those rows skipped.",
+            meta={"error_rows": error_rows},
+        )
+
+
+class LeadImportFailedError(RevenueServiceError):
+    """500: Writing the leads failed; nothing was imported."""
+
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "LEAD_IMPORT_FAILED",
+            "The import failed and nothing was imported. Try again; if it fails again, tell your administrator.",
+            meta={"import_id": str(import_id)},
+        )

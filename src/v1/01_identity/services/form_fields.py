@@ -21,8 +21,11 @@ RESERVED_KEYS: dict[str, frozenset[str]] = {
         "cadence_step", "responded_at", "due_from_sla", "sla_paused_since", "sla_paused_minutes",
         "custom_fields", "custom_entries",
     }),
-    # Revenue keeps the lead score here, and the website import its enquiry details.
-    "revenue.lead": frozenset({"score", "website_lead_id", "website_form", "package", "budget", "message", "location"}),
+    # Revenue keeps the lead score here, the website import its enquiry details, and the CSV
+    # import the consent given and the old system's other columns.
+    "revenue.lead": frozenset({
+        "score", "website_lead_id", "website_form", "package", "budget", "message", "location", "consent", "imported",
+    }),
 }
 
 # Field types stored as a string with a JSON Schema format.

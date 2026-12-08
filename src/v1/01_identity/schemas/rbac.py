@@ -179,6 +179,18 @@ class PeopleResponse(BaseModel):
     has_more: bool = False
 
 
+class PersonByEmail(BaseModel):
+    id: uuid.UUID
+    name: str
+    email: str
+
+
+class PeopleByEmailResponse(BaseModel):
+    """Active people of an organization found by their emails (internal: revenue's lead import names owners so)."""
+
+    data: list[PersonByEmail]
+
+
 class EmployeeRole(BaseModel):
     """A role preset applied to the user (hand-granted ones; the access People adds for a job is not a role of theirs)."""
 

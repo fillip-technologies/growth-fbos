@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, JSON, String, Text, func
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -11,6 +11,7 @@ from database.types import UUIDType
 
 class Lead(Base):
     __tablename__ = "leads"
+    __table_args__ = (UniqueConstraint("organization_id", "external_ref", name="uq_leads_org_external_ref"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
@@ -43,6 +44,9 @@ class Lead(Base):
         DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # The lead's id in the system it was imported from (CSV import): importing the same file
+    # again finds it instead of adding it twice. Unique per organization; None for leads made here.
+    external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
 
 class LeadEvent(Base):

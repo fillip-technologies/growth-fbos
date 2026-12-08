@@ -19,6 +19,7 @@ from tests.conftest import TEST_CLIENT_ID, TEST_ORG_ID
 API = "/api/identity/v1"
 PEOPLE = f"{API}/internal/people"
 UNIT_HEADS = f"{API}/internal/unit-heads"
+BY_EMAIL = f"{PEOPLE}/by-email"
 
 
 async def make_unit(client, code: str, unit_type: str, parent_id=None) -> str:
@@ -261,6 +262,33 @@ async def test_permission_narrows_to_people_who_hold_it(async_client, db_session
     assert not {"Bina", "Farid", "Gita", "Esha"} & set(holders)
     # With a unit too: only holders who work there.
     assert await names(async_client, unit_id=structure["ops"], permission="revenue.lead.write") == ["Chetan"]
+
+
+@pytest.mark.asyncio
+async def test_people_by_email_are_active_people_of_the_organization_in_any_case(async_client, db_session, structure):
+    """Revenue's lead import names owners by email: only active people of the organization, any case."""
+    from models.user_permission import UserPermission
+
+    db_session.add(UserPermission(organization_id=TEST_ORG_ID, user_id=structure["asha"].id, permission_code="revenue.lead.write"))
+    await make_person(db_session, "Left", status="inactive")
+    await db_session.commit()
+
+    params = {"organization_id": str(TEST_ORG_ID), "email": ["ASHA@example.com", " bina@example.com ", "left@example.com", "nobody@x.in"]}
+    res = await async_client.get(BY_EMAIL, params=params)
+    assert res.status_code == 200, res.text
+    assert {(p["name"], p["email"]) for p in res.json()["data"]} == {("Asha", "asha@example.com"), ("Bina", "bina@example.com")}
+
+    # With a permission too: only those who hold it.
+    res = await async_client.get(BY_EMAIL, params={**params, "permission": "revenue.lead.write"})
+    assert [p["name"] for p in res.json()["data"]] == ["Asha"]
+
+
+@pytest.mark.asyncio
+async def test_people_by_email_need_the_internal_token(async_client, monkeypatch):
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    params = {"organization_id": str(TEST_ORG_ID), "email": ["a@b.in"]}
+    assert (await async_client.get(BY_EMAIL, params=params)).status_code == 403
+    assert (await async_client.get(BY_EMAIL, params=params, headers={"X-FBOS-Internal-Token": "s3cret"})).status_code == 200
 
 
 # --- /internal/people/names: the names other services show on their records ---------------
