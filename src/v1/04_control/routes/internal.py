@@ -19,6 +19,7 @@ from schemas.approvals import (
     ApprovalRequestResponse,
     DecisionCreate,
     DecisionResult,
+    InternalCancel,
     InternalDecisionCreate,
     InternalRequestCreate,
 )
@@ -67,3 +68,11 @@ async def record_decision(
         session, identity, payload.organization_id, request_id, result.step_completed and not result.request_completed
     )
     return result
+
+
+@router.post("/requests/{request_id}/cancel", response_model=ApprovalRequestResponse)
+async def withdraw_request(request_id: uuid.UUID, payload: InternalCancel, session: DatabaseSession) -> ApprovalRequestResponse:
+    """The owning service takes its request back (the expense was changed or deleted); no-op when already closed."""
+    req = await service.withdraw_for_service(session, payload.organization_id, request_id)
+    await session.commit()
+    return req

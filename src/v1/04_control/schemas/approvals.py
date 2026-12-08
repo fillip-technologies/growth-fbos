@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.common import SubjectRef, SubjectRefInput, UserRef
 
@@ -161,3 +161,10 @@ class InternalDecisionCreate(DecisionCreate):
     actor_user_id: uuid.UUID
     actor_permissions: list[str] = []
     actor_is_superuser: bool = False
+
+
+class InternalCancel(BaseModel):
+    """The owning service withdrawing its request: the subject changed or was deleted (C4.2)."""
+
+    organization_id: uuid.UUID
+    reason: str = Field(..., min_length=1, max_length=500)

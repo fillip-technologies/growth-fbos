@@ -207,3 +207,24 @@ async def test_a_request_decided_in_control_takes_public_decisions(async_client,
         f"{BASE}/approvals/requests/{request['id']}/decisions", json={"decision": "approve"}
     )
     assert res.status_code == 200, res.text
+
+
+async def test_the_owning_service_withdraws_its_request(async_client):
+    """C4.2: an expense edited or deleted while it waits takes its request back; a retry is harmless."""
+    requester, manager = uuid.uuid4(), uuid.uuid4()
+    request = await raise_internal(async_client, "people.leave_request", "leave", requester, {"manager_user_id": str(manager)})
+    body = {"organization_id": str(TEST_ORG_ID), "reason": "Expense changed"}
+    first = await async_client.post(f"{INTERNAL}/requests/{request['id']}/cancel", json=body)
+    assert (first.status_code, first.json()["status"]) == (200, "cancelled")
+    again = await async_client.post(f"{INTERNAL}/requests/{request['id']}/cancel", json=body)
+    assert (again.status_code, again.json()["status"]) == (200, "cancelled")
+    refused = await decide_internal(async_client, request, manager)
+    assert refused.status_code == 409
+
+
+async def test_withdrawing_needs_the_internal_token(async_client, monkeypatch):
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    res = await async_client.post(
+        f"{INTERNAL}/requests/{uuid.uuid4()}/cancel", json={"organization_id": str(TEST_ORG_ID), "reason": "x"}
+    )
+    assert res.status_code in (401, 403)

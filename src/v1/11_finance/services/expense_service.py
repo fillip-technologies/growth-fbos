@@ -2,10 +2,14 @@
 Operating expenses.
 
 Approval: when the organization sets a threshold, an expense whose total (amount + tax) is above
-it waits (`pending_approval`) for someone with `finance.expense.approve` who did not record it.
-Changing what was approved (amount, tax, category, date) or editing a rejected expense sends it
-through the same rule again. Only approved expenses count in totals.
+it waits (`pending_approval`) on a control request (gap plan C4.2). Control picks the approver: the
+head of the expense's unit up to its limit (25,000 by default), the holders of
+`finance.expense.approve` above it, a delegate. Nobody decides an expense they recorded, except a
+superuser (A1). Changing what was approved (amount, tax, category, date) or editing a rejected
+expense sends it through the same rule again: a new request, the old one withdrawn. Only approved
+expenses count in totals.
 """
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -14,11 +18,15 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import ExpenseNotFoundError, ExpenseNotPendingError, SelfApprovalError, ValidationFailedError
+from exceptions import (
+    ApprovalsUnavailableError, ExpenseNotFoundError, ExpenseNotPendingError, FinanceServiceError, SelfApprovalError,
+    ValidationFailedError,
+)
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate
 from services import categories, settings_service
+from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate
 
@@ -55,9 +63,69 @@ def _settle_payment(expense: Expense) -> None:
     expense.payment_reference = None
 
 
-async def _apply_approval_rule(session: AsyncSession, expense: Expense) -> None:
+SUBJECT_TYPE, REQUEST_TYPE = "finance.expense", "expense"
+
+
+@dataclass(frozen=True)
+class ExpenseApprovals:
+    """Control, and who is acting (gap plan C4.2)."""
+
+    control: Optional[ControlClient]
+    actor: Actor
+
+
+async def _withdraw(approvals: ExpenseApprovals, expense: Expense, reason: str) -> None:
+    if expense.approval_request_id is None or expense.approval_status != PENDING:
+        return
+    if approvals.control is None:
+        raise ApprovalsUnavailableError()
+    try:
+        await approvals.control.withdraw(approvals.actor, expense.approval_request_id, reason)
+    except FinanceServiceError as exc:
+        if exc.status_code != 404:  # control never knew it: nothing to take back
+            raise
+
+
+async def _raise_request(approvals: ExpenseApprovals, expense: Expense, category: Optional[ExpenseCategory]) -> uuid.UUID:
+    if approvals.control is None:
+        raise ApprovalsUnavailableError()
+    total = total_of(expense)
+    state = await approvals.control.raise_request(
+        approvals.actor,
+        subject_type=SUBJECT_TYPE,
+        subject_id=expense.id,
+        subject_version=str(expense.approval_version),
+        request_type=REQUEST_TYPE,
+        title=f"Expense: {expense.description[:120]} ({expense.currency} {total:,.2f})",
+        context={
+            "amount": float(total),
+            "currency": expense.currency,
+            "category": category.name if category is not None else None,
+            "unit_id": str(expense.org_unit_id) if expense.org_unit_id else None,
+            "work_unit_id": str(expense.work_unit_id) if expense.work_unit_id else None,
+            # The recorder is control's requester: barred unless the policy allows self-approval (A1);
+            # finance itself still refuses anyone but a superuser deciding their own.
+            "no_approve_user_ids": [],
+        },
+        requester_user_id=expense.created_by,
+    )
+    return state.id
+
+
+async def _apply_approval_rule(
+    session: AsyncSession, expense: Expense, approvals: ExpenseApprovals, category: Optional[ExpenseCategory] = None
+) -> None:
+    """Over the threshold: a new control request (the previous one withdrawn). Control first, so a 503 changes nothing."""
     threshold = await settings_service.approval_threshold(session, expense.organization_id)
-    expense.approval_status = PENDING if needs_approval(total_of(expense), threshold) else APPROVED
+    waits = needs_approval(total_of(expense), threshold)
+    await _withdraw(approvals, expense, "The expense changed; it is approved afresh")
+    expense.approval_request_id = None
+    if waits:
+        if expense.id is None:
+            expense.id = uuid.uuid4()
+        expense.approval_version = (expense.approval_version or 0) + 1
+        expense.approval_request_id = await _raise_request(approvals, expense, category)
+    expense.approval_status = PENDING if waits else APPROVED
     expense.decided_by = None
     expense.decided_at = None
     expense.decision_comment = None
@@ -75,15 +143,16 @@ async def read_expense(session: AsyncSession, organization_id: uuid.UUID, expens
     return to_response(expense, await categories.get_category(session, organization_id, expense.category_id))
 
 
-async def create_expense(
-    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: ExpenseCreate
-) -> ExpenseResponse:
+async def create_expense(session: AsyncSession, approvals: ExpenseApprovals, body: ExpenseCreate) -> ExpenseResponse:
+    organization_id = approvals.actor.organization_id
     category = await categories.usable_category(session, organization_id, body.category_id)
     values = body.model_dump()
     values["currency"] = body.currency or await settings_service.default_currency(session, organization_id)
-    expense = Expense(organization_id=organization_id, created_by=user_id, **values)
+    expense = Expense(
+        id=uuid.uuid4(), organization_id=organization_id, created_by=approvals.actor.user_id, approval_version=0, **values
+    )
     _settle_payment(expense)
-    await _apply_approval_rule(session, expense)
+    await _apply_approval_rule(session, expense, approvals, category)
     session.add(expense)
     await session.commit()
     await session.refresh(expense)
@@ -91,8 +160,9 @@ async def create_expense(
 
 
 async def update_expense(
-    session: AsyncSession, organization_id: uuid.UUID, expense_id: uuid.UUID, body: ExpenseUpdate
+    session: AsyncSession, approvals: ExpenseApprovals, expense_id: uuid.UUID, body: ExpenseUpdate
 ) -> ExpenseResponse:
+    organization_id = approvals.actor.organization_id
     expense = await get_expense(session, organization_id, expense_id)
     changes = body.model_dump(exclude_unset=True)
     for field in REQUIRED_FIELDS:
@@ -108,7 +178,8 @@ async def update_expense(
         setattr(expense, field, value)
     _settle_payment(expense)
     if approved_terms_changed or expense.approval_status == REJECTED:
-        await _apply_approval_rule(session, expense)
+        category = await categories.get_category(session, organization_id, expense.category_id)
+        await _apply_approval_rule(session, expense, approvals, category)
 
     await session.commit()
     await session.refresh(expense)
@@ -116,24 +187,57 @@ async def update_expense(
 
 
 async def decide_expense(
-    session: AsyncSession, actor: Actor, expense_id: uuid.UUID, body: ExpenseDecision
+    session: AsyncSession, approvals: ExpenseApprovals, expense_id: uuid.UUID, body: ExpenseDecision
 ) -> ExpenseResponse:
+    """
+    Recorded in control, which decides whether the caller is the approver; the expense is approved or
+    rejected once control's request is finished (a second step keeps it pending).
+    """
+    actor = approvals.actor
     expense = await get_expense(session, actor.organization_id, expense_id)
     if expense.approval_status != PENDING:
         raise ExpenseNotPendingError(expense.approval_status)
     if expense.created_by == actor.user_id and not actor.is_superuser:
         raise SelfApprovalError()
-    expense.approval_status = APPROVED if body.decision == "approve" else REJECTED
-    expense.decided_by = actor.user_id
-    expense.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    expense.decision_comment = body.comment
+    if approvals.control is None:
+        raise ApprovalsUnavailableError()
+
+    outcome = await _decide_in_control(session, approvals, expense, body)
+    if outcome.request_completed:
+        expense.approval_status = APPROVED if body.decision == "approve" else REJECTED
+        expense.decided_by = actor.user_id
+        expense.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        expense.decision_comment = body.comment
     await session.commit()
     await session.refresh(expense)
     return to_response(expense, await categories.get_category(session, actor.organization_id, expense.category_id))
 
 
-async def delete_expense(session: AsyncSession, organization_id: uuid.UUID, expense_id: uuid.UUID) -> None:
-    expense = await get_expense(session, organization_id, expense_id)
+async def _decide_in_control(session: AsyncSession, approvals: ExpenseApprovals, expense: Expense, body: ExpenseDecision):
+    """The decision in control; an expense that waited before control did gets its request first."""
+    decision = "approve" if body.decision == "approve" else "reject"
+    if expense.approval_request_id is not None:
+        try:
+            return await approvals.control.decide(
+                approvals.actor, expense.approval_request_id, decision=decision,
+                subject_version=str(expense.approval_version), comment=body.comment,
+            )
+        except FinanceServiceError as exc:
+            if exc.status_code != 404:
+                raise
+    category = await categories.get_category(session, expense.organization_id, expense.category_id)
+    expense.approval_version = (expense.approval_version or 0) + 1
+    expense.approval_request_id = await _raise_request(approvals, expense, category)
+    return await approvals.control.decide(
+        approvals.actor, expense.approval_request_id, decision=decision,
+        subject_version=str(expense.approval_version), comment=body.comment,
+    )
+
+
+async def delete_expense(session: AsyncSession, approvals: ExpenseApprovals, expense_id: uuid.UUID) -> None:
+    """A waiting expense takes its control request back first, so it leaves nobody's inbox empty-handed."""
+    expense = await get_expense(session, approvals.actor.organization_id, expense_id)
+    await _withdraw(approvals, expense, "The expense was deleted")
     await session.delete(expense)
     await session.commit()
 

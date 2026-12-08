@@ -121,6 +121,7 @@ class ExpenseResponse(BaseModel):
     decided_by: Optional[uuid.UUID]
     decided_at: Optional[datetime]
     decision_comment: Optional[str]
+    approval_request_id: Optional[uuid.UUID] = None
     notes: Optional[str]
     created_by: uuid.UUID
     created_at: datetime

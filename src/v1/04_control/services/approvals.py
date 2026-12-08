@@ -299,6 +299,19 @@ async def cancel_approval_request(
     return await _to_request_response(session, req)
 
 
+async def withdraw_for_service(session: AsyncSession, org_id: uuid.UUID, request_id: uuid.UUID) -> ApprovalRequestResponse:
+    """
+    The service that raised the request takes it back (its subject changed or is gone). A request
+    already closed is left as it is, so a retry gets the same answer.
+    """
+    req = await _get_request(session, org_id, request_id)
+    if req.status in _OPEN_STATUSES:
+        req.status = "cancelled"
+        req.decided_at = datetime.now(timezone.utc)
+        await session.flush()
+    return await _to_request_response(session, req)
+
+
 # --- Delegations -------------------------------------------------------------
 
 
