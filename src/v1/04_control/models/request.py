@@ -39,7 +39,8 @@ class ApprovalRequest(Base):
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     # "service": raised by the service that owns the subject (leave, expense, quotation), which also
-    # records each decision through /internal, so the public decision route refuses it. "api": the rest.
+    # records each decision through /internal, so the public decision route refuses it.
+    # "internal": raised by a service but decided here (budgets, KPI targets). "api": raised by a person.
     raised_via: Mapped[str] = mapped_column(String(20), nullable=False, default="api", server_default="api")
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)

@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.revenue_service_url, timeout=settings.source_timeout_seconds
     ) as revenue_http:
         app.state.identity_client = IdentityClient(identity_http, settings.internal_service_token)
-        app.state.control_client = ControlClient(control_http)
+        app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
         app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)

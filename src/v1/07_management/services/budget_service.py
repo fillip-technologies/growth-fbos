@@ -280,6 +280,9 @@ async def submit_budget(
             "currency": budget.currency,
             "revision_no": budget.revision_no,
             "total_planned": response.totals.planned,
+            "amount": response.totals.planned,
+            # The unit head approves first; an org-wide budget goes straight to the budget approvers.
+            "unit_id": str(budget.scope_unit_id) if budget.scope_unit_id else None,
             "lines": [{"category": line.category, "planned_amount": line.planned_amount} for line in response.lines],
         },
     )

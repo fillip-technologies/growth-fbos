@@ -2,7 +2,7 @@
 The approval policies every organization starts with (gap plan C4 point 4, decisions A1-A9, E4-E6).
 
 Control doesn't know which organizations exist, so an organization's default policy for a kind is
-made the first time a request of that kind arrives and the organization has none (E5). After that
+made the first time a request of that kind arrives and the organization has no active one (E5). After that
 it is an ordinary policy: it can be changed from the policy screen, and the limits below live in its
 conditions (E6).
 
@@ -82,7 +82,7 @@ DEFAULTS: dict[tuple[str, str], tuple[str, list[tuple[str, dict, dict | None]]]]
 
 
 async def ensure_default_policy(session: AsyncSession, org_id: uuid.UUID, subject_type: str, request_type: str) -> bool:
-    """Make the organization's default policy for the kind when it has no policy for it at all. True when made."""
+    """Make the organization's default policy for the kind when it has no active policy for it. True when made."""
     default = DEFAULTS.get((subject_type, request_type))
     if default is None:
         return False
@@ -91,6 +91,7 @@ async def ensure_default_policy(session: AsyncSession, org_id: uuid.UUID, subjec
             ApprovalPolicy.organization_id == org_id,
             ApprovalPolicy.subject_type == subject_type,
             ApprovalPolicy.request_type == request_type,
+            ApprovalPolicy.status == "active",
         ).limit(1)
     )
     if has_any.first() is not None:

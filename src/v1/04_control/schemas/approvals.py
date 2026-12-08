@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -146,6 +146,9 @@ class InternalRequestCreate(ApprovalRequestCreate):
 
     organization_id: uuid.UUID
     requester_user_id: uuid.UUID
+    # "service": decided on the owning service's screen, so the public decision route refuses it
+    # (leave, expense, quotation). "control": decided here (budgets and KPI targets have no screen of their own).
+    decided_in: Literal["service", "control"] = "service"
 
 
 class InternalDecisionCreate(DecisionCreate):

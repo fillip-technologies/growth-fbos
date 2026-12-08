@@ -717,6 +717,8 @@ async def submit_target(
             "stretch_value": float(target.stretch_value) if target.stretch_value is not None else None,
             "revision_no": target.revision_no,
             "scope": _target_scope(target).model_dump(mode="json"),
+            # The unit head approves; with no unit, the KPI target approvers.
+            "unit_id": str(target.scope_unit_id) if target.scope_unit_id else None,
         },
     )
     target.status = "pending_approval"

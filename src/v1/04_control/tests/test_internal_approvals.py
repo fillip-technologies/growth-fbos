@@ -194,3 +194,16 @@ async def test_approvers_are_told_when_a_step_reaches_them(async_client, fake_id
 
     await decide_internal(async_client, request, holder, "approve", "management.budget.approve")
     assert len(told) == 2  # finished: nobody else to tell
+
+
+async def test_a_request_decided_in_control_takes_public_decisions(async_client, client_as):
+    body = {
+        "organization_id": str(TEST_ORG_ID), "requester_user_id": str(uuid.uuid4()), "decided_in": "control",
+        "subject": {"type": "management.kpi_target", "id": str(uuid.uuid4())}, "request_type": "kpi_target",
+        "title": "Target", "context": {},
+    }
+    request = (await async_client.post(f"{INTERNAL}/requests", json=body)).json()
+    res = await client_as(uuid.uuid4(), permissions.APPROVAL_READ, "management.kpi_target.approve").post(
+        f"{BASE}/approvals/requests/{request['id']}/decisions", json={"decision": "approve"}
+    )
+    assert res.status_code == 200, res.text

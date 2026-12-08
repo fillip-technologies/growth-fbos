@@ -36,9 +36,10 @@ async def raise_request(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ApprovalRequestResponse:
     """Raise an approval for the requester; its first step starts with its approvers."""
-    data = ApprovalRequestCreate(**payload.model_dump(exclude={"organization_id", "requester_user_id"}))
+    data = ApprovalRequestCreate(**payload.model_dump(exclude={"organization_id", "requester_user_id", "decided_in"}))
+    raised_via = "service" if payload.decided_in == "service" else "internal"
     req = await service.create_approval_request(
-        session, identity, payload.organization_id, payload.requester_user_id, data, idempotency_key, raised_via="service"
+        session, identity, payload.organization_id, payload.requester_user_id, data, idempotency_key, raised_via=raised_via
     )
     await session.commit()
     await after_change(session, identity, payload.organization_id, req.id, step_started=req.status == "in_progress")
