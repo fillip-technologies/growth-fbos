@@ -108,6 +108,7 @@ def format_lead_response(lead: Lead) -> LeadResponse:
         converted_by_user_id=lead.converted_by_user_id,
         version=lead.version,
         created_at=lead.created_at,
+        external_ref=lead.external_ref,
     )
 
 

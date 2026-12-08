@@ -18,6 +18,7 @@ from exceptions import AuthServiceUnavailableError, PeopleUnavailableError, Reve
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_BY_EMAIL_PATH = "/api/identity/v1/internal/people/by-email"
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,28 @@ class IdentityClient:
         if response.status_code >= 400:
             raise PeopleUnavailableError()
         return [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]]
+
+    async def people_by_email(
+        self, organization_id: uuid.UUID, emails: list[str], permission: Optional[str] = None
+    ) -> dict[str, Person]:
+        """
+        Which of these emails (at most 200) belong to active people of the organization, those
+        holding `permission` when given: lower-cased email → person. Raises PeopleUnavailableError
+        when identity can't answer: never read as "nobody".
+        """
+        if not emails:
+            return {}
+        params: dict[str, Any] = {"organization_id": str(organization_id), "email": emails}
+        if permission:
+            params["permission"] = permission
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_BY_EMAIL_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleUnavailableError() from exc
+        if response.status_code >= 400:
+            raise PeopleUnavailableError()
+        return {p["email"].lower(): Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]}
 
 
 def relayed_error(response: httpx.Response) -> Optional[RevenueServiceError]:

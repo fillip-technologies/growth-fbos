@@ -13,6 +13,7 @@ from models.finance_settings import FinanceSettings
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.lead import Lead, LeadEvent
+from models.lead_import import LeadImport, LeadImportRow
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.payment import Payment, PaymentAllocation, Refund
@@ -34,6 +35,8 @@ __all__ = [
     "ClientServiceRecord",
     "Lead",
     "LeadEvent",
+    "LeadImport",
+    "LeadImportRow",
     "Deal",
     "Opportunity",
     "Offering",

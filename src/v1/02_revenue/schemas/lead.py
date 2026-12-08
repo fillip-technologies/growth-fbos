@@ -106,6 +106,8 @@ class LeadResponse(BaseModel):
     converted_by_user_id: Optional[uuid.UUID] = None
     version: int
     created_at: datetime
+    # The lead's id in the system it was imported from; None for leads made here.
+    external_ref: Optional[str] = None
 
 
 LeadEventType = Literal[

@@ -10,6 +10,7 @@ from routes.contracts import router as contracts_router
 from routes.finance_settings import router as finance_settings_router
 from routes.internal import router as internal_router
 from routes.invoices import router as invoices_router
+from routes.lead_imports import router as lead_imports_router
 from routes.leads import router as leads_router
 from routes.offerings import router as offerings_router
 from routes.opportunities import router as opportunities_router
@@ -35,6 +36,7 @@ core_router.include_router(client_tax_profiles_router)
 core_router.include_router(client_services_router)
 core_router.include_router(offerings_router)
 core_router.include_router(leads_router)
+core_router.include_router(lead_imports_router)
 core_router.include_router(opportunities_router)
 core_router.include_router(opportunity_proposals_router)
 core_router.include_router(proposals_router)
