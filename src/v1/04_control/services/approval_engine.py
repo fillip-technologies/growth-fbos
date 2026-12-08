@@ -15,7 +15,9 @@ An approver rule (a policy step's `approver_selector`) is one of:
 plus, on any of them:
 
     "fallback": {another rule}       used when this one finds nobody
-    "allow_self_approval": true      the requester may decide (Finance's superuser exception)
+    "allow_self_approval": true      the requester is not barred: they decide if they hold the step's pool
+                                     permission, or are a superuser (Finance's exception). They are still
+                                     never chosen as an approver.
 
 A rule that finds nobody, with no fallback that does, goes to holders of control.approval.manage,
 so a request never waits on no one. Approvers are worked out when a step starts, with that day's
@@ -60,6 +62,7 @@ LAST_RESORT_POOL = permissions.APPROVAL_MANAGE
 RESOLVED_BY_RULE = "rule"
 RESOLVED_BY_DELEGATION = "delegation"
 RESOLVED_BY_POOL = "pool"
+RESOLVED_BY_SELF = "self"
 
 
 def now_utc() -> datetime:
@@ -112,6 +115,11 @@ async def barred(session: AsyncSession, req: ApprovalRequest, rule: dict) -> set
     if not rule.get("allow_self_approval"):
         out.add(req.requested_by)
     return out
+
+
+async def passed_over(session: AsyncSession, req: ApprovalRequest, rule: dict) -> set[uuid.UUID]:
+    """Who is never chosen as an approver: those barred, and always the requester (a head's own request goes up, A7)."""
+    return await barred(session, req, rule) | {req.requested_by}
 
 
 # --- Resolving a rule ----------------------------------------------------------
@@ -232,7 +240,7 @@ async def start_next_step(session: AsyncSession, identity: IdentityClient, req: 
             continue
 
         rule = step.approver_rule or {}
-        excluded = await barred(session, req, rule)
+        excluded = await passed_over(session, req, rule)
         found = await resolve(identity, req.organization_id, rule, context, excluded)
         step.status = "active"
         step.activated_at = moment
@@ -340,9 +348,12 @@ async def _replayed(session: AsyncSession, req: ApprovalRequest, idempotency_key
 
 
 async def _seat(
-    session: AsyncSession, step: ApprovalStep, decider: Decider
+    session: AsyncSession, req: ApprovalRequest, step: ApprovalStep, decider: Decider
 ) -> ApprovalStepAssignee:
-    """The caller's pending place on the step: named, delegated to, or a pool's (made now)."""
+    """
+    The caller's pending place on the step: named, delegated to, or a pool's (made now). A superuser
+    deciding their own request takes a place when the rule allows self-approval (Finance's exception).
+    """
     res = await session.execute(
         select(ApprovalStepAssignee).where(
             ApprovalStepAssignee.step_id == step.id,
@@ -353,9 +364,13 @@ async def _seat(
     assignee = res.scalars().first()
     if assignee is not None:
         return assignee
-    if step.pool_permission and decider.has(step.pool_permission):
+    own_by_superuser = (
+        decider.user_id == req.requested_by and decider.is_superuser and (step.approver_rule or {}).get("allow_self_approval")
+    )
+    if own_by_superuser or (step.pool_permission and decider.has(step.pool_permission)):
         assignee = ApprovalStepAssignee(
-            step_id=step.id, approver_user_id=decider.user_id, resolved_from=RESOLVED_BY_POOL, status="pending"
+            step_id=step.id, approver_user_id=decider.user_id,
+            resolved_from=RESOLVED_BY_SELF if own_by_superuser else RESOLVED_BY_POOL, status="pending",
         )
         session.add(assignee)
         await session.flush()
@@ -427,7 +442,7 @@ async def decide(
     )
     if already.first() is not None:
         raise AlreadyDecidedError()
-    assignee = await _seat(session, step, decider)
+    assignee = await _seat(session, req, step, decider)
 
     moment = now_utc()
     session.add(

@@ -139,3 +139,22 @@ class ApprovalPolicyResponse(BaseModel):
     steps: list[ApprovalPolicyStepResponse]
     version_no: int
     status: str
+
+
+class InternalRequestCreate(ApprovalRequestCreate):
+    """A service raising an approval for its own subject, for the person who asked (C4 point 1)."""
+
+    organization_id: uuid.UUID
+    requester_user_id: uuid.UUID
+
+
+class InternalDecisionCreate(DecisionCreate):
+    """
+    A service recording a decision taken on its own screen, after its own checks (C4 point 2). The
+    actor's permissions come from the service, which had them from identity (E7).
+    """
+
+    organization_id: uuid.UUID
+    actor_user_id: uuid.UUID
+    actor_permissions: list[str] = []
+    actor_is_superuser: bool = False

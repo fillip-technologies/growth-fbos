@@ -44,6 +44,7 @@ from schemas.approvals import (
 )
 from schemas.common import PageMeta, PageResponse, SubjectRef
 from services import approval_engine as engine, json_logic
+from services.default_policies import ensure_default_policy
 from services.identity_client import Actor, IdentityClient
 from services.pagination import paginate_by_id
 from services.refs import user_ref
@@ -148,6 +149,8 @@ async def create_approval_request(
 
     context = data.context or {}
     policy = await engine.match_policy(session, org_id, data.subject.type, data.request_type, context)
+    if not policy and await ensure_default_policy(session, org_id, data.subject.type, data.request_type):
+        policy = await engine.match_policy(session, org_id, data.subject.type, data.request_type, context)
     if not policy:
         raise NoApprovalPolicyError()
 
