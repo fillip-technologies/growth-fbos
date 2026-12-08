@@ -277,6 +277,7 @@ async def make_decision(
         request=await _to_request_response(session, req),
         step_completed=outcome.step_completed,
         request_completed=outcome.request_completed,
+        acted_for=outcome.acted_for,
     )
 
 

@@ -69,6 +69,8 @@ class DecisionResult(BaseModel):
     request: ApprovalRequestResponse
     step_completed: bool
     request_completed: bool
+    # The named approver the decider stood in for, when they decided under a delegation (C4.5).
+    acted_for: Optional[uuid.UUID] = None
 
 
 class ApprovalCancel(BaseModel):

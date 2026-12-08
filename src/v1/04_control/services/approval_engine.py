@@ -141,6 +141,9 @@ async def _resolve_one(
     kind = rule.get("kind")
     if kind == "users":
         return Resolution(user_ids=[u for u in _ordered_uuids(rule.get("user_ids")) if u not in excluded])
+    if kind == "context_users" and isinstance(rule.get("key"), str):
+        # The service that raised the request names the approvers (C4.5: role changes keep People's routing).
+        return Resolution(user_ids=[u for u in _ordered_uuids(context.get(rule["key"])) if u not in excluded])
     if kind == "manager":
         manager = _uuid(context.get("manager_user_id"))
         return Resolution(user_ids=[manager] if manager and manager not in excluded else [])
@@ -319,6 +322,8 @@ class Decider:
 class Outcome:
     step_completed: bool
     request_completed: bool
+    # The named approver the decider stood in for, when they decided under a delegation.
+    acted_for: Optional[uuid.UUID] = None
 
 
 async def _active_step(session: AsyncSession, request_id: uuid.UUID) -> Optional[ApprovalStep]:
@@ -341,9 +346,11 @@ async def _replayed(session: AsyncSession, req: ApprovalRequest, idempotency_key
     if earlier is None:
         return None
     step = await session.get(ApprovalStep, earlier.step_id)
+    seat = await session.get(ApprovalStepAssignee, earlier.assignee_id) if earlier.assignee_id else None
     return Outcome(
         step_completed=step is not None and step.status != "active",
         request_completed=req.status in TERMINAL_STATUSES,
+        acted_for=seat.delegated_from_user_id if seat is not None else None,
     )
 
 
@@ -367,6 +374,9 @@ async def _seat(
     own_by_superuser = (
         decider.user_id == req.requested_by and decider.is_superuser and (step.approver_rule or {}).get("allow_self_approval")
     )
+    standing_in = await _delegated_seat(session, req, step, decider.user_id)
+    if standing_in is not None:
+        return standing_in
     if own_by_superuser or (step.pool_permission and decider.has(step.pool_permission)):
         assignee = ApprovalStepAssignee(
             step_id=step.id, approver_user_id=decider.user_id,
@@ -376,6 +386,62 @@ async def _seat(
         await session.flush()
         return assignee
     raise NotAnApproverError()
+
+
+async def _delegated_seat(
+    session: AsyncSession, req: ApprovalRequest, step: ApprovalStep, user_id: uuid.UUID
+) -> Optional[ApprovalStepAssignee]:
+    """
+    A place for someone a named approver handed their approvals to after the step started: the
+    delegation counts on the day of the decision, not only when the step began (C4.5, as People's
+    role changes always worked).
+    """
+    res = await session.execute(
+        select(ApprovalStepAssignee.approver_user_id).where(
+            ApprovalStepAssignee.step_id == step.id,
+            ApprovalStepAssignee.resolved_from == RESOLVED_BY_RULE,
+            ApprovalStepAssignee.status == "pending",
+        )
+    )
+    named = list(res.scalars().all())
+    delegates = await delegates_of(session, req.organization_id, named, req.request_type, now_utc())
+    owner = next((approver for approver in named if delegates.get(approver) == user_id), None)
+    if owner is None:
+        return None
+    seat = ApprovalStepAssignee(
+        step_id=step.id, approver_user_id=user_id, resolved_from=RESOLVED_BY_DELEGATION,
+        delegated_from_user_id=owner, status="pending",
+    )
+    session.add(seat)
+    await session.flush()
+    return seat
+
+
+def first_pool(rule: Any) -> str:
+    """The first pool along a rule's fallback chain, else the approvals managers'."""
+    current, seen = rule, 0
+    while isinstance(current, dict) and seen < 5:
+        if current.get("kind") == "permission_pool" and isinstance(current.get("permission"), str) and current["permission"]:
+            return current["permission"]
+        current = current.get("fallback")
+        seen += 1
+    return LAST_RESORT_POOL
+
+
+async def escalate(session: AsyncSession, req: ApprovalRequest) -> Optional[ApprovalStep]:
+    """
+    Open the active step to its rule's pool as well (a named approver stalled; C4.5 keeps People's
+    role change escalation). The named approvers keep their places. None when nothing is waiting.
+    """
+    if req.status not in OPEN_STATUSES:
+        return None
+    step = await _active_step(session, req.id)
+    if step is None:
+        return None
+    if not step.pool_permission:
+        step.pool_permission = first_pool(step.approver_rule or {})
+        await session.flush()
+    return step
 
 
 async def _quorum_met(session: AsyncSession, step: ApprovalStep) -> bool:
@@ -463,7 +529,9 @@ async def decide(
         await _close_seats(session, step, moment)
         await session.flush()
         await start_next_step(session, identity, req)
-        return Outcome(step_completed=True, request_completed=req.status in TERMINAL_STATUSES)
+        return Outcome(
+            step_completed=True, request_completed=req.status in TERMINAL_STATUSES, acted_for=assignee.delegated_from_user_id
+        )
 
     final = "rejected" if decision == "reject" else "revision_required"
     step.status = final
@@ -472,7 +540,7 @@ async def decide(
     req.status = final
     req.decided_at = moment
     await session.flush()
-    return Outcome(step_completed=True, request_completed=True)
+    return Outcome(step_completed=True, request_completed=True, acted_for=assignee.delegated_from_user_id)
 
 
 def waiting_on(user_id: uuid.UUID, held: Iterable[str]):
