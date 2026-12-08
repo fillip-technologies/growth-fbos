@@ -287,6 +287,8 @@ class TaskResponse(BaseModel):
     source: TaskSource
     start_at: Optional[datetime] = None
     due_at: Optional[datetime] = None
+    # The first due date the task was given (null for tasks given one before it was kept).
+    original_due_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     estimate_minutes: Optional[int] = None
     logged_minutes: int

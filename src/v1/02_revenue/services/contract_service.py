@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -27,6 +27,7 @@ from schemas.contract import (
     PaymentTermResponse,
 )
 from schemas.opportunity import ClientRef
+from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule
 from services.documents_client import DocumentsClient
 from services.quotation_service import get_quote_in_org
@@ -224,12 +225,19 @@ class ContractService:
         status: Optional[str] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        q: Optional[str] = None,
     ) -> PageResponse[ContractResponse]:
         query = (
             select(Contract, Client)
             .join(Client, Client.id == Contract.client_id)
             .where(Contract.organization_id == org_id)
         )
+        term = search_term(q)
+        if term:
+            query = query.where(or_(
+                contains(term, Contract.contract_no), customer_matches(term),
+                Contract.opportunity_id.in_(opportunity_ids_matching(term)),
+            ))
         if client_id:
             query = query.where(Contract.client_id == client_id)
         if opportunity_id:

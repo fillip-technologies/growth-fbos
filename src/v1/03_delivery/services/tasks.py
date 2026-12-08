@@ -261,6 +261,8 @@ class TaskFilters:
     task_types: Optional[list[str]] = None  # codes
     discipline: Optional[str] = None
     due_before: Optional[datetime] = None
+    due_from: Optional[date] = None  # due on or after this day (UTC)
+    due_to: Optional[date] = None  # due on or before this day (UTC)
     overdue: Optional[bool] = None
     q: Optional[str] = None
     # Set for someone who may not see every task (services/views.py); not a query parameter.
@@ -502,6 +504,7 @@ def _task_response(
         source=task.source,
         start_at=task.start_at,
         due_at=task.due_at,
+        original_due_at=task.original_due_at,
         completed_at=task.completed_at,
         estimate_minutes=task.estimate_minutes,
         logged_minutes=task.logged_minutes,
@@ -764,12 +767,20 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(_in_discipline(filters.discipline))
     if filters.due_before is not None:
         query = query.where(Task.due_at <= filters.due_before)
+    if filters.due_from is not None:
+        query = query.where(Task.due_at >= _day_start(filters.due_from))
+    if filters.due_to is not None:
+        query = query.where(Task.due_at < _day_start(filters.due_to + timedelta(days=1)))
     if filters.overdue:
         query = query.where(Task.due_at < datetime.now(timezone.utc), Task.status.notin_(_TERMINAL_TASK_STATUSES))
     if filters.q:
         term = f"%{filters.q}%"
         query = query.where((Task.title.ilike(term)) | (Task.code.ilike(term)) | (Task.description.ilike(term)))
     return query
+
+
+def _day_start(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
 
 
 def _matches_work_unit(column, work_unit_id: uuid.UUID, workstreams) -> ColumnElement[bool]:
@@ -1402,6 +1413,8 @@ async def _ensure_ready_to_hand_in(
 
 def _finished(task: Task, at: datetime) -> None:
     task.completed_at = at
+    # Credit stays with whoever had it when it was done, whatever happens to it later.
+    task.completed_by_assignee_id = task.assignee_user_id
     task.progress_pct = 100
 
 
@@ -2642,6 +2655,7 @@ async def reject_handover_result(
     now = datetime.now(timezone.utc)
     child.status = "rework"
     child.completed_at = None
+    child.completed_by_assignee_id = None
     child.progress_pct = 0
     child.review_round += 1
     await _record_status_history(session, child, "done", "rework", user_id, data.note)

@@ -168,6 +168,18 @@ class GSTINInvalidError(RevenueServiceError):
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "GSTIN_INVALID", detail_msg)
 
 
+class ClientAddressRequiredError(RevenueServiceError):
+    """422: The customer has no billing address yet, and the document needs one (tax, the customer's copy)."""
+
+    def __init__(self, client_id: uuid.UUID, client_name: str, action: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CLIENT_ADDRESS_REQUIRED",
+            f"Add {client_name}'s billing address before {action}.",
+            meta={"client_id": str(client_id)},
+        )
+
+
 class DuplicateClientError(RevenueServiceError):
     """409: Same GSTIN, PAN or email domain as an existing client."""
 
@@ -277,6 +289,45 @@ class InvoiceNotFoundError(RevenueServiceError):
     def __init__(self, invoice_id: Optional[str] = None) -> None:
         message = f"Invoice '{invoice_id}' not found" if invoice_id else "Invoice not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "INVOICE_NOT_FOUND", message)
+
+
+class NotAProformaError(RevenueServiceError):
+    """409: Sending, cancelling or converting is for proforma invoices only."""
+
+    def __init__(self, doc_type: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "NOT_A_PROFORMA", f"Only a proforma invoice can do this, not a {doc_type.replace('_', ' ')}.",
+        )
+
+
+class ProformaNotIssuableError(RevenueServiceError):
+    """409: A proforma is not a tax document; it becomes one by being converted."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_NOT_ISSUABLE",
+            "A proforma invoice isn't issued: convert it into a tax invoice and issue that.",
+        )
+
+
+class ProformaAlreadyConvertedError(RevenueServiceError):
+    """409: The proforma was converted already; the tax invoice it became is named."""
+
+    def __init__(self, invoice_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_ALREADY_CONVERTED",
+            "This proforma invoice was already converted into a tax invoice.",
+            meta={"converted_to_id": str(invoice_id)},
+        )
+
+
+class ProformaNotConvertibleError(RevenueServiceError):
+    """409: A cancelled proforma isn't converted."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_NOT_CONVERTIBLE", f"A {current_status} proforma invoice can't be converted.",
+        )
 
 
 class PaymentNotFoundError(RevenueServiceError):

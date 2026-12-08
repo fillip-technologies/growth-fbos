@@ -1,7 +1,8 @@
 import uuid
+from datetime import date
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -23,6 +24,7 @@ from schemas.opportunity import (
     OpportunityUpdate,
     UserRef,
 )
+from services.list_search import contains, customer_matches, search_term
 
 
 def format_opportunity_detail(opp: Opportunity, client_name: str) -> OpportunityDetailResponse:
@@ -94,6 +96,9 @@ class OpportunityService:
         owner_user_id: Optional[uuid.UUID] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        q: Optional[str] = None,
+        expected_close_from: Optional[date] = None,
+        expected_close_to: Optional[date] = None,
     ) -> PageResponse[OpportunityDetailResponse]:
         query = (
             select(Opportunity, Client.name.label("client_name"))
@@ -107,6 +112,13 @@ class OpportunityService:
             query = query.where(Opportunity.client_id == client_id)
         if owner_user_id:
             query = query.where(Opportunity.owner_user_id == owner_user_id)
+        term = search_term(q)
+        if term:
+            query = query.where(or_(contains(term, Opportunity.name), customer_matches(term)))
+        if expected_close_from:
+            query = query.where(Opportunity.expected_close_date >= expected_close_from)
+        if expected_close_to:
+            query = query.where(Opportunity.expected_close_date <= expected_close_to)
 
         if cursor:
             c_data = decode_cursor(cursor)

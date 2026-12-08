@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
@@ -32,6 +33,9 @@ async def list_opportunities(
     stage: Optional[str] = Query(None, description="Filter by stage: qualification, proposal, negotiation, won, lost"),
     client_id: Optional[uuid.UUID] = Query(None, description="Filter by client id"),
     owner_user_id: Optional[uuid.UUID] = Query(None, description="Filter by owner user id"),
+    q: Optional[str] = Query(None, description="Opportunity or customer name contains (2 characters or more)"),
+    expected_close_from: Optional[date] = Query(None, description="Expected to close on or after this day"),
+    expected_close_to: Optional[date] = Query(None, description="Expected to close on or before this day"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[OpportunityDetailResponse]:
@@ -42,6 +46,9 @@ async def list_opportunities(
         stage=stage,
         client_id=client_id,
         owner_user_id=owner_user_id,
+        q=q,
+        expected_close_from=expected_close_from,
+        expected_close_to=expected_close_to,
         limit=limit,
         cursor=cursor,
     )

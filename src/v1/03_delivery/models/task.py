@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, func, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, event, ForeignKey, func, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -22,6 +22,8 @@ class Task(Base):
         Index("ix_tasks_org_assignee_status", "organization_id", "assignee_user_id", "status"),
         Index("ix_tasks_org_unit_status", "organization_id", "owning_unit_id", "status"),
         Index("ix_tasks_org_status_due", "organization_id", "status", "due_at"),
+        # Performance figures: the tasks finished in a period.
+        Index("ix_tasks_org_completed", "organization_id", "completed_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -82,6 +84,12 @@ class Task(Base):
     start_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Performance (migration `b7c9e1f3a5d6`): who was assigned the task when it was done, so a
+    # task reassigned afterwards stays credited to whoever finished it; and the first due date it
+    # was given, kept when the due date moves (see `_keep_first_due_date`). Null for tasks done or
+    # given a due date before the migration, unless the backfill could tell.
+    completed_by_assignee_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    original_due_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     estimate_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     logged_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     progress_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -94,6 +102,14 @@ class Task(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+@event.listens_for(Task.due_at, "set")
+def _keep_first_due_date(task: Task, value: Optional[datetime], _old, _initiator) -> None:
+    """The first due date a task gets, by any path (created, edited, SLA, workflow, recurring), is
+    its original one; moving or clearing the due date later leaves it as it was."""
+    if value is not None and task.original_due_at is None:
+        task.original_due_at = value
 
 
 class TaskDependency(Base):

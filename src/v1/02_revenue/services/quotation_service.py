@@ -50,6 +50,7 @@ from schemas.quotation import (
 )
 from schemas.tax import LineTax, TaxAmount, WithholdingPreview
 from services import opportunity_stage, proposal_service, quotation_events
+from services.client_service import require_billing_address
 from services.opportunity_stage import OPEN_STAGES
 from services.lead_service import convert_on_acceptance
 from services.quotation_events import label, now_utc
@@ -628,6 +629,7 @@ class QuotationService:
 
         # What the customer receives is taxed as of the day it is sent, then frozen.
         client = await session.get(Client, quote.client_id)
+        require_billing_address(client, "sending the quotation")
         stored = await session.execute(
             select(QuotationItem).where(QuotationItem.quotation_id == quote.id).order_by(QuotationItem.line_no.asc())
         )

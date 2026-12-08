@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -38,6 +38,7 @@ from schemas.payment import (
     PaymentCreate,
     PaymentResponse,
 )
+from services.list_search import contains, customer_matches, search_term
 
 
 def format_payment_response(
@@ -178,12 +179,16 @@ class PaymentService:
         unallocated: Optional[bool] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        q: Optional[str] = None,
     ) -> PageResponse[PaymentResponse]:
         query = (
             select(Payment, Client)
             .join(Client, Client.id == Payment.client_id)
             .where(Payment.organization_id == org_id)
         )
+        term = search_term(q)
+        if term:
+            query = query.where(or_(contains(term, Payment.receipt_no, Payment.bank_reference), customer_matches(term)))
 
         if client_id:
             query = query.where(Payment.client_id == client_id)

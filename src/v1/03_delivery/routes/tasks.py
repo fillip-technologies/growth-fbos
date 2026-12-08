@@ -5,6 +5,8 @@ from typing import Annotated, Literal, Optional
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
 import permissions
+import services.performance as performance
+import services.task_activity as task_activity
 import services.stats as stats
 import services.tasks as service
 from services.stage_board import stage_board
@@ -12,6 +14,8 @@ from services.views import task_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
+from schemas.performance import TaskPerformance, TeamAverage
+from schemas.task_activity import ActivityItem
 from schemas.stats import TaskStats, TimeSummary
 from schemas.tasks import (
     AssignmentResponse,
@@ -103,6 +107,8 @@ async def task_filters(
     task_type: Optional[list[str]] = Query(None, description="Task type codes"),
     discipline: Optional[str] = Query(None, description="general, software, sales, creative, operations, ..."),
     due_before: Optional[datetime] = Query(None),
+    due_from: Optional[date] = Query(None, description="Due on or after this day (UTC)"),
+    due_to: Optional[date] = Query(None, description="Due on or before this day (UTC)"),
     overdue: Optional[bool] = Query(None),
     q: Optional[str] = Query(None),
     created_by: Optional[str] = Query(None, description="'me' or a user id: the tasks someone gave"),
@@ -115,6 +121,8 @@ async def task_filters(
     ),
 ) -> TaskFilters:
     """The filters the task list, board and queue share; only what the caller may see (services/views.py)."""
+    if due_from is not None and due_to is not None and due_from > due_to:
+        raise ValidationFailedError("due_from", "due_from is after due_to")
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
@@ -130,6 +138,8 @@ async def task_filters(
         task_types=task_type,
         discipline=discipline,
         due_before=due_before,
+        due_from=due_from,
+        due_to=due_to,
         overdue=overdue,
         q=q,
         created_by=created_by,
@@ -238,9 +248,74 @@ async def get_task_stats(
     filters: Filters,
     done_within_days: int = Query(30, ge=1, le=365, description="Count done tasks finished this recently"),
     weeks: int = Query(8, ge=1, le=26, description="How many weeks the created / completed series covers"),
+    compare: Literal["previous_period", "none"] = Query("none", description="previous_period: add `previous`"),
 ) -> TaskStats:
-    """Counts over the tasks the caller may see: per board column, per person, per priority, and per week."""
-    return await stats.task_stats(session, org_id, caller_user_id, filters, done_within_days, weeks)
+    """
+    Counts over the tasks the caller may see: per board column, per person (with their task in
+    progress), per priority, per workflow stage and per week; with compare=previous_period, the
+    window just before in `previous`.
+    """
+    return await stats.task_stats(
+        session, org_id, caller_user_id, filters, done_within_days, weeks, compare=compare == "previous_period"
+    )
+
+
+@router.get("/tasks/performance", response_model=TaskPerformance, dependencies=[CAN_READ])
+async def get_task_performance(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    date_from: date = Query(..., alias="from", description="First day of the period (UTC)"),
+    date_to: date = Query(..., alias="to", description="Last day of the period (UTC), at most 366 days after `from`"),
+    assignee: Optional[str] = Query(None, description="'me' or a user id; with neither this nor owning_unit_id: 'me'"),
+    owning_unit_id: Optional[uuid.UUID] = Query(None, description="A team's figures instead of one person's"),
+    compare: Literal["previous_period", "none"] = Query("previous_period"),
+) -> TaskPerformance:
+    """
+    What one person or one team finished in the period: on time (by the due date then and by the
+    first one given), time taken, rework and review ratings, with the period just before in
+    `previous`. Your own figures need nothing more; anyone else's need delivery.performance.read.
+    """
+    return await performance.task_performance(
+        session, actor, assignee, owning_unit_id, date_from, date_to, compare == "previous_period"
+    )
+
+
+@router.get("/tasks/performance/team-average", response_model=TeamAverage, dependencies=[CAN_READ])
+async def get_team_average(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    owning_unit_id: uuid.UUID = Query(..., description="A team the caller belongs to"),
+    date_from: date = Query(..., alias="from"),
+    date_to: date = Query(..., alias="to"),
+    compare: Literal["previous_period", "none"] = Query("previous_period"),
+) -> TeamAverage:
+    """
+    Your team's figures per person who finished work, to compare your own with: averages only,
+    never a task or a person, and nothing at all (`reason: too_few_people`) under 3 people.
+    """
+    return await performance.team_average(session, actor, owning_unit_id, date_from, date_to, compare == "previous_period")
+
+
+@router.get("/tasks/activity", response_model=PageResponse[ActivityItem], dependencies=[CAN_READ])
+async def get_task_activity(
+    names: NameUsers,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    assignee: Optional[str] = Query(None, description="'me' or a user id: events on the tasks credited to that person"),
+    owning_unit_id: Optional[uuid.UUID] = Query(None, description="Events on this team's tasks"),
+    actor_user_id: Optional[uuid.UUID] = Query(None, description="Only what this person did"),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ActivityItem]:
+    """
+    Who did what on the tasks the caller may see, newest first: created, assigned, started,
+    submitted, completed, sent back, cancelled, other status changes and comments. Someone
+    else's or a team's activity also needs delivery.performance.read.
+    """
+    filters = TaskFilters(view=await task_view(session, actor))
+    return await names(await task_activity.activity(
+        session, actor, filters, assignee, owning_unit_id, actor_user_id, limit, cursor
+    ))
 
 
 @router.get("/tasks/{task_id}", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])

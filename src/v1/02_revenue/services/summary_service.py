@@ -36,6 +36,8 @@ from schemas.summary import (
     StageValue,
     StatusValue,
 )
+# Sales and receivables count tax invoices and debit notes: not credit notes, not proformas.
+from services.revenue_rules import BILLED_DOC_TYPES
 
 DEFAULT_CURRENCY = "INR"
 OPEN_LEAD_STATUSES = ("new", "contacted", "qualified")
@@ -43,8 +45,6 @@ OPPORTUNITY_STAGES = ("qualification", "proposal", "negotiation", "won", "lost")
 OPEN_STAGES = ("qualification", "proposal", "negotiation")
 # Invoices that still ask the customer for money.
 RECEIVABLE_STATUSES = ("issued", "partially_paid", "overdue")
-# Documents that are not sales: credit notes reduce what is owed, they are not invoiced revenue.
-NON_SALES_DOC_TYPES = ("credit_note",)
 COLLECTED_PAYMENT_STATUSES = ("confirmed", "partially_refunded")
 AGING_BUCKETS = (("current", None, 0), ("1_30", 1, 30), ("31_60", 31, 60), ("61_90", 61, 90), ("90_plus", 91, None))
 TOP_BALANCES = 5
@@ -210,8 +210,8 @@ class SummaryService:
         session: AsyncSession, org_id: uuid.UUID, months: int, today: Optional[date] = None
     ) -> InvoiceSummary:
         today = today or date.today()
-        sales = (Invoice.organization_id == org_id, Invoice.doc_type.notin_(NON_SALES_DOC_TYPES))
-        currency, mixed = await _main_currency(session, Invoice, org_id, Invoice.doc_type.notin_(NON_SALES_DOC_TYPES))
+        sales = (Invoice.organization_id == org_id, Invoice.doc_type.in_(BILLED_DOC_TYPES))
+        currency, mixed = await _main_currency(session, Invoice, org_id, Invoice.doc_type.in_(BILLED_DOC_TYPES))
 
         status_rows = (
             await session.execute(

@@ -88,6 +88,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.task.review", "delivery", "Review submitted tasks even when you aren't the named reviewer"),
     ("delivery.task.request", "delivery", "Ask other teams for work they take requests for, and follow your own requests"),
     ("delivery.task.personal", "delivery", "Add, edit and cancel your own tasks that belong to no team (a personal to-do list)"),
+    ("delivery.performance.read", "delivery", "View other people's and teams' performance figures and activity: tasks finished, on time, reworked and review ratings (everyone sees their own without it)"),
     ("delivery.time_entry.read", "delivery", "View the time everyone has logged"),
     ("delivery.handover.read", "delivery", "View handovers of work between teams"),
     ("delivery.handover.write", "delivery", "Request, accept and reject handovers of work between teams"),
@@ -253,6 +254,8 @@ SENSITIVE_READ_CODES = {
     "assets.summary.read",
     "finance.summary.read",
     "insight.ceo_dashboard.read",
+    # Delivery: how well other people and teams work (everyone sees their own without it).
+    "delivery.performance.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",

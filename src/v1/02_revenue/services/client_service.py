@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    ClientAddressRequiredError,
     ClientNotFoundError,
     DuplicateClientError,
     GSTINInvalidError,
@@ -15,9 +16,10 @@ from exceptions import (
     VersionConflictError,
 )
 from models.client import Client, ClientContact
-from schemas.client import ClientCreate, ClientResponse, ClientUpdate, ContactCreate, ContactResponse
+from schemas.client import ClientCreate, ClientResponse, ClientUpdate, ContactCreate, ContactResponse, ProspectCreate
 from schemas.common import Address, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.opportunity import UserRef
+from services.tax_service import parse_address
 
 HOME_COUNTRY = "IN"
 GSTIN_REGEX = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
@@ -32,6 +34,20 @@ def validate_gstin(gstin: Optional[str], state_code: str) -> None:
         raise GSTINInvalidError("Invalid GSTIN structure or checksum")
     if not cleaned.startswith(state_code):
         raise GSTINInvalidError(f"GSTIN state prefix '{cleaned[:2]}' does not match billing state code '{state_code}'")
+
+
+def has_billing_address(client: Client) -> bool:
+    """Whether a billing address is kept: structured, or free text as some older customers' are."""
+    raw = client.billing_address
+    if parse_address(raw):
+        return True
+    return isinstance(raw, str) and raw.strip() not in ("", "{}", "null")
+
+
+def require_billing_address(client: Client, action: str) -> None:
+    """A quotation sent or an invoice issued needs the customer's billing address (a prospect may have none yet)."""
+    if not has_billing_address(client):
+        raise ClientAddressRequiredError(client.id, client.name, action)
 
 
 def address_location(address: Address) -> tuple[str, Optional[str]]:
@@ -116,12 +132,14 @@ class ClientService:
     async def create_client(
         session: AsyncSession,
         org_id: uuid.UUID,
-        payload: ClientCreate,
+        payload: ClientCreate | ProspectCreate,
         status: str = "active",
     ) -> ClientResponse:
-        """Create a client. Converting a lead creates a `prospect`; it turns `active` when a
-        quotation is accepted."""
-        validate_gstin(payload.gstin, payload.billing_address.state_code)
+        """Create a client. Converting a lead creates a `prospect`, which may have no billing
+        address yet; it turns `active` when a quotation is accepted."""
+        address = payload.billing_address
+        # Without an address yet, a GSTIN is checked for its own form; its state is the address's later.
+        validate_gstin(payload.gstin, address.state_code if address else (payload.gstin or "").strip()[:2])
 
         # Check for duplicates by GSTIN or PAN
         if payload.gstin:
@@ -155,12 +173,13 @@ class ClientService:
             pan=payload.pan.strip().upper() if payload.pan else None,
             gstin=payload.gstin.strip().upper() if payload.gstin else None,
             status=status,
-            billing_address=payload.billing_address.model_dump_json(),
+            billing_address=address.model_dump_json() if address else None,
             owner_user_id=payload.owner_user_id,
             source=payload.source,
             version=1,
         )
-        client.country, client.state_code = address_location(payload.billing_address)
+        if address:
+            client.country, client.state_code = address_location(address)
         if payload.created_on:
             client.created_at = datetime.combine(payload.created_on, datetime.min.time())
         session.add(client)

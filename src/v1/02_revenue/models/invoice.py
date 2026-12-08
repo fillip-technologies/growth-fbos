@@ -86,6 +86,11 @@ class Invoice(Base):
     note_reason: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     note_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     deadline_override_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A proforma (services/proforma_service.py): when it went to the customer, and the tax
+    # invoice it became; that invoice points back (migration `b8e3f1a5c9d2`).
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    converted_to_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    converted_from_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 

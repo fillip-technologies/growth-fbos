@@ -19,6 +19,8 @@ TASK_REQUEST = "delivery.task.request"
 # Your own tasks with no team (a personal to-do list): create, edit and cancel them.
 TASK_PERSONAL = "delivery.task.personal"
 TIME_ENTRY_READ = "delivery.time_entry.read"
+# Other people's and teams' performance figures and activity; everyone reads their own without it.
+PERFORMANCE_READ = "delivery.performance.read"
 
 HANDOVER_READ = "delivery.handover.read"
 HANDOVER_WRITE = "delivery.handover.write"

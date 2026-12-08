@@ -39,6 +39,13 @@ class ClientCreate(BaseModel):
     created_on: Optional[PastDate] = None
 
 
+class ProspectCreate(ClientCreate):
+    """A customer met through a lead: the billing address may come later, before the first
+    quotation is sent or invoice issued (CLIENT_ADDRESS_REQUIRED)."""
+
+    billing_address: Optional[Address] = None
+
+
 class ClientUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     legal_name: Optional[str] = Field(None, min_length=1, max_length=512)

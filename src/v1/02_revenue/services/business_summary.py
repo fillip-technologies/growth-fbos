@@ -32,7 +32,7 @@ from schemas.business_summary import (
     WorkUnitSegment,
 )
 from schemas.summary import MonthAmount
-from services.revenue_rules import NEGATIVE_DOC_TYPES, REVENUE_DOC_TYPES, UNISSUED_STATUSES
+from services.revenue_rules import BILLED_DOC_TYPES, NEGATIVE_DOC_TYPES, REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.summary_service import RECEIVABLE_STATUSES, _main_currency, _money, _month_of
 
 AMC_CONTRACT_TYPE = "amc"
@@ -226,7 +226,7 @@ async def _scalar(session: AsyncSession, statement) -> Decimal:
 async def _receivables(session: AsyncSession, org_id: uuid.UUID, today: date) -> tuple[Decimal, Decimal]:
     owed = (
         Invoice.organization_id == org_id,
-        Invoice.doc_type.not_in(NEGATIVE_DOC_TYPES),
+        Invoice.doc_type.in_(BILLED_DOC_TYPES),
         Invoice.status.in_(RECEIVABLE_STATUSES),
         Invoice.balance_due > 0,
     )
