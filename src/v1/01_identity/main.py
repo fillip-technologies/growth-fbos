@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+import httpx
 
 from config import settings
 from database.session import dispose_engine, warm_pool
@@ -14,6 +15,7 @@ import models  # noqa: F401 - Register all models with Base.metadata
 from router import router
 from schemas.auth import JwksResponse
 from services.auth_cache import auth_cache
+from services.audit_client import audit_client
 from services.auth_service import auth_service
 from utils.timing import ServerTimingMiddleware
 
@@ -67,7 +69,12 @@ async def lifespan(app: FastAPI):
     # Schema is owned by Alembic (`alembic upgrade head` runs in start.sh).
     await warm_pool()
     await auth_cache.connect(settings.redis_url)
-    yield
+    async with httpx.AsyncClient(base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds) as insight_http:
+        if settings.audit_enabled:
+            audit_client.start(insight_http, settings.internal_service_token, "identity")
+        yield
+        audit_client.stop()
+        await audit_client.drain()
     await auth_cache.close()
     await dispose_engine()
 

@@ -41,6 +41,7 @@ from schemas.rbac import (
 )
 from schemas.user import RolePresetInput
 from services.access_control import Actor, Grant, load_grants
+from services import access_audit
 from services.event_publisher import event_publisher
 from services.user_permission_service import user_permission_service
 
@@ -215,6 +216,7 @@ class RbacService:
         role_id: uuid.UUID,
         data: RolePermissionsReplace,
         if_match: Optional[str] = None,
+        actor: Optional[Actor] = None,
     ) -> RoleResponse:
         if if_match is None:
             raise PreconditionRequiredError()
@@ -237,6 +239,7 @@ class RbacService:
                 f"ETag mismatch. Current version is '{role.version}'"
             )
         permission_codes = await self._validated_permission_codes(session, data.permissions)
+        old_codes = [rp.permission_code for rp in role.role_permissions]
 
         # Delete existing permissions
         await session.execute(
@@ -265,6 +268,10 @@ class RbacService:
             },
         )
 
+        access_audit.role_permissions_changed(
+            actor, organization_id, role.id, f"{role.name} ({role.code})", old_codes,
+            [rp.permission_code for rp in role.role_permissions],
+        )
         return self._build_role_response(role)
 
     async def list_permissions(
@@ -487,6 +494,9 @@ class RbacService:
                 "actor_id": str(actor.user_id),
             },
         )
+        access_audit.role_granted(
+            actor, assignment.user_id, assignment.role.code, assignment.scope_unit_id, [g.code for g in new_grants]
+        )
         return self._build_role_assignment_response(assignment)
 
     async def plan_revocation(
@@ -570,7 +580,7 @@ class RbacService:
                     f"You can't remove '{row.permission_code}': it is broader than the access you hold",
                 )
 
-        user_id, role_id = assignment.user_id, assignment.role_id
+        user_id, role_id, role_code = assignment.user_id, assignment.role_id, assignment.role.code
         revoked_codes = await self.apply_revocation(session, assignment, granted_rows, revoked_rows, still_granted_by)
         await session.commit()
 
@@ -585,6 +595,7 @@ class RbacService:
                 "actor_id": str(actor.user_id),
             },
         )
+        access_audit.role_revoked(actor, user_id, role_code, revoked_codes, reason)
 
     async def list_permission_codes(self, session: AsyncSession) -> list[str]:
         """Every code in the permission catalog — what a client admin holds."""

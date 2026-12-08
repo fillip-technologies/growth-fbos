@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     # Empty is accepted only when app_env is "development".
     internal_service_token: str = ""
 
+    # Access changes are recorded in the audit trail through insight's /internal/audit-events (F3).
+    # Off until switched on.
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://localhost:8008"
+
     # Rate Limiting
     auth_rate_limit_per_minute: int = 60
     # Proxies between the caller and Identity that append to X-Forwarded-For (Caddy, then the gateway).

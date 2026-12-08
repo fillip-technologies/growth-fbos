@@ -24,6 +24,7 @@ from schemas.rbac import (
     UnitHeadsResponse,
     UnitsResponse,
 )
+from services import access_audit
 from services.access_control import Actor
 from services.employee_directory import active_employees
 from services.auth_cache import auth_cache
@@ -98,6 +99,7 @@ async def create_role(
         organization_id=actor.organization_id,
         data=body,
     )
+    access_audit.role_created(actor, role.id, role.code, role.name, role.permissions)
     response.headers["Location"] = f"/api/identity/v1/roles/{role.id}"
     return role
 
@@ -125,6 +127,7 @@ async def replace_role_permissions(
         role_id=role_id,
         data=body,
         if_match=if_match,
+        actor=actor,
     )
     return role
 
