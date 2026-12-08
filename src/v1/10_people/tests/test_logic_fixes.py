@@ -39,6 +39,49 @@ async def test_a_required_field_cannot_be_emptied(async_client):
 
 
 @pytest.mark.asyncio
+async def test_last_name_is_optional_on_create_and_update(async_client):
+    base = {"first_name": "Cher", "designation": "Engineer", "date_of_joining": "2024-01-01"}
+
+    omitted = await async_client.post("/v1/workers", json={**base, "work_email": "cher1@x.com"})
+    assert omitted.status_code == 201, omitted.text
+    assert omitted.json()["last_name"] == ""
+    assert omitted.json()["name"] == "Cher"
+
+    null_create = await async_client.post("/v1/workers", json={**base, "work_email": "cher2@x.com", "last_name": None})
+    assert null_create.status_code == 201, null_create.text
+    assert null_create.json()["last_name"] == ""
+
+    blank_create = await async_client.post("/v1/workers", json={**base, "work_email": "cher3@x.com", "last_name": "   "})
+    assert blank_create.status_code == 201, blank_create.text
+    assert blank_create.json()["last_name"] == ""
+
+    worker_id = omitted.json()["id"]
+
+    # Updating another field when last_name is missing succeeds and keeps last_name empty.
+    phone_update = await async_client.patch(f"/v1/workers/{worker_id}", json={"phone": "+919876543210"})
+    assert phone_update.status_code == 200, phone_update.text
+    assert phone_update.json()["phone"] == "+919876543210"
+    assert phone_update.json()["last_name"] == ""
+    assert phone_update.json()["name"] == "Cher"
+
+    # Setting a last name trims it; clearing it via None, "", or whitespace stores "".
+    added = await async_client.patch(f"/v1/workers/{worker_id}", json={"last_name": "  Rao  "})
+    assert added.status_code == 200, added.text
+    assert added.json()["last_name"] == "Rao"
+    assert added.json()["name"] == "Cher Rao"
+
+    for empty_val in (None, "", "   "):
+        await async_client.patch(f"/v1/workers/{worker_id}", json={"last_name": "Temp"})
+        cleared = await async_client.patch(f"/v1/workers/{worker_id}", json={"last_name": empty_val})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["last_name"] == ""
+        assert cleared.json()["name"] == "Cher"
+
+    too_long = await async_client.patch(f"/v1/workers/{worker_id}", json={"last_name": "x" * 101})
+    assert too_long.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_reporting_lines_cannot_loop(async_client):
     boss = await make_worker(async_client, "boss@x.com")
     report = await make_worker(async_client, "report@x.com", manager_id=boss["id"])

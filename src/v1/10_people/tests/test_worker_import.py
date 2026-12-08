@@ -279,6 +279,10 @@ async def test_someone_known_by_one_name_imports_and_lists(async_client, identit
     identity.employees.append(cher)
     res = await async_client.post("/v1/workers/import-from-users", json={"users": [item(cher)]})
     assert res.status_code == 201, res.text
-    assert res.json()["created"][0]["last_name"] == ""
+    worker = res.json()["created"][0]
+    assert worker["last_name"] == ""
     listed = await async_client.get("/v1/workers")
     assert listed.status_code == 200 and "Cher" in [w["name"] for w in listed.json()["data"]]
+    updated = await async_client.patch(f"/v1/workers/{worker['id']}", json={"phone": "+919876543210"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["last_name"] == "" and updated.json()["phone"] == "+919876543210"

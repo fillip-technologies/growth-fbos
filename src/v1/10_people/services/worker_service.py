@@ -120,7 +120,7 @@ async def create_worker(
         worker_code=worker_code,
         user_id=data.user_id,
         first_name=data.first_name.strip(),
-        last_name=data.last_name.strip(),
+        last_name=(data.last_name or "").strip(),
         work_email=data.work_email.strip(),
         personal_email=data.personal_email.strip() if data.personal_email else None,
         phone=data.phone.strip() if data.phone else None,
@@ -183,6 +183,9 @@ async def update_worker(
     for field in REQUIRED_FIELDS:
         if field in update_dict and (update_dict[field] is None or str(update_dict[field]).strip() == ""):
             raise ValidationFailedError(field, "This field is required")
+    # Someone known by one name has no last name; store "" rather than NULL to match the column and imports.
+    if "last_name" in update_dict:
+        update_dict["last_name"] = (update_dict["last_name"] or "").strip()
     if update_dict.get("status") == "exited" and worker.status != "exited":
         raise ConflictError("An exit goes through a separation case (clearances and settlement)", code="SEPARATION_REQUIRED")
 
@@ -245,7 +248,7 @@ async def update_worker(
 
 
 # Columns that cannot be emptied: a request that clears one is refused instead of failing in the database.
-REQUIRED_FIELDS = ("first_name", "last_name", "work_email", "date_of_joining", "employment_type", "status")
+REQUIRED_FIELDS = ("first_name", "work_email", "date_of_joining", "employment_type", "status")
 MAX_REPORTING_DEPTH = 100  # longer than any real chain; stops a corrupt loop from spinning
 
 

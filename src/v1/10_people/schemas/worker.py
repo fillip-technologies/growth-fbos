@@ -12,7 +12,7 @@ EmploymentType = Literal["full_time", "part_time", "contractor", "intern", "free
 
 class WorkerBase(BaseModel):
     first_name: str = Field(..., min_length=1, max_length=100)
-    last_name: str = Field(..., min_length=1, max_length=100)
+    last_name: Optional[str] = Field("", max_length=100)
     work_email: EmailStr
     personal_email: Optional[EmailStr] = None
     phone: Optional[str] = None
@@ -50,7 +50,7 @@ class WorkerCreate(WorkerBase):
 
 class WorkerUpdate(BaseModel):
     first_name: Optional[str] = None
-    last_name: Optional[str] = None
+    last_name: Optional[str] = Field(None, max_length=100)
     work_email: Optional[EmailStr] = None
     personal_email: Optional[EmailStr] = None
     phone: Optional[str] = None
