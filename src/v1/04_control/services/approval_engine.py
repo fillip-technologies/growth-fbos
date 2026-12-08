@@ -11,6 +11,8 @@ An approver rule (a policy step's `approver_selector`) is one of:
     {"kind": "unit_head"}                              the head of context.unit_id, moving up while a unit
                                                        has no head or its head may not decide (A7)
     {"kind": "permission_pool", "permission": "x.y"}   anyone holding the permission (any one decides, A8)
+    {"kind": "context_users", "key": "k"}             the people the raising service names in context[k]
+                                                       (People's role change slots, C4.5)
 
 plus, on any of them:
 
@@ -21,7 +23,7 @@ plus, on any of them:
 
 A rule that finds nobody, with no fallback that does, goes to holders of control.approval.manage,
 so a request never waits on no one. Approvers are worked out when a step starts, with that day's
-delegations. Nobody in context.no_approve_user_ids may decide, nor anyone who approved an earlier
+delegations; someone a named approver delegates to later may still decide while the delegation runs. Nobody in context.no_approve_user_ids may decide, nor anyone who approved an earlier
 step, nor the requester unless the rule allows it.
 
 A request's context may carry: amount, discount_pct, unit_id, manager_user_id, no_approve_user_ids.
@@ -182,7 +184,7 @@ async def resolve(
 # --- Delegation ----------------------------------------------------------------
 
 
-def _covers(delegation: ApprovalDelegation, request_type: str) -> bool:
+def covers(delegation: ApprovalDelegation, request_type: str) -> bool:
     raw = (delegation.request_types or "*").strip()
     return raw == "*" or request_type in {t.strip() for t in raw.split(",")}
 
@@ -204,9 +206,23 @@ async def delegates_of(
     out: dict[uuid.UUID, uuid.UUID] = {}
     for d in rows.scalars().all():
         start, end = (d.valid_from.replace(tzinfo=None), d.valid_to.replace(tzinfo=None))
-        if start <= naive < end and _covers(d, request_type):
+        if start <= naive < end and covers(d, request_type):
             out.setdefault(d.from_user_id, d.to_user_id)
     return out
+
+
+async def delegators_to(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, at: datetime) -> set[uuid.UUID]:
+    """Who has handed (some of) their approvals to this user at this moment."""
+    naive = at.replace(tzinfo=None)
+    rows = await session.execute(
+        select(ApprovalDelegation).where(
+            ApprovalDelegation.organization_id == org_id, ApprovalDelegation.to_user_id == user_id
+        )
+    )
+    return {
+        d.from_user_id for d in rows.scalars().all()
+        if d.valid_from.replace(tzinfo=None) <= naive < d.valid_to.replace(tzinfo=None)
+    }
 
 
 # --- Starting steps -------------------------------------------------------------
@@ -388,14 +404,17 @@ async def _seat(
     raise NotAnApproverError()
 
 
-async def _delegated_seat(
+async def stands_in_for(
     session: AsyncSession, req: ApprovalRequest, step: ApprovalStep, user_id: uuid.UUID
-) -> Optional[ApprovalStepAssignee]:
+) -> Optional[uuid.UUID]:
     """
-    A place for someone a named approver handed their approvals to after the step started: the
-    delegation counts on the day of the decision, not only when the step began (C4.5, as People's
+    The named approver of the step who has handed this kind of approval to the user today, if any.
+    A delegation counts on the day of the decision, not only when the step began (C4.5, as People's
     role changes always worked).
     """
+    policy_step = await _policy_step(session, req.policy_id, step.seq)
+    if policy_step is not None and not policy_step.allow_delegation:
+        return None
     res = await session.execute(
         select(ApprovalStepAssignee.approver_user_id).where(
             ApprovalStepAssignee.step_id == step.id,
@@ -405,7 +424,14 @@ async def _delegated_seat(
     )
     named = list(res.scalars().all())
     delegates = await delegates_of(session, req.organization_id, named, req.request_type, now_utc())
-    owner = next((approver for approver in named if delegates.get(approver) == user_id), None)
+    return next((approver for approver in named if delegates.get(approver) == user_id), None)
+
+
+async def _delegated_seat(
+    session: AsyncSession, req: ApprovalRequest, step: ApprovalStep, user_id: uuid.UUID
+) -> Optional[ApprovalStepAssignee]:
+    """A place for someone a named approver handed their approvals to after the step started."""
+    owner = await stands_in_for(session, req, step, user_id)
     if owner is None:
         return None
     seat = ApprovalStepAssignee(
@@ -543,13 +569,25 @@ async def decide(
     return Outcome(step_completed=True, request_completed=True, acted_for=assignee.delegated_from_user_id)
 
 
-def waiting_on(user_id: uuid.UUID, held: Iterable[str]):
-    """SQL: active steps the user may decide now, by name or through a pool permission they hold."""
+def waiting_on(user_id: uuid.UUID, held: Iterable[str], delegators: Iterable[uuid.UUID] = ()):
+    """
+    SQL: active steps the user may decide now, by name or through a pool permission they hold, or
+    named to someone in `delegators` (who handed their approvals to the user today). A delegation
+    limited to some kinds is checked per request (`stands_in_for`).
+    """
     named = select(ApprovalStepAssignee.step_id).where(
         ApprovalStepAssignee.approver_user_id == user_id, ApprovalStepAssignee.status == "pending"
     )
     held = list(held)
     conditions = [ApprovalStep.id.in_(named)]
+    delegators = list(delegators)
+    if delegators:
+        stand_in = select(ApprovalStepAssignee.step_id).where(
+            ApprovalStepAssignee.approver_user_id.in_(delegators),
+            ApprovalStepAssignee.resolved_from == RESOLVED_BY_RULE,
+            ApprovalStepAssignee.status == "pending",
+        )
+        conditions.append(ApprovalStep.id.in_(stand_in))
     if held:
         conditions.append(ApprovalStep.pool_permission.in_(held))
     return select(ApprovalStep.request_id).where(ApprovalStep.status == "active", or_(*conditions))

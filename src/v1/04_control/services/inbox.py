@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.decision import ApprovalDecision
-from models.request import ApprovalRequest, ApprovalStep
+from models.request import ApprovalRequest, ApprovalStep, ApprovalStepAssignee
 from schemas.approvals import InboxItem, InboxResponse
 from schemas.common import UserRef
 from services import approval_engine as engine
@@ -28,6 +28,7 @@ LINKS = {
     "people.leave_request": "/people/leaves",
     "finance.expense": "/expenses/{id}",
     "management.budget": "/budgets/{id}",
+    "people.role_change": "/people/role-changes",
 }
 # Scan at most this many candidates for one inbox (an approver with more has bigger problems).
 MAX_CANDIDATES = 2000
@@ -54,7 +55,25 @@ async def _waits_on(session: AsyncSession, req: ApprovalRequest, step: ApprovalS
     decided = await session.execute(
         select(ApprovalDecision.id).where(ApprovalDecision.step_id == step.id, ApprovalDecision.actor_user_id == user_id).limit(1)
     )
-    return decided.first() is None
+    if decided.first() is not None:
+        return False
+    return await _has_a_place(session, req, step, actor)
+
+
+async def _has_a_place(session: AsyncSession, req: ApprovalRequest, step: ApprovalStep, actor: Actor) -> bool:
+    """Named on the step, in its pool, or standing in for a named approver (their delegation covers this kind)."""
+    if step.pool_permission and actor.has(step.pool_permission):
+        return True
+    seat = await session.execute(
+        select(ApprovalStepAssignee.id).where(
+            ApprovalStepAssignee.step_id == step.id,
+            ApprovalStepAssignee.approver_user_id == actor.user_id,
+            ApprovalStepAssignee.status == "pending",
+        ).limit(1)
+    )
+    if seat.first() is not None:
+        return True
+    return await engine.stands_in_for(session, req, step, actor.user_id) is not None
 
 
 async def inbox(
@@ -66,6 +85,7 @@ async def inbox(
     offset: int,
 ) -> InboxResponse:
     held = actor.permissions
+    delegators = await engine.delegators_to(session, actor.organization_id, actor.user_id, engine.now_utc())
     query = (
         select(ApprovalRequest, ApprovalStep)
         .join(ApprovalStep, ApprovalStep.request_id == ApprovalRequest.id)
@@ -73,7 +93,7 @@ async def inbox(
             ApprovalRequest.organization_id == actor.organization_id,
             ApprovalRequest.status.in_(engine.OPEN_STATUSES),
             ApprovalStep.status == "active",
-            ApprovalRequest.id.in_(engine.waiting_on(actor.user_id, held)),
+            ApprovalRequest.id.in_(engine.waiting_on(actor.user_id, held, delegators)),
         )
         .order_by(ApprovalRequest.created_at.asc(), ApprovalRequest.id.asc())
         .limit(MAX_CANDIDATES)

@@ -25,6 +25,8 @@ class ApprovalStepResponse(BaseModel):
     mode: str
     quorum: str
     status: str
+    # Set when anyone holding this permission may decide the step (a pool, or a step escalated to one).
+    pool_permission: Optional[str] = None
     assignees: list[StepAssigneeResponse]
 
 
@@ -170,6 +172,24 @@ class InternalCancel(BaseModel):
 
     organization_id: uuid.UUID
     reason: str = Field(..., min_length=1, max_length=500)
+
+
+class InternalEscalation(BaseModel):
+    """The owning service opening a stalled step to its pool (C4.5)."""
+
+    organization_id: uuid.UUID
+
+
+class InternalDelegationCreate(DelegationCreate):
+    """A service handing a user's approvals to someone else for them (People's role change delegations, C4.5)."""
+
+    organization_id: uuid.UUID
+    from_user_id: uuid.UUID
+    reason: Optional[str] = Field(None, max_length=255)
+
+
+class InternalDelegationList(BaseModel):
+    data: list[DelegationResponse]
 
 
 class InboxItem(BaseModel):

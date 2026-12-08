@@ -79,6 +79,7 @@ async def _to_request_response(session: AsyncSession, req: ApprovalRequest) -> A
                 mode=step.mode,
                 quorum=step.quorum,
                 status=step.status,
+                pool_permission=step.pool_permission,
                 assignees=[
                     StepAssigneeResponse(
                         user=user_ref(a.approver_user_id, "Approver"),
@@ -313,6 +314,16 @@ async def withdraw_for_service(session: AsyncSession, org_id: uuid.UUID, request
     return await _to_request_response(session, req)
 
 
+async def escalate_for_service(session: AsyncSession, org_id: uuid.UUID, request_id: uuid.UUID) -> ApprovalRequestResponse:
+    """
+    The owning service opens a stalled step to its pool as well (People's role change escalation,
+    C4.5). The named approvers keep their places; a closed request, or a step already open, is left as is.
+    """
+    req = await _get_request(session, org_id, request_id)
+    await engine.escalate(session, req)
+    return await _to_request_response(session, req)
+
+
 # --- Delegations -------------------------------------------------------------
 
 
@@ -350,6 +361,19 @@ async def list_delegations(
     return PageResponse(data=data, page=page)
 
 
+async def delegations_from(
+    session: AsyncSession, org_id: uuid.UUID, from_user_id: uuid.UUID, request_type: Optional[str]
+) -> list[DelegationResponse]:
+    """A user's delegations, latest start first; with `request_type`, only those that cover it."""
+    res = await session.execute(
+        select(ApprovalDelegation)
+        .where(ApprovalDelegation.organization_id == org_id, ApprovalDelegation.from_user_id == from_user_id)
+        .order_by(ApprovalDelegation.valid_from.desc())
+    )
+    rows = [d for d in res.scalars().all() if request_type is None or engine.covers(d, request_type)]
+    return [await _to_delegation_response(session, d) for d in rows]
+
+
 async def create_delegation(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -357,6 +381,10 @@ async def create_delegation(
     data: DelegationCreate,
     idempotency_key: Optional[str],
 ) -> DelegationResponse:
+    if data.to_user_id == caller_user_id:
+        raise ValidationFailedError([{"field": "to_user_id", "message": "You cannot delegate to yourself"}])
+    if data.valid_to <= data.valid_from:
+        raise ValidationFailedError([{"field": "valid_to", "message": "Must be after the start"}])
     # Check for overlapping delegation from same user
     overlap_res = await session.execute(
         select(ApprovalDelegation).where(

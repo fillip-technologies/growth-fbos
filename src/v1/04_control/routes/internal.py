@@ -1,7 +1,7 @@
 """
 Approvals raised and decided by the service that owns the subject (gap plan C4 points 1-2).
 
-Leave, expenses and quotations are approved from their own screens: the owning service checks its
+Leave, expenses, quotations and role changes are approved from their own screens: the owning service checks its
 own state (balance, version), then records the decision here and changes its own status only when
 this answers `request_completed`. Requests raised here are refused on the public decision route,
 so nobody skips those checks. Only other FBOS services may call these routes (internal token).
@@ -10,7 +10,7 @@ so nobody skips those checks. Only other FBOS services may call these routes (in
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import services.approvals as service
 from dependencies import DatabaseSession, Identity, verify_internal_caller
@@ -19,8 +19,12 @@ from schemas.approvals import (
     ApprovalRequestResponse,
     DecisionCreate,
     DecisionResult,
+    DelegationResponse,
     InternalCancel,
     InternalDecisionCreate,
+    InternalDelegationCreate,
+    InternalDelegationList,
+    InternalEscalation,
     InternalRequestCreate,
 )
 from services.approval_engine import Decider
@@ -76,3 +80,49 @@ async def withdraw_request(request_id: uuid.UUID, payload: InternalCancel, sessi
     req = await service.withdraw_for_service(session, payload.organization_id, request_id)
     await session.commit()
     return req
+
+
+@router.post("/requests/{request_id}/escalations", response_model=ApprovalRequestResponse)
+async def escalate_request(request_id: uuid.UUID, payload: InternalEscalation, session: DatabaseSession) -> ApprovalRequestResponse:
+    """
+    Open the waiting step to its pool as well, keeping its named approvers (a stalled role change,
+    C4.5). The owning service tells people; a retry, or a closed request, changes nothing.
+    """
+    req = await service.escalate_for_service(session, payload.organization_id, request_id)
+    await session.commit()
+    return req
+
+
+# --- Delegations on a user's behalf (People's role change delegations, C4.5) -------------------
+
+
+@router.get("/delegations", response_model=InternalDelegationList)
+async def list_delegations(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    from_user_id: uuid.UUID = Query(...),
+    request_type: Optional[str] = Query(None, description="Only delegations that cover this kind"),
+) -> InternalDelegationList:
+    """The user's delegations, latest start first."""
+    return InternalDelegationList(data=await service.delegations_from(session, organization_id, from_user_id, request_type))
+
+
+@router.post("/delegations", response_model=DelegationResponse, status_code=status.HTTP_201_CREATED)
+async def create_delegation(payload: InternalDelegationCreate, session: DatabaseSession) -> DelegationResponse:
+    """Hand the user's approvals (of `request_types`, else all) to someone else for the period; the end is exclusive."""
+    delegation = await service.create_delegation(session, payload.organization_id, payload.from_user_id, payload, None)
+    await session.commit()
+    return delegation
+
+
+@router.delete("/delegations/{delegation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def end_delegation(
+    delegation_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    from_user_id: uuid.UUID = Query(...),
+) -> Response:
+    """End one of the user's delegations (404 when it isn't theirs)."""
+    await service.end_delegation(session, organization_id, from_user_id, delegation_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

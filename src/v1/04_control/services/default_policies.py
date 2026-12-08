@@ -13,6 +13,8 @@ The services raise these kinds with this context:
     revenue.quotation / discount          discount_pct, unit_id (the opportunity owner's), no_approve_user_ids
     management.budget / budget            unit_id (none for an org-wide budget)
     management.kpi_target / kpi_target    unit_id
+    people.role_change / role_change      home_head_user_ids, post_head_user_ids, hr_head_user_ids,
+                                          access_user_ids, finance_user_ids, no_approve_user_ids
 """
 
 from typing import Any
@@ -26,10 +28,28 @@ from models.policy import ApprovalPolicy, ApprovalPolicyStep
 
 EXPENSE_UNIT_HEAD_LIMIT = 25000  # A1: up to this the unit head approves alone; above it the finance pool
 DISCOUNT_UNIT_HEAD_LIMIT = 20  # A2: up to this % the unit head; above it the sales pool
+ROLE_CHANGE_POOL = "people.role_change.approve"
+# People's role change steps after the open one, in its order: (step name, context key of its approvers).
+ROLE_CHANGE_SLOTS = (
+    ("Home department head approval", "home_head_user_ids"),
+    ("Post department head approval", "post_head_user_ids"),
+    ("HR head approval", "hr_head_user_ids"),
+    ("Access approval", "access_user_ids"),
+    ("Finance approval", "finance_user_ids"),
+)
 
 
 def _pool(permission: str, **extra: Any) -> dict:
     return {"kind": "permission_pool", "permission": permission, **extra}
+
+
+def _named_or_pool(key: str, permission: str) -> dict:
+    """The people the raising service names under `key`; when none of them may decide, the pool."""
+    return {"kind": "context_users", "key": key, "fallback": _pool(permission)}
+
+
+def _none_named(key: str) -> dict:
+    return {"!": {"var": key}}
 
 
 def _up_to(var: str, limit: float) -> dict:
@@ -77,6 +97,19 @@ DEFAULTS: dict[tuple[str, str], tuple[str, list[tuple[str, dict, dict | None]]]]
         "KPI target",
         # A9, E4: the unit head; with no unit (or no head) the KPI target approvers.
         [("Unit head", {"kind": "unit_head", "fallback": _pool("management.kpi_target.approve")}, None)],
+    ),
+    ("people.role_change", "role_change"): (
+        "Role change",
+        # C4.5: People plans the steps (role_change_routing) and names each slot's approvers; a slot
+        # it leaves empty (not needed, or merged into an earlier one) is skipped. The first step is
+        # always open to whoever may approve role changes.
+        [
+            ("Approval", _pool(ROLE_CHANGE_POOL), None),
+            *(
+                (name, _named_or_pool(key, ROLE_CHANGE_POOL), _none_named(key))
+                for name, key in ROLE_CHANGE_SLOTS
+            ),
+        ],
     ),
 }
 
