@@ -51,6 +51,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.lead.read", "revenue", "View leads"),
     ("revenue.lead.write", "revenue", "Add leads, claim them and work the ones you handle: log calls, qualify, disqualify, pass them on"),
     ("revenue.lead.assign", "revenue", "Hand anyone's lead to someone else, and work on any lead (sales managers)"),
+    ("revenue.lead.import", "revenue", "Import leads from a CSV file of an earlier system (administrators)"),
     ("revenue.opportunity.read", "revenue", "View opportunities and their quotations"),
     ("revenue.opportunity.write", "revenue", "Work opportunities and prepare, send and close quotations"),
     ("revenue.quotation.approve", "revenue", "Approve quotations held for a large discount"),

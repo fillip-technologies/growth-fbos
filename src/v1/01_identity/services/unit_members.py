@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import OrgUnitNotFoundError
@@ -21,7 +21,7 @@ from models.membership import UnitMembership
 from models.org_unit import OrgUnit
 from models.user import User
 from models.user_permission import UserPermission
-from schemas.rbac import PeopleResponse, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
+from schemas.rbac import PeopleByEmailResponse, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
 
 # `unit_memberships.member_role`: the one row mirroring `users.home_unit_id` (where they work),
 # and extra rows for teams they also belong to. Only teams take extra members.
@@ -104,6 +104,25 @@ async def people_names(session: AsyncSession, organization_id: uuid.UUID, user_i
     query = select(User.id, User.name).where(User.organization_id == organization_id, User.id.in_(wanted))
     rows = (await session.execute(query.order_by(User.name, User.id))).all()
     return PeopleResponse(data=[PersonRef(id=row.id, name=row.name) for row in rows])
+
+
+async def people_by_email(
+    session: AsyncSession, organization_id: uuid.UUID, emails: list[str], permission: Optional[str] = None
+) -> PeopleByEmailResponse:
+    """
+    The organization's active people with these emails (any case, at most NAMES_LIMIT), those
+    holding `permission` when given. Emails nobody active has are simply left out.
+    """
+    wanted = list(dict.fromkeys(e.strip().lower() for e in emails if e.strip()))[:NAMES_LIMIT]
+    if not wanted:
+        return PeopleByEmailResponse(data=[])
+    query = select(User.id, User.name, User.email).where(
+        User.organization_id == organization_id, User.status == "active", func.lower(User.email).in_(wanted)
+    )
+    if permission is not None:
+        query = query.where(holds(permission))
+    rows = (await session.execute(query.order_by(User.name, User.id))).all()
+    return PeopleByEmailResponse(data=[PersonByEmail(id=row.id, name=row.name, email=row.email.lower()) for row in rows])
 
 
 def holds(permission: str) -> ColumnElement[bool]:

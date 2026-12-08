@@ -12,6 +12,7 @@ from schemas.rbac import (
     ActorResponse,
     EmployeesResponse,
     GrantsResponse,
+    PeopleByEmailResponse,
     PeopleResponse,
     PermissionResponse,
     RoleAssignmentCreate,
@@ -30,6 +31,7 @@ from services.unit_members import (
     NAMES_LIMIT,
     active_people,
     org_units,
+    people_by_email,
     people_names,
     unit_heads,
     units_at_or_below,
@@ -345,6 +347,28 @@ async def list_people_names(
     """
     verify_internal_caller(x_fbos_internal_token)
     return await people_names(db, organization_id, user_id)
+
+
+@internal_router.get(
+    "/people/by-email",
+    response_model=PeopleByEmailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Active people of an organization found by email (internal)",
+)
+async def list_people_by_email(
+    organization_id: uuid.UUID = Query(..., description="The organization the caller acts in"),
+    email: list[str] = Query(..., description=f"The emails to look up, any case (at most {NAMES_LIMIT})"),
+    permission: Optional[str] = Query(None, max_length=200, description="Only people who hold this permission code, in any scope"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> PeopleByEmailResponse:
+    """
+    Revenue's lead import names each lead's owner by email: which of these emails belong to
+    active people of `organization_id` (who may work leads, with `permission`). The caller
+    already checked the signed-in user's permission.
+    """
+    verify_internal_caller(x_fbos_internal_token)
+    return await people_by_email(db, organization_id, email, permission)
 
 
 @internal_router.get(
