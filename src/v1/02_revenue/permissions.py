@@ -32,6 +32,8 @@ SUMMARY_READ = "revenue.summary.read"
 LEAD_READ = "revenue.lead.read"
 LEAD_WRITE = "revenue.lead.write"
 LEAD_ASSIGN = "revenue.lead.assign"
+# Importing leads from a CSV file of an earlier system (administrators).
+LEAD_IMPORT = "revenue.lead.import"
 
 # Opportunities, and the proposals and quotations on them.
 OPPORTUNITY_READ = "revenue.opportunity.read"

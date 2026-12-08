@@ -95,8 +95,8 @@ async def import_new_enquiries(
     if not new_enquiries:
         return []
 
-    # Counted once for the whole batch: the count does not see unflushed leads.
-    first_number = await next_lead_number(session, organization_id)
+    # One number for each enquiry, taken together.
+    first_number = await next_lead_number(session, organization_id, len(new_enquiries))
     new_leads = [
         build_lead(enquiry, organization_id, lead_code(first_number + offset))
         for offset, enquiry in enumerate(new_enquiries)

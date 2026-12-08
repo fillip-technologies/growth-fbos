@@ -133,6 +133,13 @@ class FakeIdentity:
     def __init__(self) -> None:
         self.allowed: Optional[dict[uuid.UUID, str]] = None
         self.asked: list[tuple[str, Optional[uuid.UUID]]] = []
+        # Who the lead import finds by email (lower-cased email → person); nobody unless a test names them.
+        self.people_with_email: dict[str, Person] = {}
+        self.emails_asked: list[list[str]] = []
+
+    async def people_by_email(self, organization_id, emails, permission=None) -> dict[str, Person]:
+        self.emails_asked.append(list(emails))
+        return {email: person for email, person in self.people_with_email.items() if email in {e.lower() for e in emails}}
 
     async def people(self, organization_id, permission, user_id=None) -> list[Person]:
         self.asked.append((permission, user_id))
