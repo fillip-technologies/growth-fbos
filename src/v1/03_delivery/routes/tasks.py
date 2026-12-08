@@ -21,6 +21,7 @@ from schemas.tasks import (
     AssignmentResponse,
     BoardResponse,
     ChecklistItemResponse,
+    ChecklistItemInput,
     ChecklistItemUpdate,
     CommentCreate,
     CommentResponse,
@@ -547,6 +548,27 @@ async def cancel_task(
 ) -> TaskResponse:
     """Cancel a task (a task manager; anyone, their own personal task)."""
     task = await service.cancel_task(session, org_id, actor, task_id, payload, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{task.version}"'
+    return await names(task)
+
+
+@router.post("/tasks/{task_id}/checklist", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
+async def add_checklist_item(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    payload: ChecklistItemInput,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> TaskResponse:
+    """
+    Add one checklist item `{text, mandatory}` to an open task: a task manager, or anyone on their own
+    personal task. Returns the task with its new version; If-Match is checked when sent.
+    """
+    task = await service.add_checklist_item(session, org_id, actor, task_id, payload, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)

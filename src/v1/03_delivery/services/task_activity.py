@@ -163,6 +163,7 @@ async def activity(
             Task.id.in_(visible),
             TaskStatusHistory.from_status.is_not(None),  # the first status is the task being created
             TaskStatusHistory.to_status != "assigned",  # the assignment says it
+            TaskStatusHistory.from_status != TaskStatusHistory.to_status,  # no change of status (an item added, A20)
             *by(TaskStatusHistory.changed_by),
         ),
         TaskStatusHistory.changed_at, TaskStatusHistory.id, "c_status", after, limit + 1,
