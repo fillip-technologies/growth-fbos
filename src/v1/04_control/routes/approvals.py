@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.approvals as service
+from services.approval_notices import after_change
 from dependencies import CurrentActor, DatabaseSession, Identity, OrgId, UserId, require_permission
 from services.approval_engine import Decider
 from schemas.approvals import (
@@ -52,6 +53,7 @@ async def create_approval_request(
     """Create an approval request."""
     req = await service.create_approval_request(session, identity, org_id, user_id, payload, idempotency_key)
     await session.commit()
+    await after_change(session, identity, org_id, req.id, step_started=req.status == "in_progress")
     return req
 
 
@@ -99,6 +101,7 @@ async def make_decision(
     decider = Decider(user_id=actor.user_id, holds=actor.permissions, is_superuser=actor.is_superuser)
     result = await service.make_decision(session, identity, actor.organization_id, decider, request_id, payload, idempotency_key)
     await session.commit()
+    await after_change(session, identity, actor.organization_id, request_id, result.step_completed and not result.request_completed)
     return result
 
 

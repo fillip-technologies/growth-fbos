@@ -22,5 +22,11 @@ class Settings(BaseSettings):
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
 
+    # Approvers are told in-app when a request reaches them, through communication's
+    # /internal/notifications. Off until switched on.
+    notifications_enabled: bool = False
+    notification_timeout_seconds: float = 3.0
+    communication_service_url: str = "http://localhost:8006"
+
 
 settings = Settings()

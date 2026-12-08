@@ -23,13 +23,17 @@ TEST_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-000000218f0d")
 
 
 class FakeIdentity:
-    """Stands in for identity's internal lookups: `heads[unit_id]` lists heads nearest first."""
+    """Stands in for identity's internal lookups: `heads[unit_id]` nearest first, `holders[permission]`."""
 
     def __init__(self) -> None:
         self.heads: dict[uuid.UUID, list[uuid.UUID]] = {}
+        self.holders: dict[str, list[uuid.UUID]] = {}
 
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
         return list(self.heads.get(unit_id, []))
+
+    async def holders_of(self, organization_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
+        return list(self.holders.get(permission, []))
 
 
 @pytest.fixture(autouse=True)

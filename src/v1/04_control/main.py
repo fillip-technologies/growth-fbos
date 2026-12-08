@@ -10,6 +10,7 @@ from database.session import dispose_engine, engine
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from router import router
 from services.identity_client import IdentityClient
+from services.notification_client import notification_client
 
 
 @asynccontextmanager
@@ -18,9 +19,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await conn.run_sync(Base.metadata.create_all)
     async with httpx.AsyncClient(
         base_url=settings.identity_service_url, timeout=settings.identity_timeout_seconds
-    ) as http:
+    ) as http, httpx.AsyncClient(
+        base_url=settings.communication_service_url, timeout=settings.notification_timeout_seconds
+    ) as communication_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
+        if settings.notifications_enabled:
+            notification_client.start(communication_http, settings.internal_service_token)
         yield
+        notification_client.stop()
+        await notification_client.drain()
     await dispose_engine()
 
 

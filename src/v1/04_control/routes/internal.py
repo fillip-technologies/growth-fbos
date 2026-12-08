@@ -23,6 +23,7 @@ from schemas.approvals import (
     InternalRequestCreate,
 )
 from services.approval_engine import Decider
+from services.approval_notices import after_change
 
 router = APIRouter(prefix="/internal/approvals", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
 
@@ -40,6 +41,7 @@ async def raise_request(
         session, identity, payload.organization_id, payload.requester_user_id, data, idempotency_key, raised_via="service"
     )
     await session.commit()
+    await after_change(session, identity, payload.organization_id, req.id, step_started=req.status == "in_progress")
     return req
 
 
@@ -60,4 +62,7 @@ async def record_decision(
         session, identity, payload.organization_id, decider, request_id, data, idempotency_key, via_service=True
     )
     await session.commit()
+    await after_change(
+        session, identity, payload.organization_id, request_id, result.step_completed and not result.request_completed
+    )
     return result

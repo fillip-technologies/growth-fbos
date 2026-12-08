@@ -164,3 +164,33 @@ async def test_internal_routes_need_the_internal_token(async_client, monkeypatch
     assert (await async_client.post(f"{INTERNAL}/requests", json=body)).status_code == 403
     ok = await async_client.post(f"{INTERNAL}/requests", json=body, headers={"X-FBOS-Internal-Token": "secret"})
     assert ok.status_code == 201, ok.text
+
+
+@pytest.fixture
+def told(monkeypatch) -> list[tuple[str, list[str]]]:
+    """Notifications sent: (title, recipients)."""
+    from services.notification_client import notification_client
+
+    sent: list[tuple[str, list[str]]] = []
+
+    def notify(organization_id, recipient_ids, **kwargs):
+        sent.append((kwargs["title"], sorted(str(u) for u in recipient_ids)))
+
+    monkeypatch.setattr(notification_client, "notify", notify)
+    return sent
+
+
+async def test_approvers_are_told_when_a_step_reaches_them(async_client, fake_identity: FakeIdentity, told):
+    unit, head, holder, requester = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    fake_identity.heads[unit] = [head]
+    fake_identity.holders["management.budget.approve"] = [holder, head, requester]
+
+    request = await raise_internal(async_client, "management.budget", "budget", requester, {"unit_id": str(unit)})
+    assert told == [("Waiting for your approval: Leave: Priya S., 3 days", [str(head)])]
+
+    await decide_internal(async_client, request, head)
+    # The pool: everyone holding the permission, but not the requester nor the head who approved step 1.
+    assert told[-1][1] == [str(holder)]
+
+    await decide_internal(async_client, request, holder, "approve", "management.budget.approve")
+    assert len(told) == 2  # finished: nobody else to tell

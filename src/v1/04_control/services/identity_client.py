@@ -18,6 +18,7 @@ from exceptions import ApproverLookupUnavailableError, AuthServiceUnavailableErr
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
+PEOPLE_PATH = "/api/identity/v1/internal/people"
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,22 @@ class IdentityClient:
         except (ValueError, KeyError, TypeError) as exc:
             raise ApproverLookupUnavailableError() from exc
         return list(dict.fromkeys(heads))
+
+
+    async def holders_of(self, organization_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
+        """The organization's active people holding `permission` (in any scope): whom to tell about a pool step."""
+        params = {"organization_id": str(organization_id), "permission": permission}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ApproverLookupUnavailableError() from exc
+        if response.status_code >= 400:
+            raise ApproverLookupUnavailableError()
+        try:
+            return [uuid.UUID(p["id"]) for p in response.json()["data"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ApproverLookupUnavailableError() from exc
 
 
 def _relayed_error(response: httpx.Response) -> Optional[ControlServiceError]:
