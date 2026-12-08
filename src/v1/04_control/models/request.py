@@ -38,6 +38,9 @@ class ApprovalRequest(Base):
     policy_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
+    # "service": raised by the service that owns the subject (leave, expense, quotation), which also
+    # records each decision through /internal, so the public decision route refuses it. "api": the rest.
+    raised_via: Mapped[str] = mapped_column(String(20), nullable=False, default="api", server_default="api")
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -62,6 +65,10 @@ class ApprovalStep(Base):
     quorum: Mapped[str] = mapped_column(String(50), nullable=False, default="all")
     min_approvals: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
+    # The policy step's approver rule as it stood when the request was raised.
+    approver_rule: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # A pool step: anyone holding this permission may decide (matched when they ask, not listed).
+    pool_permission: Mapped[Optional[str]] = mapped_column(String(200), nullable=True, index=True)
     activated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
