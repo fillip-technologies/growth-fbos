@@ -134,6 +134,11 @@ async def test_project_lifecycle(async_client):
         await async_client.post(f"{BASE}/change-requests/{first_cr['id']}/submit", headers={"If-Match": '"1"'})
     )
     assert submitted["status"] == "submitted"
+    waiting = await ok(await async_client.get(f"{BASE}/change-requests", params={"status": "submitted"}))
+    assert [(c["id"], c["project"]["id"], c["project"]["name"]) for c in waiting["data"]] == [
+        (first_cr["id"], project["id"], project["name"]),
+    ]
+    assert len((await ok(await async_client.get(f"{BASE}/change-requests")))["data"]) == 2
 
     project = await ok(
         await async_client.put(

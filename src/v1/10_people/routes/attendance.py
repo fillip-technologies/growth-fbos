@@ -9,7 +9,10 @@ from fastapi import APIRouter, Query, status
 from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
 from exceptions import PermissionDeniedError
 from permissions import ATTENDANCE_MANAGE, ATTENDANCE_READ
+from models.attendance import AttendanceRegularization, OvertimeRecord
+import services.pending_lists as pending
 from services.access_scope import (
+    scoped_worker_ids,
     own_or_managed_worker,
     refuse_self_decision,
     worker_ids_in,
@@ -165,6 +168,21 @@ async def claim_overtime_endpoint(
     return result
 
 
+@router.get("/overtime/claims", response_model=List[OvertimeResponse])
+async def list_overtime_claims_endpoint(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    status: Optional[str] = Query(None, description="e.g. pending: waiting for a decision"),
+    limit: int = Query(200, ge=1, le=pending.MAX_ROWS),
+):
+    """Overtime claims of everyone the caller may approve them for, with each employee's name, oldest first."""
+    actor.require_permission(ATTENDANCE_MANAGE)
+    worker_ids = scoped_worker_ids(actor, org_id, ATTENDANCE_MANAGE)
+    rows = await pending.rows_with_names(session, OvertimeRecord, org_id, worker_ids, status, limit)
+    return [pending.with_name(OvertimeResponse, record, name) for record, name in rows]
+
+
 @router.patch("/overtime/claims/{id}/approve", response_model=OvertimeResponse)
 async def approve_overtime_endpoint(
     id: uuid.UUID,
@@ -201,6 +219,21 @@ async def create_regularization_endpoint(
     result = await create_regularization(session, org_id, data)
     await session.commit()
     return result
+
+
+@router.get("/attendance/regularizations", response_model=List[AttendanceRegularizationResponse])
+async def list_regularizations_endpoint(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    status: Optional[str] = Query(None, description="e.g. pending: waiting for a decision"),
+    limit: int = Query(200, ge=1, le=pending.MAX_ROWS),
+):
+    """Attendance corrections of everyone the caller may approve them for, with each employee's name, oldest first."""
+    actor.require_permission(ATTENDANCE_MANAGE)
+    worker_ids = scoped_worker_ids(actor, org_id, ATTENDANCE_MANAGE)
+    rows = await pending.rows_with_names(session, AttendanceRegularization, org_id, worker_ids, status, limit)
+    return [pending.with_name(AttendanceRegularizationResponse, record, name) for record, name in rows]
 
 
 @router.patch(

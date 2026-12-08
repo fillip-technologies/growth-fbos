@@ -111,6 +111,8 @@ class OvertimeResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_id: uuid.UUID
+    # The employee's name, on the company-wide lists.
+    worker_name: Optional[str] = None
     daily_attendance_id: Optional[uuid.UUID] = None
     work_date: date
     raw_extra_minutes: int
@@ -149,6 +151,8 @@ class AttendanceRegularizationResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_id: uuid.UUID
+    # The employee's name, on the company-wide lists.
+    worker_name: Optional[str] = None
     attendance_id: Optional[uuid.UUID] = None
     work_date: date
     requested_clock_in: Optional[datetime] = None

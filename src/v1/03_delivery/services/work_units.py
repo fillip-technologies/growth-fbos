@@ -63,6 +63,7 @@ from schemas.common import Money, PageResponse
 from schemas.work_units import (
     ChangeRequestApprove,
     ChangeRequestCreate,
+    ChangeRequestProject,
     ChangeRequestResponse,
     DeliverableResponse,
     MemberResponse,
@@ -1282,9 +1283,11 @@ async def create_change_request(
     return _to_change_request_response(cr)
 
 
-def _to_change_request_response(cr: ChangeRequest) -> ChangeRequestResponse:
+def _to_change_request_response(cr: ChangeRequest, project: Optional[WorkUnit] = None) -> ChangeRequestResponse:
     return ChangeRequestResponse(
         id=cr.id,
+        work_unit_id=cr.work_unit_id,
+        project=ChangeRequestProject(id=project.id, code=project.code, name=project.name) if project is not None else None,
         cr_no=cr.cr_no,
         title=cr.title,
         reason=cr.reason or "",
@@ -1309,6 +1312,34 @@ async def list_change_requests(
     query = select(ChangeRequest).where(ChangeRequest.work_unit_id == work_unit_id)
     rows, page = await paginate(session, query, ChangeRequest, limit, cursor, order_by=ChangeRequest.cr_no)
     return PageResponse(data=[_to_change_request_response(cr) for cr in rows], page=page)
+
+
+async def list_change_requests_across_projects(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    view: Optional[ProjectView],
+    status: Optional[str],
+    limit: int,
+    cursor: Optional[str],
+) -> PageResponse[ChangeRequestResponse]:
+    """
+    Change requests of every project the caller may see (all of them when `view` is None), with
+    their project: the approval dashboard's list, e.g. `status=submitted`.
+    """
+    conditions = [WorkUnit.organization_id == org_id]
+    if view is not None:
+        conditions.append(visible_work_units(org_id, view))
+    query = select(ChangeRequest).join(WorkUnit, WorkUnit.id == ChangeRequest.work_unit_id).where(*conditions)
+    if status:
+        query = query.where(ChangeRequest.status == status)
+    rows, page = await paginate(session, query, ChangeRequest, limit, cursor)
+    projects = {
+        wu.id: wu
+        for wu in (
+            await session.execute(select(WorkUnit).where(WorkUnit.id.in_({cr.work_unit_id for cr in rows})))
+        ).scalars()
+    } if rows else {}
+    return PageResponse(data=[_to_change_request_response(cr, projects.get(cr.work_unit_id)) for cr in rows], page=page)
 
 
 async def _get_change_request(session: AsyncSession, org_id: uuid.UUID, change_request_id: uuid.UUID) -> ChangeRequest:

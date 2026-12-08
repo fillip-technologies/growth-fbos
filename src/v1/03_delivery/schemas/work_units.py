@@ -377,10 +377,21 @@ class ChangeRequestCreate(BaseModel):
     amends_contract: bool
 
 
+class ChangeRequestProject(BaseModel):
+    """The project a change request belongs to, as company-wide lists show it."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
 class ChangeRequestResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    work_unit_id: Optional[uuid.UUID] = None
+    # Filled on the company-wide list (GET /change-requests).
+    project: Optional[ChangeRequestProject] = None
     cr_no: str
     title: str
     reason: str

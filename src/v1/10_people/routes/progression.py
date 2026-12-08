@@ -1,7 +1,7 @@
 """Appraisals, Hikes, Bonuses, and Promotions API routes."""
 
 import uuid
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 
 from fastapi import Depends, Query
 from pydantic import ValidationError as PydanticValidationError
@@ -12,7 +12,9 @@ from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_ident
 from exceptions import ValidationFailedError
 from permissions import COMPENSATION_MANAGE, COMPENSATION_READ, EMPLOYEE_MANAGE
 from schemas.role_change import RoleChangeCreate, RoleChangeResponse
-from services.access_scope import refuse_self_decision, worker_in_scope
+from models.progression import BonusDisbursement
+import services.pending_lists as pending
+from services.access_scope import refuse_self_decision, scoped_worker_ids, worker_in_scope
 from services.identity_client import IdentityClient
 from services.payroll_service import get_worker_salary_structure
 import services.role_changes as role_changes
@@ -169,6 +171,21 @@ async def award_bonus_endpoint(
     result = await award_bonus(session, org_id, id, user_id, data)
     await session.commit()
     return result
+
+
+@router.get("/bonuses", response_model=List[BonusDisbursementResponse])
+async def list_all_bonuses_endpoint(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    status: Optional[str] = Query(None, description="e.g. pending: waiting for a decision"),
+    limit: int = Query(200, ge=1, le=pending.MAX_ROWS),
+):
+    """Bonuses of everyone the caller may decide them for, with each employee's name, oldest first."""
+    actor.require_permission(COMPENSATION_MANAGE)
+    worker_ids = scoped_worker_ids(actor, org_id, COMPENSATION_MANAGE)
+    rows = await pending.rows_with_names(session, BonusDisbursement, org_id, worker_ids, status, limit)
+    return [pending.with_name(BonusDisbursementResponse, record, name) for record, name in rows]
 
 
 @router.get(

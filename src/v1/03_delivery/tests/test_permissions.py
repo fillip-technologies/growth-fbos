@@ -156,6 +156,7 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/tasks/performance", permissions.TASK_READ),
         ("get", f"/tasks/performance/team-average?owning_unit_id={uuid.uuid4()}", permissions.TASK_READ),
         ("get", "/tasks/activity", permissions.TASK_READ),
+        ("get", "/change-requests", permissions.CHANGE_REQUEST_APPROVE),
         ("get", "/summaries/delivery?from=2026-11-01&to=2026-11-30", permissions.SUMMARY_READ),
         ("get", f"/boards?work_unit_id={uuid.uuid4()}", permissions.WORK_UNIT_READ),
         ("get", f"/boards/{uuid.uuid4()}", permissions.WORK_UNIT_READ),

@@ -531,6 +531,25 @@ async def list_change_requests(
     return await names(await service.list_change_requests(session, org_id, work_unit_id, limit, cursor))
 
 
+@router.get("/change-requests", response_model=PageResponse[ChangeRequestResponse], dependencies=[CAN_DECIDE_CHANGES])
+async def list_change_requests_across_projects(
+    names: NameUsers,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    status_: Optional[str] = Query(None, alias="status", description="e.g. submitted: waiting for a decision"),
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ChangeRequestResponse]:
+    """
+    Change requests of every project the caller may see, each with its project: for whoever may
+    approve them (the same permission as approving).
+    """
+    view = await project_view(session, actor)
+    return await names(
+        await service.list_change_requests_across_projects(session, actor.organization_id, view, status_, limit, cursor)
+    )
+
+
 @router.post(
     "/change-requests/{change_request_id}/approve", response_model=ChangeRequestResponse,
     dependencies=[CAN_DECIDE_CHANGES],
