@@ -10,7 +10,8 @@ from schemas.opportunity import OpportunityDetailResponse, UserRef, VerticalRef
 
 
 class LeadCreate(BaseModel):
-    vertical_id: uuid.UUID
+    # The business line (vertical): optional, a tag for reports (C1.1).
+    vertical_id: Optional[uuid.UUID] = None
     source: Literal["website", "referral", "campaign", "walk_in", "partner", "other"] = "website"
     contact_name: str = Field(..., min_length=1, max_length=255)
     contact_email: Optional[str] = Field(None, max_length=255)
