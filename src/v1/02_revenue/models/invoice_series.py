@@ -17,6 +17,8 @@ class InvoiceSeries(Base):
     and period (fiscal year, calendar year, or forever, as the series template says). The
     prefix and format are copied from the template when the series starts, so a template edit
     applies from the next period. Numbers are taken under a row lock (finance/numbering.py).
+    Lead codes run in a series of their own too (doc_type `lead`, period `all`:
+    services/lead_service.py, next_lead_number).
     fin_registration_id references org_tax_registrations.
     """
 

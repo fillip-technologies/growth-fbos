@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -22,6 +22,7 @@ from exceptions import (
 from models.activity import Activity
 from models.client import Client, ClientContact
 from models.deal import Deal
+from models.invoice_series import ORGANIZATION_SCOPE, InvoiceSeries
 from models.lead import Lead, LeadEvent
 from models.opportunity import Opportunity
 from permissions import LEAD_ASSIGN, LEAD_WRITE
@@ -175,11 +176,48 @@ async def _ensure_can_take_leads(identity: IdentityClient, org_id: uuid.UUID, us
         raise LeadAssigneeNotAllowedError(user_id)
 
 
-async def next_lead_number(session: AsyncSession, org_id: uuid.UUID) -> int:
-    count_res = await session.execute(
-        select(func.count(Lead.id)).where(Lead.organization_id == org_id)
-    )
-    return (count_res.scalar_one() or 0) + 1
+# Lead numbers run in one sequence per organization, kept in a number series row taken under a
+# row lock, so a lead added by hand, the website sync and a CSV import never share a number.
+LEAD_SERIES = "lead"
+LEAD_SERIES_PERIOD = "all"
+
+
+def _lead_sequence(code: str) -> int:
+    """The running number at the end of a lead code (LD-2026-0042 → 42); 0 when there is none."""
+    tail = code.rsplit("-", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
+
+
+async def next_lead_number(session: AsyncSession, org_id: uuid.UUID, count: int = 1) -> int:
+    """
+    Takes `count` lead numbers in a row and answers the first. The series starts after the
+    highest number in use (leads numbered before it existed went by a count of leads).
+    """
+    series = (
+        await session.execute(
+            select(InvoiceSeries)
+            .where(
+                InvoiceSeries.organization_id == org_id,
+                InvoiceSeries.scope_key == ORGANIZATION_SCOPE,
+                InvoiceSeries.doc_type == LEAD_SERIES,
+                InvoiceSeries.fiscal_year == LEAD_SERIES_PERIOD,
+            )
+            .with_for_update()
+        )
+    ).scalars().first()
+    if series is None:
+        codes = (await session.execute(select(Lead.name).where(Lead.organization_id == org_id))).scalars().all()
+        highest = max([len(codes), *(_lead_sequence(code) for code in codes if code.startswith("LD-"))])
+        series = InvoiceSeries(
+            organization_id=org_id, scope_key=ORGANIZATION_SCOPE, doc_type=LEAD_SERIES, prefix="LD",
+            fiscal_year=LEAD_SERIES_PERIOD, next_number=highest + 1,
+        )
+        session.add(series)
+        await session.flush()
+    first = series.next_number
+    series.next_number += count
+    await session.flush()
+    return first
 
 
 def lead_code(lead_number: int) -> str:
