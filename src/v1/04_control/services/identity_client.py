@@ -14,9 +14,10 @@ import uuid
 
 import httpx
 
-from exceptions import AuthServiceUnavailableError, ControlServiceError
+from exceptions import ApproverLookupUnavailableError, AuthServiceUnavailableError, ControlServiceError
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,28 @@ class IdentityClient:
             # An identity that predates the field limits nothing.
             own_records_only=frozenset(body.get("own_records_only", [])),
         )
+
+
+    async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
+        """
+        Who heads the unit and each unit above it, nearest first, each once, skipping units with no
+        active head. A unit identity doesn't know has nobody.
+        """
+        params = {"organization_id": str(organization_id), "unit_id": str(unit_id)}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(UNIT_HEADS_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ApproverLookupUnavailableError() from exc
+        if response.status_code == 404:
+            return []
+        if response.status_code >= 400:
+            raise ApproverLookupUnavailableError()
+        try:
+            heads = [uuid.UUID(u["head_user_id"]) for u in response.json()["data"] if u.get("head_user_id")]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ApproverLookupUnavailableError() from exc
+        return list(dict.fromkeys(heads))
 
 
 def _relayed_error(response: httpx.Response) -> Optional[ControlServiceError]:

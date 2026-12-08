@@ -62,7 +62,7 @@ class ApprovalStep(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     mode: Mapped[str] = mapped_column(String(50), nullable=False, default="sequential")
-    quorum: Mapped[str] = mapped_column(String(50), nullable=False, default="all")
+    quorum: Mapped[str] = mapped_column(String(50), nullable=False, default="any")
     min_approvals: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     # The policy step's approver rule as it stood when the request was raised.

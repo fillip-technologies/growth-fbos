@@ -1,18 +1,8 @@
-"""Business logic for the Approvals module.
+"""Business logic for the Approvals module: requests, policies and delegations.
 
-Approval request lifecycle:
-  pending → in_progress (first step activated) → approved | rejected |
-  revision_required | cancelled | expired
-
-Policy matching: selects the highest-priority active policy whose
-subject_type and request_type match; condition evaluation (JSON Logic) is
-stored verbatim but not evaluated here — the highest-priority policy whose
-type fields match is always applied. A production implementation would
-evaluate condition against context using a JSON Logic library.
-
-Decision quorum: "any" means first decision determines step outcome;
-"all" means every assignee must decide the same way. For this pass, any
-decision from a valid assignee completes the step immediately.
+Who approves each step and what a decision does live in services/approval_engine.py.
+Request lifecycle: pending -> in_progress (a step is active) -> approved | rejected |
+revision_required | cancelled.
 """
 
 import uuid
@@ -23,20 +13,18 @@ from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
-    AlreadyDecidedError,
     ApprovalRequestNotFoundError,
     CommentRequiredError,
     DelegationNotFoundError,
     DelegationOverlapError,
     DuplicateOpenRequestError,
+    InvalidConditionError,
     InvalidStateTransitionError,
     NoApprovalPolicyError,
-    NotAnApproverError,
     NotRequesterError,
-    SelfApprovalNotAllowedError,
-    StepNotActiveError,
+    ValidationFailedError,
 )
-from models.decision import ApprovalDecision, ApprovalDelegation
+from models.decision import ApprovalDelegation
 from models.policy import ApprovalPolicy, ApprovalPolicyStep
 from models.request import ApprovalRequest, ApprovalStep, ApprovalStepAssignee
 from schemas.approvals import (
@@ -55,13 +43,14 @@ from schemas.approvals import (
     StepAssigneeResponse,
 )
 from schemas.common import PageMeta, PageResponse, SubjectRef
-from services.identity_client import Actor
+from services import approval_engine as engine, json_logic
+from services.identity_client import Actor, IdentityClient
 from services.pagination import paginate_by_id
 from services.refs import user_ref
 import permissions
 
-_OPEN_STATUSES = {"pending", "in_progress"}
-_TERMINAL_STATUSES = {"approved", "rejected", "revision_required", "cancelled", "expired"}
+_OPEN_STATUSES = engine.OPEN_STATUSES
+DECISIONS = ("approve", "reject", "request_revision")
 
 
 # --- Response builders -------------------------------------------------------
@@ -126,12 +115,14 @@ async def _to_request_response(session: AsyncSession, req: ApprovalRequest) -> A
 
 async def create_approval_request(
     session: AsyncSession,
+    identity: IdentityClient,
     org_id: uuid.UUID,
     user_id: uuid.UUID,
     data: ApprovalRequestCreate,
     idempotency_key: Optional[str],
+    raised_via: str = "api",
 ) -> ApprovalRequestResponse:
-    # Idempotency: return existing request if same key
+    """Raise a request under the policy that matches its context, and start its first step."""
     if idempotency_key:
         existing_res = await session.execute(
             select(ApprovalRequest).where(
@@ -143,7 +134,6 @@ async def create_approval_request(
         if existing:
             return await _to_request_response(session, existing)
 
-    # Check for duplicate open request
     dup_res = await session.execute(
         select(ApprovalRequest).where(
             ApprovalRequest.organization_id == org_id,
@@ -156,22 +146,13 @@ async def create_approval_request(
     if dup_res.scalars().first():
         raise DuplicateOpenRequestError()
 
-    # Find highest-priority matching policy
-    policy_res = await session.execute(
-        select(ApprovalPolicy).where(
-            ApprovalPolicy.organization_id == org_id,
-            ApprovalPolicy.subject_type == data.subject.type,
-            ApprovalPolicy.request_type == data.request_type,
-            ApprovalPolicy.status == "active",
-        ).order_by(ApprovalPolicy.priority.desc())
-    )
-    policy = policy_res.scalars().first()
+    context = data.context or {}
+    policy = await engine.match_policy(session, org_id, data.subject.type, data.request_type, context)
     if not policy:
         raise NoApprovalPolicyError()
 
-    request_id = data.id if data.id else uuid.uuid4()
     req = ApprovalRequest(
-        id=request_id,
+        id=data.id or uuid.uuid4(),
         organization_id=org_id,
         policy_id=policy.id,
         subject_type=data.subject.type,
@@ -179,50 +160,19 @@ async def create_approval_request(
         subject_version=data.subject_version,
         request_type=data.request_type,
         title=data.title,
-        context=data.context,
+        context=context,
         requested_by=user_id,
         reason=data.reason,
         priority=data.priority,
         policy_version=policy.version_no,
         idempotency_key=idempotency_key,
-        status="in_progress",
+        status="pending",
+        raised_via=raised_via,
     )
     session.add(req)
     await session.flush()
-
-    # Copy steps from policy and activate step 1
-    policy_steps_res = await session.execute(
-        select(ApprovalPolicyStep).where(ApprovalPolicyStep.policy_id == policy.id).order_by(ApprovalPolicyStep.seq)
-    )
-    policy_steps = list(policy_steps_res.scalars().all())
-
-    for i, ps in enumerate(policy_steps):
-        step_status = "active" if i == 0 else "pending"
-        step = ApprovalStep(
-            request_id=req.id,
-            seq=ps.seq,
-            name=ps.name,
-            mode=ps.mode,
-            quorum=ps.quorum,
-            min_approvals=ps.min_approvals,
-            status=step_status,
-            activated_at=datetime.now(timezone.utc) if i == 0 else None,
-        )
-        session.add(step)
-        await session.flush()
-
-        # Add a single stub assignee from the selector (placeholder — real impl resolves via identity service)
-        if i == 0:
-            session.add(
-                ApprovalStepAssignee(
-                    step_id=step.id,
-                    approver_user_id=user_id,
-                    resolved_from="rule",
-                    status="pending",
-                )
-            )
-
-    await session.flush()
+    await engine.materialize_steps(session, req, policy)
+    await engine.start_next_step(session, identity, req)
     return await _to_request_response(session, req)
 
 
@@ -302,121 +252,28 @@ async def _get_request(session: AsyncSession, org_id: uuid.UUID, request_id: uui
 
 async def make_decision(
     session: AsyncSession,
+    identity: IdentityClient,
     org_id: uuid.UUID,
-    caller_user_id: uuid.UUID,
+    decider: engine.Decider,
     request_id: uuid.UUID,
     data: DecisionCreate,
     idempotency_key: Optional[str],
+    via_service: bool = False,
 ) -> DecisionResult:
-    if data.decision in ("reject", "request_revision") and not data.comment:
+    if data.decision not in DECISIONS:
+        raise ValidationFailedError([{"field": "decision", "message": f"one of {', '.join(DECISIONS)}"}])
+    if data.decision in ("reject", "request_revision") and not data.comment and not via_service:
         raise CommentRequiredError()
 
     req = await _get_request(session, org_id, request_id)
-
-    # Find active step
-    active_step_res = await session.execute(
-        select(ApprovalStep).where(ApprovalStep.request_id == req.id, ApprovalStep.status == "active")
+    outcome = await engine.decide(
+        session, identity, req, decider, data.decision, data.comment,
+        subject_version=data.subject_version, idempotency_key=idempotency_key, via_service=via_service,
     )
-    active_step = active_step_res.scalars().first()
-    if not active_step:
-        raise StepNotActiveError()
-
-    # Check if policy step allows self-approval
-    policy_step_res = await session.execute(
-        select(ApprovalPolicyStep).where(
-            ApprovalPolicyStep.policy_id == req.policy_id,
-            ApprovalPolicyStep.seq == active_step.seq,
-        )
-    )
-    policy_step = policy_step_res.scalars().first()
-    allow_self = False
-    if policy_step and policy_step.approver_selector:
-        allow_self = bool(policy_step.approver_selector.get("allow_self_approval", False))
-
-    if caller_user_id == req.requested_by and not allow_self:
-        raise SelfApprovalNotAllowedError()
-
-    # Find assignee record for caller
-    assignee_res = await session.execute(
-        select(ApprovalStepAssignee).where(
-            ApprovalStepAssignee.step_id == active_step.id,
-            ApprovalStepAssignee.approver_user_id == caller_user_id,
-            ApprovalStepAssignee.status == "pending",
-        )
-    )
-    assignee = assignee_res.scalars().first()
-    if not assignee:
-        raise NotAnApproverError()
-
-    # Check if already decided
-    already_res = await session.execute(
-        select(ApprovalDecision).where(
-            ApprovalDecision.step_id == active_step.id,
-            ApprovalDecision.actor_user_id == caller_user_id,
-        )
-    )
-    if already_res.scalars().first():
-        raise AlreadyDecidedError()
-
-    now = datetime.now(timezone.utc)
-
-    # Record decision
-    session.add(
-        ApprovalDecision(
-            request_id=req.id,
-            step_id=active_step.id,
-            assignee_id=assignee.id,
-            actor_user_id=caller_user_id,
-            decision=data.decision,
-            comment=data.comment,
-            acted_at=now,
-        )
-    )
-
-    assignee.status = data.decision
-    assignee.acted_at = now
-
-    step_completed = True
-    request_completed = False
-
-    if data.decision == "approve":
-        active_step.status = "approved"
-        active_step.completed_at = now
-
-        # Activate next pending step, or mark request approved
-        next_step_res = await session.execute(
-            select(ApprovalStep).where(
-                ApprovalStep.request_id == req.id, ApprovalStep.status == "pending"
-            ).order_by(ApprovalStep.seq)
-        )
-        next_step = next_step_res.scalars().first()
-        if next_step:
-            next_step.status = "active"
-            next_step.activated_at = now
-        else:
-            req.status = "approved"
-            req.decided_at = now
-            request_completed = True
-
-    elif data.decision == "reject":
-        active_step.status = "rejected"
-        active_step.completed_at = now
-        req.status = "rejected"
-        req.decided_at = now
-        request_completed = True
-
-    else:  # request_revision
-        active_step.status = "revision_required"
-        active_step.completed_at = now
-        req.status = "revision_required"
-        req.decided_at = now
-        request_completed = True
-
-    await session.flush()
     return DecisionResult(
         request=await _to_request_response(session, req),
-        step_completed=step_completed,
-        request_completed=request_completed,
+        step_completed=outcome.step_completed,
+        request_completed=outcome.request_completed,
     )
 
 
@@ -584,6 +441,10 @@ async def create_approval_policy(
     data: ApprovalPolicyInput,
     idempotency_key: Optional[str],
 ) -> ApprovalPolicyResponse:
+    rules = [data.condition] + [step.skip_condition for step in data.steps]
+    unknown = set().union(*(json_logic.unknown_operators(rule) for rule in rules if rule))
+    if unknown:
+        raise InvalidConditionError(unknown)
     policy = ApprovalPolicy(
         organization_id=org_id,
         code=data.code,
@@ -630,7 +491,7 @@ async def get_approvals_summary(
     app_res = await session.execute(
         select(func.count(ApprovalRequest.id)).where(
             ApprovalRequest.organization_id == org_id,
-            ApprovalRequest.status == "pending",
+            ApprovalRequest.status.in_(_OPEN_STATUSES),
         )
     )
     approvals_pending = int(app_res.scalar_one() or 0)

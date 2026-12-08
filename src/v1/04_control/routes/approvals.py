@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.approvals as service
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, Identity, OrgId, UserId, require_permission
+from services.approval_engine import Decider
 from schemas.approvals import (
     ApprovalCancel,
     ApprovalPolicyInput,
@@ -43,12 +44,13 @@ IN_VIEW = Depends(_request_in_view)
 async def create_approval_request(
     payload: ApprovalRequestCreate,
     session: DatabaseSession,
+    identity: Identity,
     org_id: OrgId,
     user_id: UserId,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ApprovalRequestResponse:
     """Create an approval request."""
-    req = await service.create_approval_request(session, org_id, user_id, payload, idempotency_key)
+    req = await service.create_approval_request(session, identity, org_id, user_id, payload, idempotency_key)
     await session.commit()
     return req
 
@@ -89,12 +91,13 @@ async def make_decision(
     request_id: uuid.UUID,
     payload: DecisionCreate,
     session: DatabaseSession,
-    org_id: OrgId,
-    user_id: UserId,
+    identity: Identity,
+    actor: CurrentActor,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> DecisionResult:
-    """Approve, reject or request revision."""
-    result = await service.make_decision(session, org_id, user_id, request_id, payload, idempotency_key)
+    """Approve, reject or request revision: an approver of the active step, or a holder of its pool permission."""
+    decider = Decider(user_id=actor.user_id, holds=actor.permissions, is_superuser=actor.is_superuser)
+    result = await service.make_decision(session, identity, actor.organization_id, decider, request_id, payload, idempotency_key)
     await session.commit()
     return result
 

@@ -43,7 +43,7 @@ class ApprovalPolicyStep(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     mode: Mapped[str] = mapped_column(String(50), nullable=False, default="sequential")
     approver_selector: Mapped[dict] = mapped_column(JSON, nullable=False)
-    quorum: Mapped[str] = mapped_column(String(50), nullable=False, default="all")
+    quorum: Mapped[str] = mapped_column(String(50), nullable=False, default="any")
     min_approvals: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     skip_condition: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     allow_delegation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

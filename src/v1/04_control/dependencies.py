@@ -52,12 +52,14 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 
 
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
+Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 
 __all__ = [
     "get_db_session",
     "DatabaseSession",
+    "Identity",
     "CurrentActor",
     "OrgId",
     "UserId",

@@ -61,6 +61,8 @@ class ApprovalRequestCreate(BaseModel):
 class DecisionCreate(BaseModel):
     decision: str  # approve | reject | request_revision
     comment: Optional[str] = None
+    # The subject's version the decider saw; a request raised on another version is refused (409).
+    subject_version: Optional[str] = None
 
 
 class DecisionResult(BaseModel):
@@ -98,7 +100,7 @@ class ApprovalPolicyStepInput(BaseModel):
     name: str
     mode: str = "sequential"
     approver_selector: dict[str, Any]
-    quorum: str = "all"
+    quorum: str = "any"  # any: one approval finishes the step; all: every named approver
     min_approvals: int = 1
     skip_condition: Optional[dict[str, Any]] = None
     allow_delegation: bool = True
