@@ -222,3 +222,38 @@ async def test_only_those_who_set_up_approvals_can_choose_the_standing_approvers
     act_as(APPROVER_ID, "people.role_change.approve")
     assert (await async_client.put("/v1/role-change-approvers/finance", json={"user_ids": []})).status_code == 403
     assert (await async_client.get("/v1/role-change-approvers")).status_code == 403
+
+
+async def _awaiting(client, user_id, *codes: str) -> list[str]:
+    act_as(user_id, *codes)
+    res = await client.get("/v1/role-changes", params={"awaiting_me": "true"})
+    assert res.status_code == 200, res.text
+    return [c["id"] for c in res.json()["data"]]
+
+
+@pytest.mark.asyncio
+async def test_awaiting_me_lists_the_steps_waiting_on_me_and_on_those_who_delegated_to_me(async_client, identity):
+    """C4.4a, R3: named, open to approvers, or delegated to me; never my own change."""
+    identity.heads = {UNIT_A: HEAD_A, UNIT_B: HEAD_B}
+    worker_id = await make_worker(async_client, unit_id=str(UNIT_A))
+    change = await new_post(async_client, worker_id, new_unit_id=str(UNIT_A))  # Approval (open), then HEAD_A
+
+    # Step 1 is open to every approver: it waits on APPROVER_ID, not yet on the department head's delegate.
+    assert change["id"] in await _awaiting(async_client, APPROVER_ID)
+    # Someone who may see role changes but not approve them isn't asked to take the open step.
+    assert change["id"] not in await _awaiting(async_client, DELEGATE, "people.employee.manage")
+    assert change["id"] not in await _awaiting(async_client, TEST_USER_ID)  # who asked for it
+    await decide(async_client, change["id"], APPROVER_ID)
+
+    # Step 2 is HEAD_A's; APPROVER_ID approved step 1 and is not asked again.
+    assert change["id"] in await _awaiting(async_client, HEAD_A)
+    assert change["id"] not in await _awaiting(async_client, APPROVER_ID)
+    assert change["id"] not in await _awaiting(async_client, HEAD_B)
+
+    act_as(HEAD_A)
+    week = {"to_user_id": str(DELEGATE), "valid_from": TODAY, "valid_to": (date.today() + timedelta(days=7)).isoformat(), "reason": "Away"}
+    assert (await async_client.post("/v1/role-change-delegations", json=week)).status_code == 201
+    assert change["id"] in await _awaiting(async_client, DELEGATE, "people.employee.manage")
+
+    await decide(async_client, change["id"], DELEGATE)
+    assert change["id"] not in await _awaiting(async_client, HEAD_A)

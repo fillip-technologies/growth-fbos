@@ -876,6 +876,43 @@ async def list_changes(
     return list((await session.execute(stmt.order_by(RoleChange.created_at.desc()).limit(limit))).scalars())
 
 
+async def awaiting(session: AsyncSession, actor: Actor, changes: list[RoleChange]) -> list[RoleChange]:
+    """
+    The changes whose active step the caller may decide now (gap plan C4.4a, request R3): named on
+    it, or deciding for someone named on it under today's delegation, or any approver when the step
+    is open to the pool. The same rules as deciding: never their own change or one about
+    themselves, and never a second step of a change they already approved.
+    """
+    pending = [c for c in changes if c.status == PENDING]
+    if not pending:
+        return []
+    steps_by_change: dict[uuid.UUID, list[RoleChangeStep]] = {}
+    for step in (
+        await session.execute(
+            select(RoleChangeStep).where(RoleChangeStep.role_change_id.in_([c.id for c in pending])).order_by(RoleChangeStep.seq)
+        )
+    ).scalars():
+        steps_by_change.setdefault(step.role_change_id, []).append(step)
+    worker_users = dict(
+        (await session.execute(select(Worker.id, Worker.user_id).where(Worker.id.in_({c.worker_id for c in pending})))).all()
+    )
+    delegators = await routing.delegators_to(session, actor.organization_id, actor.user_id, _today())
+    may_take_pool = actor.has(permissions.ROLE_CHANGE_APPROVE)
+
+    waiting: list[RoleChange] = []
+    for change in pending:
+        if actor.user_id in (change.requested_by, worker_users.get(change.worker_id)):
+            continue
+        steps = steps_by_change.get(change.id, [])
+        step = next((s for s in steps if s.status == "active"), None)
+        if step is None or any(s.decided_by == actor.user_id for s in steps if s.status == "approved"):
+            continue
+        approvers = {uuid.UUID(user_id) for user_id in step.approver_user_ids}
+        if (step.open_to_pool and may_take_pool) or actor.user_id in approvers or approvers & delegators:
+            waiting.append(change)
+    return waiting
+
+
 def _step_response(step: RoleChangeStep) -> dict:
     return {
         "seq": step.seq,

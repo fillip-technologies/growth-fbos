@@ -92,9 +92,16 @@ async def list_role_changes(
     session: DatabaseSession,
     actor: CurrentActor,
     status_filter: Optional[str] = Query(None, alias="status", description="Comma-separated, e.g. pending,approved"),
+    awaiting_me: bool = Query(
+        False, description="Only the changes whose current step waits on the caller (named, delegated to them, or open to approvers)"
+    ),
 ):
     statuses = [s for s in (status_filter or "").split(",") if s]
-    changes = await role_changes.list_changes(session, actor, statuses=statuses or None)
+    if awaiting_me:
+        statuses = [role_changes.PENDING]
+    changes = await role_changes.list_changes(session, actor, statuses=statuses or None, limit=500 if awaiting_me else 100)
+    if awaiting_me:
+        changes = await role_changes.awaiting(session, actor, changes)
     return {"data": await role_changes.to_responses(session, actor, changes)}
 
 
