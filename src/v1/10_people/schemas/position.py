@@ -36,12 +36,25 @@ class JobProfileCreate(BaseModel):
     status: str = "active"
 
 
+class PayBandOnProfile(BaseModel):
+    """A job profile's band. The amounts are null for anyone who may not read pay bands."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    grade_code: str
+    currency: str
+    minimum_annual: Optional[Decimal] = None
+    midpoint_annual: Optional[Decimal] = None
+    maximum_annual: Optional[Decimal] = None
+
+
 class JobProfileResponse(JobProfileCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     organization_id: uuid.UUID
-    pay_band: Optional[PayBandResponse] = None
+    pay_band: Optional[PayBandOnProfile] = None
 
 
 class PositionCreate(BaseModel):
