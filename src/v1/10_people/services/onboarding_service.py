@@ -198,7 +198,7 @@ async def accept_and_onboard_candidate(
             payload={
                 "worker_id": str(worker.id),
                 "worker_code": worker.worker_code,
-                "employee_name": f"{worker.first_name} {worker.last_name}",
+                "employee_name": f"{worker.first_name} {worker.last_name}".strip(),
                 "effective_date": str(joining_date),
             },
         )
