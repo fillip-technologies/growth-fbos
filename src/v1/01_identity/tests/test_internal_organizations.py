@@ -34,6 +34,7 @@ async def test_lists_active_companies_of_active_clients_only(async_client, db_se
     assert set(rows) == {str(TEST_ORG_ID), str(associate.id)}
     assert rows[str(associate.id)] == {
         "id": str(associate.id), "client_id": str(TEST_CLIENT_ID), "name": "Associate", "relationship": "associate",
+        "timezone": "Asia/Kolkata",
     }
 
 

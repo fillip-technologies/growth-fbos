@@ -22,6 +22,7 @@ UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 EMPLOYMENT_PATH = "/api/identity/v1/internal/people/users"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 ROLES_PATH = "/api/identity/v1/internal/people/roles"
+ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
 
 
 ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
@@ -304,6 +305,12 @@ class IdentityClient:
             )
             for row in body["data"]
         ]
+
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        """Every active organization's time zone (IANA name), from identity's /internal/organizations."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
+        return {uuid.UUID(row["id"]): row["timezone"] for row in body["data"] if row.get("timezone")}
 
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None,

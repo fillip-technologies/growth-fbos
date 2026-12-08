@@ -67,6 +67,9 @@ class Settings(BaseSettings):
 
     # Money with no currency of its own (a settlement for an employee without a salary) is in this one.
     default_currency: str = "INR"
+    # The time zone used when identity can't say an organization's (attendance dates and lateness).
+    default_timezone: str = "Asia/Kolkata"
+    timezone_cache_seconds: int = 600
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""

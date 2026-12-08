@@ -2,11 +2,13 @@
 
 import uuid
 from datetime import date
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_identity_client
+from services.identity_client import IdentityClient
+from services.local_time import organization_zone
 from exceptions import PermissionDeniedError
 from permissions import ATTENDANCE_MANAGE, ATTENDANCE_READ
 from models.attendance import AttendanceRegularization, OvertimeRecord
@@ -84,12 +86,13 @@ async def clock_in_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: ClockInRequest,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     worker = await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
     if data.clock_in_time is not None and not worker_scope(actor, ATTENDANCE_MANAGE).covers(worker):
         raise PermissionDeniedError(ATTENDANCE_MANAGE)  # only someone who manages attendance sets a time by hand
-    result = await clock_in(session, org_id, data)
+    result = await clock_in(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -100,12 +103,13 @@ async def clock_out_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: ClockOutRequest,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     worker = await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
     if data.clock_out_time is not None and not worker_scope(actor, ATTENDANCE_MANAGE).covers(worker):
         raise PermissionDeniedError(ATTENDANCE_MANAGE)  # only someone who manages attendance sets a time by hand
-    result = await clock_out(session, org_id, data)
+    result = await clock_out(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -120,11 +124,12 @@ async def create_attendance_record_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: AttendanceRecordCreate,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     """Direct attendance entry for historical back-dating and existing employee data import."""
     actor.require_permission(ATTENDANCE_MANAGE)
     await worker_in_scope(session, actor, data.worker_id, ATTENDANCE_MANAGE)
-    result = await create_attendance_record(session, org_id, data)
+    result = await create_attendance_record(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -213,10 +218,11 @@ async def create_regularization_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: AttendanceRegularizationCreate,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
-    result = await create_regularization(session, org_id, data)
+    result = await create_regularization(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 

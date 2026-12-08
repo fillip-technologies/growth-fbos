@@ -58,6 +58,7 @@ class FakeIdentity:
         # Linking a record to a login asks Identity whether the user is an active employee. Most tests link
         # made-up ids; a test that checks the refusal turns this off.
         self.any_login_is_an_employee = True
+        self.timezones: dict[uuid.UUID, str] = {}  # organization id -> IANA zone; none known: the default
 
     async def list_employees(self, organization_id, *, search=None, user_ids=None, limit=50, offset=0):
         self.employee_calls += 1
@@ -105,10 +106,22 @@ class FakeIdentity:
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[UnitHead]:
         return [UnitHead(unit_id=unit_id, name="Unit", head_user_id=self.heads.get(unit_id))]
 
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        return dict(self.timezones)
+
 
 @pytest.fixture
 def identity() -> FakeIdentity:
     return FakeIdentity()
+
+
+@pytest.fixture(autouse=True)
+def fresh_time_zones():
+    from services.local_time import clear_cache
+
+    clear_cache()
+    yield
+    clear_cache()
 
 
 @pytest.fixture(autouse=True)

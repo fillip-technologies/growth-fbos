@@ -15,13 +15,15 @@ ACTIVE = "active"
 async def active_organizations(session: AsyncSession) -> list[ActiveOrganization]:
     rows = (
         await session.execute(
-            select(Organization.id, Organization.client_id, Organization.name, Organization.relationship)
+            select(Organization.id, Organization.client_id, Organization.name, Organization.relationship, Organization.timezone)
             .join(Client, Client.id == Organization.client_id)
             .where(Organization.status == ACTIVE, Client.status == ACTIVE)
             .order_by(Organization.client_id, Organization.name)
         )
     ).all()
     return [
-        ActiveOrganization(id=row.id, client_id=row.client_id, name=row.name, relationship=row.relationship)
+        ActiveOrganization(
+            id=row.id, client_id=row.client_id, name=row.name, relationship=row.relationship, timezone=row.timezone,
+        )
         for row in rows
     ]
