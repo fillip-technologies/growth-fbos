@@ -5,9 +5,16 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, status
 
 import services.audit as service
-from dependencies import DatabaseSession, OrgId, require_permission
+from dependencies import DatabaseSession, OrgId, require_permission, verify_internal_caller
 import permissions
-from schemas.audit import AuditEventResponse, AuditExportRequest, AuditVerifyResult, JobResponse
+from schemas.audit import (
+    AuditEventBatch,
+    AuditEventBatchResult,
+    AuditEventResponse,
+    AuditExportRequest,
+    AuditVerifyResult,
+    JobResponse,
+)
 from schemas.common import PageResponse
 
 # Searching, verifying and exporting all read the same trail: one code covers them.
@@ -57,3 +64,17 @@ async def verify_audit_integrity(
 ) -> AuditVerifyResult:
     """Verify audit integrity for a day."""
     return await service.verify_audit_integrity(session, org_id, date)
+
+
+# Other services record what people did (gap plan F3): approvals decided, access and role changes,
+# payroll runs, views of bank details, imports. Internal token only; never read through here.
+internal_router = APIRouter(tags=["internal"], dependencies=[Depends(verify_internal_caller)])
+
+
+@internal_router.post("/internal/audit-events", response_model=AuditEventBatchResult)
+async def record_audit_events(payload: AuditEventBatch, session: DatabaseSession) -> AuditEventBatchResult:
+    """Append up to 100 events. Each carries the sender's id; one already stored is skipped, so a
+    retried send records nothing twice."""
+    result = await service.record_events(session, payload)
+    await session.commit()
+    return result
