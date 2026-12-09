@@ -18,12 +18,13 @@ from typing import Optional
 import uuid
 
 from fastapi import status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import PeopleServiceError
 from models.absence import LeaveAccrualLedger, LeavePlan
+from models.payroll import SalaryStructure
 from models.worker import Worker, WorkerTimelineEvent
 from models.worker_import import WorkerImport, WorkerImportRow
 from schemas.worker_import import (
@@ -209,12 +210,62 @@ LEAVE_BALANCE_FORMAT = WorkerImportFormat(
     ]) + "\n",
 )
 
+SALARY_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="SAL-101",
+                 description="Optional reference id."),
+    ColumnFormat(key="worker_code", label="Employee code", required="no", example="EMP-001",
+                 description="Employee code or external_ref (give worker_code or work_email)."),
+    ColumnFormat(key="work_email", label="Work email", required="no", example="asha@company.in",
+                 description="Employee work email used when worker_code is blank."),
+    ColumnFormat(key="currency", label="Currency", required="no", example="INR",
+                 description="3-letter currency code; defaults to INR."),
+    ColumnFormat(key="basic_salary", label="Basic salary", required="yes", example="40000",
+                 description="Monthly basic salary."),
+    ColumnFormat(key="hra", label="HRA", required="no", example="16000",
+                 description="Monthly HRA; defaults to 0."),
+    ColumnFormat(key="special_allowance", label="Special allowance", required="no", example="14000",
+                 description="Monthly special allowance; defaults to 0."),
+    ColumnFormat(key="pf_deduction", label="PF deduction", required="no", example="1800",
+                 description="Monthly PF deduction; defaults to 0."),
+    ColumnFormat(key="pt_deduction", label="PT deduction", required="no", example="200",
+                 description="Monthly PT deduction; defaults to 0."),
+    ColumnFormat(key="tds_tax", label="Monthly TDS", required="no", example="3500",
+                 description="Monthly TDS; defaults to 0."),
+    ColumnFormat(key="gross_monthly", label="Gross monthly", required="no", example="70000",
+                 description="Defaults to basic + hra + special_allowance."),
+    ColumnFormat(key="annual_ctc", label="Annual CTC", required="no", example="840000",
+                 description="Defaults to gross_monthly * 12."),
+    ColumnFormat(key="effective_from", label="Effective from", required="yes", example="2026-04-01",
+                 description="Start date (YYYY-MM-DD or DD/MM/YYYY)."),
+    ColumnFormat(key="is_current", label="Is current", required="no", allowed=["yes", "no"], example="yes",
+                 description="Mark active current compensation; defaults to yes."),
+]
+
+SALARY_FORMAT = WorkerImportFormat(
+    kind="salary_structures",
+    columns=SALARY_COLUMNS,
+    date_formats=DATE_FORMATS,
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with column names in the first row.",
+        "One (employee, effective_from) salary structure per row (at most 10,000 rows).",
+        "Setting is_current=yes marks earlier structures on that employee as not current.",
+    ],
+    template_csv="\n".join([
+        "external_ref,worker_code,work_email,currency,basic_salary,hra,special_allowance,pf_deduction,pt_deduction,tds_tax,effective_from,is_current",
+        "SAL-1,EMP-001,,INR,40000,16000,14000,1800,200,3500,2026-04-01,yes",
+    ]) + "\n",
+)
+
 
 def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
     if kind == "people":
         return PEOPLE_FORMAT
     if kind == "leave_balances":
         return LEAVE_BALANCE_FORMAT
+    if kind == "salary_structures":
+        return SALARY_FORMAT
     raise WorkerImportNotFoundError(uuid.UUID(int=0))
 
 
@@ -575,6 +626,8 @@ async def check_rows(
         kept = await _check_people_rows(session, identity, actor.organization_id, job, by_row_no, row_nos)
     elif job.kind == "leave_balances":
         kept = await _check_leave_balance_rows(session, actor.organization_id, job, by_row_no, row_nos)
+    elif job.kind == "salary_structures":
+        kept = await _check_salary_rows(session, actor.organization_id, job, by_row_no, row_nos)
     else:
         raise WorkerImportNotFoundError(import_id)
 
@@ -776,6 +829,8 @@ async def _write_rows(
         return await _write_people(session, identity, actor, job)
     if job.kind == "leave_balances":
         return await _write_leave_balances(session, actor, job)
+    if job.kind == "salary_structures":
+        return await _write_salary_structures(session, actor, job)
     raise WorkerImportNotFoundError(job.id)
 
 
@@ -1212,6 +1267,238 @@ async def _write_leave_balances(session: AsyncSession, actor: Actor, job: Worker
                 title=f"Imported {data['leave_plan_code']} opening balance ({target_days}d)",
                 description=f"Imported from {job.file_name} (row {row.row_no}).",
                 effective_date=eff_date,
+            )
+        )
+
+    await session.flush()
+    return created, updated, skipped
+
+
+# --- Salary structures (I8) ----------------------------------------------------------------
+
+
+_CURRENCY = re.compile(r"^[A-Z]{3}$")
+
+
+def check_salary_values(values: dict[str, Optional[str]]) -> CheckedRow:
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 100)
+    wcode = _text(row, cells, "worker_code", 100) or _text(row, cells, "employee_code", 100)
+    wemail = _text(row, cells, "work_email", 255)
+    if wemail and not _EMAIL.match(wemail):
+        row.error("work_email", f"'{wemail}' is not an email address.")
+        wemail = None
+    data["worker_code"] = wcode
+    data["work_email"] = wemail.lower() if wemail else None
+    if not wcode and not data["work_email"]:
+        row.error("worker_code", "Give worker_code or work_email to identify the employee.")
+
+    curr = (cells.get("currency") or "INR").upper()
+    if not _CURRENCY.match(curr):
+        row.error("currency", f"'{curr}' must be a 3-letter currency code.")
+        curr = "INR"
+    data["currency"] = curr
+
+    basic = _parse_decimal(row, cells, "basic_salary", required=True)
+    hra = _parse_decimal(row, cells, "hra") if "hra" in cells else Decimal("0.00")
+    special = _parse_decimal(row, cells, "special_allowance") if "special_allowance" in cells else Decimal("0.00")
+    pf = _parse_decimal(row, cells, "pf_deduction") if "pf_deduction" in cells else Decimal("0.00")
+    pt = _parse_decimal(row, cells, "pt_deduction") if "pt_deduction" in cells else Decimal("0.00")
+    tds = _parse_decimal(row, cells, "tds_tax") if "tds_tax" in cells else Decimal("0.00")
+
+    computed_gross = (basic or Decimal("0")) + (hra or Decimal("0")) + (special or Decimal("0"))
+    gross = _parse_decimal(row, cells, "gross_monthly") if "gross_monthly" in cells else computed_gross
+    if gross is not None and "gross_monthly" in cells and basic is not None and gross != computed_gross:
+        row.warn("gross_monthly", f"gross_monthly ({gross}) differs from basic + hra + special_allowance ({computed_gross}).")
+    annual = _parse_decimal(row, cells, "annual_ctc") if "annual_ctc" in cells else ((gross or Decimal("0")) * 12).quantize(Decimal("0.01"))
+
+    eff = _date(row, cells, "effective_from")
+    if eff is None and "effective_from" not in cells:
+        row.error("effective_from", "effective_from is needed.")
+
+    raw_cur = cells.get("is_current", "yes").lower()
+    if raw_cur not in BOOL_YES | BOOL_NO:
+        row.error("is_current", f"'{cells['is_current']}' is not yes or no.")
+    is_cur = raw_cur in BOOL_YES
+
+    data["basic_salary"] = str(basic) if basic is not None else None
+    data["hra"] = str(hra or Decimal("0.00"))
+    data["special_allowance"] = str(special or Decimal("0.00"))
+    data["pf_deduction"] = str(pf or Decimal("0.00"))
+    data["pt_deduction"] = str(pt or Decimal("0.00"))
+    data["tds_tax"] = str(tds or Decimal("0.00"))
+    data["gross_monthly"] = str(gross) if gross is not None else None
+    data["annual_ctc"] = str(annual) if annual is not None else None
+    data["effective_from"] = eff.isoformat() if eff else None
+    data["is_current"] = is_cur
+    data["summary"] = f"{curr} {gross or '?'}/mo from {data['effective_from'] or '?'}"
+    return row
+
+
+async def _check_salary_rows(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    job: WorkerImport,
+    by_row_no: dict[int, WorkerImportRowInput],
+    row_nos: set[int],
+) -> list[WorkerImportRow]:
+    checked = {rno: check_salary_values(r.values) for rno, r in by_row_no.items()}
+    lookup = await _load_worker_lookup(session, org_id)
+
+    existing_structs = {
+        (s.worker_id, s.effective_from.isoformat()): s
+        for s in (await session.execute(select(SalaryStructure).where(SalaryStructure.organization_id == org_id))).scalars()
+    }
+
+    prior_keys: dict[tuple[str, str], int] = {}
+    prior_rows = (
+        await session.execute(
+            select(WorkerImportRow)
+            .where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.not_in(row_nos))
+            .order_by(WorkerImportRow.row_no)
+        )
+    ).scalars()
+    for pr in prior_rows:
+        pdata = pr.data or {}
+        if pr.worker_id and pdata.get("effective_from"):
+            prior_keys.setdefault((str(pr.worker_id), pdata["effective_from"]), pr.row_no)
+
+    batch_keys: dict[tuple[str, str], int] = {}
+    kept: list[WorkerImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
+        if worker is None:
+            if data["worker_code"] or data["work_email"]:
+                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+        else:
+            data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
+            data["worker_code"] = worker.worker_code
+
+        action = "create"
+        eff = data["effective_from"]
+        if worker is not None and eff:
+            key = (str(worker.id), eff)
+            other = prior_keys.get(key) or batch_keys.get(key)
+            if other is not None:
+                row.error("effective_from", f"Row {other} already sets salary from {eff} for {worker.worker_code}.")
+            batch_keys.setdefault(key, row_no)
+            if (worker.id, eff) in existing_structs:
+                action = "update" if job.update_existing else "skip"
+                verb = "updated" if job.update_existing else "skipped"
+                row.warn("effective_from", f"Salary structure effective {eff} already exists: it will be {verb}.")
+
+        kept.append(
+            WorkerImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=data["external_ref"],
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+                worker_id=worker.id if worker is not None else None,
+            )
+        )
+    return kept
+
+
+async def _write_salary_structures(session: AsyncSession, actor: Actor, job: WorkerImport) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow).where(WorkerImportRow.import_id == job.id).order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    existing = {
+        (s.worker_id, s.effective_from.isoformat()): s
+        for s in (
+            await session.execute(select(SalaryStructure).where(SalaryStructure.organization_id == actor.organization_id))
+        ).scalars()
+    }
+
+    # Process chronological order per worker so latest effective_from keeps is_current=True when importing history.
+    ordered_rows = sorted(
+        rows,
+        key=lambda r: ((r.data or {}).get("effective_from") or "9999-12-31", r.row_no),
+    )
+
+    created = updated = skipped = 0
+    for row in ordered_rows:
+        data = row.data or {}
+        if row.action in ("skip", "error") or not row.worker_id or not data.get("effective_from"):
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        wid = row.worker_id
+        eff = date.fromisoformat(data["effective_from"])
+        is_current = bool(data.get("is_current"))
+        if is_current:
+            await session.execute(
+                update(SalaryStructure)
+                .where(
+                    SalaryStructure.organization_id == actor.organization_id,
+                    SalaryStructure.worker_id == wid,
+                    SalaryStructure.is_current == True,
+                )
+                .values(is_current=False)
+            )
+
+        if row.action == "update":
+            struct = existing.get((wid, data["effective_from"]))
+            if struct is None:
+                row.outcome = "skipped"
+                skipped += 1
+                continue
+            struct.currency = data["currency"]
+            struct.basic_salary = Decimal(data["basic_salary"])
+            struct.hra = Decimal(data["hra"])
+            struct.special_allowance = Decimal(data["special_allowance"])
+            struct.pf_deduction = Decimal(data["pf_deduction"])
+            struct.pt_deduction = Decimal(data["pt_deduction"])
+            struct.tds_tax = Decimal(data["tds_tax"])
+            struct.gross_monthly = Decimal(data["gross_monthly"])
+            struct.annual_ctc = Decimal(data["annual_ctc"])
+            struct.is_current = is_current
+            row.outcome = "updated"
+            updated += 1
+        else:
+            struct = SalaryStructure(
+                organization_id=actor.organization_id,
+                worker_id=wid,
+                currency=data["currency"],
+                basic_salary=Decimal(data["basic_salary"]),
+                hra=Decimal(data["hra"]),
+                special_allowance=Decimal(data["special_allowance"]),
+                pf_deduction=Decimal(data["pf_deduction"]),
+                pt_deduction=Decimal(data["pt_deduction"]),
+                tds_tax=Decimal(data["tds_tax"]),
+                gross_monthly=Decimal(data["gross_monthly"]),
+                annual_ctc=Decimal(data["annual_ctc"]),
+                effective_from=eff,
+                is_current=is_current,
+            )
+            session.add(struct)
+            await session.flush()
+            existing[(wid, data["effective_from"])] = struct
+            row.outcome = "created"
+            created += 1
+
+        session.add(
+            WorkerTimelineEvent(
+                organization_id=actor.organization_id,
+                worker_id=wid,
+                event_category="imported",
+                title=f"Imported salary structure ({data['currency']} {data['gross_monthly']}/mo)",
+                description=f"Imported from {job.file_name} (row {row.row_no}).",
+                effective_date=eff,
             )
         )
 
