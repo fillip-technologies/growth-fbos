@@ -44,7 +44,7 @@ class VerticalPack(Base):
         UUIDType, ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
     )
     vertical_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUIDType, ForeignKey("verticals.id", ondelete="SET NULL"), nullable=True, index=True
+        UUIDType, ForeignKey("verticals.id", ondelete="CASCADE"), nullable=True, index=True
     )
     code: Mapped[str] = mapped_column(String(100), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
