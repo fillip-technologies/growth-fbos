@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import PeopleServiceError
 from models.absence import LeaveAccrualLedger, LeavePlan
 from models.payroll import SalaryStructure
-from models.worker import Worker, WorkerTimelineEvent
+from models.worker import SensitiveAccessLog, Worker, WorkerBankAccount, WorkerTimelineEvent
 from models.worker_import import WorkerImport, WorkerImportRow
 from schemas.worker_import import (
     ColumnFormat,
@@ -39,7 +39,9 @@ from schemas.worker_import import (
     WorkerImportRowResponse,
     WorkerImportRowsPage,
 )
+from services import crypto
 from services.codes import next_worker_code
+from services.document_catalog import ACCOUNT_RE, IFSC_RE
 from services.identity_client import Actor, IdentityClient, IdentityOrgUnit
 from services.leave_service import post_ledger_transaction
 from services.posts import start_primary_post
@@ -258,6 +260,48 @@ SALARY_FORMAT = WorkerImportFormat(
     ]) + "\n",
 )
 
+BANK_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="BNK-101",
+                 description="Optional reference id."),
+    ColumnFormat(key="worker_code", label="Employee code", required="no", example="EMP-001",
+                 description="Employee code or external_ref (give worker_code or work_email)."),
+    ColumnFormat(key="work_email", label="Work email", required="no", example="asha@company.in",
+                 description="Employee work email used when worker_code is blank."),
+    ColumnFormat(key="account_holder_name", label="Account holder name", required="yes", example="Asha Rao",
+                 description="Beneficiary name on the bank account."),
+    ColumnFormat(key="bank_name", label="Bank name", required="yes", example="HDFC Bank",
+                 description="Bank name."),
+    ColumnFormat(key="branch", label="Branch", required="no", example="Indiranagar",
+                 description="Branch name."),
+    ColumnFormat(key="account_number", label="Account number", required="yes", example="50100123456789",
+                 description="9 to 18 digit account number (encrypted at rest and never echoed back)."),
+    ColumnFormat(key="ifsc", label="IFSC", required="yes", example="HDFC0001234",
+                 description="11-character IFSC code (e.g. HDFC0001234)."),
+    ColumnFormat(key="account_type", label="Account type", required="no", allowed=["savings", "current"], example="savings",
+                 description="savings or current; defaults to savings."),
+    ColumnFormat(key="upi_id", label="UPI ID", required="no", example="asha@hdfcbank",
+                 description="Optional UPI address."),
+    ColumnFormat(key="is_primary", label="Primary account", required="no", allowed=["yes", "no"], example="no",
+                 description="Set as primary salary payout account; first account is primary automatically."),
+]
+
+BANK_FORMAT = WorkerImportFormat(
+    kind="bank_details",
+    columns=BANK_COLUMNS,
+    date_formats=[],
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with column names in the first row.",
+        "One bank account per row (at most 10,000 rows).",
+        "Account numbers are encrypted immediately and masked (•••• last4) in check responses and never appear in errors.",
+    ],
+    template_csv="\n".join([
+        "external_ref,worker_code,work_email,account_holder_name,bank_name,branch,account_number,ifsc,account_type,upi_id,is_primary",
+        "BNK-1,EMP-001,,Asha Rao,HDFC Bank,Indiranagar,50100123456789,HDFC0001234,savings,,yes",
+    ]) + "\n",
+)
+
 
 def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
     if kind == "people":
@@ -266,6 +310,8 @@ def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
         return LEAVE_BALANCE_FORMAT
     if kind == "salary_structures":
         return SALARY_FORMAT
+    if kind == "bank_details":
+        return BANK_FORMAT
     raise WorkerImportNotFoundError(uuid.UUID(int=0))
 
 
@@ -628,6 +674,8 @@ async def check_rows(
         kept = await _check_leave_balance_rows(session, actor.organization_id, job, by_row_no, row_nos)
     elif job.kind == "salary_structures":
         kept = await _check_salary_rows(session, actor.organization_id, job, by_row_no, row_nos)
+    elif job.kind == "bank_details":
+        kept = await _check_bank_rows(session, actor.organization_id, job, by_row_no, row_nos)
     else:
         raise WorkerImportNotFoundError(import_id)
 
@@ -831,6 +879,8 @@ async def _write_rows(
         return await _write_leave_balances(session, actor, job)
     if job.kind == "salary_structures":
         return await _write_salary_structures(session, actor, job)
+    if job.kind == "bank_details":
+        return await _write_bank_details(session, actor, job)
     raise WorkerImportNotFoundError(job.id)
 
 
@@ -1501,6 +1551,292 @@ async def _write_salary_structures(session: AsyncSession, actor: Actor, job: Wor
                 effective_date=eff,
             )
         )
+
+    await session.flush()
+    return created, updated, skipped
+
+
+# --- Bank details (I9, G9) -----------------------------------------------------------------
+
+
+def check_bank_values(values: dict[str, Optional[str]]) -> CheckedRow:
+    """
+    Validate and immediately encrypt bank account numbers; raw numbers are never stored in
+    `data`, `errors`, `warnings`, or `summary` (G9).
+    """
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 100)
+    wcode = _text(row, cells, "worker_code", 100) or _text(row, cells, "employee_code", 100)
+    wemail = _text(row, cells, "work_email", 255)
+    if wemail and not _EMAIL.match(wemail):
+        row.error("work_email", f"'{wemail}' is not an email address.")
+        wemail = None
+    data["worker_code"] = wcode
+    data["work_email"] = wemail.lower() if wemail else None
+    if not wcode and not data["work_email"]:
+        row.error("worker_code", "Give worker_code or work_email to identify the employee.")
+
+    holder = _text(row, cells, "account_holder_name", 255)
+    if not holder:
+        row.error("account_holder_name", "account_holder_name is needed.")
+    data["account_holder_name"] = holder
+
+    bank_name = _text(row, cells, "bank_name", 255)
+    if not bank_name:
+        row.error("bank_name", "bank_name is needed.")
+    data["bank_name"] = bank_name
+    data["branch"] = _text(row, cells, "branch", 255)
+
+    raw_acc = cells.get("account_number")
+    encrypted: Optional[str] = None
+    last4: Optional[str] = None
+    if not raw_acc:
+        row.error("account_number", "account_number is needed.")
+    else:
+        compact_acc = "".join(raw_acc.split())
+        if not ACCOUNT_RE.fullmatch(compact_acc):
+            # Never echo the malformed account number back in error rows (G9).
+            row.error("account_number", "Account number must be 9 to 18 digits.")
+        else:
+            encrypted = crypto.encrypt(compact_acc)
+            last4 = crypto.last4(compact_acc)
+    data["account_encrypted"] = encrypted
+    data["account_last4"] = last4
+    masked = crypto.mask(last4)
+    data["account_masked"] = masked
+
+    raw_ifsc = cells.get("ifsc")
+    ifsc: Optional[str] = None
+    if not raw_ifsc:
+        row.error("ifsc", "ifsc is needed.")
+    else:
+        candidate_ifsc = raw_ifsc.strip().upper()
+        if not IFSC_RE.fullmatch(candidate_ifsc):
+            row.error("ifsc", "IFSC must be 11 characters, like HDFC0001234.")
+        else:
+            ifsc = candidate_ifsc
+    data["ifsc"] = ifsc
+
+    atype = column_key(cells.get("account_type", "")) or "savings"
+    if atype not in ("savings", "current"):
+        row.error("account_type", "account_type must be savings or current.")
+    data["account_type"] = atype
+
+    data["upi_id"] = _text(row, cells, "upi_id", 255)
+
+    raw_pri = cells.get("is_primary", "").lower()
+    if raw_pri not in BOOL_YES | BOOL_NO:
+        row.error("is_primary", f"'{cells['is_primary']}' is not yes or no.")
+    data["is_primary"] = raw_pri in BOOL_YES
+    data["summary"] = f"{bank_name or 'Bank'} {masked or ''}".strip()
+    return row
+
+
+async def _check_bank_rows(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    job: WorkerImport,
+    by_row_no: dict[int, WorkerImportRowInput],
+    row_nos: set[int],
+) -> list[WorkerImportRow]:
+    checked = {rno: check_bank_values(r.values) for rno, r in by_row_no.items()}
+    lookup = await _load_worker_lookup(session, org_id)
+
+    existing_accounts: dict[tuple[uuid.UUID, str, str], WorkerBankAccount] = {}
+    for acct in (
+        await session.execute(
+            select(WorkerBankAccount).where(
+                WorkerBankAccount.organization_id == org_id, WorkerBankAccount.status != "inactive"
+            )
+        )
+    ).scalars():
+        existing_accounts[(acct.worker_id, acct.ifsc, acct.account_last4)] = acct
+
+    prior_keys: dict[tuple[str, str, str], int] = {}
+    prior_rows = (
+        await session.execute(
+            select(WorkerImportRow)
+            .where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.not_in(row_nos))
+            .order_by(WorkerImportRow.row_no)
+        )
+    ).scalars()
+    for pr in prior_rows:
+        pdata = pr.data or {}
+        if pr.worker_id and pdata.get("ifsc") and pdata.get("account_last4"):
+            prior_keys.setdefault((str(pr.worker_id), pdata["ifsc"], pdata["account_last4"]), pr.row_no)
+
+    batch_keys: dict[tuple[str, str, str], int] = {}
+    kept: list[WorkerImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
+        if worker is None:
+            if data["worker_code"] or data["work_email"]:
+                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+        else:
+            data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
+            data["worker_code"] = worker.worker_code
+
+        action = "create"
+        if worker is not None and data["ifsc"] and data["account_last4"]:
+            key = (str(worker.id), data["ifsc"], data["account_last4"])
+            other = prior_keys.get(key) or batch_keys.get(key)
+            if other is not None:
+                row.error("ifsc", f"Row {other} already lists account {data['account_masked']} for {worker.worker_code}.")
+            batch_keys.setdefault(key, row_no)
+            if (worker.id, data["ifsc"], data["account_last4"]) in existing_accounts:
+                action = "update" if job.update_existing else "skip"
+                verb = "updated" if job.update_existing else "skipped"
+                row.warn("ifsc", f"Bank account {data['account_masked']} already exists: it will be {verb}.")
+
+        kept.append(
+            WorkerImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=data["external_ref"],
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+                worker_id=worker.id if worker is not None else None,
+            )
+        )
+    return kept
+
+
+async def _write_bank_details(session: AsyncSession, actor: Actor, job: WorkerImport) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow).where(WorkerImportRow.import_id == job.id).order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    existing_rows = list(
+        (
+            await session.execute(
+                select(WorkerBankAccount).where(
+                    WorkerBankAccount.organization_id == actor.organization_id, WorkerBankAccount.status != "inactive"
+                )
+            )
+        ).scalars()
+    )
+    by_key = {(a.worker_id, a.ifsc, a.account_last4): a for a in existing_rows}
+    has_primary_worker = {a.worker_id for a in existing_rows if a.is_primary}
+
+    created = updated = skipped = 0
+    for row in rows:
+        data = row.data or {}
+        if row.action in ("skip", "error") or not row.worker_id or not data.get("account_encrypted"):
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        wid = row.worker_id
+        key = (wid, data["ifsc"], data["account_last4"])
+        wants_primary = bool(data.get("is_primary"))
+
+        if row.action == "update":
+            acct = by_key.get(key)
+            if acct is None:
+                row.outcome = "skipped"
+                skipped += 1
+                continue
+            acct.account_holder_name = data["account_holder_name"]
+            acct.bank_name = data["bank_name"]
+            acct.branch = data.get("branch")
+            acct.account_type = data["account_type"]
+            acct.upi_id = data.get("upi_id")
+            acct.status = "pending"
+            acct.verified_by = None
+            acct.verified_at = None
+            acct.details_changed_by = actor.user_id
+            if wants_primary:
+                await session.execute(
+                    update(WorkerBankAccount)
+                    .where(WorkerBankAccount.organization_id == actor.organization_id, WorkerBankAccount.worker_id == wid)
+                    .values(is_primary=False)
+                )
+                acct.is_primary = True
+                has_primary_worker.add(wid)
+            session.add(
+                SensitiveAccessLog(
+                    organization_id=actor.organization_id,
+                    worker_id=wid,
+                    actor_user_id=actor.user_id,
+                    action="import",
+                    target=f"bank_account:{acct.id}",
+                )
+            )
+            session.add(
+                WorkerTimelineEvent(
+                    organization_id=actor.organization_id,
+                    worker_id=wid,
+                    event_category="imported",
+                    title=f"Updated bank account ({data['account_masked']})",
+                    description=f"Updated from {job.file_name} (row {row.row_no}).",
+                    effective_date=_now().date(),
+                )
+            )
+            row.outcome = "updated"
+            updated += 1
+            continue
+
+        make_primary = wants_primary or (wid not in has_primary_worker)
+        if wants_primary and wid in has_primary_worker:
+            await session.execute(
+                update(WorkerBankAccount)
+                .where(WorkerBankAccount.organization_id == actor.organization_id, WorkerBankAccount.worker_id == wid)
+                .values(is_primary=False)
+            )
+        acct = WorkerBankAccount(
+            id=uuid.uuid4(),
+            organization_id=actor.organization_id,
+            worker_id=wid,
+            account_holder_name=data["account_holder_name"],
+            bank_name=data["bank_name"],
+            branch=data.get("branch"),
+            account_number_encrypted=data["account_encrypted"],
+            account_last4=data["account_last4"],
+            ifsc=data["ifsc"],
+            account_type=data["account_type"],
+            upi_id=data.get("upi_id"),
+            status="pending",
+            is_primary=make_primary,
+            details_changed_by=actor.user_id,
+        )
+        session.add(acct)
+        await session.flush()
+        by_key[key] = acct
+        if make_primary:
+            has_primary_worker.add(wid)
+
+        session.add(
+            SensitiveAccessLog(
+                organization_id=actor.organization_id,
+                worker_id=wid,
+                actor_user_id=actor.user_id,
+                action="import",
+                target=f"bank_account:{acct.id}",
+            )
+        )
+        session.add(
+            WorkerTimelineEvent(
+                organization_id=actor.organization_id,
+                worker_id=wid,
+                event_category="imported",
+                title=f"Imported bank account ({data['account_masked']})",
+                description=f"Imported from {job.file_name} (row {row.row_no}).",
+                effective_date=_now().date(),
+            )
+        )
+        row.outcome = "created"
+        created += 1
 
     await session.flush()
     return created, updated, skipped
