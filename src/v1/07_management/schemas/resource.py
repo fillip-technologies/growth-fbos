@@ -187,7 +187,7 @@ class SkillCapacity(BaseModel):
 
 
 class CapacitySummaryResponse(BaseModel):
-    unit: UnitRef
+    unit: Optional[UnitRef] = None
     from_: date = Field(serialization_alias="from")
     to: date
     capacity_minutes: int

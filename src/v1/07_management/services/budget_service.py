@@ -369,6 +369,27 @@ async def list_actuals(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.U
     return [_actual_response(row) for row in rows]
 
 
+async def list_budget_actuals(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    budget_id: uuid.UUID,
+    line_id: Optional[uuid.UUID] = None,
+    source_type: Optional[str] = None,
+) -> list[BudgetActualResponse]:
+    budget = await get_budget(session, org_id, budget_id)
+    query = (
+        select(BudgetActual)
+        .join(BudgetLine, BudgetLine.id == BudgetActual.budget_line_id)
+        .where(BudgetLine.budget_id == budget.id)
+    )
+    if line_id is not None:
+        query = query.where(BudgetActual.budget_line_id == line_id)
+    if source_type is not None:
+        query = query.where(BudgetActual.source_type == source_type)
+    rows = (await session.execute(query.order_by(BudgetActual.occurred_on.desc(), BudgetActual.id))).scalars().all()
+    return [_actual_response(row) for row in rows]
+
+
 async def record_actual(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID, data: BudgetActualCreate) -> BudgetActualResponse:
     line, budget = await _get_line(session, org_id, line_id)
     await _check_in_year(session, budget, data.occurred_on)

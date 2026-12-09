@@ -115,6 +115,18 @@ async def revise_budget(budget_id: uuid.UUID, session: DatabaseSession, org_id: 
     return budget
 
 
+@router.get("/budgets/{budget_id}/actuals", response_model=ListResponse[BudgetActualResponse], dependencies=[CAN_READ])
+async def list_budget_actuals(
+    budget_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    line_id: Optional[uuid.UUID] = Query(None),
+    source_type: Optional[str] = Query(None),
+) -> ListResponse[BudgetActualResponse]:
+    """List actual spend rows across every line in a budget."""
+    return ListResponse(data=await service.list_budget_actuals(session, org_id, budget_id, line_id, source_type))
+
+
 @router.get("/budgets/{budget_id}/variance", response_model=VarianceResponse, dependencies=[CAN_READ])
 async def get_budget_variance(
     budget_id: uuid.UUID, session: DatabaseSession, org_id: OrgId, as_of: Optional[date] = Query(None)

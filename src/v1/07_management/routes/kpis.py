@@ -294,10 +294,16 @@ async def list_corrective_actions(
     names: Names,
     status_: Optional[str] = Query(None, alias="status"),
     owner_user_id: Optional[uuid.UUID] = Query(None),
+    period_id: Optional[uuid.UUID] = Query(None),
+    kpi_result_id: Optional[uuid.UUID] = Query(None),
+    kpi_code: Optional[str] = Query(None),
     limit: int = Limit,
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[CorrectiveActionResponse]:
-    return await service.list_corrective_actions(session, org_id, names, status_, owner_user_id, limit, cursor)
+    return await service.list_corrective_actions(
+        session, org_id, names, status_, owner_user_id, limit, cursor,
+        period_id=period_id, kpi_result_id=kpi_result_id, kpi_code=kpi_code,
+    )
 
 
 @router.post("/corrective-actions", response_model=CorrectiveActionResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE_ACTIONS])
