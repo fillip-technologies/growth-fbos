@@ -2,10 +2,8 @@
 A form's custom fields as one list, and how that list is stored.
 
 The console edits every custom field of one record type (a "form") as a single list and saves
-it whole. Stored, the list stays field definitions: one for every vertical, plus one for each
-vertical a field is limited to. `GET /field-definitions?scoped=true` then keeps answering "the
-fields for this vertical or unit" by itself, so a field's vertical rule is which list it sits
-in, never a show/hide rule (a task's vertical comes from its project or team, not a form input).
+it whole. Stored, `field_definitions` is keyed by `object_type` alone (`vertical_id=None`)
+under C1.5; legacy per-vertical lists are still merged read-side until saved over.
 """
 from typing import Any, Optional
 import uuid
@@ -49,16 +47,11 @@ def form_revision(live_definitions: list[FieldDefinition]) -> int:
 
 def stored_lists(fields: list[FormField]) -> dict[Optional[uuid.UUID], tuple[dict[str, Any], dict[str, Any]]]:
     """
-    Vertical id (None = every vertical) -> the (json_schema, ui_schema) to store for it. The list
-    for every vertical is always there, even empty, so a save always leaves a live list carrying
-    the form's revision. Each list carries the whole form's order.
+    `field_definitions` is keyed by `object_type` alone (C1.5), so every save produces one live
+    list under key `None` carrying the whole form's order.
     """
-    members: dict[Optional[uuid.UUID], list[FormField]] = {None: []}
-    for field in fields:
-        for vertical_id in field.vertical_ids or [None]:
-            members.setdefault(vertical_id, []).append(field)
     form_order = [f.key for f in fields]
-    return {vertical_id: _schemas(listed, form_order) for vertical_id, listed in members.items()}
+    return {None: _schemas(fields, form_order)}
 
 
 def _schemas(fields: list[FormField], form_order: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -138,10 +131,9 @@ def merge_lists(
     definitions: list[FieldDefinition], vertical_names: dict[uuid.UUID, str]
 ) -> tuple[list[FormField], list[str]]:
     """
-    The live lists as one, with notes on what was left out. The list for every vertical comes
-    first, then the newest, then by vertical name. A key met again joins the earlier field when
-    both are limited to verticals and otherwise alike; any other repeat that differs is left
-    out and noted.
+    The live lists as one, with notes on what was left out. Lists without a legacy vertical
+    come first, then newest, so an explicit org list beats any legacy per-vertical/pack list.
+    Alike duplicates merge silently; conflicting repeats with the same key are left out and noted.
     """
     ordered = sorted(
         definitions,
@@ -159,10 +151,8 @@ def merge_lists(
             kept = merged.get(field.key)
             if kept is None:
                 merged[field.key] = field
-            elif kept.vertical_ids and field.vertical_ids and _alike(kept, field):
-                kept.vertical_ids += [v for v in field.vertical_ids if v not in kept.vertical_ids]
             elif not _alike(kept, field):
-                notes.append(_left_out_note(field, vertical_names))
+                notes.append(_left_out_note(field, definition.vertical_id, vertical_names))
     return _in_form_order(list(merged.values()), ordered), notes
 
 
@@ -175,7 +165,7 @@ def _fields_of(definition: FieldDefinition) -> list[FormField]:
     listed_order = [k for k in ui_schema.get("ui:order") or [] if k in properties]
     keys = listed_order + [k for k in properties if k not in listed_order]
     return [
-        _field(key, _as_dict(properties[key]), _as_dict(ui_schema.get(key)), key in required, definition.vertical_id)
+        _field(key, _as_dict(properties[key]), _as_dict(ui_schema.get(key)), key in required)
         for key in keys
     ]
 
@@ -208,9 +198,7 @@ def _entry_fields(prop: dict[str, Any], ui_options: dict[str, Any]) -> list[Form
     return result
 
 
-def _field(
-    key: str, prop: dict[str, Any], ui_options: dict[str, Any], required: bool, vertical_id: Optional[uuid.UUID]
-) -> FormField:
+def _field(key: str, prop: dict[str, Any], ui_options: dict[str, Any], required: bool) -> FormField:
     field_type = _field_type(prop, ui_options)
     return FormField(
         key=key,
@@ -219,7 +207,7 @@ def _field(
         required=required,
         options=_options(prop, field_type),
         help=prop.get("description"),
-        vertical_ids=[vertical_id] if vertical_id else [],
+        vertical_ids=[],
         show_when=_show_when(ui_options.get("ui:show_when")),
         fields=_entry_fields(prop, ui_options) if field_type == "entries" else [],
         allow_custom_fields=bool(ui_options.get("ui:allow_custom_fields")) if field_type == "entries" else False,
@@ -264,10 +252,16 @@ def _alike(first: FormField, second: FormField) -> bool:
     return first.model_dump(exclude={"vertical_ids"}) == second.model_dump(exclude={"vertical_ids"})
 
 
-def _left_out_note(field: FormField, vertical_names: dict[uuid.UUID, str]) -> str:
-    where = ", ".join(vertical_names.get(v, "an unknown vertical") for v in field.vertical_ids) or "every vertical"
+def _left_out_note(
+    field: FormField, vertical_id: Optional[uuid.UUID], vertical_names: dict[uuid.UUID, str]
+) -> str:
+    if vertical_id:
+        where = vertical_names.get(vertical_id, "a legacy vertical")
+        scope_text = f" for {where}"
+    else:
+        scope_text = ""
     return (
-        f"'{field.label}' ({field.key}) for {where} was left out: another live list has a different "
+        f"'{field.label}' ({field.key}){scope_text} was left out: another live list has a different "
         f"field with the same key. Saving keeps only the one shown."
     )
 

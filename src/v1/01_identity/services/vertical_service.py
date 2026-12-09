@@ -298,19 +298,16 @@ class VerticalService:
         cursor: Optional[str] = None,
         sort: Optional[str] = None,
     ) -> PaginatedResponse[FieldDefinitionResponse]:
-        """`applicable_vertical_ids` keeps definitions for no vertical or one of these (a unit's verticals)."""
+        """Field definitions are keyed by `object_type` alone (C1.5); vertical filters are ignored."""
+        if vertical_id is not None or applicable_vertical_ids is not None:
+            logger.warning("Ignoring deprecated vertical scoping filters on field_definitions list (C1.5)")
+
         query = select(FieldDefinition).where(FieldDefinition.organization_id == organization_id)
 
         if object_type:
             query = query.where(FieldDefinition.object_type == object_type)
-        if vertical_id and applicable_vertical_ids is None:
-            query = query.where(FieldDefinition.vertical_id == vertical_id)
         if status:
             query = query.where(FieldDefinition.status == status)
-        if applicable_vertical_ids is not None:
-            query = query.where(
-                FieldDefinition.vertical_id.is_(None) | FieldDefinition.vertical_id.in_(applicable_vertical_ids)
-            )
 
         if sort:
             sort_fields = [s.strip() for s in sort.split(",")]
@@ -343,16 +340,13 @@ class VerticalService:
         if not obj_type:
             raise FieldSchemaInvalidError(f"Object type '{data.object_type}' is not registered.")
 
-        if data.vertical_id:
-            client_id = await self._client_id(session, organization_id)
-            vertical = await session.get(Vertical, data.vertical_id)
-            if not vertical or vertical.client_id != client_id:
-                raise FieldSchemaInvalidError(f"Vertical '{data.vertical_id}' does not exist.")
+        if data.vertical_id is not None:
+            logger.warning("Ignoring deprecated vertical_id=%s when creating field_definition (C1.5)", data.vertical_id)
 
         fd = FieldDefinition(
             id=uuid.uuid4(),
             organization_id=organization_id,
-            vertical_id=data.vertical_id,
+            vertical_id=None,
             object_type=data.object_type,
             version_no=1,
             json_schema=data.json_schema,
@@ -460,10 +454,8 @@ class VerticalService:
             raise FieldSchemaInvalidError(
                 f"The system already uses these keys on this form: {', '.join(taken)}. Choose other keys."
             )
-        vertical_names = await self._vertical_names(session, organization_id)
-        unknown = sorted({str(v) for f in data.fields for v in f.vertical_ids if v not in vertical_names})
-        if unknown:
-            raise FieldSchemaInvalidError(f"Unknown vertical: {', '.join(unknown)}.")
+        if any(field.vertical_ids for field in data.fields):
+            logger.warning("Ignoring deprecated vertical_ids when saving form fields for %s (C1.5)", object_type)
 
         previous = await self._form_definitions(session, organization_id, object_type, ("published", "draft"))
         _check_if_match(if_match, form_revision([d for d in previous if d.status == "published"]))
@@ -497,7 +489,7 @@ class VerticalService:
                     "version_no": version_no,
                 },
             )
-        fields, notes = merge_lists(saved, vertical_names)
+        fields, notes = merge_lists(saved, {})
         return FormFieldsResponse(object_type=object_type, revision=version_no, fields=fields, notes=notes)
 
     # -----------------------------------------------------------------------
@@ -533,7 +525,7 @@ class VerticalService:
             code=pack.code,
             name=pack.name,
             description=pack.description,
-            vertical=VerticalRef(id=pack.vertical.id, name=pack.vertical.name),
+            vertical=VerticalRef(id=pack.vertical.id, name=pack.vertical.name) if pack.vertical else None,
             versions=[self._build_version_response(v) for v in pack.versions],
             latest_published_version=max(published, default=None),
             draft_version=max(drafts, default=None),
@@ -577,10 +569,10 @@ class VerticalService:
         limit: int = 25,
         cursor: Optional[str] = None,
     ) -> PaginatedResponse[VerticalPackResponse]:
+        if vertical_id is not None:
+            logger.warning("Ignoring deprecated vertical_id=%s filter on vertical_packs list (C1.5)", vertical_id)
         client_id = await self._client_id(session, organization_id)
         query = select(VerticalPack).where(VerticalPack.client_id == client_id)
-        if vertical_id:
-            query = query.where(VerticalPack.vertical_id == vertical_id)
         query = query.order_by(VerticalPack.name.asc(), VerticalPack.id.asc())
 
         packs, page = await self._page(session, query, limit, cursor)
@@ -612,10 +604,9 @@ class VerticalService:
         organization_id: uuid.UUID,
         data: VerticalPackCreate,
     ) -> VerticalPackResponse:
+        if data.vertical_id is not None:
+            logger.warning("Ignoring deprecated vertical_id=%s when creating vertical pack (C1.5)", data.vertical_id)
         client_id = await self._client_id(session, organization_id)
-        vertical = await self._get_vertical(session, client_id, data.vertical_id)
-        if vertical.status != "active":
-            raise VerticalPackInvalidError(f"Vertical '{vertical.name}' is archived.")
         clash = await session.execute(
             select(VerticalPack.id).where(VerticalPack.client_id == client_id, VerticalPack.code == data.code)
         )
@@ -625,7 +616,7 @@ class VerticalService:
 
         pack = VerticalPack(
             client_id=client_id,
-            vertical_id=vertical.id,
+            vertical_id=None,
             code=data.code,
             name=data.name.strip(),
             description=data.description,
@@ -646,11 +637,8 @@ class VerticalService:
     ) -> VerticalPackResponse:
         client_id = await self._client_id(session, organization_id)
         pack = await self._get_pack(session, client_id, pack_id)
-        if data.vertical_id is not None and data.vertical_id != pack.vertical_id:
-            vertical = await self._get_vertical(session, client_id, data.vertical_id)
-            if vertical.status != "active":
-                raise VerticalPackInvalidError(f"Vertical '{vertical.name}' is archived.")
-            pack.vertical_id = vertical.id
+        if data.vertical_id is not None:
+            logger.warning("Ignoring deprecated vertical_id=%s when updating vertical pack (C1.5)", data.vertical_id)
         if data.name is not None:
             pack.name = data.name.strip()
         if "description" in data.model_fields_set:
@@ -813,7 +801,7 @@ class VerticalService:
             definition = FieldDefinition(
                 id=uuid.uuid4(),
                 organization_id=organization_id,
-                vertical_id=pack.vertical_id,
+                vertical_id=None,
                 object_type=item.object_type,
                 version_no=previous.version_no + 1 if previous else 1,
                 json_schema=json_schema,
