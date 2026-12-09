@@ -12,6 +12,7 @@ Rules:
 """
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 import re
 from typing import Optional
 import uuid
@@ -22,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import PeopleServiceError
+from models.absence import LeaveAccrualLedger, LeavePlan
 from models.worker import Worker, WorkerTimelineEvent
 from models.worker_import import WorkerImport, WorkerImportRow
 from schemas.worker_import import (
@@ -38,6 +40,7 @@ from schemas.worker_import import (
 )
 from services.codes import next_worker_code
 from services.identity_client import Actor, IdentityClient, IdentityOrgUnit
+from services.leave_service import post_ledger_transaction
 from services.posts import start_primary_post
 
 MAX_FILE_ROWS = 10_000
@@ -171,10 +174,47 @@ PEOPLE_FORMAT = WorkerImportFormat(
     ]) + "\n",
 )
 
+LEAVE_BALANCE_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="LB-101",
+                 description="Optional import row reference."),
+    ColumnFormat(key="worker_code", label="Employee code", required="no", example="EMP-001",
+                 description="Employee code or external_ref (give worker_code or work_email)."),
+    ColumnFormat(key="work_email", label="Work email", required="no", example="asha@company.in",
+                 description="Employee work email used when worker_code is blank."),
+    ColumnFormat(key="leave_plan_code", label="Leave plan code", required="yes", example="ANNUAL",
+                 description="Code of an active leave plan in People."),
+    ColumnFormat(key="days", label="Opening days", required="yes", example="12.5",
+                 description="Opening balance in days (0 to 365)."),
+    ColumnFormat(key="effective_date", label="Effective date", required="yes", example="2026-01-01",
+                 description="Opening balance date (YYYY-MM-DD or DD/MM/YYYY), not in future."),
+    ColumnFormat(key="description", label="Description", required="no", example="Carryover from 2025",
+                 description="Note stored on the ledger entry."),
+]
+
+LEAVE_BALANCE_FORMAT = WorkerImportFormat(
+    kind="leave_balances",
+    columns=LEAVE_BALANCE_COLUMNS,
+    date_formats=DATE_FORMATS,
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with the column names in the first row.",
+        "One (employee, leave plan) opening balance per row (at most 10,000 rows).",
+        "Import employees and configure leave plans before importing opening balances.",
+        "Writes an `opening_balance` entry in LeaveAccrualLedger.",
+    ],
+    template_csv="\n".join([
+        "external_ref,worker_code,work_email,leave_plan_code,days,effective_date,description",
+        "LB-1,EMP-001,,ANNUAL,12.5,2026-01-01,Opening balance from prior HRMS",
+    ]) + "\n",
+)
+
 
 def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
     if kind == "people":
         return PEOPLE_FORMAT
+    if kind == "leave_balances":
+        return LEAVE_BALANCE_FORMAT
     raise WorkerImportNotFoundError(uuid.UUID(int=0))
 
 
@@ -533,6 +573,8 @@ async def check_rows(
 
     if job.kind == "people":
         kept = await _check_people_rows(session, identity, actor.organization_id, job, by_row_no, row_nos)
+    elif job.kind == "leave_balances":
+        kept = await _check_leave_balance_rows(session, actor.organization_id, job, by_row_no, row_nos)
     else:
         raise WorkerImportNotFoundError(import_id)
 
@@ -732,6 +774,8 @@ async def _write_rows(
 ) -> tuple[int, int, int]:
     if job.kind == "people":
         return await _write_people(session, identity, actor, job)
+    if job.kind == "leave_balances":
+        return await _write_leave_balances(session, actor, job)
     raise WorkerImportNotFoundError(job.id)
 
 
@@ -913,6 +957,263 @@ async def _write_people(
                 worker.user_id = provisioned.user_id
             break
         pending_logins = next_pass
+
+    await session.flush()
+    return created, updated, skipped
+
+
+# --- Shared worker resolution for worker-attached imports (I7-I9) --------------------------
+
+
+@dataclass
+class _WorkerLookup:
+    by_code: dict[str, Worker]
+    by_ref: dict[str, Worker]
+    by_email: dict[str, Worker]
+
+
+async def _load_worker_lookup(session: AsyncSession, org_id: uuid.UUID) -> _WorkerLookup:
+    workers = list((await session.execute(select(Worker).where(Worker.organization_id == org_id))).scalars())
+    return _WorkerLookup(
+        by_code={w.worker_code.lower(): w for w in workers if w.worker_code},
+        by_ref={w.external_ref: w for w in workers if w.external_ref},
+        by_email={w.work_email.lower(): w for w in workers if w.work_email},
+    )
+
+
+def _find_worker_in_lookup(lookup: _WorkerLookup, worker_code: Optional[str], work_email: Optional[str]) -> Optional[Worker]:
+    if worker_code:
+        w = lookup.by_code.get(worker_code.lower()) or lookup.by_ref.get(worker_code)
+        if w is not None:
+            return w
+    if work_email:
+        return lookup.by_email.get(work_email.lower())
+    return None
+
+
+def _parse_decimal(
+    row: CheckedRow, cells: dict[str, str], key: str, *, required: bool = False, min_val: Decimal = Decimal("0"), max_val: Optional[Decimal] = None
+) -> Optional[Decimal]:
+    raw = cells.get(key)
+    if raw is None:
+        if required:
+            row.error(key, f"{key} is needed.")
+        return None
+    try:
+        val = Decimal(raw.replace(",", ""))
+    except InvalidOperation:
+        row.error(key, f"'{raw}' is not a valid number.")
+        return None
+    if val < min_val or (max_val is not None and val > max_val):
+        bound = f"between {min_val} and {max_val}" if max_val is not None else f">= {min_val}"
+        row.error(key, f"{key} must be {bound}.")
+        return None
+    return val.quantize(Decimal("0.01"))
+
+
+# --- Leave opening balances (I7) -----------------------------------------------------------
+
+
+def check_leave_balance_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 64)
+    wcode = _text(row, cells, "worker_code", 100) or _text(row, cells, "employee_code", 100)
+    wemail = _text(row, cells, "work_email", 255)
+    if wemail and not _EMAIL.match(wemail):
+        row.error("work_email", f"'{wemail}' is not an email address.")
+        wemail = None
+    data["worker_code"] = wcode
+    data["work_email"] = wemail.lower() if wemail else None
+    if not wcode and not data["work_email"]:
+        row.error("worker_code", "Give worker_code or work_email to identify the employee.")
+
+    plan_code = _text(row, cells, "leave_plan_code", 32)
+    if not plan_code:
+        row.error("leave_plan_code", "leave_plan_code is needed.")
+    data["leave_plan_code"] = plan_code
+    data["leave_plan_id"] = None
+
+    days = _parse_decimal(row, cells, "days", required=True, min_val=Decimal("0"), max_val=Decimal("365"))
+    data["days"] = str(days) if days is not None else None
+
+    eff = _date(row, cells, "effective_date")
+    if eff is None and "effective_date" not in cells:
+        row.error("effective_date", "effective_date is needed.")
+    elif eff and eff > today:
+        row.error("effective_date", "effective_date cannot be in the future.")
+    data["effective_date"] = eff.isoformat() if eff else None
+    data["description"] = _text(row, cells, "description", 500) or "Opening balance imported from CSV"
+    data["summary"] = f"{plan_code or '?'}: {data['days'] or '?'} day(s)"
+    return row
+
+
+async def _check_leave_balance_rows(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    job: WorkerImport,
+    by_row_no: dict[int, WorkerImportRowInput],
+    row_nos: set[int],
+) -> list[WorkerImportRow]:
+    today = _now().date()
+    checked = {rno: check_leave_balance_values(r.values, today) for rno, r in by_row_no.items()}
+    lookup = await _load_worker_lookup(session, org_id)
+
+    plans = list((await session.execute(select(LeavePlan).where(LeavePlan.organization_id == org_id))).scalars())
+    plans_by_code = {p.code.lower(): p for p in plans}
+
+    existing_opening: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
+    opening_rows = (
+        await session.execute(
+            select(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id, func.coalesce(func.sum(LeaveAccrualLedger.units_days), 0))
+            .where(LeaveAccrualLedger.organization_id == org_id, LeaveAccrualLedger.transaction_type == "opening_balance")
+            .group_by(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id)
+        )
+    ).all()
+    for wid, pid, total_days in opening_rows:
+        existing_opening[(wid, pid)] = Decimal(str(total_days))
+
+    prior_keys: dict[tuple[str, str], int] = {}
+    prior_rows = (
+        await session.execute(
+            select(WorkerImportRow)
+            .where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.not_in(row_nos))
+            .order_by(WorkerImportRow.row_no)
+        )
+    ).scalars()
+    for pr in prior_rows:
+        pdata = pr.data or {}
+        if pr.worker_id and pdata.get("leave_plan_id"):
+            prior_keys.setdefault((str(pr.worker_id), pdata["leave_plan_id"]), pr.row_no)
+
+    batch_keys: dict[tuple[str, str], int] = {}
+    kept: list[WorkerImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
+        if worker is None:
+            if data["worker_code"] or data["work_email"]:
+                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+        else:
+            data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
+            data["worker_code"] = worker.worker_code
+            if worker.status == "exited":
+                row.warn(None, f"Employee {worker.worker_code or worker.work_email} is exited.")
+
+        plan: Optional[LeavePlan] = None
+        if data["leave_plan_code"]:
+            plan = plans_by_code.get(data["leave_plan_code"].lower())
+            if plan is None:
+                row.error("leave_plan_code", f"No leave plan has code '{data['leave_plan_code']}'.")
+            else:
+                data["leave_plan_id"] = str(plan.id)
+
+        action = "create"
+        if worker is not None and plan is not None:
+            key = (str(worker.id), str(plan.id))
+            other = prior_keys.get(key) or batch_keys.get(key)
+            if other is not None:
+                row.error("leave_plan_code", f"Row {other} already sets opening balance for {worker.worker_code} on {plan.code}.")
+            batch_keys.setdefault(key, row_no)
+            if (worker.id, plan.id) in existing_opening:
+                action = "update" if job.update_existing else "skip"
+                verb = "adjusted" if job.update_existing else "skipped"
+                row.warn("leave_plan_code", f"Opening balance for {plan.code} already exists ({existing_opening[(worker.id, plan.id)]}d): it will be {verb}.")
+
+        kept.append(
+            WorkerImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=data["external_ref"],
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+                worker_id=worker.id if worker is not None else None,
+            )
+        )
+    return kept
+
+
+async def _write_leave_balances(session: AsyncSession, actor: Actor, job: WorkerImport) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow).where(WorkerImportRow.import_id == job.id).order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    opening_sums = {
+        (wid, pid): Decimal(str(total))
+        for wid, pid, total in (
+            await session.execute(
+                select(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id, func.coalesce(func.sum(LeaveAccrualLedger.units_days), 0))
+                .where(LeaveAccrualLedger.organization_id == actor.organization_id, LeaveAccrualLedger.transaction_type == "opening_balance")
+                .group_by(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id)
+            )
+        ).all()
+    }
+
+    created = updated = skipped = 0
+    for row in rows:
+        data = row.data or {}
+        if row.action in ("skip", "error") or not row.worker_id or not data.get("leave_plan_id"):
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        wid = row.worker_id
+        pid = uuid.UUID(data["leave_plan_id"])
+        target_days = Decimal(data["days"])
+        eff_date = date.fromisoformat(data["effective_date"])
+        ref_id = row.external_ref or f"import:{job.id}:{row.row_no}"
+
+        if row.action == "update":
+            prev_opening = opening_sums.get((wid, pid), Decimal("0"))
+            delta = target_days - prev_opening
+            if delta != Decimal("0"):
+                await post_ledger_transaction(
+                    session,
+                    actor.organization_id,
+                    wid,
+                    pid,
+                    "opening_balance",
+                    delta,
+                    eff_date,
+                    reference_id=ref_id,
+                    description=f"Opening balance adjusted to {target_days}d via {job.file_name} (row {row.row_no})",
+                )
+            row.outcome = "updated"
+            updated += 1
+        else:
+            await post_ledger_transaction(
+                session,
+                actor.organization_id,
+                wid,
+                pid,
+                "opening_balance",
+                target_days,
+                eff_date,
+                reference_id=ref_id,
+                description=data.get("description") or f"Imported opening balance from {job.file_name} (row {row.row_no})",
+            )
+            row.outcome = "created"
+            created += 1
+
+        session.add(
+            WorkerTimelineEvent(
+                organization_id=actor.organization_id,
+                worker_id=wid,
+                event_category="imported",
+                title=f"Imported {data['leave_plan_code']} opening balance ({target_days}d)",
+                description=f"Imported from {job.file_name} (row {row.row_no}).",
+                effective_date=eff_date,
+            )
+        )
 
     await session.flush()
     return created, updated, skipped
