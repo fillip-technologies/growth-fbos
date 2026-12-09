@@ -236,6 +236,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.audit.read", "insight", "Search, verify and export the audit trail of what everyone did"),
     ("insight.analytics.read", "insight", "View analytics dashboards, metric series and report runs"),
     ("insight.report.run", "insight", "Run analytics reports"),
+    ("insight.report.read", "insight", "Run reports and view or download report results"),
     ("insight.alert.manage", "insight", "Create, manage, evaluate and resolve analytics alert rules"),
     ("insight.policy.read", "insight", "View company policies, SOPs and revision history"),
     ("insight.policy.acknowledge", "insight", "Acknowledge published policies and SOPs"),
@@ -283,6 +284,7 @@ SENSITIVE_READ_CODES = {
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
+    "insight.report.read",
     "insight.compliance.read",
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",

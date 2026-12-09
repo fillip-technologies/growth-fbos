@@ -9,6 +9,7 @@ gateway's screen and these series show the same figures to the same people.
 AUDIT_READ = "insight.audit.read"
 ANALYTICS_READ = "insight.analytics.read"
 REPORT_RUN = "insight.report.run"
+REPORT_READ = "insight.report.read"
 ALERT_MANAGE = "insight.alert.manage"
 
 # The CEO Command Center (the gateway builds the screen); its snapshots here use the same codes.
@@ -30,6 +31,7 @@ ALL = frozenset(
         AUDIT_READ,
         ANALYTICS_READ,
         REPORT_RUN,
+        REPORT_READ,
         ALERT_MANAGE,
         CEO_DASHBOARD_READ,
         CEO_DASHBOARD_FINANCIALS,

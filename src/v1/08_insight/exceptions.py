@@ -84,6 +84,25 @@ class ReportRunNotFoundError(InsightServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
 
 
+class SubjectNotFoundError(InsightServiceError):
+    """404: Requested subject type or record does not exist in this organization."""
+
+    def __init__(self, subject_type: str) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", f"No such '{subject_type}' record")
+
+
+class SubjectLockedError(InsightServiceError):
+    """409: Report runs receive generated files from the system only, never manual uploads."""
+
+    def __init__(self, subject_type: str, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SUBJECT_LOCKED",
+            "Report runs do not accept uploaded files.",
+            meta={"status": current_status},
+        )
+
+
 class PolicyNotFoundError(InsightServiceError):
     def __init__(self, policy_id: Optional[str] = None) -> None:
         msg = f"Policy '{policy_id}' not found" if policy_id else "Policy not found"
