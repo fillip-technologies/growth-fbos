@@ -79,7 +79,7 @@ async def actor_client(db_session):
     app.dependency_overrides.clear()
 
 
-async def test_runner_and_report_reader_can_read_report_run(actor_client, db_session):
+async def test_runner_and_report_manager_can_read_report_run(actor_client, db_session):
     run = await _seed_run(db_session, org_id=TEST_ORG_ID, requested_by=TEST_USER_ID)
 
     # Person who ran the report can read even without insight.report.read
@@ -93,11 +93,19 @@ async def test_runner_and_report_reader_can_read_report_run(actor_client, db_ses
         "label": "Monthly Sales",
     }
 
-    # Another user in the same org with insight.report.read can read
-    reader = actor_client(user_id=OTHER_USER_ID, codes=(permissions.REPORT_READ,))
-    res2 = await reader.get(access_url("insight.report_run", run.id))
+    # A report manager (admin) in the same org can read anyone's run
+    manager = actor_client(user_id=OTHER_USER_ID, codes=(permissions.REPORT_MANAGE,))
+    res2 = await manager.get(access_url("insight.report_run", run.id))
     assert res2.status_code == 200, res2.text
     assert res2.json()["label"] == "Monthly Sales"
+
+
+async def test_report_reader_cannot_read_someone_elses_run(actor_client, db_session):
+    # The rows follow the runner's visibility: another reader could see more than their own screens show.
+    run = await _seed_run(db_session, org_id=TEST_ORG_ID, requested_by=TEST_USER_ID)
+    reader = actor_client(user_id=OTHER_USER_ID, codes=(permissions.REPORT_READ,))
+    res = await reader.get(access_url("insight.report_run", run.id))
+    assert res.status_code == 403
 
 
 async def test_other_user_without_report_read_is_refused(actor_client, db_session):
@@ -107,7 +115,7 @@ async def test_other_user_without_report_read_is_refused(actor_client, db_sessio
     res = await other.get(access_url("insight.report_run", run.id))
     assert res.status_code == 403
     assert res.json()["detail"]["code"] == "PERMISSION_DENIED"
-    assert res.json()["detail"]["meta"]["required_permission"] == permissions.REPORT_READ
+    assert res.json()["detail"]["meta"]["required_permission"] == permissions.REPORT_MANAGE
 
 
 async def test_cross_org_unknown_type_and_missing_id_return_404(actor_client, db_session):

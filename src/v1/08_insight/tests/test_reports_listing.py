@@ -61,3 +61,28 @@ async def test_list_reports_and_report_runs_filtered_by_org_and_params(client_as
     assert filtered.status_code == 200
     assert [r["report_code"] for r in filtered.json()["data"]] == ["rev-summary"]
     assert filtered.json()["data"][0]["id"] == q1.json()["id"]
+
+
+async def test_runs_by_someone_else_are_hidden_unless_the_caller_manages_reports(client_as, db_session):
+    # A run's rows follow the visibility of whoever ran it, so a reader sees only their own runs.
+    from models.analytics import ReportRun
+
+    report = ReportDefinition(organization_id=TEST_ORG_ID, code="team-tasks", name="Team tasks", dataset="tasks")
+    db_session.add(report)
+    await db_session.flush()
+    theirs = ReportRun(report_id=report.id, requested_by=uuid.uuid4(), parameters={}, format="csv", status="done")
+    db_session.add(theirs)
+    await db_session.commit()
+
+    reader = client_as(permissions.REPORT_READ)
+    mine = await reader.post(f"{BASE}/reports/team-tasks/runs", json={"parameters": {}, "format": "csv"})
+    assert mine.status_code == 202, mine.text
+    listed = await reader.get(f"{BASE}/report-runs")
+    assert [r["id"] for r in listed.json()["data"]] == [mine.json()["id"]]
+    assert (await reader.get(f"{BASE}/report-runs/{theirs.id}")).status_code == 404
+    assert (await reader.get(f"{BASE}/report-runs/{mine.json()['id']}")).status_code == 200
+
+    manager = client_as(permissions.REPORT_MANAGE)
+    listed = await manager.get(f"{BASE}/report-runs")
+    assert {r["id"] for r in listed.json()["data"]} == {str(theirs.id), mine.json()["id"]}
+    assert (await manager.get(f"{BASE}/report-runs/{theirs.id}")).status_code == 200

@@ -240,7 +240,8 @@ async def test_expense_rows_permissions_own_only_readable_names_and_paging(db_se
                                 "is_superuser": False,
                                 "permissions": codes,
                                 "own_records_only": own_only,
-                                "unit_scopes": u_scopes,
+                                # Identity names the units only when asked (`with_units=true`), as live.
+                                "unit_scopes": u_scopes if request.url.params.get("with_units") == "true" else None,
                                 "member_unit_ids": [],
                             },
                         )

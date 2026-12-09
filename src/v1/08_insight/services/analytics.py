@@ -404,12 +404,16 @@ async def list_report_runs(
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
+    requested_by: Optional[uuid.UUID] = None,
 ) -> PageResponse[ReportRunResponse]:
+    """`requested_by`: only that person's runs (everyone but report managers sees only their own)."""
     query = (
         select(ReportRun, ReportDefinition.code, ReportDefinition.name)
         .join(ReportDefinition, ReportRun.report_id == ReportDefinition.id)
         .where(ReportDefinition.organization_id == org_id)
     )
+    if requested_by is not None:
+        query = query.where(ReportRun.requested_by == requested_by)
     if report_code is not None:
         query = query.where(ReportDefinition.code == report_code)
     if status is not None:
@@ -478,8 +482,9 @@ async def get_report_run(
     session: AsyncSession,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
+    requested_by: Optional[uuid.UUID] = None,
 ) -> ReportRunResponse:
-    result = await session.execute(
+    query = (
         select(ReportRun, ReportDefinition.code, ReportDefinition.name)
         .join(ReportDefinition, ReportRun.report_id == ReportDefinition.id)
         .where(
@@ -487,7 +492,9 @@ async def get_report_run(
             ReportDefinition.organization_id == org_id,
         )
     )
-    row = result.first()
+    if requested_by is not None:
+        query = query.where(ReportRun.requested_by == requested_by)
+    row = (await session.execute(query)).first()
     if not row:
         raise ReportRunNotFoundError(str(run_id))
 

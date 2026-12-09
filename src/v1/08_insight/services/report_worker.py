@@ -9,7 +9,7 @@ writes CSV using catalog column labels, and uploads via RB-1 `/internal/service-
 
 import asyncio
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import logging
 from typing import Any, Optional
@@ -27,6 +27,23 @@ from services.report_sources import get_source, validate_columns, validate_filte
 logger = logging.getLogger("insight.report_worker")
 
 DEFAULT_ROW_CAP = 50_000
+# A run still `running` this long after it was claimed was cut off (the process stopped): fail it
+# so it never shows as running forever. Far longer than a 50,000-row run takes.
+STALE_RUN_AFTER = timedelta(minutes=30)
+STALE_RUN_ERROR = "The report stopped before it finished. Run it again."
+
+
+async def fail_stale_runs(session_factory: async_sessionmaker, *, now: Optional[datetime] = None) -> int:
+    """Mark runs left `running` by a stopped worker as failed. Returns how many."""
+    now = now or datetime.now(timezone.utc)
+    async with session_factory() as session:
+        res = await session.execute(
+            update(ReportRun)
+            .where(ReportRun.status == "running", ReportRun.claimed_at < now - STALE_RUN_AFTER)
+            .values(status="failed", error=STALE_RUN_ERROR, finished_at=now)
+        )
+        await session.commit()
+        return res.rowcount or 0
 
 
 def _csv_cell(value: Any) -> str:
@@ -256,6 +273,7 @@ async def run_forever(
 ) -> None:
     while True:
         try:
+            await fail_stale_runs(session_factory)
             outcome = await run_once(session_factory, clients, row_cap=row_cap)
             if outcome is not None:
                 continue  # Process next queued item right away

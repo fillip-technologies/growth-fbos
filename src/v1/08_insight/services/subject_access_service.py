@@ -2,7 +2,8 @@
 Subject-access rules for files stored in Documents and linked to Insight report runs.
 
 Report run outputs may only be read by the user who ran the report or someone holding
-`insight.report.read` in the same organization. Files are stored internally by the report
+`insight.report.manage` in the same organization: the rows follow the runner's own visibility,
+so another reader (even with `insight.report.read`) could see more than their own screens show. Files are stored internally by the report
 worker, so manual `attach` calls from users are locked (`409 SUBJECT_LOCKED`).
 """
 
@@ -47,9 +48,9 @@ async def check_subject_access(
         raise SubjectNotFoundError(subject_type)
 
     run, report_name, organization_id = row
-    can_read = (run.requested_by == actor.user_id) or actor.has(permissions.REPORT_READ)
+    can_read = (run.requested_by == actor.user_id) or actor.has(permissions.REPORT_MANAGE)
     if not can_read:
-        raise PermissionDeniedError(permissions.REPORT_READ)
+        raise PermissionDeniedError(permissions.REPORT_MANAGE)
 
     if action == "attach":
         raise SubjectLockedError(subject_type, run.status)

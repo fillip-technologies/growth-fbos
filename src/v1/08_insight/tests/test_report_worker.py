@@ -13,7 +13,7 @@ from config import Settings
 from database.base import Base
 from models.analytics import ReportDefinition, ReportRun
 from services.report_clients import ReportClients, SERVICE_DOCUMENTS_PATH, SOURCE_PATHS
-from services.report_worker import claim_next_queued_run, run_once
+from services.report_worker import STALE_RUN_ERROR, claim_next_queued_run, fail_stale_runs, run_once
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -283,3 +283,25 @@ async def test_worker_atomic_claim_prevents_double_pickup(tmp_path):
             await c.aclose()
         await eng1.dispose()
         await eng2.dispose()
+
+
+async def test_a_run_left_running_by_a_stopped_worker_is_failed_after_30_minutes(test_engine):
+    from datetime import datetime, timedelta, timezone
+
+    session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    _, old_id = await _make_queued_run(session_factory)
+    _, fresh_id = await _make_queued_run(session_factory)
+    now = datetime.now(timezone.utc)
+    async with session_factory() as session:
+        (await session.get(ReportRun, old_id)).status = "running"
+        (await session.get(ReportRun, old_id)).claimed_at = now - timedelta(minutes=31)
+        (await session.get(ReportRun, fresh_id)).status = "running"
+        (await session.get(ReportRun, fresh_id)).claimed_at = now - timedelta(minutes=5)
+        await session.commit()
+
+    assert await fail_stale_runs(session_factory, now=now) == 1
+    async with session_factory() as session:
+        old = await session.get(ReportRun, old_id)
+        fresh = await session.get(ReportRun, fresh_id)
+        assert (old.status, old.error) == ("failed", STALE_RUN_ERROR)
+        assert fresh.status == "running"

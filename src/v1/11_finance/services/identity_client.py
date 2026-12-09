@@ -70,7 +70,8 @@ class IdentityClient:
             headers["X-FBOS-Internal-Token"] = self._internal_token
 
         try:
-            response = await self._http.get(ACTOR_PATH, headers=headers)
+            # with_units: the units each code is held within (expenses a unit-scoped reader may see).
+            response = await self._http.get(ACTOR_PATH, params={"with_units": "true"}, headers=headers)
         except httpx.HTTPError as exc:
             raise AuthServiceUnavailableError() from exc
 

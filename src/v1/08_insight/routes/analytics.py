@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import services.analytics as service
-from dependencies import DatabaseSession, OrgId, UserId, require_any_permission, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_any_permission, require_permission
 import permissions
 from schemas.analytics import (
     DashboardResponse,
@@ -150,13 +150,16 @@ async def run_report(
 async def list_report_runs(
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     report_code: Optional[str] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[ReportRunResponse]:
-    """List report runs for the organization."""
-    return await service.list_report_runs(session, org_id, report_code, status_, limit, cursor)
+    """Report runs: the caller's own, or everyone's for those who manage reports."""
+    return await service.list_report_runs(
+        session, org_id, report_code, status_, limit, cursor, requested_by=_only_own_runs(actor)
+    )
 
 
 @router.get("/report-runs/{run_id}", response_model=ReportRunResponse, dependencies=[CAN_READ_REPORTS])
@@ -164,6 +167,15 @@ async def get_report_run(
     run_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
 ) -> ReportRunResponse:
-    """Get a report run."""
-    return await service.get_report_run(session, org_id, run_id)
+    """Get a report run (404 for someone else's run unless the caller manages reports)."""
+    return await service.get_report_run(session, org_id, run_id, requested_by=_only_own_runs(actor))
+
+
+def _only_own_runs(actor) -> Optional[uuid.UUID]:
+    """
+    A run's rows follow the visibility of the person who ran it, so others may not see it:
+    only report managers (admins) see every run.
+    """
+    return None if actor.has(permissions.REPORT_MANAGE) else actor.user_id
