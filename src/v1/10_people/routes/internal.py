@@ -1,18 +1,21 @@
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
-from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
-from exceptions import PermissionDeniedError, ValidationFailedError, WorkerNotFoundError
+from dependencies import CurrentActor, DatabaseSession, get_identity_client, verify_internal_caller
+from exceptions import PeopleServiceError, PermissionDeniedError, ValidationFailedError, WorkerNotFoundError
 from models import LeaveRequest, Worker
 import permissions
 from schemas.absence_feed import AbsenceListResponse, AbsenceRow
+from schemas.report_rows import ReportRowsResponse
 from schemas.subject_access import SubjectAccessResponse
 from services.access_scope import worker_in_scope
+from services.identity_client import IdentityClient
+from services.report_rows import list_leave_report_rows
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
 
@@ -93,3 +96,41 @@ async def list_absences(
             for user_id, start, end, days in rows
         ]
     )
+
+
+@router.get(
+    "/report-rows/{source}",
+    response_model=ReportRowsResponse,
+    summary="Leave report rows scoped by the caller's list-screen visibility (internal, RB-4c)",
+)
+async def list_report_rows(
+    source: str,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    status: Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    leave_type: Optional[str] = Query(None),
+    after: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+    identity: IdentityClient = Depends(get_identity_client),
+) -> ReportRowsResponse:
+    if source != "leave":
+        raise PeopleServiceError(404, "NOT_FOUND", f"No such report source '{source}'")
+    actor = await identity.resolve_user_grants(user_id, organization_id)
+    rows, next_after = await list_leave_report_rows(
+        session,
+        organization_id,
+        actor,
+        identity=identity,
+        from_date=from_date,
+        to_date=to_date,
+        status=status,
+        department=department,
+        leave_type=leave_type,
+        after=after,
+        limit=limit,
+    )
+    return ReportRowsResponse(rows=rows, next_after=next_after)

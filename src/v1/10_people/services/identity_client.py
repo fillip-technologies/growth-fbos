@@ -17,12 +17,15 @@ import httpx
 from exceptions import AuthServiceUnavailableError, PeopleServiceError, PermissionDeniedError
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+GRANTS_PATH = "/api/identity/v1/internal/authz/grants"
 EMPLOYEES_PATH = "/api/identity/v1/internal/people/employees"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
+ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
 ORG_UNITS_BY_CODE_PATH = "/api/identity/v1/internal/org-units/by-code"
 EMPLOYMENT_PATH = "/api/identity/v1/internal/people/users"
 EMAILS_TAKEN_PATH = "/api/identity/v1/internal/people/emails-taken"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 ROLES_PATH = "/api/identity/v1/internal/people/roles"
 ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
 
@@ -194,6 +197,132 @@ class IdentityClient:
             unit_scopes={k: frozenset(uuid.UUID(u) for u in v) for k, v in (body.get("unit_scopes") or {}).items()},
             member_unit_ids=frozenset(uuid.UUID(u) for u in (body.get("member_unit_ids") or [])),
         )
+
+    async def resolve_user_grants(self, user_id: uuid.UUID, organization_id: uuid.UUID) -> Actor:
+        """Resolve effective grants and unit scopes for `user_id` inside `organization_id`."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                GRANTS_PATH,
+                params={"user_id": str(user_id), "organization_id": str(organization_id), "with_units": "true"},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise AuthServiceUnavailableError() from exc
+
+        if response.status_code == 404:
+            return Actor(
+                user_id=user_id,
+                organization_id=organization_id,
+                user_type="employee",
+                name="",
+                is_superuser=False,
+                permissions=frozenset(),
+            )
+        if response.status_code >= 400:
+            raise AuthServiceUnavailableError()
+
+        body = response.json()
+        is_superuser = bool(body.get("is_superuser", False))
+        resp_org_id = body.get("organization_id")
+        if not is_superuser and resp_org_id and str(resp_org_id) != str(organization_id):
+            return Actor(
+                user_id=user_id,
+                organization_id=organization_id,
+                user_type=body.get("user_type") or "employee",
+                name=body.get("name") or "",
+                is_superuser=False,
+                permissions=frozenset(),
+            )
+
+        raw_grants = [g for g in body.get("grants", []) if g.get("permission")]
+        codes = frozenset(g["permission"] for g in raw_grants)
+        if "own_records_only" in body:
+            own_only = frozenset(body["own_records_only"])
+        else:
+            own_only = frozenset(
+                code for code in codes if all(g.get("self_only") for g in raw_grants if g["permission"] == code)
+            )
+
+        unit_scopes: dict[str, frozenset[uuid.UUID]] = {}
+        if body.get("unit_scopes") is not None:
+            unit_scopes = {
+                code: frozenset(uuid.UUID(uid) for uid in unit_ids)
+                for code, unit_ids in body["unit_scopes"].items()
+            }
+        elif not is_superuser:
+            for code in codes:
+                code_grants = [g for g in raw_grants if g["permission"] == code]
+                if any(g.get("scope_path") is None and not g.get("self_only") for g in code_grants):
+                    continue
+                unit_ids_for_code: set[uuid.UUID] = set()
+                for g in code_grants:
+                    path = g.get("scope_path")
+                    if path and not g.get("self_only"):
+                        tail = [part for part in path.strip("/").split("/") if part]
+                        if tail:
+                            unit_ids_for_code.add(uuid.UUID(tail[-1]))
+                if unit_ids_for_code:
+                    unit_scopes[code] = frozenset(unit_ids_for_code)
+
+        return Actor(
+            user_id=uuid.UUID(body["user_id"]) if body.get("user_id") else user_id,
+            organization_id=organization_id,
+            user_type=body.get("user_type") or "employee",
+            name=body.get("name") or "",
+            is_superuser=is_superuser,
+            permissions=codes,
+            own_records_only=own_only,
+            unit_scopes=unit_scopes,
+            member_unit_ids=frozenset(uuid.UUID(uid) for uid in (body.get("member_unit_ids") or [])),
+        )
+
+    async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict[uuid.UUID, IdentityOrgUnit]:
+        unique = list(dict.fromkeys(unit_ids))
+        if not unique:
+            return {}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        units: dict[uuid.UUID, IdentityOrgUnit] = {}
+        for start in range(0, len(unique), 200):
+            chunk = unique[start : start + 200]
+            try:
+                response = await self._http.get(
+                    ORG_UNITS_PATH,
+                    params=[("organization_id", str(organization_id)), *(("unit_id", str(u)) for u in chunk)],
+                    headers=headers,
+                )
+            except httpx.HTTPError:
+                continue
+            if response.status_code >= 400:
+                continue
+            for row in response.json().get("data", []):
+                units[uuid.UUID(row["id"])] = IdentityOrgUnit(
+                    id=uuid.UUID(row["id"]), code=row.get("code", ""), name=row["name"], status=row["status"]
+                )
+        return units
+
+    async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        unique = list(dict.fromkeys(user_ids))
+        if not unique:
+            return {}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        names: dict[uuid.UUID, str] = {}
+        for start in range(0, len(unique), 200):
+            chunk = unique[start : start + 200]
+            try:
+                response = await self._http.get(
+                    PEOPLE_NAMES_PATH,
+                    params=[("organization_id", str(organization_id)), *(("user_id", str(u)) for u in chunk)],
+                    headers=headers,
+                )
+            except httpx.HTTPError:
+                continue
+            if response.status_code >= 400:
+                continue
+            for row in response.json().get("data", []):
+                if row.get("id") and row.get("name"):
+                    names[uuid.UUID(row["id"])] = row["name"]
+        return names
 
     async def list_employees(
         self,
