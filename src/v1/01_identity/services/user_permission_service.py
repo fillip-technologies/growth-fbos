@@ -32,6 +32,10 @@ from services.access_control import Actor, Grant
 
 logger = logging.getLogger("identity.user_permission_service")
 
+# Whoever manages people's access may hand out a role preset People can assign (every role but
+# System Administrator) even where the role holds more than they do themselves.
+PERM_ACCESS_MANAGE = "identity.user_permission.manage"
+
 
 @dataclass
 class ResolvedGrant:
@@ -43,6 +47,8 @@ class ResolvedGrant:
     self_only: bool
     valid_to: Optional[datetime]
     source_role_id: Optional[uuid.UUID] = None
+    # Comes from a role preset People can assign (see `may_grant`).
+    from_assignable_role: bool = False
 
     @property
     def key(self) -> tuple[str, Optional[uuid.UUID]]:
@@ -79,7 +85,17 @@ def _merge(existing: ResolvedGrant, incoming: ResolvedGrant) -> ResolvedGrant:
         self_only=existing.self_only and incoming.self_only,
         valid_to=valid_to,
         source_role_id=existing.source_role_id or incoming.source_role_id,
+        from_assignable_role=_merged_from_assignable_role(existing, incoming),
     )
+
+
+def _merged_from_assignable_role(existing: ResolvedGrant, incoming: ResolvedGrant) -> bool:
+    # The merged grant is as broad as the broader of the two, so it only counts as coming from an
+    # assignable role when that broader one does: a direct grant must not ride on a preset's.
+    if existing.self_only == incoming.self_only:
+        return existing.from_assignable_role or incoming.from_assignable_role
+    broader = incoming if existing.self_only else existing
+    return broader.from_assignable_role
 
 
 def _same_preset(assignment: RoleAssignment, preset: ResolvedPreset) -> bool:
@@ -154,13 +170,15 @@ class UserPermissionService:
                 errors.append({"field": f"{field}.code", "issue": f"Unknown permission '{item.code}'"})
                 continue
             if scope_ok:
+                source_role = self._source_role(source_roles, item)
                 add(ResolvedGrant(
                     code=item.code,
                     scope_unit_id=item.scope_unit_id,
                     scope_path=scope_paths.get(item.scope_unit_id) if item.scope_unit_id else None,
                     self_only=item.self_only,
                     valid_to=item.valid_to,
-                    source_role_id=self._source_role_id(source_roles, item),
+                    source_role_id=source_role.id if source_role else None,
+                    from_assignable_role=bool(source_role and source_role.assignable_by_people),
                 ))
 
         resolved_presets: list[ResolvedPreset] = []
@@ -197,6 +215,7 @@ class UserPermissionService:
                     self_only=item.self_only,
                     valid_to=item.valid_to,
                     source_role_id=role.id,
+                    from_assignable_role=role.assignable_by_people,
                 ))
 
         if errors:
@@ -224,14 +243,14 @@ class UserPermissionService:
         return {role.code.lower(): role for role in roles}
 
     @staticmethod
-    def _source_role_id(source_roles: dict[str, Role], item: PermissionGrantInput) -> Optional[uuid.UUID]:
+    def _source_role(source_roles: dict[str, Role], item: PermissionGrantInput) -> Optional[Role]:
         # Only a tag: roles change after they are applied, so a stale one is dropped, never refused.
         if not item.source_role_code:
             return None
         role = source_roles.get(item.source_role_code.lower())
         if role is None or item.code not in {rp.permission_code for rp in role.role_permissions}:
             return None
-        return role.id
+        return role
 
     async def _find_role(
         self, session: AsyncSession, organization_id: uuid.UUID, preset: RolePresetInput
@@ -245,10 +264,29 @@ class UserPermissionService:
             query = query.where(func.lower(Role.code) == preset.role_code.lower())
         return (await session.execute(query)).unique().scalar_one_or_none()
 
+    @staticmethod
+    def may_grant(actor: Actor, grant: Grant, from_assignable_role: bool = False) -> bool:
+        """
+        No escalation: an actor hands out (or takes away) only access they hold at least as broadly.
+        The one exception: access that comes from a role People can assign, for an actor who manages
+        people's access at least that broadly, so HR can give anyone a standard role.
+        """
+        if actor.can_grant(grant):
+            return True
+        if not from_assignable_role:
+            return False
+        return actor.can_grant(Grant(PERM_ACCESS_MANAGE, grant.scope_unit_id, grant.scope_path, False))
+
+    async def assignable_role_ids(self, session: AsyncSession, organization_id: uuid.UUID) -> set[uuid.UUID]:
+        """This organization's roles People can assign: the source roles `may_grant` lets through."""
+        return set((await session.execute(
+            select(Role.id).where(Role.organization_id == organization_id, Role.assignable_by_people.is_(True))
+        )).scalars().all())
+
     def assert_can_grant(self, actor: Actor, grants: list[ResolvedGrant]) -> None:
-        """No escalation: an actor can only hand out access they hold at least as broadly."""
+        """No escalation, except for role presets People can assign (see `may_grant`)."""
         for grant in grants:
-            if not actor.can_grant(grant.as_grant()):
+            if not self.may_grant(actor, grant.as_grant(), grant.from_assignable_role):
                 raise PermissionDeniedError(
                     grant.code,
                     f"You can't grant '{grant.code}' beyond the access you hold yourself",
@@ -360,8 +398,9 @@ class UserPermissionService:
 
         self.assert_can_grant(actor, added + changed)
         self.assert_extra_access_ends(user, added + changed, [])
+        assignable = await self.assignable_role_ids(session, user.organization_id)
         for row in removed_rows + [current[g.key] for g in changed]:
-            if not actor.can_grant(row_as_grant(row)):
+            if not self.may_grant(actor, row_as_grant(row), row.source_role_id in assignable):
                 raise PermissionDeniedError(
                     row.permission_code,
                     f"You can't remove '{row.permission_code}': it is broader than the access you hold",
