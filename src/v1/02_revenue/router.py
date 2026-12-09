@@ -5,6 +5,7 @@ from routes.client_services import router as client_services_router
 from routes.billing_schedules import router as billing_schedules_router
 from routes.client_tax_profiles import router as client_tax_profiles_router
 from routes.clients import router as clients_router
+from routes.client_imports import router as client_imports_router
 from routes.collections import router as collections_router
 from routes.contracts import router as contracts_router
 from routes.finance_settings import router as finance_settings_router
@@ -32,6 +33,7 @@ core_router.include_router(summaries_router)
 core_router.include_router(journeys_router)
 core_router.include_router(search_router)
 core_router.include_router(clients_router)
+core_router.include_router(client_imports_router)
 core_router.include_router(client_tax_profiles_router)
 core_router.include_router(client_services_router)
 core_router.include_router(offerings_router)

@@ -32,6 +32,7 @@ from exceptions import (
     LeadImportNotFoundError,
     LeadImportTooManyRowsError,
 )
+from models.client import Client
 from models.lead import Lead
 from models.lead_import import LeadImport, LeadImportRow
 from permissions import LEAD_WRITE
@@ -123,6 +124,10 @@ COLUMNS: list[ColumnFormat] = [
     ColumnFormat(
         key="business_line", label="Business line", required="no", example="Web development",
         description="Business line or vertical, kept with the imported details for now.",
+    ),
+    ColumnFormat(
+        key="customer_code", label="Customer code", required="no", example="ACME-001",
+        description="For a converted lead, the code (or external_ref) of the already-imported customer it became.",
     ),
 ]
 KNOWN_COLUMNS = {column.key for column in COLUMNS}
@@ -271,10 +276,19 @@ def check_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
         row.warn("status", "lost is recorded as disqualified.")
         status = "disqualified"
     if status == "converted":
-        row.error("status", "Converted leads are imported with their customer: import customers first.")
+        pass
     elif status not in STATUSES:
-        row.error("status", f"'{cells['status']}' is not a lead status: use {', '.join(STATUSES)} or lost.")
+        row.error("status", f"'{cells['status']}' is not a lead status: use {', '.join(STATUSES)}, converted or lost.")
     data["status"] = status
+
+    customer_code = _text(row, cells, "customer_code", 100)
+    if status == "converted" and not customer_code:
+        row.error("customer_code", "A converted lead needs customer_code naming the customer it became.")
+    elif status != "converted" and customer_code:
+        row.warn("customer_code", "customer_code is only used when status is converted; left out.")
+        customer_code = None
+    data["customer_code"] = customer_code
+    data["client_id"] = None
 
     reason = column_key(cells.get("loss_reason", ""))
     if status == "disqualified":
@@ -289,8 +303,8 @@ def check_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
         data["loss_reason"] = None
 
     follow_up = _date(row, cells, "next_follow_up_on")
-    if follow_up is not None and status == "disqualified":
-        row.warn("next_follow_up_on", "A disqualified lead has no follow-up; left out.")
+    if follow_up is not None and status in ("disqualified", "converted"):
+        row.warn("next_follow_up_on", f"A {status} lead has no follow-up; left out.")
         follow_up = None
     elif follow_up is not None and follow_up < today:
         row.warn("next_follow_up_on", "The follow-up date has passed: the lead will show as overdue.")
@@ -519,6 +533,11 @@ async def check_rows(
         {c.data["contact_email"] for c in checked.values() if c.data["contact_email"]},
         {c.data["contact_phone"] for c in checked.values() if c.data["contact_phone"]},
     )
+    customers_by_code, customers_by_ref = await _customers_for_converted(
+        session,
+        org_id,
+        {c.data["customer_code"] for c in checked.values() if c.data["status"] == "converted" and c.data.get("customer_code")},
+    )
 
     first_row_of_ref: dict[str, int] = {}
     kept: list[LeadImportRow] = []
@@ -526,6 +545,14 @@ async def check_rows(
         row = checked[row_no]
         data = row.data
         _place_owner(row, owners)
+        if data["status"] == "converted" and data.get("customer_code"):
+            ccode = data["customer_code"]
+            client = customers_by_code.get(ccode.lower()) or customers_by_ref.get(ccode)
+            if client is None:
+                row.error("customer_code", f"No customer has code '{ccode}': import customers before converted leads.")
+            else:
+                data["client_id"] = str(client.id)
+                data["customer_code"] = client.code
         ref = data["external_ref"]
         action = "create"
         if ref:
@@ -573,6 +600,44 @@ def _place_owner(row: CheckedRow, owners: dict[str, uuid.UUID]) -> None:
     row.data["imported"] = {**row.data["imported"], "owner_email": email}
 
 
+async def _customers_for_converted(
+    session: AsyncSession, org_id: uuid.UUID, codes: set[str]
+) -> tuple[dict[str, Client], dict[str, Client]]:
+    if not codes:
+        return {}, {}
+    lower_codes = {c.lower() for c in codes}
+    rows = await session.execute(
+        select(Client).where(
+            Client.organization_id == org_id,
+            or_(func.lower(Client.code).in_(lower_codes), Client.external_ref.in_(codes)),
+        )
+    )
+    by_code: dict[str, Client] = {}
+    by_ref: dict[str, Client] = {}
+    for client in rows.scalars():
+        by_code[client.code.lower()] = client
+        if client.external_ref:
+            by_ref[client.external_ref] = client
+    return by_code, by_ref
+
+
+async def _link_converted_leads(session: AsyncSession, job: LeadImport) -> None:
+    rows = (
+        await session.execute(
+            select(LeadImportRow, Lead)
+            .join(Lead, Lead.id == LeadImportRow.lead_id)
+            .where(LeadImportRow.import_id == job.id, Lead.status == "converted")
+        )
+    ).all()
+    for imp_row, lead in rows:
+        client_id_str = (imp_row.data or {}).get("client_id")
+        if client_id_str:
+            lead.client_id = uuid.UUID(client_id_str)
+            lead.converted_at = lead.created_at
+            lead.converted_by_user_id = lead.owner_user_id
+    await session.flush()
+
+
 # --- Importing -----------------------------------------------------------------------------
 
 
@@ -593,6 +658,7 @@ async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_er
 
     try:
         await _write_rows(session, actor, job)
+        await _link_converted_leads(session, job)
     except SQLAlchemyError as exc:
         logger.exception("Lead import %s failed; nothing was imported", import_id)
         await session.rollback()
