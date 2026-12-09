@@ -25,8 +25,10 @@ from exceptions import (
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_BY_EMAIL_PATH = "/api/identity/v1/internal/people/by-email"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
+ORG_UNITS_BY_CODE_PATH = "/api/identity/v1/internal/org-units/by-code"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
 
@@ -46,6 +48,7 @@ class OrgUnit:
     id: uuid.UUID
     name: str
     status: str
+    code: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,7 +190,53 @@ class IdentityClient:
             raise OrgUnitsUnavailableError()
         try:
             return {
-                uuid.UUID(u["id"]): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"])
+                uuid.UUID(u["id"]): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u.get("code", ""))
+                for u in response.json()["data"]
+            }
+        except (ValueError, KeyError, TypeError) as exc:
+            raise OrgUnitsUnavailableError() from exc
+
+    async def people_by_email(
+        self, organization_id: uuid.UUID, emails: list[str], permission: Optional[str] = None
+    ) -> dict[str, Person]:
+        """Lower-cased email -> active Person for the given emails."""
+        if not emails:
+            return {}
+        params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+        params.extend(("email", e) for e in emails)
+        if permission:
+            params.append(("permission", permission))
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_BY_EMAIL_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleNamesUnavailableError() from exc
+        if response.status_code >= 400:
+            raise PeopleNamesUnavailableError()
+        try:
+            return {
+                p["email"].lower(): Person(id=uuid.UUID(p["id"]), name=p["name"])
+                for p in response.json()["data"]
+            }
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PeopleNamesUnavailableError() from exc
+
+    async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, OrgUnit]:
+        """Lower-cased unit code -> OrgUnit for active/known org units."""
+        if not codes:
+            return {}
+        params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+        params.extend(("code", c) for c in codes)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(ORG_UNITS_BY_CODE_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise OrgUnitsUnavailableError() from exc
+        if response.status_code >= 400:
+            raise OrgUnitsUnavailableError()
+        try:
+            return {
+                u["code"].lower(): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u["code"])
                 for u in response.json()["data"]
             }
         except (ValueError, KeyError, TypeError) as exc:

@@ -1,0 +1,111 @@
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Query, status
+
+from dependencies import CurrentActor, DatabaseSession, People, Revenue, require_permission
+from permissions import WORK_UNIT_IMPORT
+from schemas.project_import import (
+    ProjectImportCheckResponse,
+    ProjectImportCreate,
+    ProjectImportFormat,
+    ProjectImportKind,
+    ProjectImportResponse,
+    ProjectImportRowsBatch,
+    ProjectImportRowsPage,
+    ProjectImportRun,
+)
+from services import project_import
+from services.project_import import ProjectImportFailedError
+
+router = APIRouter(
+    prefix="/project-imports",
+    tags=["work-units"],
+    dependencies=[Depends(require_permission(WORK_UNIT_IMPORT))],
+)
+
+
+def _started_by_name(actor: CurrentActor, started_by: uuid.UUID) -> Optional[str]:
+    return actor.name if started_by == actor.user_id else None
+
+
+@router.get("/format", response_model=ProjectImportFormat)
+async def get_project_import_format(kind: ProjectImportKind = Query("projects")) -> ProjectImportFormat:
+    return project_import.format_for(kind)
+
+
+@router.get("", response_model=list[ProjectImportResponse])
+async def list_project_imports(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    kind: Optional[ProjectImportKind] = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+) -> list[ProjectImportResponse]:
+    jobs = await project_import.list_imports(session, actor.organization_id, kind, limit)
+    return [await project_import.to_response(session, job, _started_by_name(actor, job.started_by)) for job in jobs]
+
+
+@router.post("", response_model=ProjectImportResponse, status_code=status.HTTP_201_CREATED)
+async def start_project_import(
+    payload: ProjectImportCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> ProjectImportResponse:
+    job = await project_import.start(session, actor, payload)
+    await session.commit()
+    return await project_import.to_response(session, job, actor.name)
+
+
+@router.get("/{import_id}", response_model=ProjectImportResponse)
+async def get_project_import(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> ProjectImportResponse:
+    job = await project_import.get(session, actor.organization_id, import_id)
+    return await project_import.to_response(session, job, _started_by_name(actor, job.started_by))
+
+
+@router.post("/{import_id}/rows", response_model=ProjectImportCheckResponse)
+async def check_project_import_rows(
+    import_id: uuid.UUID,
+    payload: ProjectImportRowsBatch,
+    session: DatabaseSession,
+    identity: People,
+    revenue: Revenue,
+    actor: CurrentActor,
+) -> ProjectImportCheckResponse:
+    job, checked_rows = await project_import.check_rows(
+        session, identity, revenue, actor.organization_id, import_id, payload.rows
+    )
+    await session.commit()
+    return ProjectImportCheckResponse(
+        project_import=await project_import.to_response(session, job, _started_by_name(actor, job.started_by)),
+        rows=[project_import.row_response(row) for row in checked_rows],
+    )
+
+
+@router.get("/{import_id}/rows", response_model=ProjectImportRowsPage)
+async def list_project_import_rows(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    problems_only: bool = Query(False),
+    after_row: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+) -> ProjectImportRowsPage:
+    return await project_import.list_rows(session, actor.organization_id, import_id, problems_only, after_row, limit)
+
+
+@router.post("/{import_id}/run", response_model=ProjectImportResponse)
+async def run_project_import(
+    import_id: uuid.UUID,
+    payload: ProjectImportRun,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> ProjectImportResponse:
+    job = await project_import.run(session, actor, import_id, payload.skip_errors)
+    await session.commit()
+    if job.status == "failed":
+        raise ProjectImportFailedError(job.id)
+    return await project_import.to_response(session, job, _started_by_name(actor, job.started_by))

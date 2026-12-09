@@ -1,12 +1,14 @@
 from datetime import date
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
 
 from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
 from exceptions import InvalidDateRangeError
+from models.client import Client
 from models.invoice import Invoice
 from schemas.revenue_feed import RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
@@ -99,5 +101,48 @@ async def list_revenue_actuals(
                 currency=doc.currency,
             )
             for doc in documents
+        ]
+    )
+
+
+class InternalClientRef(BaseModel):
+    id: uuid.UUID
+    code: str
+    external_ref: Optional[str] = None
+    name: str
+    status: str
+
+
+class InternalClientListResponse(BaseModel):
+    data: list[InternalClientRef]
+
+
+@router.get(
+    "/clients/by-code",
+    response_model=InternalClientListResponse,
+    summary="Customers of an organization looked up by code or external_ref (internal)",
+)
+async def list_clients_by_code(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    code: list[str] = Query(...),
+) -> InternalClientListResponse:
+    """Delivery checks imported projects' customer_code against Revenue's customers."""
+    wanted = list(dict.fromkeys(c.strip() for c in code if c.strip()))[:200]
+    if not wanted:
+        return InternalClientListResponse(data=[])
+    lower_wanted = {c.lower() for c in wanted}
+    clients = (
+        await session.execute(
+            select(Client).where(
+                Client.organization_id == organization_id,
+                or_(func.lower(Client.code).in_(lower_wanted), Client.external_ref.in_(wanted)),
+            )
+        )
+    ).scalars().all()
+    return InternalClientListResponse(
+        data=[
+            InternalClientRef(id=c.id, code=c.code, external_ref=c.external_ref, name=c.name, status=c.status)
+            for c in clients
         ]
     )

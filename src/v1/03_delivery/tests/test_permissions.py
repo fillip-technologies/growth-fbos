@@ -165,6 +165,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", f"/boards/{uuid.uuid4()}/columns", permissions.WORK_UNIT_READ),
         ("post", f"/work-units/{uuid.uuid4()}/budgets", permissions.WORK_UNIT_WRITE),
         ("get", f"/customer-boards/{uuid.uuid4()}", permissions.WORK_UNIT_READ),
+        ("get", "/project-imports/format", permissions.WORK_UNIT_IMPORT),
+        ("post", "/project-imports", permissions.WORK_UNIT_IMPORT),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

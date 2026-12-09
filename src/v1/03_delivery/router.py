@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from routes.boards import router as boards_router
 from routes.internal import router as internal_router
+from routes.project_imports import router as project_imports_router
 from routes.routing import router as routing_router
 from routes.settings import router as settings_router
 from routes.summaries import router as summaries_router
@@ -12,6 +13,7 @@ from routes.workflows import router as workflows_router
 
 core_router = APIRouter()
 core_router.include_router(work_units_router)
+core_router.include_router(project_imports_router)
 core_router.include_router(workflows_router)
 core_router.include_router(task_types_router)
 core_router.include_router(tasks_router)

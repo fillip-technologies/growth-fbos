@@ -59,3 +59,32 @@ async def test_client_states_needs_the_internal_token(async_client, monkeypatch)
     assert (await async_client.post(STATES_PATH, json=body)).status_code == 403
     res = await async_client.post(STATES_PATH, json=body, headers={"X-FBOS-Internal-Token": "s3cret"})
     assert res.status_code == 200 and res.json() == {"states": {}}
+
+
+async def test_clients_by_code_matches_code_or_external_ref_within_org(async_client, db_session):
+    import uuid
+
+    from models.client import Client
+    from tests.conftest import TEST_USER_ID
+
+    acme = Client(
+        organization_id=TEST_ORG_ID, code="ACME-001", external_ref="EXT-A", name="Acme", client_type="company", owner_user_id=TEST_USER_ID
+    )
+    other = Client(
+        organization_id=uuid.uuid4(), code="ACME-001", name="Other Acme", client_type="company", owner_user_id=TEST_USER_ID
+    )
+    db_session.add_all([acme, other])
+    await db_session.commit()
+
+    res = await async_client.get(
+        "/api/revenue/v1/internal/clients/by-code",
+        params={"organization_id": str(TEST_ORG_ID), "code": ["acme-001", "NOPE"]},
+    )
+    assert res.status_code == 200, res.text
+    assert [row["id"] for row in res.json()["data"]] == [str(acme.id)]
+
+    res_ext = await async_client.get(
+        "/api/revenue/v1/internal/clients/by-code",
+        params={"organization_id": str(TEST_ORG_ID), "code": ["EXT-A"]},
+    )
+    assert res_ext.status_code == 200 and [row["id"] for row in res_ext.json()["data"]] == [str(acme.id)]

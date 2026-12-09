@@ -92,6 +92,23 @@ async def org_units(session: AsyncSession, organization_id: uuid.UUID, unit_ids:
     )
 
 
+async def org_units_by_code(session: AsyncSession, organization_id: uuid.UUID, codes: list[str]) -> UnitsResponse:
+    """Org units matching any of `codes` (any case, at most NAMES_LIMIT); unknown codes are left out."""
+    wanted = list(dict.fromkeys(c.strip().lower() for c in codes if c.strip()))[:NAMES_LIMIT]
+    if not wanted:
+        return UnitsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(OrgUnit)
+            .where(OrgUnit.organization_id == organization_id, func.lower(OrgUnit.code).in_(wanted))
+            .order_by(OrgUnit.name)
+        )
+    ).scalars().all()
+    return UnitsResponse(
+        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+    )
+
+
 async def people_names(session: AsyncSession, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> PeopleResponse:
     """
     The names of these users of the organization, whatever their status: other services show

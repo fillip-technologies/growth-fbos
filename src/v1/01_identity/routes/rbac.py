@@ -34,6 +34,7 @@ from services.unit_members import (
     NAMES_LIMIT,
     active_people,
     org_units,
+    org_units_by_code,
     people_by_email,
     people_names,
     unit_heads,
@@ -451,6 +452,23 @@ async def list_org_units_internal(
     """
     verify_internal_caller(x_fbos_internal_token)
     return await org_units(db, organization_id, unit_id)
+
+
+@internal_router.get(
+    "/org-units/by-code",
+    response_model=UnitsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Org units of an organization looked up by code (internal)",
+)
+async def list_org_units_by_code_internal(
+    organization_id: uuid.UUID = Query(..., description="The organization the caller acts in"),
+    code: list[str] = Query(..., description=f"The unit codes to look up, any case (at most {NAMES_LIMIT})"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> UnitsResponse:
+    """Delivery checks imported projects' owning_unit_code against active organization units."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await org_units_by_code(db, organization_id, code)
 
 
 @internal_router.get(
