@@ -107,6 +107,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.support.write", "delivery", "Create, assign, escalate, resolve and close support tickets"),
     ("delivery.dev.read", "delivery", "View software requirements, sprints, releases and PR links"),
     ("delivery.dev.write", "delivery", "Create and manage software sprints, backlog requirements, PR links and releases"),
+    ("delivery.qa.read", "delivery", "View QA test cases, test runs, defects and release sign-offs"),
+    ("delivery.qa.write", "delivery", "Create and execute QA test cases, test runs, defects and release sign-offs"),
     ("delivery.summary.read", "delivery", "View company-wide project counts and project costs by category (CEO Command Center)"),
     ("control.approval.read", "control", "View approval requests and policies, decide the requests waiting for you and delegate your own approvals (own records only: just the requests you raised or are asked to decide)"),
     ("control.approval.write", "control", "Raise approval requests and cancel the ones you raised"),

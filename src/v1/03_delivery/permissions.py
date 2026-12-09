@@ -41,5 +41,9 @@ SUPPORT_WRITE = "delivery.support.write"
 DEV_READ = "delivery.dev.read"
 DEV_WRITE = "delivery.dev.write"
 
+# QA & testing (M8).
+QA_READ = "delivery.qa.read"
+QA_WRITE = "delivery.qa.write"
+
 # The business summary (CEO Command Center): company-wide project counts and costs, totals only.
 SUMMARY_READ = "delivery.summary.read"

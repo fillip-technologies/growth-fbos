@@ -21,6 +21,7 @@ from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Tran
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitService
 from models.project_import import ProjectImport, ProjectImportRow
 from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
 from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import Baseline, ProgressSnapshot, StatusHistory
@@ -95,4 +96,10 @@ __all__ = [
     "DevSprint",
     "DevRequirement",
     "DevRelease",
+    # QA & testing (M8)
+    "QaTestCase",
+    "QaTestRun",
+    "QaTestRunResult",
+    "QaDefect",
+    "QaReleaseSignoff",
 ]

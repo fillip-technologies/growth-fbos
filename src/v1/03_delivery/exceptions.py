@@ -995,3 +995,21 @@ class DevReleaseNotFoundError(DeliveryServiceError):
     def __init__(self, release_id: Optional[str] = None) -> None:
         msg = f"Release '{release_id}' not found" if release_id else "Release not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "DEV_RELEASE_NOT_FOUND", msg)
+
+
+class QaTestCaseNotFoundError(DeliveryServiceError):
+    def __init__(self, case_id: Optional[str] = None) -> None:
+        msg = f"Test case '{case_id}' not found" if case_id else "Test case not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_TEST_CASE_NOT_FOUND", msg)
+
+
+class QaTestRunNotFoundError(DeliveryServiceError):
+    def __init__(self, run_id: Optional[str] = None) -> None:
+        msg = f"Test run '{run_id}' not found" if run_id else "Test run not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_TEST_RUN_NOT_FOUND", msg)
+
+
+class QaDefectNotFoundError(DeliveryServiceError):
+    def __init__(self, defect_id: Optional[str] = None) -> None:
+        msg = f"Defect '{defect_id}' not found" if defect_id else "Defect not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_DEFECT_NOT_FOUND", msg)
