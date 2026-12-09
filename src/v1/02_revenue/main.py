@@ -16,6 +16,7 @@ from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 from services.mail_client import mail_client
 from services.notification_client import notification_client
+from services.service_renewal_reminders import start_reminder_loop
 from services.website_lead_import import start_import_loop
 from services.website_leads_client import website_leads_client
 from utils.timing import ServerTimingMiddleware
@@ -56,11 +57,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings.website_leads_organization_id,
                 settings.website_leads_import_interval_seconds,
             )
+        reminder_task = None
+        if settings.service_renewal_reminders_enabled:
+            reminder_task = start_reminder_loop(
+                notification_client,
+                settings.service_renewal_reminder_days,
+                settings.service_renewal_reminder_interval_seconds,
+            )
         yield
-        if import_task is not None:
-            import_task.cancel()
+        for task in (import_task, reminder_task):
+            if task is None:
+                continue
+            task.cancel()
             with suppress(asyncio.CancelledError):
-                await import_task
+                await task
         website_leads_client.stop()
         await website_leads_client.drain()
         notification_client.stop()

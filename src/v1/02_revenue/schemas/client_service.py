@@ -58,6 +58,17 @@ class ServiceProviderUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class ProviderUsage(BaseModel):
+    """What a provider's active services add up to across clients."""
+
+    active_services: int = 0
+    clients: int = 0
+    # Recurring amounts turned into a year (monthly x 12, quarterly x 4...), one entry per currency.
+    # One-time and "other" cycles are left out.
+    yearly_cost: list[Money] = Field(default_factory=list)
+    yearly_price: list[Money] = Field(default_factory=list)
+
+
 class ServiceProviderResponse(BaseModel):
     id: uuid.UUID
     name: str
@@ -68,6 +79,7 @@ class ServiceProviderResponse(BaseModel):
     website: Optional[str] = None
     notes: Optional[str] = None
     version: int
+    usage: ProviderUsage = Field(default_factory=ProviderUsage)
 
 
 class ProviderRef(BaseModel):
@@ -88,7 +100,8 @@ class ClientServiceCreate(BaseModel):
     end_date: Optional[date] = None
     renewal_date: Optional[date] = None
     auto_renew: bool = False
-    cost: Optional[Money] = None
+    cost: Optional[Money] = Field(None, description="What the service costs us")
+    price: Optional[Money] = Field(None, description="What we charge the client; same currency as cost")
     billing_cycle: Optional[BillingCycle] = None
     status: ServiceStatus = "active"
     attributes: Optional[dict] = Field(None, description="Free-form details specific to this kind of service")
@@ -98,6 +111,8 @@ class ClientServiceCreate(BaseModel):
     def _check_dates(self) -> "ClientServiceCreate":
         if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValueError("end_date must be on or after start_date")
+        if self.cost and self.price and self.cost.currency != self.price.currency:
+            raise ValueError("cost and price must be in the same currency")
         return self
 
 
@@ -112,6 +127,7 @@ class ClientServiceUpdate(BaseModel):
     renewal_date: Optional[date] = None
     auto_renew: Optional[bool] = None
     cost: Optional[Money] = None
+    price: Optional[Money] = None
     billing_cycle: Optional[BillingCycle] = None
     status: Optional[ServiceStatus] = None
     attributes: Optional[dict] = None
@@ -131,6 +147,9 @@ class ClientServiceResponse(BaseModel):
     renewal_date: Optional[date] = None
     auto_renew: bool
     cost: Optional[Money] = None
+    price: Optional[Money] = None
+    # price - cost, when both are set.
+    margin: Optional[Money] = None
     billing_cycle: Optional[str] = None
     status: str
     attributes: dict = Field(default_factory=dict)

@@ -80,7 +80,11 @@ class ClientServiceRecord(Base):
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     renewal_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
     auto_renew: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The renewal date the owner was last reminded about; a new renewal date is reminded again.
+    renewal_reminded_for: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # What the service costs us, and what we charge the client for it; both in `currency`.
     cost: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
+    price: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     billing_cycle: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
