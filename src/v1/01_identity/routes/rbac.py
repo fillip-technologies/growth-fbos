@@ -239,11 +239,15 @@ async def revoke_role_assignment(
 )
 async def get_effective_grants(
     user_id: uuid.UUID = Query(..., description="User ID to compute grants for"),
+    organization_id: Optional[uuid.UUID] = Query(None, description="Target organization (enforces membership / client ownership)"),
+    with_units: bool = Query(False, description="Include unit_scopes and member_unit_ids for unit-scoped services"),
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
     db: AsyncSession = Depends(get_db_session),
 ) -> GrantsResponse:
     verify_internal_caller(x_fbos_internal_token)
-    return await rbac_service.get_effective_grants(session=db, user_id=user_id)
+    return await rbac_service.get_effective_grants(
+        session=db, user_id=user_id, organization_id=organization_id, with_units=with_units
+    )
 
 
 @internal_router.get(

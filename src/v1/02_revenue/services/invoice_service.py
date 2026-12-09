@@ -8,7 +8,7 @@ treatment and never mark an invoice paid; write-offs change no tax.
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Iterable, List, Optional
 import uuid
 
@@ -18,14 +18,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import (
     ClientNotFoundError,
     ContractNotFoundError,
+    InvalidDateRangeError,
     InvalidStateTransitionError,
     InvoiceAlreadyIssuedError,
     InvoiceNotFoundError,
     InvoiceNotIssuedError,
     InvoicePdfNotAvailableError,
     OfferingNotFoundError,
+    PermissionDeniedError,
     PreconditionRequiredError,
     ProformaNotIssuableError,
+    RevenueServiceError,
     VersionConflictError,
 )
 from finance import policies
@@ -408,6 +411,58 @@ def _client_snapshot(client: Client) -> dict:
 # ---------------------------------------------------------------- service
 
 
+def _build_invoice_query(
+    org_id: uuid.UUID,
+    *,
+    status: Optional[str] = None,
+    client_id: Optional[uuid.UUID] = None,
+    contract_id: Optional[uuid.UUID] = None,
+    issue_from: Optional[date] = None,
+    issue_to: Optional[date] = None,
+    doc_type: Optional[str] = None,
+    q: Optional[str] = None,
+    customer: Optional[str] = None,
+):
+    query = select(Invoice, Client).join(Client, Client.id == Invoice.client_id).where(Invoice.organization_id == org_id)
+    if doc_type:
+        query = query.where(Invoice.doc_type == doc_type)
+    term = search_term(q)
+    if term:
+        query = query.where(or_(
+            contains(term, Invoice.invoice_no), customer_matches(term),
+            Invoice.contract_id.in_(contract_ids_from_opportunities_matching(term)),
+        ))
+    if customer and customer.strip():
+        cust_raw = customer.strip()
+        try:
+            cust_uuid = uuid.UUID(cust_raw)
+        except ValueError:
+            query = query.where(customer_matches(cust_raw.lower()))
+        else:
+            query = query.where(Invoice.client_id == cust_uuid)
+    if status:
+        query = query.where(Invoice.status == status)
+    if client_id:
+        query = query.where(Invoice.client_id == client_id)
+    if contract_id:
+        query = query.where(Invoice.contract_id == contract_id)
+    if issue_from:
+        query = query.where(Invoice.issue_date >= issue_from)
+    if issue_to:
+        query = query.where(Invoice.issue_date <= issue_to)
+    return query
+
+
+def _days_overdue(invoice: Invoice, today: date) -> int:
+    if invoice.due_date is None:
+        return 0
+    if invoice.status not in ("issued", "partially_paid", "overdue"):
+        return 0
+    if to_decimal(invoice.balance_due) <= 0:
+        return 0
+    return max(0, (today - invoice.due_date).days)
+
+
 class InvoiceService:
     @staticmethod
     async def list_invoices(
@@ -423,25 +478,16 @@ class InvoiceService:
         doc_type: Optional[str] = None,
         q: Optional[str] = None,
     ) -> PageResponse[InvoiceResponse]:
-        query = select(Invoice, Client).join(Client, Client.id == Invoice.client_id).where(Invoice.organization_id == org_id)
-        if doc_type:
-            query = query.where(Invoice.doc_type == doc_type)
-        term = search_term(q)
-        if term:
-            query = query.where(or_(
-                contains(term, Invoice.invoice_no), customer_matches(term),
-                Invoice.contract_id.in_(contract_ids_from_opportunities_matching(term)),
-            ))
-        if status:
-            query = query.where(Invoice.status == status)
-        if client_id:
-            query = query.where(Invoice.client_id == client_id)
-        if contract_id:
-            query = query.where(Invoice.contract_id == contract_id)
-        if issue_from:
-            query = query.where(Invoice.issue_date >= issue_from)
-        if issue_to:
-            query = query.where(Invoice.issue_date <= issue_to)
+        query = _build_invoice_query(
+            org_id,
+            status=status,
+            client_id=client_id,
+            contract_id=contract_id,
+            issue_from=issue_from,
+            issue_to=issue_to,
+            doc_type=doc_type,
+            q=q,
+        )
         if cursor:
             cursor_data = decode_cursor(cursor)
             if "last_id" in cursor_data:
@@ -468,6 +514,76 @@ class InvoiceService:
             ],
             page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
         )
+
+    @staticmethod
+    async def list_sales_report_rows(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        actor,
+        *,
+        delivery=None,
+        issue_from: Optional[date] = None,
+        issue_to: Optional[date] = None,
+        status: Optional[str] = None,
+        customer: Optional[str] = None,
+        client_id: Optional[uuid.UUID] = None,
+        after: Optional[str] = None,
+        limit: int = 500,
+    ) -> tuple[list[dict], Optional[str]]:
+        """Sales report rows applying the same `revenue.invoice.read` visibility rule as `list_invoices`."""
+        if not actor.has("revenue.invoice.read"):
+            raise PermissionDeniedError("revenue.invoice.read")
+        if issue_from and issue_to and issue_to < issue_from:
+            raise InvalidDateRangeError("'issue_to' must be on or after 'issue_from'")
+
+        query = _build_invoice_query(
+            org_id,
+            status=status,
+            client_id=client_id,
+            issue_from=issue_from,
+            issue_to=issue_to,
+            customer=customer,
+        )
+        if after:
+            try:
+                after_id = uuid.UUID(after)
+            except ValueError as exc:
+                raise RevenueServiceError(422, "VALIDATION_FAILED", "Invalid 'after' cursor.") from exc
+            query = query.where(Invoice.id > after_id)
+
+        rows = list((await session.execute(query.order_by(Invoice.id.asc()).limit(limit + 1))).all())
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        next_after = str(page_rows[-1][0].id) if has_more and page_rows else None
+
+        work_unit_ids = [inv.work_unit_id for inv, _ in page_rows if inv.work_unit_id is not None]
+        project_names: dict[uuid.UUID, str] = {}
+        if work_unit_ids and delivery is not None:
+            project_names = await delivery.work_unit_names(org_id, work_unit_ids)
+
+        today = datetime.now(timezone.utc).date()
+        result_rows = [
+            {
+                "invoice_no": invoice.invoice_no,
+                "doc_type": invoice.doc_type,
+                "customer_name": client.name,
+                "project_name": project_names.get(invoice.work_unit_id) if invoice.work_unit_id else None,
+                "issue_date": invoice.issue_date.isoformat() if invoice.issue_date else None,
+                "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
+                "currency": invoice.currency,
+                "taxable_total": float(round(to_decimal(invoice.taxable_total), 2)),
+                "igst_total": float(round(to_decimal(invoice.igst_total), 2)),
+                "cgst_total": float(round(to_decimal(invoice.cgst_total), 2)),
+                "sgst_total": float(round(to_decimal(invoice.sgst_total), 2)),
+                "grand_total": float(round(to_decimal(invoice.grand_total), 2)),
+                "amount_settled": float(round(to_decimal(invoice.amount_settled), 2)),
+                "balance_due": float(round(to_decimal(invoice.balance_due), 2)),
+                "status": invoice.status,
+                "days_overdue": _days_overdue(invoice, today),
+            }
+            for invoice, client in page_rows
+        ]
+        return result_rows, next_after
 
     @staticmethod
     async def create_draft_invoice(

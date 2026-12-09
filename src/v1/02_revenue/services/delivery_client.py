@@ -16,6 +16,7 @@ from services.documents_client import SubjectRef
 from services.identity_client import relayed_error
 
 DELIVERY_API = "/api/delivery/v1"
+WORK_UNIT_NAMES_PATH = f"{DELIVERY_API}/internal/work-units/names"
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,23 @@ class DeliveryClient:
             "POST", f"{DELIVERY_API}/internal/tasks/{task_id}/completion", authorization, organization_id, json=body
         )
         return _call_tasks(response.json())
+
+    async def work_unit_names(self, organization_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Best-effort lookup of project names from Delivery; returns empty map if unavailable."""
+        unique_ids = list(dict.fromkeys(ids))
+        if not unique_ids:
+            return {}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+        params.extend(("id", str(item)) for item in unique_ids)
+        try:
+            response = await self._http.get(WORK_UNIT_NAMES_PATH, params=params, headers=headers)
+        except httpx.HTTPError:
+            return {}
+        if response.status_code >= 400:
+            return {}
+        data = response.json().get("data", [])
+        return {uuid.UUID(item["id"]): item["name"] for item in data if item.get("id") and item.get("name")}
 
     async def _send(
         self, method: str, path: str, authorization: str, organization_id: uuid.UUID, **kwargs: Any

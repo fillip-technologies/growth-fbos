@@ -17,6 +17,7 @@ import httpx
 from exceptions import AuthServiceUnavailableError, PeopleUnavailableError, RevenueServiceError
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+GRANTS_PATH = "/api/identity/v1/internal/authz/grants"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_BY_EMAIL_PATH = "/api/identity/v1/internal/people/by-email"
 
@@ -77,6 +78,46 @@ class IdentityClient:
             name=body["name"],
             is_superuser=body["is_superuser"],
             permissions=frozenset(body["permissions"]),
+        )
+
+    async def resolve_user_grants(self, user_id: uuid.UUID, organization_id: uuid.UUID) -> Actor:
+        """Resolve effective grants for `user_id` inside `organization_id` via /internal/authz/grants."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                GRANTS_PATH,
+                params={"user_id": str(user_id), "organization_id": str(organization_id), "with_units": "true"},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise AuthServiceUnavailableError() from exc
+
+        if response.status_code == 404:
+            return Actor(
+                user_id=user_id,
+                organization_id=organization_id,
+                user_type="employee",
+                name="",
+                is_superuser=False,
+                permissions=frozenset(),
+            )
+        if response.status_code >= 400:
+            raise AuthServiceUnavailableError()
+
+        body = response.json()
+        is_superuser = bool(body.get("is_superuser", False))
+        resp_org_id = body.get("organization_id")
+        if not is_superuser and resp_org_id and str(resp_org_id) != str(organization_id):
+            grants_permissions: frozenset[str] = frozenset()
+        else:
+            grants_permissions = frozenset(g["permission"] for g in body.get("grants", []) if g.get("permission"))
+        return Actor(
+            user_id=uuid.UUID(body["user_id"]) if body.get("user_id") else user_id,
+            organization_id=organization_id,
+            user_type=body.get("user_type") or "employee",
+            name=body.get("name") or "",
+            is_superuser=is_superuser,
+            permissions=grants_permissions,
         )
 
     async def people(

@@ -604,30 +604,97 @@ class RbacService:
         self,
         session: AsyncSession,
         user_id: uuid.UUID,
+        organization_id: Optional[uuid.UUID] = None,
+        with_units: bool = False,
     ) -> GrantsResponse:
-        """The user's own permissions (user-based access); client admins hold the full catalog."""
+        """
+        The user's own permissions (user-based access); client admins hold the full catalog across
+        their client's organizations. When `organization_id` is supplied, users outside that org
+        (or client_admins of another client) fail closed with empty grants.
+        """
+        from models.organization import Organization
+        from services.unit_members import units_at_or_below, units_belonged_to
+
         user = await session.get(User, user_id)
         if not user:
             raise UserNotFoundError()
 
         now = datetime.now(timezone.utc)
-        if user.status != "active":
-            grants: list[GrantItem] = []
-        elif user.user_type == "client_admin":
-            grants = [
-                GrantItem(permission=code, scope_path=None, vertical_id=None, self_only=False)
-                for code in await self.list_permission_codes(session)
-            ]
-        else:
-            grants = [
-                GrantItem(permission=g.permission, scope_path=g.scope_path, vertical_id=None, self_only=g.self_only)
-                for g in await load_grants(session, user.id)
-            ]
+        target_org_id = organization_id or user.organization_id
+        is_superuser = False
+        grants: list[GrantItem] = []
+
+        if user.status == "active":
+            if user.user_type == "client_admin":
+                org_allowed = organization_id is None or organization_id == user.organization_id
+                if not org_allowed and organization_id is not None:
+                    home_org = await session.get(Organization, user.organization_id)
+                    target_org = await session.get(Organization, organization_id)
+                    org_allowed = (
+                        home_org is not None
+                        and target_org is not None
+                        and target_org.client_id == home_org.client_id
+                        and target_org.status == "active"
+                    )
+                if org_allowed:
+                    is_superuser = True
+                    grants = [
+                        GrantItem(permission=code, scope_path=None, vertical_id=None, self_only=False)
+                        for code in await self.list_permission_codes(session)
+                    ]
+            elif organization_id is None or user.organization_id == organization_id:
+                grants = [
+                    GrantItem(permission=g.permission, scope_path=g.scope_path, vertical_id=None, self_only=g.self_only)
+                    for g in await load_grants(session, user.id)
+                ]
+
+        own_records_only: list[str] = []
+        if not is_superuser and grants:
+            grants_by_code: dict[str, list[GrantItem]] = {}
+            for g in grants:
+                grants_by_code.setdefault(g.permission, []).append(g)
+            own_records_only = sorted(
+                code for code, code_grants in grants_by_code.items() if all(g.self_only for g in code_grants)
+            )
+
+        unit_scopes: Optional[dict[str, list[uuid.UUID]]] = None
+        member_unit_ids: Optional[list[uuid.UUID]] = None
+        if with_units:
+            if is_superuser or not grants:
+                unit_scopes = {}
+                member_unit_ids = []
+            else:
+                paths_by_code: dict[str, set[str]] = {}
+                by_code: dict[str, list[GrantItem]] = {}
+                for g in grants:
+                    by_code.setdefault(g.permission, []).append(g)
+                for code, code_grants in by_code.items():
+                    if any(g.scope_path is None and not g.self_only for g in code_grants):
+                        continue
+                    paths = {g.scope_path for g in code_grants if g.scope_path is not None and not g.self_only}
+                    if paths:
+                        paths_by_code[code] = paths
+                covered = (
+                    await units_at_or_below(session, target_org_id, set().union(*paths_by_code.values()))
+                    if paths_by_code
+                    else {}
+                )
+                unit_scopes = {
+                    code: sorted({unit_id for path in paths for unit_id in covered.get(path, ())}, key=str)
+                    for code, paths in sorted(paths_by_code.items())
+                }
+                member_unit_ids = await units_belonged_to(session, target_org_id, user.id)
 
         return GrantsResponse(
             user_id=user.id,
-            organization_id=user.organization_id,
+            organization_id=target_org_id,
+            user_type=user.user_type,
+            name=user.name,
+            is_superuser=is_superuser,
             grants=grants,
+            own_records_only=own_records_only,
+            unit_scopes=unit_scopes,
+            member_unit_ids=member_unit_ids,
             computed_at=now,
             ttl_seconds=300,
         )

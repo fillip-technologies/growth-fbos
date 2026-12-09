@@ -135,7 +135,13 @@ class GrantsResponse(BaseModel):
 
     user_id: uuid.UUID
     organization_id: uuid.UUID
+    user_type: Optional[str] = None
+    name: Optional[str] = None
+    is_superuser: bool = False
     grants: list[GrantItem]
+    own_records_only: list[str] = Field(default_factory=list)
+    unit_scopes: Optional[dict[str, list[uuid.UUID]]] = None
+    member_unit_ids: Optional[list[uuid.UUID]] = None
     computed_at: datetime
     ttl_seconds: int = 300
 
