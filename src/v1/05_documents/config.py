@@ -36,7 +36,10 @@ class Settings(BaseSettings):
     imagekit_private_key: str = ""
     imagekit_url_endpoint: str = ""
     imagekit_folder: str = "fbos-documents"
-    public_share_base_url: str = "https://share.fbos.example.com/s"
+    # Base URL of the client-admin frontend; share links point to <client_admin_base_url>/share/<token>.
+    client_admin_base_url: str = "http://localhost:5174"
+    # Optional explicit override for the share URL prefix (when set, takes precedence over client_admin_base_url).
+    public_share_base_url: str = ""
     max_upload_size_bytes: int = 104857600  # 100 MB default max
     # No virus scanner is wired in yet. While this is off, uploads are recorded as
     # `not_scanned` and can be downloaded; when on, they stay `pending` until a scanner

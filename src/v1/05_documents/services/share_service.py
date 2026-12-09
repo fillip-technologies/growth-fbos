@@ -126,7 +126,12 @@ class ShareService:
         session.add(access_log)
         await session.commit()
 
-        share_url = f"{settings.public_share_base_url}/{raw_token}"
+        base = (
+            settings.public_share_base_url.rstrip("/")
+            if settings.public_share_base_url
+            else f"{settings.client_admin_base_url.rstrip('/')}/share"
+        )
+        share_url = f"{base}/{raw_token}"
 
         return ShareResponse(
             id=share.id,
