@@ -6,6 +6,7 @@ from routes.project_imports import router as project_imports_router
 from routes.routing import router as routing_router
 from routes.settings import router as settings_router
 from routes.summaries import router as summaries_router
+from routes.support_tickets import router as support_tickets_router
 from routes.task_types import router as task_types_router
 from routes.tasks import router as tasks_router
 from routes.work_units import router as work_units_router
@@ -18,6 +19,7 @@ core_router.include_router(workflows_router)
 core_router.include_router(task_types_router)
 core_router.include_router(tasks_router)
 core_router.include_router(boards_router)
+core_router.include_router(support_tickets_router)
 core_router.include_router(settings_router)
 core_router.include_router(routing_router)
 core_router.include_router(summaries_router)

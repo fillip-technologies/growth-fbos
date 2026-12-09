@@ -971,3 +971,9 @@ class WorkBudgetsMovedError(DeliveryServiceError):
             "Project budgets are now managed in Management (/api/management/v1/budgets).",
             meta={"management_budgets_path": "/api/management/v1/budgets"},
         )
+
+
+class SupportTicketNotFoundError(DeliveryServiceError):
+    def __init__(self, ticket_id: Optional[str] = None) -> None:
+        msg = f"Support ticket '{ticket_id}' not found" if ticket_id else "Support ticket not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "SUPPORT_TICKET_NOT_FOUND", msg)

@@ -103,6 +103,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.workflow.manage", "delivery", "Design workflows and publish their versions"),
     ("delivery.workflow.operate", "delivery", "Start workflows and move them between stages"),
     ("delivery.workflow.approve", "delivery", "Approve or reject workflow steps that need approval"),
+    ("delivery.support.read", "delivery", "View customer support tickets, SLAs and satisfaction scores"),
+    ("delivery.support.write", "delivery", "Create, assign, escalate, resolve and close support tickets"),
     ("delivery.summary.read", "delivery", "View company-wide project counts and project costs by category (CEO Command Center)"),
     ("control.approval.read", "control", "View approval requests and policies, decide the requests waiting for you and delegate your own approvals (own records only: just the requests you raised or are asked to decide)"),
     ("control.approval.write", "control", "Raise approval requests and cancel the ones you raised"),
