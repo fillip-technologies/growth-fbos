@@ -33,6 +33,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("identity.org_unit.create", "identity", "Add branches, departments and teams"),
     ("identity.org_unit.update", "identity", "Edit branches, departments and teams"),
     ("identity.org_unit.move", "identity", "Move departments and teams"),
+    ("identity.org_unit.import", "identity", "Import branches, departments and teams from a CSV file (administrators)"),
     ("identity.calendar.read", "identity", "Read working calendars"),
     ("identity.calendar.create", "identity", "Create working calendars"),
     ("identity.calendar.update", "identity", "Update working calendars"),

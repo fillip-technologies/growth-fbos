@@ -62,6 +62,12 @@ _PROBLEM_META: dict[str, tuple[str, bool]] = {
     "VALIDATION_FAILED": ("Some fields are invalid", False),
     "USER_NOT_INVITED": ("The user is not awaiting an invitation", False),
     "SELF_MODIFICATION_FORBIDDEN": ("You can't change your own access", False),
+    "ORG_UNIT_IMPORT_NOT_FOUND": ("Organization unit import not found", False),
+    "ORG_UNIT_IMPORT_CLOSED": ("This import has already finished", False),
+    "ORG_UNIT_IMPORT_TOO_MANY_ROWS": ("More rows sent than the import was started for", False),
+    "ORG_UNIT_IMPORT_NOT_CHECKED": ("Check the whole file before importing it", False),
+    "ORG_UNIT_IMPORT_HAS_ERRORS": ("Some rows have errors", False),
+    "ORG_UNIT_IMPORT_FAILED": ("Import failed and nothing was imported", False),
 }
 
 
