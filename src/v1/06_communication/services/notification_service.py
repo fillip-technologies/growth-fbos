@@ -4,7 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.notification import InboxItem, Notification
 from schemas.notifications import NotificationCreate, NotificationCreated
 import services.preferences_service as preferences_service
-import services.webhook_service as webhook_service
 
 
 async def create_notification(session: AsyncSession, data: NotificationCreate) -> tuple[NotificationCreated, bool]:
@@ -52,16 +51,6 @@ async def create_notification(session: AsyncSession, data: NotificationCreate) -
         for user_id in recipients
     )
     await session.flush()
-    await webhook_service.dispatch_event(
-        session,
-        data.organization_id,
-        data.event_type,
-        {
-            "notification_id": str(notification.id),
-            "title": data.title,
-            "subject": {"type": subject_type, "id": str(subject_id)} if subject_type and subject_id else None,
-        },
-    )
     return NotificationCreated(id=notification.id, recipients=len(recipients)), True
 
 
@@ -79,3 +68,13 @@ async def _find_by_source_event(session: AsyncSession, data: NotificationCreate)
     if row is None:
         return None
     return NotificationCreated(id=row[0], recipients=row[1])
+
+
+def webhook_payload(data: NotificationCreate, notification_id) -> dict:
+    """What a webhook subscriber receives for a notification event."""
+    subject = data.subject
+    return {
+        "notification_id": str(notification_id),
+        "title": data.title,
+        "subject": {"type": subject.type, "id": str(subject.id)} if subject and subject.id else None,
+    }

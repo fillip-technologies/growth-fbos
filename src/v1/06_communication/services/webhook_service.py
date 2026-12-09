@@ -1,9 +1,13 @@
+import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
+import socket
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -34,13 +38,47 @@ def mask_secret(secret: str) -> str:
     return f"whsec_••••{tail}"
 
 
+def _ip_literal(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    try:
+        return ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+
+
+def _looks_public(host: str) -> bool:
+    """
+    What can be told without a lookup: an address must be a public one, and a name must have a dot
+    (a bare name like `identity` is another service on the internal network).
+    """
+    if not host or host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
+        return False
+    ip = _ip_literal(host)
+    if ip is not None:
+        return ip.is_global
+    return "." in host.strip(".")
+
+
+async def _resolves_to_public(host: str) -> bool:
+    """Every address the name points to right now is a public one (checked again at each send)."""
+    if not _looks_public(host):
+        return False
+    if _ip_literal(host) is not None:
+        return True
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    addresses = {info[4][0] for info in infos}
+    return bool(addresses) and all((_ip_literal(a) or ipaddress.ip_address("0.0.0.0")).is_global for a in addresses)
+
+
 def _validate_url(url: str) -> str:
     cleaned = url.strip()
     parsed = urlparse(cleaned)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or not host or host in _BLOCKED_HOSTS or host.startswith("169.254."):
+    if parsed.scheme not in {"http", "https"} or not _looks_public(host):
         raise ValidationFailedError(
-            [{"field": "url", "code": "invalid_url", "message": "Provide a reachable http:// or https:// webhook URL."}]
+            [{"field": "url", "code": "invalid_url", "message": "Provide a public http:// or https:// webhook URL."}]
         )
     return cleaned
 
@@ -76,6 +114,8 @@ async def _post_webhook(
     raw_body: bytes,
     headers: dict[str, str],
 ) -> tuple[bool, Optional[int], Optional[str]]:
+    if not await _resolves_to_public((urlparse(url).hostname or "").lower()):
+        return False, None, "The webhook URL does not point to a public address."
     try:
         async with httpx.AsyncClient(timeout=WEBHOOK_TIMEOUT_SECONDS, follow_redirects=False) as client:
             resp = await client.post(url, content=raw_body, headers=headers)
@@ -86,8 +126,18 @@ async def _post_webhook(
         return False, None, str(exc)
 
 
+@dataclass(frozen=True)
+class WebhookTarget:
+    """What sending needs from a subscription, read before the database session closes."""
+
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    url: str
+    secret: str
+
+
 async def _send_to_subscription(
-    sub: WebhookSubscription,
+    sub: WebhookSubscription | WebhookTarget,
     event_type: str,
     payload: dict[str, Any],
 ) -> WebhookTestResponse:
@@ -222,38 +272,40 @@ async def test_webhook_subscription(
     return await _send_to_subscription(
         sub,
         "webhook.test",
-        {"message": "Test delivery from FBOS Communication settings."},
+        {"message": "Test delivery from FBOS webhook settings."},
     )
 
 
-async def dispatch_event(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    event_type: str,
-    payload: dict[str, Any],
-) -> int:
-    """Best-effort signed delivery to matching active webhook subscriptions; never raises on remote failure."""
-    subs = list(
-        (
-            await session.execute(
-                select(WebhookSubscription).where(
-                    WebhookSubscription.organization_id == org_id,
-                    WebhookSubscription.status == "active",
-                )
+async def subscribed_targets(session: AsyncSession, org_id: uuid.UUID, event_type: str) -> list[WebhookTarget]:
+    """The organization's active subscriptions that want this event."""
+    subs = (
+        await session.execute(
+            select(WebhookSubscription).where(
+                WebhookSubscription.organization_id == org_id,
+                WebhookSubscription.status == "active",
             )
-        ).scalars().all()
-    )
+        )
+    ).scalars().all()
+    return [
+        WebhookTarget(id=sub.id, organization_id=sub.organization_id, url=sub.url, secret=sub.secret)
+        for sub in subs
+        if "*" in (sub.event_types or []) or event_type in (sub.event_types or [])
+    ]
+
+
+async def send_event(targets: list[WebhookTarget], event_type: str, payload: dict[str, Any]) -> int:
+    """
+    Best-effort signed delivery; never raises. Run after the event is saved and the response has
+    gone (a background task), so a slow or dead endpoint never holds up the service that raised it.
+    """
     delivered = 0
-    for sub in subs:
-        subscribed = set(sub.event_types or [])
-        if "*" not in subscribed and event_type not in subscribed:
-            continue
+    for target in targets:
         try:
-            result = await _send_to_subscription(sub, event_type, payload)
+            result = await _send_to_subscription(target, event_type, payload)
             if result.delivered:
                 delivered += 1
             elif result.error:
-                log.warning("Webhook delivery failed (%s -> %s): %s", sub.id, sub.url, result.error)
-        except Exception as exc:
-            log.warning("Webhook delivery error (%s): %s", sub.id, exc)
+                log.warning("Webhook delivery failed (%s -> %s): %s", target.id, target.url, result.error)
+        except Exception as exc:  # noqa: BLE001 - one bad endpoint must not stop the others
+            log.warning("Webhook delivery error (%s): %s", target.id, exc)
     return delivered

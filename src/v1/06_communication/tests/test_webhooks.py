@@ -1,4 +1,5 @@
 """U4 Communication outbound webhook settings: create, mask secrets, update, rotate, signed test & dispatch."""
+import asyncio
 import uuid
 
 import pytest
@@ -162,3 +163,25 @@ async def test_webhook_test_and_notification_event_dispatch_with_hmac_signature(
         },
     )
     assert other_notif.status_code == 201 and sent == []
+
+
+async def test_webhooks_never_reach_private_or_internal_addresses(async_client, monkeypatch):
+    _act_as("client_admin")
+    for url in (
+        "http://10.0.0.5/hook",
+        "http://192.168.1.10/hook",
+        "http://[::1]/hook",
+        "http://identity:8001/api/identity/v1/internal/people",
+        "http://metadata.google.internal/",
+    ):
+        res = await async_client.post(f"{BASE}/webhook-subscriptions", json={"url": url, "event_types": ["*"]})
+        assert res.status_code == 422, (url, res.text)
+
+    # A public-looking name that resolves to a private address is refused when sending, not just when saved.
+    async def private_lookup(host, port, **kwargs):
+        return [(None, None, None, "", ("10.1.2.3", 0))]
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", private_lookup)
+    delivered, status_code, error = await webhook_service._post_webhook("https://hooks.acme.example/x", b"{}", {})
+    assert (delivered, status_code) == (False, None) and "public address" in error
