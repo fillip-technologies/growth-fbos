@@ -1,5 +1,6 @@
 from database.base import Base
 from models.analytics import (
+    AlertEvent,
     AlertRule,
     Dashboard,
     DimDate,
@@ -44,6 +45,7 @@ __all__ = [
     "MetricDaily",
     "Dashboard",
     "AlertRule",
+    "AlertEvent",
     "ReportDefinition",
     "ReportRun",
 ]

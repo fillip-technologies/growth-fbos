@@ -7,10 +7,12 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -138,6 +140,36 @@ class AlertRule(Base):
     severity: Mapped[str] = mapped_column(String(50), nullable=False, default="warning")
     recipients_selector: Mapped[dict] = mapped_column(JSON, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class AlertEvent(Base):
+    """
+    Recorded alert evaluation trigger when a metric breaches an AlertRule threshold or trend check.
+    """
+
+    __tablename__ = "alert_events"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "evaluated_day", name="uq_alert_events_rule_day"),
+        Index("ix_alert_events_org_status", "organization_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    rule_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("alert_rules.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    metric_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    evaluated_day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    observed_value: Mapped[float] = mapped_column(Numeric(14, 4), nullable=False)
+    threshold_value: Mapped[float] = mapped_column(Numeric(14, 4), nullable=False)
+    operator: Mapped[str] = mapped_column(String(32), nullable=False)
+    severity: Mapped[str] = mapped_column(String(50), nullable=False, default="warning")
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="open")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    acknowledged_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class ReportDefinition(Base):

@@ -121,6 +121,18 @@ class DuplicateComplianceCodeError(InsightServiceError):
         )
 
 
+class AlertRuleNotFoundError(InsightServiceError):
+    def __init__(self, rule_id: Optional[str] = None) -> None:
+        msg = f"Alert rule '{rule_id}' not found" if rule_id else "Alert rule not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class AlertEventNotFoundError(InsightServiceError):
+    def __init__(self, event_id: Optional[str] = None) -> None:
+        msg = f"Alert event '{event_id}' not found" if event_id else "Alert event not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
 # --- Validation (422) --------------------------------------------------------
 
 

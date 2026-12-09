@@ -62,6 +62,13 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/risks", permissions.COMPLIANCE_MANAGE),
         ("get", "/compliance/requirements", permissions.COMPLIANCE_READ),
         ("get", "/internal-audits", permissions.COMPLIANCE_READ),
+        ("get", "/alert-rules", permissions.ANALYTICS_READ),
+        ("post", "/alert-rules", permissions.ALERT_MANAGE),
+        ("post", "/alert-rules/evaluate", permissions.ALERT_MANAGE),
+        ("get", "/alert-events", permissions.ANALYTICS_READ),
+        ("post", f"/alert-events/{SOME_ID}/acknowledge", permissions.ALERT_MANAGE),
+        ("get", "/forecasts/revenue-cash", permissions.ANALYTICS_READ),
+        ("get", "/forecasts/tasks.done", permissions.ANALYTICS_READ),
         ("get", "/metric-snapshots?metric_code=ceo.revenue&from=2026-10-01&to=2026-10-31", permissions.CEO_DASHBOARD_READ),
     ],
 )
