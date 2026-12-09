@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.notification import InboxItem, Notification
 from schemas.notifications import NotificationCreate, NotificationCreated
+import services.preferences_service as preferences_service
 
 
 async def create_notification(session: AsyncSession, data: NotificationCreate) -> tuple[NotificationCreated, bool]:
@@ -27,7 +28,14 @@ async def create_notification(session: AsyncSession, data: NotificationCreate) -
     session.add(notification)
     await session.flush()
 
-    recipients = list(dict.fromkeys(data.recipient_user_ids))  # de-duplicated, order kept
+    recipients = await preferences_service.filter_enabled_recipients(
+        session,
+        org_id=data.organization_id,
+        user_ids=data.recipient_user_ids,
+        event_type=data.event_type,
+        channel_type="in_app",
+        event_category=data.event_category,
+    )
     session.add_all(
         InboxItem(
             user_id=user_id,
