@@ -968,7 +968,7 @@ class WorkBudgetsMovedError(DeliveryServiceError):
         super().__init__(
             status.HTTP_410_GONE,
             "WORK_BUDGETS_MOVED",
-            "Project budgets are now managed in Management (/api/management/v1/budgets).",
+            "Project budgets are now kept with the other budgets (/api/management/v1/budgets).",
             meta={"management_budgets_path": "/api/management/v1/budgets"},
         )
 

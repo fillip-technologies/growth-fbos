@@ -125,11 +125,11 @@ PROJECT_COLUMNS: list[ColumnFormat] = [
     ColumnFormat(key="type_code", label="Type code", required="no", allowed=["project", "retainer", "internal"],
                  example="project", description="Work unit type code; defaults to project."),
     ColumnFormat(key="customer_code", label="Customer code", required="no", example="ACME-001",
-                 description="Customer code (or external_ref) from Revenue; required for client projects."),
+                 description="Customer code (or external_ref); required for client projects."),
     ColumnFormat(key="owning_unit_code", label="Team / unit code", required="no", example="DEL-WEB",
-                 description="Department or team code from Identity that owns this project."),
+                 description="Code of the department or team that owns this project."),
     ColumnFormat(key="manager_email", label="Project manager email", required="no", example="ananya@company.in",
-                 description="Work email of an active person in Identity."),
+                 description="Work email of an active user."),
     ColumnFormat(key="planned_start", label="Planned start", required="no", example="2026-01-15",
                  description="Start date (YYYY-MM-DD or DD/MM/YYYY)."),
     ColumnFormat(key="planned_end", label="Planned end", required="no", example="2026-06-30",
@@ -191,7 +191,7 @@ PROJECT_FORMAT = ProjectImportFormat(
         "One project per row (at most 10,000 rows per file). No workflow template is installed and no tasks are created.",
         "Dates must be YYYY-MM-DD or DD/MM/YYYY.",
         "Other columns are saved under attributes.imported.",
-        "Import customers in Revenue before client projects; use GET /project-imports/format?kind=milestones for milestones.",
+        "Import customers before client projects; use GET /project-imports/format?kind=milestones for milestones.",
     ],
     template_csv="\n".join([
         "external_ref,code,name,type_code,customer_code,owning_unit_code,manager_email,planned_start,planned_end,status,priority,billable,currency,progress_pct",
@@ -716,7 +716,7 @@ async def _check_project_rows(
         if ccode:
             cust = customers.get(ccode.lower())
             if cust is None:
-                row.error("customer_code", f"No customer has code '{ccode}' in Revenue: import customers first.")
+                row.error("customer_code", f"No customer has code '{ccode}': import customers first.")
             else:
                 data["client_id"] = str(cust.id)
                 data["customer_code"] = cust.code
@@ -727,7 +727,7 @@ async def _check_project_rows(
         if ucode:
             unit = units.get(ucode.lower())
             if unit is None:
-                row.error("owning_unit_code", f"No unit has code '{ucode}' in Identity.")
+                row.error("owning_unit_code", f"No department or team has code '{ucode}'.")
             elif unit.status != "active":
                 row.error("owning_unit_code", f"Unit '{ucode}' is {unit.status} and cannot own imported projects.")
             else:
