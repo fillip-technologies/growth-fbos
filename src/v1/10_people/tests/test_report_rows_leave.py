@@ -266,6 +266,53 @@ async def test_leave_rows_visibility_excludes_reason_filters_and_pagination(db_s
             assert lead_res.status_code == 200
             assert [r["employee_code"] for r in lead_res.json()["rows"]] == ["EMP-001", "EMP-002"]
 
+            # Exact parity with GET /leaves/requests list screen for regular employee and team manager
+            from services.identity_client import ACTOR_PATH
+
+            def _actor_handler(uid: uuid.UUID, codes: list[str], own_only: list[str], unit_scopes: dict):
+                def _handler(request: httpx.Request) -> httpx.Response:
+                    if request.url.path == ACTOR_PATH:
+                        return httpx.Response(
+                            200,
+                            json={
+                                "user_id": str(uid),
+                                "organization_id": str(TEST_ORG_ID),
+                                "user_type": "employee",
+                                "name": "User",
+                                "is_superuser": False,
+                                "permissions": codes,
+                                "own_records_only": own_only,
+                                "unit_scopes": unit_scopes,
+                                "member_unit_ids": [],
+                            },
+                        )
+                    return identity(request)
+
+                return _handler
+
+            for uid, codes, own_only, u_scopes, expected_names in (
+                (eng_user, ["people.leave.apply"], ["people.leave.apply"], {}, {"Asha Rao"}),
+                (
+                    lead_user,
+                    ["people.leave.apply", "people.leave.approve"],
+                    ["people.leave.apply"],
+                    {"people.leave.approve": [str(dept_eng), str(team_core)]},
+                    {"Asha Rao", "Kiran Desai"},
+                ),
+            ):
+                list_http = httpx.AsyncClient(
+                    transport=httpx.MockTransport(_actor_handler(uid, codes, own_only, u_scopes)),
+                    base_url="http://identity",
+                )
+                id_client = IdentityClient(list_http, "internal-secret")
+                app.dependency_overrides[get_identity_client] = (lambda c: (lambda: c))(id_client)
+                list_res = await client.get(f"{BASE}/leaves/requests", headers={"Authorization": "Bearer t"})
+                assert list_res.status_code == 200
+                rep_res = await client.get(LEAVE_ROWS, params={"organization_id": str(TEST_ORG_ID), "user_id": str(uid)})
+                assert {r["worker_name"] for r in list_res.json()} == {r["employee_name"] for r in rep_res.json()["rows"]} == expected_names
+                await list_http.aclose()
+            app.dependency_overrides[get_identity_client] = lambda: IdentityClient(id_http, "internal-secret")
+
             row1, row2 = lead_res.json()["rows"]
             assert set(row1.keys()) == EXPECTED_COLUMNS
             assert "reason" not in row1

@@ -87,3 +87,42 @@ async def test_service_upload_enforces_20mb_default_size_cap_and_returns_413(db_
             assert bad_cat.status_code == 422
     finally:
         app.dependency_overrides.clear()
+
+
+async def test_stored_report_file_readable_by_runner_and_report_reader_only(
+    async_client: httpx.AsyncClient, caller_control, monkeypatch
+):
+    from exceptions import DocumentsServiceError
+
+    monkeypatch.setattr(settings, "internal_service_token", "")
+    monkeypatch.setattr(settings, "app_env", "development")
+
+    run_id = uuid.uuid4()
+    runner_id = TEST_USER_ID
+    report_reader_id = uuid.uuid4()
+    outsider_id = uuid.uuid4()
+
+    created = await async_client.post(SERVICE_STORE, json=_payload(run_id, owner_user_id=str(runner_id)))
+    assert created.status_code == 201, created.text
+    doc_id = created.json()["id"]
+
+    # Runner reads & downloads without needing subject-access grant (owner)
+    caller_control.act_as(runner_id, permissions=("document.read",))
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}")).status_code == 200
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}/versions/1/download")).status_code == 200
+
+    # Holder of insight.report.read gets 200 from subject-access -> can read & download
+    caller_control.act_as(report_reader_id, permissions=("document.read",))
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}")).status_code == 200
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}/versions/1/download")).status_code == 200
+
+    # Outsider without insight.report.read gets 403 from subject-access -> 404 DocumentNotFoundError
+    caller_control.subjects.deny(
+        "insight.report_run",
+        run_id,
+        "read",
+        DocumentsServiceError(403, "PERMISSION_DENIED", "Forbidden"),
+    )
+    caller_control.act_as(outsider_id, permissions=("document.read",))
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}")).status_code == 404
+    assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}/versions/1/download")).status_code == 404

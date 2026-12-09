@@ -224,6 +224,48 @@ async def test_expense_rows_permissions_own_only_readable_names_and_paging(db_se
             assert bob_res.status_code == 200
             assert [r["description"] for r in bob_res.json()["rows"]] == ["CRM renewal"]
 
+            # Exact parity with GET /expenses list screen under own_records_only and unit_scopes
+            from services.identity_client import ACTOR_PATH
+
+            def _actor_handler(uid: uuid.UUID, codes: list[str], own_only: list[str], u_scopes: dict):
+                def _handler(request: httpx.Request) -> httpx.Response:
+                    if request.url.path == ACTOR_PATH:
+                        return httpx.Response(
+                            200,
+                            json={
+                                "user_id": str(uid),
+                                "organization_id": str(TEST_ORG_ID),
+                                "user_type": "employee",
+                                "name": "User",
+                                "is_superuser": False,
+                                "permissions": codes,
+                                "own_records_only": own_only,
+                                "unit_scopes": u_scopes,
+                                "member_unit_ids": [],
+                            },
+                        )
+                    return identity(request)
+
+                return _handler
+
+            for uid, own_only, u_scopes, expected_descs in (
+                (alice, ["finance.expense.read"], {}, {"Flight to Bengaluru"}),
+                (bob, [], {"finance.expense.read": [str(dept_sales)]}, {"CRM renewal"}),
+                (full_reader, [], {}, {"Flight to Bengaluru", "CRM renewal"}),
+            ):
+                list_http = httpx.AsyncClient(
+                    transport=httpx.MockTransport(_actor_handler(uid, ["finance.expense.read"], own_only, u_scopes)),
+                    base_url="http://identity",
+                )
+                id_client = IdentityClient(list_http, "internal-secret")
+                app.dependency_overrides[get_identity_client] = (lambda c: (lambda: c))(id_client)
+                list_res = await client.get(f"{BASE}/expenses", headers={"Authorization": "Bearer t"})
+                assert list_res.status_code == 200
+                rep_res = await client.get(EXPENSE_ROWS, params={"organization_id": str(TEST_ORG_ID), "user_id": str(uid)})
+                assert {e["description"] for e in list_res.json()["data"]} == {r["description"] for r in rep_res.json()["rows"]} == expected_descs
+                await list_http.aclose()
+            app.dependency_overrides[get_identity_client] = lambda: IdentityClient(id_http, "internal-secret")
+
             # Full reader sees both org expenses across pages and never other org's expense
             p1 = await client.get(EXPENSE_ROWS, params={"organization_id": str(TEST_ORG_ID), "user_id": str(full_reader), "limit": 1})
             assert p1.status_code == 200

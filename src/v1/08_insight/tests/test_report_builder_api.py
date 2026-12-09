@@ -193,3 +193,17 @@ async def test_invalid_source_columns_filters_or_format_return_422(client_as):
         json={"parameters": {"unknown_key": "1"}, "format": "csv"},
     )
     assert bad_run_param.status_code == 422
+
+    # Non-catalog columns refused on every source (POST and PATCH)
+    for src, valid_col in (("sales", "invoice_no"), ("tasks", "code"), ("leave", "employee_name"), ("expenses", "amount")):
+        bad_post = await admin.post(
+            f"{BASE}/reports",
+            json={"name": f"Bad {src}", "source": src, "columns": [valid_col, "nonexistent_col"]},
+        )
+        assert bad_post.status_code == 422
+
+    bad_patch = await admin.patch(
+        f"{BASE}/reports/{valid.json()['id']}",
+        json={"columns": ["nonexistent_col"]},
+    )
+    assert bad_patch.status_code == 422

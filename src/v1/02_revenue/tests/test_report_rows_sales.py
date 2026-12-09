@@ -239,6 +239,28 @@ async def test_sales_rows_permissions_visibility_names_and_pagination(db_session
             )
             assert [r["invoice_no"] for r in by_customer.json()["rows"]] == ["INV-2026-001"]
 
+            # Matches GET /invoices list screen rows for the same reader
+            def _list_actor(request: httpx.Request) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "user_id": str(reader_id),
+                        "organization_id": str(TEST_ORG_ID),
+                        "user_type": "employee",
+                        "name": "Reader",
+                        "is_superuser": False,
+                        "permissions": ["revenue.invoice.read"],
+                    },
+                )
+
+            id_list_http = httpx.AsyncClient(transport=httpx.MockTransport(_list_actor), base_url="http://identity")
+            app.dependency_overrides[get_identity_client] = lambda: IdentityClient(id_list_http, "internal-secret")
+            list_res = await client.get(f"{BASE}/invoices", headers={"Authorization": "Bearer t"})
+            assert list_res.status_code == 200
+            assert {r["invoice_no"] for r in list_res.json()["data"]} == {"INV-2026-001", "INV-2026-002"}
+            await id_list_http.aclose()
+            app.dependency_overrides[get_identity_client] = lambda: IdentityClient(id_http, "internal-secret")
+
             by_date = await client.get(
                 SALES_ROWS,
                 params={

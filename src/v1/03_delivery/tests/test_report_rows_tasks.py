@@ -282,6 +282,47 @@ async def test_task_rows_visibility_rules_readable_names_filters_and_paging(db_s
             lead_rows = lead_res.json()["rows"]
             assert [r["code"] for r in lead_rows] == ["TSK-1", "TSK-2"]
 
+            # Verify exact parity with GET /tasks list screen for the same team lead and for self-only Alice
+            from services.identity_client import ACTOR_PATH
+
+            def _actor_identity(uid: uuid.UUID, codes: list[str], own_only: list[str], unit_scopes: dict, member_units: list[str]):
+                def _handler(request: httpx.Request) -> httpx.Response:
+                    if request.url.path == ACTOR_PATH:
+                        return httpx.Response(
+                            200,
+                            json={
+                                "user_id": str(uid),
+                                "organization_id": str(TEST_ORG_ID),
+                                "user_type": "employee",
+                                "name": "User",
+                                "is_superuser": False,
+                                "permissions": codes,
+                                "own_records_only": own_only,
+                                "unit_scopes": unit_scopes,
+                                "member_unit_ids": member_units,
+                            },
+                        )
+                    return identity(request)
+
+                return _handler
+
+            for uid, codes, own_only, u_scopes, m_units, expected_codes in (
+                (lead_a, ["delivery.task.read"], [], {"delivery.task.read": [str(team_a)]}, [str(team_a)], {"TSK-1", "TSK-2"}),
+                (alice, ["delivery.task.read"], ["delivery.task.read"], {}, [], {"TSK-1", "TSK-2"}),
+            ):
+                list_http = httpx.AsyncClient(
+                    transport=httpx.MockTransport(_actor_identity(uid, codes, own_only, u_scopes, m_units)),
+                    base_url="http://identity",
+                )
+                id_client = IdentityClient(list_http, "internal-secret")
+                app.dependency_overrides[get_identity_client] = (lambda c: (lambda: c))(id_client)
+                list_res = await client.get(f"{BASE}/tasks", headers={"Authorization": "Bearer t"})
+                assert list_res.status_code == 200
+                report_res = await client.get(TASK_ROWS, params={"organization_id": str(TEST_ORG_ID), "user_id": str(uid)})
+                assert {t["code"] for t in list_res.json()["data"]} == {r["code"] for r in report_res.json()["rows"]} == expected_codes
+                await list_http.aclose()
+            app.dependency_overrides[get_identity_client] = lambda: IdentityClient(id_http, "internal-secret")
+
             # Inspect exact column set and resolved readable names/metrics on TSK-1
             r1 = lead_rows[0]
             assert set(r1.keys()) == EXPECTED_COLUMNS
