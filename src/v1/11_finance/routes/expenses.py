@@ -36,6 +36,7 @@ Approvals = Annotated[ExpenseApprovals, Depends(get_expense_approvals)]
 async def list_expenses(
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
     category_id: Optional[uuid.UUID] = None,
@@ -57,6 +58,7 @@ async def list_expenses(
         org_id,
         limit=limit,
         cursor=cursor,
+        visibility=expense_service.expense_visibility_condition(actor),
         from_date=from_date,
         to_date=to_date,
         category_id=category_id,

@@ -1,7 +1,7 @@
 """Request and response bodies for expenses, categories, settings, investments and income."""
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
@@ -278,3 +278,10 @@ class SubjectAccessResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     label: Optional[str] = None
+
+
+class ReportRowsResponse(BaseModel):
+    """One page of expense rows for Insight reports."""
+
+    rows: list[dict[str, Any]]
+    next_after: Optional[str] = None

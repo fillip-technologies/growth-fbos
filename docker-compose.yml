@@ -278,6 +278,7 @@ services:
     environment:
       # Service-to-service URL inside the compose network (overrides the .env's localhost default)
       IDENTITY_SERVICE_URL: http://identity:8000
+      DELIVERY_SERVICE_URL: http://delivery:8000
     depends_on:
       db:
         condition: service_healthy

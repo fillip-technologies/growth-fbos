@@ -15,13 +15,14 @@ from decimal import Decimal
 from typing import Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
-    ApprovalsUnavailableError, ExpenseNotFoundError, ExpenseNotPendingError, FinanceServiceError, SelfApprovalError,
-    ValidationFailedError,
+    ApprovalsUnavailableError, ExpenseNotFoundError, ExpenseNotPendingError, FinanceServiceError,
+    PermissionDeniedError, SelfApprovalError, ValidationFailedError,
 )
+import permissions
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate
@@ -246,12 +247,27 @@ async def delete_expense(session: AsyncSession, approvals: ExpenseApprovals, exp
     await session.commit()
 
 
-async def list_expenses(
-    session: AsyncSession,
-    organization_id: uuid.UUID,
+def expense_visibility_condition(actor: Actor) -> Optional[ColumnElement[bool]]:
+    """
+    Which expenses the caller may see under `finance.expense.read`:
+    - superuser / company-wide grant -> None (all org expenses)
+    - unit-scoped grant -> expenses in those units OR recorded by caller
+    - own-records-only -> only expenses recorded by caller
+    """
+    if actor.is_superuser:
+        return None
+    if actor.only_own(permissions.EXPENSE_READ):
+        return Expense.created_by == actor.user_id
+    units = actor.units_for(permissions.EXPENSE_READ)
+    if units is not None:
+        return or_(Expense.org_unit_id.in_(units), Expense.created_by == actor.user_id) if units else (Expense.created_by == actor.user_id)
+    return None
+
+
+def _apply_expense_filters(
+    query,
     *,
-    limit: int,
-    cursor: Optional[str],
+    visibility: Optional[ColumnElement[bool]] = None,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     category_id: Optional[uuid.UUID] = None,
@@ -260,9 +276,9 @@ async def list_expenses(
     work_unit_id: Optional[uuid.UUID] = None,
     org_unit_id: Optional[uuid.UUID] = None,
     search: Optional[str] = None,
-) -> tuple[list[ExpenseResponse], PageMeta]:
-    """Newest expense date first."""
-    query = select(Expense).where(Expense.organization_id == organization_id)
+):
+    if visibility is not None:
+        query = query.where(visibility)
     filters = {
         Expense.category_id: category_id,
         Expense.approval_status: approval_status,
@@ -280,7 +296,173 @@ async def list_expenses(
     if search:
         pattern = f"%{search.strip()}%"
         query = query.where(Expense.description.ilike(pattern) | Expense.vendor_name.ilike(pattern))
+    return query
+
+
+async def list_expenses(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    limit: int,
+    cursor: Optional[str],
+    visibility: Optional[ColumnElement[bool]] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    category_id: Optional[uuid.UUID] = None,
+    approval_status: Optional[str] = None,
+    payment_status: Optional[str] = None,
+    work_unit_id: Optional[uuid.UUID] = None,
+    org_unit_id: Optional[uuid.UUID] = None,
+    search: Optional[str] = None,
+) -> tuple[list[ExpenseResponse], PageMeta]:
+    """Newest expense date first."""
+    query = _apply_expense_filters(
+        select(Expense).where(Expense.organization_id == organization_id),
+        visibility=visibility,
+        from_date=from_date,
+        to_date=to_date,
+        category_id=category_id,
+        approval_status=approval_status,
+        payment_status=payment_status,
+        work_unit_id=work_unit_id,
+        org_unit_id=org_unit_id,
+        search=search,
+    )
 
     rows, page = await paginate(session, query, Expense, limit, cursor, order_by=Expense.expense_date, descending=True)
     by_id = {c.id: c for c in await categories.list_categories(session, organization_id, active_only=False)}
     return [to_response(row, by_id[row.category_id]) for row in rows], page
+
+
+async def list_expense_report_rows(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    actor: Actor,
+    *,
+    identity,
+    delivery=None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    category: Optional[str] = None,
+    department: Optional[str] = None,
+    project: Optional[str] = None,
+    status: Optional[str] = None,
+    after: Optional[str] = None,
+    limit: int = 500,
+) -> tuple[list[dict], Optional[str]]:
+    if not actor.has(permissions.EXPENSE_READ):
+        raise PermissionDeniedError(permissions.EXPENSE_READ)
+    if from_date and to_date and to_date < from_date:
+        raise ValidationFailedError("to_date", "'to_date' must be on or after 'from_date'")
+
+    visibility = expense_visibility_condition(actor)
+    category_id: Optional[uuid.UUID] = None
+    org_unit_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
+
+    query = _apply_expense_filters(
+        select(Expense, ExpenseCategory.name.label("category_name"))
+        .join(ExpenseCategory, ExpenseCategory.id == Expense.category_id)
+        .where(Expense.organization_id == organization_id),
+        visibility=visibility,
+        from_date=from_date,
+        to_date=to_date,
+        approval_status=status.strip() if status and status.strip() else None,
+    )
+
+    if category and category.strip():
+        raw_cat = category.strip()
+        try:
+            category_id = uuid.UUID(raw_cat)
+        except ValueError:
+            needle = raw_cat.lower()
+            query = query.where(
+                or_(
+                    func.lower(ExpenseCategory.name).contains(needle, autoescape=True),
+                    func.lower(ExpenseCategory.code).contains(needle, autoescape=True),
+                )
+            )
+        else:
+            query = query.where(Expense.category_id == category_id)
+
+    if department and department.strip():
+        raw_dept = department.strip()
+        try:
+            org_unit_id = uuid.UUID(raw_dept)
+        except ValueError:
+            base_vis = select(Expense.org_unit_id).where(Expense.organization_id == organization_id, Expense.org_unit_id.is_not(None))
+            if visibility is not None:
+                base_vis = base_vis.where(visibility)
+            distinct_units = [u for u in (await session.execute(base_vis.distinct())).scalars().all() if u is not None]
+            unit_map = await identity.org_units(organization_id, distinct_units)
+            needle = raw_dept.lower()
+            matching = [
+                uid for uid, unit in unit_map.items()
+                if needle in unit.name.lower() or (unit.code and needle in unit.code.lower())
+            ]
+            query = query.where(Expense.org_unit_id.in_(matching))
+        else:
+            query = query.where(Expense.org_unit_id == org_unit_id)
+
+    if project and project.strip():
+        raw_proj = project.strip()
+        try:
+            work_unit_id = uuid.UUID(raw_proj)
+        except ValueError:
+            if delivery is not None:
+                base_vis = select(Expense.work_unit_id).where(Expense.organization_id == organization_id, Expense.work_unit_id.is_not(None))
+                if visibility is not None:
+                    base_vis = base_vis.where(visibility)
+                distinct_projects = [p for p in (await session.execute(base_vis.distinct())).scalars().all() if p is not None]
+                proj_map = await delivery.work_unit_names(organization_id, distinct_projects)
+                needle = raw_proj.lower()
+                matching = [pid for pid, pname in proj_map.items() if needle in pname.lower()]
+                query = query.where(Expense.work_unit_id.in_(matching))
+            else:
+                query = query.where(Expense.work_unit_id.in_([]))
+        else:
+            query = query.where(Expense.work_unit_id == work_unit_id)
+
+    if after:
+        try:
+            after_id = uuid.UUID(after)
+        except ValueError as exc:
+            raise ValidationFailedError("after", "Invalid 'after' cursor.") from exc
+        query = query.where(Expense.id > after_id)
+
+    raw_rows = (await session.execute(query.order_by(Expense.id.asc()).limit(limit + 1))).all()
+    has_more = len(raw_rows) > limit
+    page_rows = raw_rows[:limit]
+    next_after = str(page_rows[-1][0].id) if has_more and page_rows else None
+
+    if not page_rows:
+        return [], None
+
+    unit_ids = [exp.org_unit_id for exp, _ in page_rows if exp.org_unit_id is not None]
+    unit_names = await identity.org_units(organization_id, unit_ids) if unit_ids else {}
+
+    submitter_ids = [exp.created_by for exp, _ in page_rows if exp.created_by is not None]
+    submitter_names = await identity.people_names(organization_id, submitter_ids) if submitter_ids else {}
+
+    work_unit_ids = [exp.work_unit_id for exp, _ in page_rows if exp.work_unit_id is not None]
+    project_names = await delivery.work_unit_names(organization_id, work_unit_ids) if work_unit_ids and delivery is not None else {}
+
+    rows = [
+        {
+            "expense_date": exp.expense_date.isoformat(),
+            "category_name": category_name,
+            "description": exp.description,
+            "vendor_name": exp.vendor_name,
+            "amount": float(round(Decimal(str(exp.amount)), 2)),
+            "tax_amount": float(round(Decimal(str(exp.tax_amount or 0)), 2)),
+            "currency": exp.currency,
+            "project_name": project_names.get(exp.work_unit_id) if exp.work_unit_id else None,
+            "department_name": unit_names[exp.org_unit_id].name if exp.org_unit_id and exp.org_unit_id in unit_names else None,
+            "approval_status": exp.approval_status,
+            "payment_status": exp.payment_status,
+            "paid_on": exp.paid_on.isoformat() if exp.paid_on else None,
+            "submitted_by_name": submitter_names.get(exp.created_by),
+        }
+        for exp, category_name in page_rows
+    ]
+    return rows, next_after

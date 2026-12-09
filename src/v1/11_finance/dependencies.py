@@ -9,6 +9,7 @@ from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
 from services.identity_client import Actor, IdentityClient
 
 
@@ -18,6 +19,10 @@ def get_identity_client(request: Request) -> IdentityClient:
 
 def get_control_client(request: Request) -> ControlClient:
     return request.app.state.control_client
+
+
+def get_delivery_client(request: Request) -> Optional[DeliveryClient]:
+    return getattr(request.app.state, "delivery_client", None)
 
 
 async def get_actor(

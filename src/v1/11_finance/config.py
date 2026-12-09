@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     control_service_url: str = "http://control:8000"
     control_timeout_seconds: float = 5.0
 
+    # Project names on expense report rows (best-effort lookup on delivery's internal route).
+    delivery_service_url: str = "http://localhost:8003"
+    delivery_timeout_seconds: float = 5.0
+
 
 @lru_cache
 def get_settings() -> Settings:
