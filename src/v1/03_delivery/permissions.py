@@ -37,5 +37,9 @@ WORKFLOW_APPROVE = "delivery.workflow.approve"
 SUPPORT_READ = "delivery.support.read"
 SUPPORT_WRITE = "delivery.support.write"
 
+# Software development (M7).
+DEV_READ = "delivery.dev.read"
+DEV_WRITE = "delivery.dev.write"
+
 # The business summary (CEO Command Center): company-wide project counts and costs, totals only.
 SUMMARY_READ = "delivery.summary.read"

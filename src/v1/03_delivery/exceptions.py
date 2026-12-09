@@ -977,3 +977,21 @@ class SupportTicketNotFoundError(DeliveryServiceError):
     def __init__(self, ticket_id: Optional[str] = None) -> None:
         msg = f"Support ticket '{ticket_id}' not found" if ticket_id else "Support ticket not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "SUPPORT_TICKET_NOT_FOUND", msg)
+
+
+class DevSprintNotFoundError(DeliveryServiceError):
+    def __init__(self, sprint_id: Optional[str] = None) -> None:
+        msg = f"Sprint '{sprint_id}' not found" if sprint_id else "Sprint not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_SPRINT_NOT_FOUND", msg)
+
+
+class DevRequirementNotFoundError(DeliveryServiceError):
+    def __init__(self, req_id: Optional[str] = None) -> None:
+        msg = f"Requirement '{req_id}' not found" if req_id else "Requirement not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_REQUIREMENT_NOT_FOUND", msg)
+
+
+class DevReleaseNotFoundError(DeliveryServiceError):
+    def __init__(self, release_id: Optional[str] = None) -> None:
+        msg = f"Release '{release_id}' not found" if release_id else "Release not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_RELEASE_NOT_FOUND", msg)
