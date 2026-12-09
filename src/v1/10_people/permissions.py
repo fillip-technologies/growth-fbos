@@ -11,6 +11,7 @@ RECRUITMENT_INTERVIEW = "people.recruitment.interview"
 # Core Employee Management
 EMPLOYEE_READ = "people.employee.read"
 EMPLOYEE_MANAGE = "people.employee.manage"
+WORKER_IMPORT = "people.worker.import"
 
 # Attendance & Shifts
 ATTENDANCE_READ = "people.attendance.read"

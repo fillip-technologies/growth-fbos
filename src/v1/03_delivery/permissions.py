@@ -10,6 +10,7 @@ WORK_UNIT_READ = "delivery.work_unit.read"
 WORK_UNIT_WRITE = "delivery.work_unit.write"
 # Install a project template on a project: its milestones, stage boards and tasks (T5).
 WORK_UNIT_INSTALL_TEMPLATE = "delivery.work_unit.install_template"
+WORK_UNIT_IMPORT = "delivery.work_unit.import"
 CHANGE_REQUEST_APPROVE = "delivery.change_request.approve"
 
 TASK_READ = "delivery.task.read"

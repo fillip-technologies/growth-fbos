@@ -3,6 +3,7 @@ from models.accounting import AccountingExport
 from models.activity import Activity
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client, ClientContact
+from models.client_import import ClientImport, ClientImportRow
 from models.client_tax_profile import ClientTaxProfile
 from models.client_service import ClientServiceRecord, ServiceCategory, ServiceProvider
 from models.collection import CollectionCase, CollectionCaseInvoice, CollectionFollowup
@@ -30,6 +31,8 @@ __all__ = [
     # Commercial (CRM) models
     "Client",
     "ClientContact",
+    "ClientImport",
+    "ClientImportRow",
     "ServiceCategory",
     "ServiceProvider",
     "ClientServiceRecord",

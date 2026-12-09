@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -13,10 +13,12 @@ class Client(Base):
     """A customer record (`clients` table) belonging to an organization (C2)."""
 
     __tablename__ = "clients"
+    __table_args__ = (UniqueConstraint("organization_id", "external_ref", name="uq_clients_org_external_ref"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     legal_name: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     client_type: Mapped[str] = mapped_column(String(50), nullable=False)

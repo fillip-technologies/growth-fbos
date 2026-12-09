@@ -19,6 +19,7 @@ from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
 from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Transition
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitService
+from models.project_import import ProjectImport, ProjectImportRow
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import Baseline, ProgressSnapshot, StatusHistory
 
@@ -38,6 +39,8 @@ __all__ = [
     "WorkTemplate",
     "WorkTemplateVersion",
     "WorkUnit",
+    "ProjectImport",
+    "ProjectImportRow",
     "WorkUnitService",
     "WorkUnitMember",
     "Phase",
