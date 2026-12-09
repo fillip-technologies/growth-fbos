@@ -23,6 +23,7 @@ from schemas.rbac import (
     RoleResponse,
     UnitHeadsResponse,
     UnitsResponse,
+    VerticalScopedRoleAssignmentsReport,
 )
 from services import access_audit
 from services.access_control import Actor
@@ -465,6 +466,22 @@ async def list_active_organizations(
     """For jobs that run per company with no one signed in (the gateway's nightly snapshots)."""
     verify_internal_caller(x_fbos_internal_token)
     return ActiveOrganizationsResponse(data=await active_organizations(db))
+
+
+@internal_router.get(
+    "/role-assignments/vertical-scoped-count",
+    response_model=VerticalScopedRoleAssignmentsReport,
+    status_code=status.HTTP_200_OK,
+    summary="Count legacy vertical-scoped role assignments (internal)",
+)
+async def get_vertical_scoped_role_assignments_count(
+    organization_id: Optional[uuid.UUID] = Query(None, description="Optional organization to scope the count to"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> VerticalScopedRoleAssignmentsReport:
+    """Reports legacy vertical-scoped role assignments ahead of future C1.7 column removal."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await rbac_service.count_vertical_scoped_assignments(db, organization_id=organization_id)
 
 
 async def _permission_catalog(db: AsyncSession) -> list[str]:

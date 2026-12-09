@@ -23,12 +23,12 @@ from exceptions import (
 from models.rbac import PEOPLE_SOURCE, Permission, Role, RoleAssignment, RolePermission
 from models.user import User
 from models.user_permission import UserPermission
-from models.vertical import Vertical
 from schemas.common import PageInfo, PaginatedResponse
 from schemas.rbac import (
     GrantItem,
     GrantsResponse,
     OrgUnitRef,
+    OrganizationVerticalScopeCount,
     PermissionResponse,
     RoleAssignmentCreate,
     RoleAssignmentResponse,
@@ -38,6 +38,7 @@ from schemas.rbac import (
     RoleResponse,
     UserRef,
     VerticalRef,
+    VerticalScopedRoleAssignmentsReport,
 )
 from schemas.user import RolePresetInput
 from services.access_control import Actor, Grant, load_grants
@@ -416,10 +417,11 @@ class RbacService:
         if user.status == "deactivated":
             raise ValidationFailedError.for_field("user_id", "The user is deactivated")
 
-        if data.scope_vertical_id:
-            vert = await session.get(Vertical, data.scope_vertical_id)
-            if not vert:
-                raise ValidationFailedError.for_field("scope_vertical_id", "Unknown vertical")
+        if data.scope_vertical_id is not None:
+            raise ValidationFailedError.for_field(
+                "scope_vertical_id",
+                "Role assignments can no longer be scoped by business line (vertical); use an org unit or company-wide scope.",
+            )
 
         grants, presets = await user_permission_service.resolve(
             session,
@@ -465,9 +467,6 @@ class RbacService:
                 .order_by(RoleAssignment.valid_from.desc())
             )
         ).scalars().first()
-        if data.scope_vertical_id:
-            assignment = await session.get(RoleAssignment, assignment_id)
-            assignment.scope_vertical_id = data.scope_vertical_id
         await session.commit()
 
         stmt = (
@@ -632,6 +631,24 @@ class RbacService:
             computed_at=now,
             ttl_seconds=300,
         )
+
+    async def count_vertical_scoped_assignments(
+        self,
+        session: AsyncSession,
+        organization_id: Optional[uuid.UUID] = None,
+    ) -> VerticalScopedRoleAssignmentsReport:
+        """Report how many legacy vertical-scoped role assignments still exist (C1.2)."""
+        query = (
+            select(RoleAssignment.organization_id, func.count(RoleAssignment.id))
+            .where(RoleAssignment.scope_vertical_id.is_not(None))
+            .group_by(RoleAssignment.organization_id)
+            .order_by(RoleAssignment.organization_id)
+        )
+        if organization_id is not None:
+            query = query.where(RoleAssignment.organization_id == organization_id)
+        rows = (await session.execute(query)).all()
+        by_org = [OrganizationVerticalScopeCount(organization_id=org_id, count=count) for org_id, count in rows]
+        return VerticalScopedRoleAssignmentsReport(total=sum(item.count for item in by_org), by_organization=by_org)
 
 
 rbac_service = RbacService()

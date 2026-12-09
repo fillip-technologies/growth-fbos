@@ -75,7 +75,10 @@ class RoleAssignmentCreate(BaseModel):
     user_id: uuid.UUID
     role_id: uuid.UUID
     scope_unit_id: Optional[uuid.UUID] = Field(None, description="Omit for organization-wide scope")
-    scope_vertical_id: Optional[uuid.UUID] = Field(None, description="Limit the grant to one vertical")
+    scope_vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.2): vertical-scoped role assignments are no longer allowed and return 422.",
+    )
     self_only: bool = False
     valid_to: Optional[datetime] = Field(None, description="Optional expiry for temporary access")
     reason: str = Field(..., min_length=1)
@@ -229,3 +232,15 @@ class EmployeesResponse(BaseModel):
 
     data: list[EmployeeRef]
     has_more: bool = False
+
+
+class OrganizationVerticalScopeCount(BaseModel):
+    organization_id: uuid.UUID
+    count: int
+
+
+class VerticalScopedRoleAssignmentsReport(BaseModel):
+    """Count of legacy role assignments scoped by vertical (C1.2)."""
+
+    total: int
+    by_organization: list[OrganizationVerticalScopeCount] = Field(default_factory=list)
