@@ -924,3 +924,15 @@ class ClientImportFailedError(RevenueServiceError):
             "The import failed and nothing was imported. Try again; if it fails again, tell your administrator.",
             meta={"import_id": str(import_id)},
         )
+
+
+class TenderNotFoundError(RevenueServiceError):
+    def __init__(self, tender_id: Optional[str] = None) -> None:
+        msg = f"Tender '{tender_id}' not found" if tender_id else "Tender not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "TENDER_NOT_FOUND", msg)
+
+
+class TenderDocumentNotFoundError(RevenueServiceError):
+    def __init__(self, doc_item_id: Optional[str] = None) -> None:
+        msg = f"Tender document item '{doc_item_id}' not found" if doc_item_id else "Tender document item not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "TENDER_DOCUMENT_NOT_FOUND", msg)

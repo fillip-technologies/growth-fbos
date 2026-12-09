@@ -39,3 +39,7 @@ LEAD_IMPORT = "revenue.lead.import"
 # Opportunities, and the proposals and quotations on them.
 OPPORTUNITY_READ = "revenue.opportunity.read"
 OPPORTUNITY_WRITE = "revenue.opportunity.write"
+
+# Tenders and bids (M1).
+TENDER_READ = "revenue.tender.read"
+TENDER_WRITE = "revenue.tender.write"

@@ -24,6 +24,7 @@ from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.renewal import Renewal
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
+from models.tender import Tender, TenderChecklistItem, TenderDocument, TenderEvent
 from models.webhook import WebhookInbox
 
 __all__ = [
@@ -80,4 +81,9 @@ __all__ = [
     "DocumentTaxLine",
     "TdsReceivable",
     "InvoiceWriteOff",
+    # Tenders (M1)
+    "Tender",
+    "TenderChecklistItem",
+    "TenderDocument",
+    "TenderEvent",
 ]
