@@ -18,6 +18,7 @@ List responses load related rows (types, templates, budgets, deliverables) for t
 page in one query each, never one query per row.
 """
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -100,6 +101,8 @@ from services.pagination import paginate
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
+
+logger = logging.getLogger(__name__)
 
 WORK_UNIT_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"planned", "active", "cancelled"},
@@ -1395,31 +1398,17 @@ async def approve_change_request(
     if days and work_unit.planned_end is not None:
         work_unit.planned_end = work_unit.planned_end + timedelta(days=days)
     if cost:
-        await _add_to_budget(session, work_unit, cost)
+        logger.info(
+            "Approved change request %s cost impact (%s %s) on project %s; Delivery WorkBudgets are retired (manage budgets in Management, C7).",
+            cr.cr_no,
+            cost,
+            work_unit.currency,
+            work_unit.id,
+        )
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
     return _to_change_request_response(cr)
-
-
-async def _add_to_budget(session: AsyncSession, work_unit: WorkUnit, amount: Decimal) -> None:
-    """A new budget version with `amount` on top of the latest one; earlier versions stay."""
-    latest = (
-        await session.execute(
-            select(WorkBudget).where(WorkBudget.work_unit_id == work_unit.id).order_by(WorkBudget.version_no.desc())
-        )
-    ).scalars().first()
-    planned = Decimal(str(latest.planned_amount)) if latest else Decimal("0")
-    approved = Decimal(str(latest.approved_amount)) if latest else Decimal("0")
-    session.add(
-        WorkBudget(
-            work_unit_id=work_unit.id,
-            currency=latest.currency if latest else work_unit.currency,
-            planned_amount=planned + amount,
-            approved_amount=approved + amount,
-            version_no=(latest.version_no + 1) if latest else 1,
-        )
-    )
 
 
 async def reject_change_request(

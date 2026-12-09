@@ -959,3 +959,15 @@ class LastBoardColumnError(DeliveryServiceError):
 
     def __init__(self) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "LAST_BOARD_COLUMN", "A board needs at least one column.")
+
+
+class WorkBudgetsMovedError(DeliveryServiceError):
+    """410: Project budgets now live in Management (`budgets`), not Delivery (`work_budgets`, C7)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_410_GONE,
+            "WORK_BUDGETS_MOVED",
+            "Project budgets are now managed in Management (/api/management/v1/budgets).",
+            meta={"management_budgets_path": "/api/management/v1/budgets"},
+        )

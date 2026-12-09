@@ -26,6 +26,7 @@ logger = logging.getLogger("management.sources")
 
 ABSENCES_PATH = "/api/people/v1/internal/absences"
 EFFORT_PATH = "/api/delivery/v1/internal/effort"
+DELIVERY_COSTS_PATH = "/api/delivery/v1/internal/cost-entries"
 REVENUE_ACTUALS_PATH = "/api/revenue/v1/internal/revenue-actuals"
 
 
@@ -53,6 +54,18 @@ class RevenueActual:
     occurred_on: date
     amount: float
     currency: str
+
+
+@dataclass(frozen=True)
+class DeliveryCostEntry:
+    id: uuid.UUID
+    project_id: uuid.UUID
+    category: str
+    occurred_on: date
+    amount: float
+    currency: str
+    source_type: str
+    source_event_id: Optional[uuid.UUID] = None
 
 
 class SourceClient:
@@ -134,6 +147,31 @@ class RevenueClient(SourceClient):
                 occurred_on=date.fromisoformat(row["occurred_on"]),
                 amount=float(row["amount"]),
                 currency=str(row["currency"]).upper(),
+            )
+            for row in rows
+        ]
+
+
+class DeliveryCostClient(SourceClient):
+    def __init__(self, http: httpx.AsyncClient, internal_token: str) -> None:
+        super().__init__(http, internal_token, DELIVERY_COSTS_PATH, "delivery")
+
+    async def cost_entries(
+        self, organization_id: uuid.UUID, from_date: date, to_date: date
+    ) -> Optional[list[DeliveryCostEntry]]:
+        rows = await self._rows(organization_id, from_date, to_date)
+        if rows is None:
+            return None
+        return [
+            DeliveryCostEntry(
+                id=uuid.UUID(row["id"]),
+                project_id=uuid.UUID(row.get("project_id") or row["work_unit_id"]),
+                category=str(row["category"]),
+                occurred_on=date.fromisoformat(row["occurred_on"]),
+                amount=float(row["amount"]),
+                currency=str(row["currency"]).upper(),
+                source_type=str(row.get("source_type") or "cost"),
+                source_event_id=uuid.UUID(row["source_event_id"]) if row.get("source_event_id") else None,
             )
             for row in rows
         ]

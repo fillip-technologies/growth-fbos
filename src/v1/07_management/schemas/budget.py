@@ -8,6 +8,17 @@ from pydantic import BaseModel, Field, model_validator
 class BudgetScope(BaseModel):
     unit_id: Optional[uuid.UUID] = None
     vertical_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
+
+    @model_validator(mode="after")
+    def _sync_project(self) -> "BudgetScope":
+        if self.project_id is not None and self.work_unit_id is not None and self.project_id != self.work_unit_id:
+            raise ValueError("project_id and work_unit_id must match when both are provided")
+        resolved = self.project_id if self.project_id is not None else self.work_unit_id
+        self.project_id = resolved
+        self.work_unit_id = resolved
+        return self
 
 
 class FiscalYearRef(BaseModel):
@@ -155,6 +166,8 @@ class BudgetSummaryRow(BaseModel):
     status: str
     scope_unit_id: Optional[uuid.UUID] = None
     scope_vertical_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
     currency: str
     planned: float
     approved: float

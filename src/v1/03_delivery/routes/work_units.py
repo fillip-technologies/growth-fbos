@@ -9,6 +9,7 @@ import services.template_installs as installs
 import services.work_units as service
 from services.views import project_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
+from exceptions import WorkBudgetsMovedError
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
 from schemas.template_installs import InstallPreview, ProjectPlan, TemplateChoice, TemplateInstall
@@ -623,3 +624,26 @@ async def get_project_plan(
 ) -> ProjectPlan:
     """The project's milestones with their progress, each with its board of stages and task cards."""
     return await names(await installs.project_plan(session, actor, people, work_unit_id))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/budgets",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+@router.post(
+    "/work-units/{work_unit_id}/budget",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+@router.post(
+    "/work-budgets",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+async def create_work_budget_retired(work_unit_id: Optional[uuid.UUID] = None) -> None:
+    """Delivery no longer accepts WorkBudget creation; point callers to Management `/api/management/v1/budgets`."""
+    raise WorkBudgetsMovedError()

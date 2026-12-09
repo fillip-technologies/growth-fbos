@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from exceptions import ValidationFailedError
 import permissions
 import services.budget_service as service
 from dependencies import Control, CurrentActor, DatabaseSession, OrgId, require_permission
@@ -34,10 +35,15 @@ async def list_budgets(
     org_id: OrgId,
     fiscal_year_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
+    project_id: Optional[uuid.UUID] = Query(None),
+    work_unit_id: Optional[uuid.UUID] = Query(None, description="Compatibility alias for project_id"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[BudgetResponse]:
-    return await service.list_budgets(session, org_id, fiscal_year_id, status_, limit, cursor)
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
+    return await service.list_budgets(session, org_id, fiscal_year_id, status_, limit, cursor, project_id=resolved_project_id)
 
 
 @router.post("/budgets", response_model=BudgetResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE])

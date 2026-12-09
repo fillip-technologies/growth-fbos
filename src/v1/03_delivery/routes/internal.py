@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
@@ -7,8 +7,11 @@ from sqlalchemy import func, select
 
 from dependencies import CurrentActor, DatabaseSession, People, verify_internal_caller
 from exceptions import ValidationFailedError
+from models.financial import CostEntry
 from models.task_tracking import TimeEntry
+from models.work_unit import WorkUnit
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
+from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
 from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
@@ -70,6 +73,60 @@ async def list_effort(
         data=[
             EffortRow(user_id=user_id, day=day, minutes=int(minutes), billable=billable, productive=True)
             for user_id, day, billable, minutes in rows
+        ]
+    )
+
+
+@router.get(
+    "/cost-entries",
+    response_model=CostEntryFeedResponse,
+    summary="Project cost entries for Management budget actuals (internal, C7)",
+    description=(
+        "Read by Management to mirror Delivery cost entries into project BudgetActual rows. "
+        "Every entry's `id` (or `source_event_id`) is stable for idempotent mirroring."
+    ),
+)
+async def list_cost_entries(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    from_date: date = Query(..., alias="from"),
+    to_date: date = Query(..., alias="to"),
+    project_id: Optional[uuid.UUID] = Query(None),
+    work_unit_id: Optional[uuid.UUID] = Query(None),
+) -> CostEntryFeedResponse:
+    if to_date < from_date:
+        raise ValidationFailedError("to", "'to' must not be before 'from'.")
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided.")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
+    query = (
+        select(CostEntry)
+        .join(WorkUnit, WorkUnit.id == CostEntry.work_unit_id)
+        .where(
+            WorkUnit.organization_id == organization_id,
+            CostEntry.occurred_on >= from_date,
+            CostEntry.occurred_on <= to_date,
+        )
+        .order_by(CostEntry.occurred_on, CostEntry.id)
+    )
+    if resolved_project_id is not None:
+        query = query.where(CostEntry.work_unit_id == resolved_project_id)
+    entries = (await session.execute(query)).scalars().all()
+    return CostEntryFeedResponse(
+        data=[
+            CostEntryFeedRow(
+                id=entry.id,
+                project_id=entry.work_unit_id,
+                work_unit_id=entry.work_unit_id,
+                category=entry.category,
+                amount=float(entry.amount),
+                currency=entry.currency,
+                occurred_on=entry.occurred_on,
+                source_type=entry.source_type,
+                source_ref=entry.source_ref,
+                source_event_id=entry.source_event_id,
+            )
+            for entry in entries
         ]
     )
 

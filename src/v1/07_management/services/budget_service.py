@@ -120,7 +120,12 @@ async def _budget_response(session: AsyncSession, budget: Budget) -> BudgetRespo
     ]
     return BudgetResponse(
         id=budget.id, code=budget.code, name=budget.name, fiscal_year=FiscalYearRef(id=year.id, code=year.code),
-        scope=BudgetScope(unit_id=budget.scope_unit_id, vertical_id=budget.scope_vertical_id),
+        scope=BudgetScope(
+            unit_id=budget.scope_unit_id,
+            vertical_id=budget.scope_vertical_id,
+            project_id=budget.linked_work_unit_id,
+            work_unit_id=budget.linked_work_unit_id,
+        ),
         currency=budget.currency, revision_no=budget.revision_no, status=budget.status,
         approval_request_id=budget.approval_request_id, lines=line_items,
         totals=BudgetTotals(
@@ -163,13 +168,15 @@ def _require_draft(budget: Budget, action: str) -> None:
 
 async def list_budgets(
     session: AsyncSession, org_id: uuid.UUID, fiscal_year_id: Optional[uuid.UUID], status: Optional[str],
-    limit: int, cursor: Optional[str],
+    limit: int, cursor: Optional[str], project_id: Optional[uuid.UUID] = None,
 ) -> PageResponse[BudgetResponse]:
     query = select(Budget).where(Budget.organization_id == org_id)
     if fiscal_year_id is not None:
         query = query.where(Budget.fiscal_year_id == fiscal_year_id)
     if status is not None:
         query = query.where(Budget.status == status)
+    if project_id is not None:
+        query = query.where(Budget.linked_work_unit_id == project_id)
     rows, page = await paginate_by_id(session, query, Budget, limit, cursor)
     return PageResponse(data=[await _budget_response(session, row) for row in rows], page=page)
 
@@ -185,7 +192,8 @@ async def create_budget(session: AsyncSession, org_id: uuid.UUID, data: BudgetCr
         raise DuplicateBudgetCodeError(data.code)
     budget = Budget(
         organization_id=org_id, fiscal_year_id=year.id, code=data.code, name=data.name, currency=data.currency,
-        scope_unit_id=data.scope.unit_id, scope_vertical_id=data.scope.vertical_id, revision_no=1, status="draft",
+        scope_unit_id=data.scope.unit_id, scope_vertical_id=data.scope.vertical_id,
+        linked_work_unit_id=data.scope.project_id, revision_no=1, status="draft",
     )
     session.add(budget)
     await session.flush()
@@ -224,6 +232,9 @@ async def update_budget(session: AsyncSession, org_id: uuid.UUID, budget_id: uui
     scope = changes.pop("scope", None)
     if scope is not None:
         budget.scope_unit_id, budget.scope_vertical_id = scope.get("unit_id"), scope.get("vertical_id")
+        budget.linked_work_unit_id = (
+            scope.get("project_id") if scope.get("project_id") is not None else scope.get("work_unit_id")
+        )
     for field_name, value in changes.items():
         setattr(budget, field_name, value)
     await session.flush()
@@ -569,7 +580,8 @@ async def budget_summary(
         (
             BudgetSummaryRow(
                 budget_id=b.id, code=b.code, name=b.name, status=b.status, scope_unit_id=b.scope_unit_id,
-                scope_vertical_id=b.scope_vertical_id, currency=b.currency,
+                scope_vertical_id=b.scope_vertical_id, project_id=b.linked_work_unit_id,
+                work_unit_id=b.linked_work_unit_id, currency=b.currency,
                 planned=float(per_budget[b.id][0]), approved=float(per_budget[b.id][1]), actual=float(per_budget[b.id][2]),
             )
             for b in budgets
