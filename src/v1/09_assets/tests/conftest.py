@@ -65,6 +65,9 @@ async def async_client(db_session: AsyncSession) -> AsyncGenerator[httpx.AsyncCl
                 "assets.asset.dispose",
                 "assets.setup.manage",
                 "assets.credential.reveal",
+                "assets.infra.read",
+                "assets.infra.request",
+                "assets.infra.write",
             ]),
         )
 

@@ -160,6 +160,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("assets.asset.dispose", "assets", "Decommission and dispose of company assets"),
     ("assets.setup.manage", "assets", "Manage asset categories, types, vendors and accounts"),
     ("assets.credential.reveal", "assets", "Decrypt and reveal stored asset credentials"),
+    ("assets.infra.read", "assets", "View IT infrastructure resources, expiry alerts and IT help-desk tickets"),
+    ("assets.infra.request", "assets", "Raise internal IT help-desk tickets"),
+    ("assets.infra.write", "assets", "Manage domains, SSL certificates, hosting, servers and resolve IT tickets"),
     ("assets.summary.read", "assets", "View company-wide software and asset costs (CEO Command Center)"),
     # Management (planning, KPIs and scorecards, budgets, scenarios, resources and capacity)
     ("management.fiscal_year.read", "management", "View fiscal years"),
@@ -291,7 +294,12 @@ SENSITIVE_READ_CODES = {
 
 # Beyond reading, what every member may do: ask another team for work (delivery routes it), and
 # keep their own tasks that belong to no team.
-MEMBER_ACTION_CODES = {"delivery.task.request", "delivery.task.personal", "insight.policy.acknowledge"}
+MEMBER_ACTION_CODES = {
+    "delivery.task.request",
+    "delivery.task.personal",
+    "insight.policy.acknowledge",
+    "assets.infra.request",
+}
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):

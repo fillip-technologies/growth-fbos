@@ -27,6 +27,9 @@ ALL_ASSET_PERMISSIONS: frozenset[str] = frozenset([
     "assets.asset.dispose",
     "assets.setup.manage",
     "assets.credential.reveal",
+    "assets.infra.read",
+    "assets.infra.request",
+    "assets.infra.write",
 ])
 
 

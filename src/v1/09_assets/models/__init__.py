@@ -18,6 +18,7 @@ from models.asset import (
     VendorAccount,
     VendorContract,
 )
+from models.infra import InfraResource, ItHelpdeskTicket
 from models.platform import (
     CodeSequence,
     IdempotencyKey,
@@ -45,6 +46,9 @@ __all__ = [
     "Credential",
     "CredentialGrant",
     "VendorContract",
+    # IT Infra & Helpdesk Models (2)
+    "InfraResource",
+    "ItHelpdeskTicket",
     # Platform Models (4)
     "ProcessedEvent",
     "IdempotencyKey",
