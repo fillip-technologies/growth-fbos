@@ -60,6 +60,21 @@ class RbacService:
             ])
         return list(dict.fromkeys(codes))
 
+    @staticmethod
+    def _assert_may_add_to_role(actor: Optional[Actor], codes: list[str]) -> None:
+        """
+        Roles People can assign may be handed out by whoever manages access, even beyond their own
+        (see `user_permission_service.may_grant`). So a permission goes into a role only from
+        someone who holds it company-wide; what is already in the role may stay.
+        """
+        if actor is None:
+            return
+        for code in codes:
+            if not actor.can_grant(Grant(code, None, None, False)):
+                raise PermissionDeniedError(
+                    code, f"You can't add '{code}' to a role: you don't hold it company-wide yourself",
+                )
+
     def _build_role_response(self, role: Role) -> RoleResponse:
         permissions = [rp.permission_code for rp in role.role_permissions] if role.role_permissions else []
         return RoleResponse(
@@ -167,6 +182,7 @@ class RbacService:
         session: AsyncSession,
         organization_id: uuid.UUID,
         data: RoleCreate,
+        actor: Optional[Actor] = None,
     ) -> RoleResponse:
         existing = await session.execute(
             select(Role).where(
@@ -177,6 +193,7 @@ class RbacService:
         if existing.scalar_one_or_none():
             raise DuplicateCodeError(data.code)
         permission_codes = await self._validated_permission_codes(session, data.permissions)
+        self._assert_may_add_to_role(actor, permission_codes)
 
         role = Role(
             id=uuid.uuid4(),
@@ -241,6 +258,7 @@ class RbacService:
             )
         permission_codes = await self._validated_permission_codes(session, data.permissions)
         old_codes = [rp.permission_code for rp in role.role_permissions]
+        self._assert_may_add_to_role(actor, [code for code in permission_codes if code not in old_codes])
 
         # Delete existing permissions
         await session.execute(
@@ -573,7 +591,7 @@ class RbacService:
                 row.permission_code, row.scope_unit_id,
                 row.scope_unit.path if row.scope_unit else None, row.self_only,
             )
-            if not actor.can_grant(grant):
+            if not user_permission_service.may_grant(actor, grant, assignment.role.assignable_by_people):
                 raise PermissionDeniedError(
                     row.permission_code,
                     f"You can't remove '{row.permission_code}': it is broader than the access you hold",

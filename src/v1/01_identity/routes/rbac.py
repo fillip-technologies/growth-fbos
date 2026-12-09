@@ -100,6 +100,7 @@ async def create_role(
         session=db,
         organization_id=actor.organization_id,
         data=body,
+        actor=actor,
     )
     access_audit.role_created(actor, role.id, role.code, role.name, role.permissions)
     response.headers["Location"] = f"/api/identity/v1/roles/{role.id}"
