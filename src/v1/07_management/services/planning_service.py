@@ -514,8 +514,12 @@ async def list_goals(
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
+    *,
+    unit_id: Optional[uuid.UUID] = None,
 ) -> PageResponse[GoalResponse]:
     query = select(StrategicGoal).where(StrategicGoal.organization_id == org_id)
+    if unit_id is not None:
+        query = query.where(StrategicGoal.scope_unit_id == unit_id)
     if period_id is not None:
         query = query.where(StrategicGoal.period_id == period_id)
     if owner_user_id is not None:

@@ -136,3 +136,22 @@ async def test_another_organizations_records_are_not_found(async_client):
     goal = await ok(await async_client.post(f"{BASE}/goals", json={"code": "G", "name": "G", "owner_user_id": str(TEST_USER_ID)}), 201)
     res = await async_client.get(f"{BASE}/goals/{goal['id']}", headers={"X-Organization-Id": str(uuid.uuid4())})
     assert res.status_code == 404
+
+
+async def test_goals_belong_to_a_unit_and_are_listed_by_it(async_client):
+    team, department = uuid.uuid4(), uuid.uuid4()
+    company = await ok(await async_client.post(f"{BASE}/goals", json={"code": "CO", "name": "Company", "owner_user_id": str(TEST_USER_ID)}), 201)
+    dept = await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "DEP", "name": "Department", "owner_user_id": str(TEST_USER_ID),
+        "parent_goal_id": company["id"], "scope": {"unit_id": str(department)},
+    }), 201)
+    await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "TEAM", "name": "Team", "owner_user_id": str(TEST_USER_ID),
+        "parent_goal_id": dept["id"], "scope": {"unit_id": str(team)},
+    }), 201)
+    assert dept["scope"]["unit_id"] == str(department)
+
+    listed = await ok(await async_client.get(f"{BASE}/goals", params={"unit_id": str(team)}))
+    assert [g["code"] for g in listed["data"]] == ["TEAM"]
+    everything = await ok(await async_client.get(f"{BASE}/goals"))
+    assert {g["code"] for g in everything["data"]} >= {"CO", "DEP", "TEAM"}
