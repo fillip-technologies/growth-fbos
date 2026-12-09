@@ -3,21 +3,23 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import math
-from typing import Optional
+from typing import Any, Optional
 import uuid
 
+from fastapi import status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
     AlertEventNotFoundError,
     AlertRuleNotFoundError,
+    InsightServiceError,
     InvalidStateTransitionError,
     MetricNotFoundError,
     PermissionDeniedError,
     ValidationFailedError,
 )
-from models.analytics import AlertEvent, AlertRule, FactRevenue, MetricDaily
+from models.analytics import AlertEvent, AlertRule, MetricDaily
 import permissions
 from schemas.common import PageResponse
 from schemas.forecasting import (
@@ -37,6 +39,7 @@ from schemas.forecasting import (
 from services.ceo_metrics import CEO_METRICS, is_ceo_metric
 from services.identity_client import Actor
 from services.pagination import paginate_by_id
+from services.report_clients import ReportClients, ReportSourceFetchError
 
 
 def _utc_now() -> datetime:
@@ -483,12 +486,85 @@ async def forecast_metric(
     )
 
 
+_SALES_REVENUE_DOC_TYPES = frozenset({"tax_invoice", "debit_note", "credit_note"})
+_SALES_EXCLUDED_STATUSES = frozenset({"draft", "pending_approval", "cancelled"})
+
+
+def _accumulate_sales_row(
+    row: dict[str, Any],
+    sales_taxable: dict[str, float],
+    sales_settled: dict[str, float],
+) -> None:
+    issue_raw = row.get("issue_date")
+    if not issue_raw or len(str(issue_raw)) < 7:
+        return
+    if row.get("doc_type") not in _SALES_REVENUE_DOC_TYPES:
+        return
+    if row.get("status") in _SALES_EXCLUDED_STATUSES:
+        return
+    mk = str(issue_raw)[:7]
+    sign = -1.0 if row.get("doc_type") == "credit_note" else 1.0
+    sales_taxable[mk] += sign * float(row.get("taxable_total") or 0.0)
+    sales_settled[mk] += sign * float(row.get("amount_settled") or 0.0)
+
+
+async def _fetch_sales_monthly_totals(
+    report_clients: Optional[ReportClients],
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    start_day: date,
+    end_day: date,
+) -> tuple[dict[str, float], dict[str, float]]:
+    sales_taxable: dict[str, float] = defaultdict(float)
+    sales_settled: dict[str, float] = defaultdict(float)
+    if report_clients is None:
+        return sales_taxable, sales_settled
+
+    after: Optional[str] = None
+    seen_cursors: set[str] = set()
+    filters = {
+        "issue_from": start_day.isoformat(),
+        "issue_to": end_day.isoformat(),
+    }
+    try:
+        while True:
+            page_rows, next_after = await report_clients.fetch_source_page(
+                "sales",
+                org_id,
+                user_id,
+                filters,
+                after=after,
+                limit=1000,
+            )
+            for row in page_rows:
+                _accumulate_sales_row(row, sales_taxable, sales_settled)
+            if not next_after or not page_rows or next_after in seen_cursors:
+                break
+            seen_cursors.add(next_after)
+            after = next_after
+    except ReportSourceFetchError as exc:
+        if exc.status_code == 403:
+            raise InsightServiceError(
+                status.HTTP_403_FORBIDDEN,
+                "PERMISSION_DENIED",
+                "You do not have permission to view sales data.",
+            ) from exc
+        raise InsightServiceError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SOURCE_UNAVAILABLE",
+            "Sales forecast data could not be loaded right now. Try again.",
+        ) from exc
+
+    return sales_taxable, sales_settled
+
+
 async def forecast_revenue_cash(
     session: AsyncSession,
     org_id: uuid.UUID,
     actor: Actor,
     lookback_months: int = 6,
     horizon_months: int = 3,
+    report_clients: Optional[ReportClients] = None,
 ) -> RevenueCashForecastResponse:
     if not (actor.has(permissions.ANALYTICS_READ) or actor.has(permissions.CEO_DASHBOARD_READ)):
         raise PermissionDeniedError(permissions.ANALYTICS_READ)
@@ -503,21 +579,9 @@ async def forecast_revenue_cash(
         my, mm = _add_months(sy, sm, offset)
         month_keys.append(f"{my:04d}-{mm:02d}")
 
-    fact_rev_rows = (
-        await session.execute(
-            select(FactRevenue).where(
-                FactRevenue.organization_id == org_id,
-                FactRevenue.issue_day >= start_day,
-                FactRevenue.issue_day <= today,
-            )
-        )
-    ).scalars().all()
-    fact_taxable: dict[str, float] = defaultdict(float)
-    fact_settled: dict[str, float] = defaultdict(float)
-    for row in fact_rev_rows:
-        mk = _month_str(row.issue_day)
-        fact_taxable[mk] += float(row.taxable_amount)
-        fact_settled[mk] += float(row.settled_amount)
+    sales_taxable, sales_settled = await _fetch_sales_monthly_totals(
+        report_clients, org_id, actor.user_id, start_day, today
+    )
 
     metric_codes = ["ceo.revenue"]
     if include_outflows:
@@ -550,8 +614,8 @@ async def forecast_revenue_cash(
     outflow_series: list[float] = []
 
     for mk in month_keys:
-        rev_val = snap_rev[mk] if mk in has_snap_rev else fact_taxable[mk]
-        inflow_val = fact_settled[mk]
+        rev_val = snap_rev[mk] if mk in has_snap_rev else sales_taxable[mk]
+        inflow_val = sales_settled[mk]
         outflow_val = snap_exp[mk] if include_outflows else None
         net_val = (inflow_val - outflow_val) if outflow_val is not None else None
         rev_series.append(rev_val)

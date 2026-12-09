@@ -3,7 +3,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, ReportClientsDep, UserId, require_permission
 import permissions
 from schemas.common import PageResponse
 from schemas.forecasting import (
@@ -167,6 +167,7 @@ async def forecast_revenue_cash(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    report_clients: ReportClientsDep,
     lookback_months: int = Query(6, ge=2, le=24),
     horizon_months: int = Query(3, ge=1, le=12),
 ) -> RevenueCashForecastResponse:
@@ -176,6 +177,7 @@ async def forecast_revenue_cash(
         actor,
         lookback_months=lookback_months,
         horizon_months=horizon_months,
+        report_clients=report_clients,
     )
 
 

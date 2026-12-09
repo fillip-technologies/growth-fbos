@@ -23,9 +23,10 @@ SERVICE_DOCUMENTS_PATH = "/api/documents/v1/internal/service-documents"
 class ReportSourceFetchError(Exception):
     """Plain-language failure fetching rows from an owning source."""
 
-    def __init__(self, user_message: str) -> None:
+    def __init__(self, user_message: str, *, status_code: int = 502) -> None:
         super().__init__(user_message)
         self.user_message = user_message
+        self.status_code = status_code
 
 
 class ReportStorageError(Exception):
@@ -74,14 +75,14 @@ class ReportClients:
         try:
             response = await http.get(path, params=params, headers=self._headers())
         except httpx.HTTPError as exc:
-            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.") from exc
+            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.", status_code=503) from exc
 
         if response.status_code == 403:
-            raise ReportSourceFetchError("You do not have permission to view this report's data.")
+            raise ReportSourceFetchError("You do not have permission to view this report's data.", status_code=403)
         if response.status_code in (400, 422):
-            raise ReportSourceFetchError("The report filters are invalid.")
+            raise ReportSourceFetchError("The report filters are invalid.", status_code=response.status_code)
         if response.status_code >= 400:
-            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.")
+            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.", status_code=503)
 
         try:
             body = response.json()
@@ -91,7 +92,7 @@ class ReportClients:
                 raise ValueError("rows is not a list")
             return rows, next_after
         except (ValueError, KeyError, TypeError) as exc:
-            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.") from exc
+            raise ReportSourceFetchError("Report data could not be loaded right now. Try again.", status_code=502) from exc
 
     async def upload_report_csv(
         self,

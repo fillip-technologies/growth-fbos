@@ -9,10 +9,15 @@ from config import settings
 from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
+from services.report_clients import ReportClients
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_report_clients(request: Request) -> Optional[ReportClients]:
+    return getattr(request.app.state, "report_clients", None)
 
 
 async def get_actor(
@@ -81,11 +86,14 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
+ReportClientsDep = Annotated[Optional[ReportClients], Depends(get_report_clients)]
 
 __all__ = [
     "get_db_session",
     "get_actor",
     "get_identity_client",
+    "get_report_clients",
+    "ReportClientsDep",
     "require_permission",
     "require_any_permission",
     "verify_internal_caller",
