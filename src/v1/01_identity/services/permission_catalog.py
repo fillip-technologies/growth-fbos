@@ -237,6 +237,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.analytics.read", "insight", "View analytics dashboards, metric series and report runs"),
     ("insight.report.run", "insight", "Run analytics reports"),
     ("insight.report.read", "insight", "Run reports and view or download report results"),
+    ("insight.report.manage", "insight", "Create, edit and delete custom report definitions"),
     ("insight.alert.manage", "insight", "Create, manage, evaluate and resolve analytics alert rules"),
     ("insight.policy.read", "insight", "View company policies, SOPs and revision history"),
     ("insight.policy.acknowledge", "insight", "Acknowledge published policies and SOPs"),

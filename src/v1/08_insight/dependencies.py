@@ -45,6 +45,18 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
     return guard
 
 
+def require_any_permission(*accepted: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold at least one of the accepted permissions."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if any(actor.has(permission) for permission in accepted):
+            return actor
+        raise PermissionDeniedError(accepted[0])
+
+    guard.__name__ = f"require_{accepted[0].replace('.', '_')}"
+    return guard
+
+
 def verify_internal_caller(
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
 ) -> None:
@@ -75,6 +87,7 @@ __all__ = [
     "get_actor",
     "get_identity_client",
     "require_permission",
+    "require_any_permission",
     "verify_internal_caller",
     "CurrentActor",
     "DatabaseSession",
