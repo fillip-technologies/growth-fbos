@@ -125,3 +125,29 @@ class ComplianceEvidence(Base):
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GovernancePolicyVersion(Base):
+    """Revision history for a Policy or SOP stored beside GovernancePolicy (M5)."""
+
+    __tablename__ = "governance_policy_versions"
+    __table_args__ = (UniqueConstraint("policy_id", "version_no", name="uq_policy_versions_num"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("governance_policies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="policy")  # policy | sop
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    review_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # draft | published | superseded
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", index=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

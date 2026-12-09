@@ -55,6 +55,9 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/reports/monthly/runs", permissions.REPORT_RUN),
         ("get", "/report-runs", permissions.ANALYTICS_READ),
         ("get", f"/report-runs/{SOME_ID}", permissions.ANALYTICS_READ),
+        ("get", "/policies", permissions.POLICY_READ),
+        ("post", "/policies", permissions.POLICY_MANAGE),
+        ("post", f"/policies/{SOME_ID}/acknowledge", permissions.POLICY_ACKNOWLEDGE),
         ("get", "/metric-snapshots?metric_code=ceo.revenue&from=2026-10-01&to=2026-10-31", permissions.CEO_DASHBOARD_READ),
     ],
 )

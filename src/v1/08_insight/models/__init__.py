@@ -16,6 +16,7 @@ from models.audit import (
     ComplianceEvidence,
     ComplianceRequirement,
     GovernancePolicy,
+    GovernancePolicyVersion,
     PolicyAcknowledgement,
 )
 
@@ -25,6 +26,7 @@ __all__ = [
     "AuditEvent",
     "AuditAnchor",
     "GovernancePolicy",
+    "GovernancePolicyVersion",
     "PolicyAcknowledgement",
     "ComplianceRequirement",
     "ComplianceEvidence",

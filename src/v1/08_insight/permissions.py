@@ -15,4 +15,20 @@ CEO_DASHBOARD_READ = "insight.ceo_dashboard.read"
 # Payroll, expenses, costs, purchases and other income.
 CEO_DASHBOARD_FINANCIALS = "insight.ceo_dashboard.financials"
 
-ALL = frozenset([AUDIT_READ, ANALYTICS_READ, REPORT_RUN, CEO_DASHBOARD_READ, CEO_DASHBOARD_FINANCIALS])
+# Policies & SOPs (M5).
+POLICY_READ = "insight.policy.read"
+POLICY_ACKNOWLEDGE = "insight.policy.acknowledge"
+POLICY_MANAGE = "insight.policy.manage"
+
+ALL = frozenset(
+    [
+        AUDIT_READ,
+        ANALYTICS_READ,
+        REPORT_RUN,
+        CEO_DASHBOARD_READ,
+        CEO_DASHBOARD_FINANCIALS,
+        POLICY_READ,
+        POLICY_ACKNOWLEDGE,
+        POLICY_MANAGE,
+    ]
+)

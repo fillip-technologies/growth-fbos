@@ -227,6 +227,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.audit.read", "insight", "Search, verify and export the audit trail of what everyone did"),
     ("insight.analytics.read", "insight", "View analytics dashboards, metric series and report runs"),
     ("insight.report.run", "insight", "Run analytics reports"),
+    ("insight.policy.read", "insight", "View company policies, SOPs and revision history"),
+    ("insight.policy.acknowledge", "insight", "Acknowledge published policies and SOPs"),
+    ("insight.policy.manage", "insight", "Create, revise, publish and retire company policies and SOPs"),
 ]
 
 ADMIN_ROLE_CODE = "admin"
@@ -279,7 +282,7 @@ SENSITIVE_READ_CODES = {
 
 # Beyond reading, what every member may do: ask another team for work (delivery routes it), and
 # keep their own tasks that belong to no team.
-MEMBER_ACTION_CODES = {"delivery.task.request", "delivery.task.personal"}
+MEMBER_ACTION_CODES = {"delivery.task.request", "delivery.task.personal", "insight.policy.acknowledge"}
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):

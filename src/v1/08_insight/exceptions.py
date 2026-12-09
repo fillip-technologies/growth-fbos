@@ -84,6 +84,27 @@ class ReportRunNotFoundError(InsightServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
 
 
+class PolicyNotFoundError(InsightServiceError):
+    def __init__(self, policy_id: Optional[str] = None) -> None:
+        msg = f"Policy '{policy_id}' not found" if policy_id else "Policy not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class DuplicatePolicyCodeError(InsightServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CODE",
+            f"A policy or SOP with code '{code}' already exists in this organization.",
+            meta={"code": code},
+        )
+
+
+class InvalidStateTransitionError(InsightServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "INVALID_STATE_TRANSITION", message)
+
+
 # --- Validation (422) --------------------------------------------------------
 
 
