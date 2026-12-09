@@ -202,7 +202,7 @@ BillingMode = Literal["staged", "full_upfront", "manual"]
 DeadlineMode = Literal["block", "warn_with_reason"]
 
 
-class FinanceSettingsResponse(BaseModel):
+class BillingSettingsResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     billing_mode: BillingMode
@@ -218,7 +218,7 @@ class FinanceSettingsResponse(BaseModel):
     version: int
 
 
-class FinanceSettingsUpdate(BaseModel):
+class BillingSettingsUpdate(BaseModel):
     billing_mode: Optional[BillingMode] = None
     invoice_requires_schedule: Optional[bool] = None
     credit_note_deadline_mode: Optional[DeadlineMode] = None
@@ -228,6 +228,10 @@ class FinanceSettingsUpdate(BaseModel):
     default_tax_category: Optional[str] = Field(None, max_length=100)
     deductee_type: Optional[str] = Field(None, max_length=40)
     quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
+
+
+FinanceSettingsResponse = BillingSettingsResponse
+FinanceSettingsUpdate = BillingSettingsUpdate
 
 
 # ------------------------------------------------------------------ customer tax profile

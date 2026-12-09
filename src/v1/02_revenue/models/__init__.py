@@ -9,7 +9,7 @@ from models.collection import CollectionCase, CollectionCaseInvoice, CollectionF
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
-from models.finance_settings import FinanceSettings
+from models.finance_settings import BillingSettings, FinanceSettings
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.lead import Lead, LeadEvent
@@ -71,6 +71,7 @@ __all__ = [
     "TaxConfigRevision",
     "TaxPackApplication",
     "OrgTaxRegistration",
+    "BillingSettings",
     "FinanceSettings",
     "ClientTaxProfile",
     "DocumentTaxLine",

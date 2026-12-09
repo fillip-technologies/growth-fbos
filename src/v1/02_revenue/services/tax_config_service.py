@@ -30,15 +30,15 @@ from finance.tax.store import (
 )
 from models.client import Client
 from models.client_tax_profile import ClientTaxProfile
-from models.finance_settings import FinanceSettings
+from models.finance_settings import BillingSettings
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
 from schemas.common import Money
 from schemas.tax import (
+    BillingSettingsResponse,
+    BillingSettingsUpdate,
     ClientTaxProfileResponse,
     ClientTaxProfileUpdate,
-    FinanceSettingsResponse,
-    FinanceSettingsUpdate,
     LineTax,
     TaxAmount,
     TaxCalculationLineResult,
@@ -395,19 +395,19 @@ class TaxConfigService:
     # ------------------------------------------------------------ finance settings
 
     @staticmethod
-    async def get_settings(session: AsyncSession, org_id: uuid.UUID) -> FinanceSettingsResponse:
+    async def get_settings(session: AsyncSession, org_id: uuid.UUID) -> BillingSettingsResponse:
         settings = await policies.load_settings(session, org_id)
-        response = FinanceSettingsResponse.model_validate(settings)
+        response = BillingSettingsResponse.model_validate(settings)
         # A never-saved row reports version 0, so the first PATCH sends If-Match "0".
-        if await session.get(FinanceSettings, org_id) is None:
+        if await session.get(BillingSettings, org_id) is None:
             response.version = 0
         return response
 
     @staticmethod
     async def update_settings(
-        session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, payload: FinanceSettingsUpdate, if_match: Optional[str]
-    ) -> FinanceSettingsResponse:
-        saved = await session.get(FinanceSettings, org_id)
+        session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, payload: BillingSettingsUpdate, if_match: Optional[str]
+    ) -> BillingSettingsResponse:
+        saved = await session.get(BillingSettings, org_id)
         check_version(if_match, saved.version if saved else 0)
         changes = payload.model_dump(exclude_unset=True)
         if changes.get("default_tax_category") or changes.get("deductee_type"):
@@ -430,7 +430,7 @@ class TaxConfigService:
         saved.updated_by = user_id
         saved.updated_at = datetime.now(timezone.utc)
         await session.flush()
-        return FinanceSettingsResponse.model_validate(saved)
+        return BillingSettingsResponse.model_validate(saved)
 
     # ------------------------------------------------------------ customer tax profiles
 
