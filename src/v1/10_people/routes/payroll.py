@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, status
 
 from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
 from permissions import COMPENSATION_MANAGE, COMPENSATION_READ
+from services.audit_client import stage as audit_stage
 from services.access_scope import (
     own_or_managed_worker,
     refuse_self_decision,
@@ -38,6 +39,17 @@ from services.payroll_service import (
 )
 
 router = APIRouter(tags=["Compensation & Payroll"])
+
+
+def _audit_run(session, actor, run, event_type: str, action: str) -> None:
+    """Payroll runs go in the audit trail once saved (gap plan F3)."""
+    audit_stage(
+        session, actor.organization_id, category="payroll", event_type=event_type, action=action,
+        subject_type="people.payroll_run", subject_id=run.id, subject_label=run.payroll_code,
+        actor_id=actor.user_id, actor_name=actor.name,
+        changes=[("status", None, run.status), ("total_workers", None, run.total_workers),
+                 ("total_net", None, run.total_net)],
+    )
 
 
 # ---------------------------------------------------------
@@ -146,6 +158,7 @@ async def calculate_payroll_run_endpoint(
     actor.require_permission(COMPENSATION_MANAGE)
     require_organization_wide(actor, COMPENSATION_MANAGE)  # a run pays everyone
     result = await calculate_payroll_run(session, org_id, user_id, data)
+    _audit_run(session, actor, result, "payroll_run.calculated", "calculate")
     await session.commit()
     return result
 
@@ -183,5 +196,6 @@ async def disburse_payroll_run_endpoint(
     actor.require_permission(COMPENSATION_MANAGE)
     require_organization_wide(actor, COMPENSATION_MANAGE)
     result = await disburse_payroll_run(session, org_id, id)
+    _audit_run(session, actor, result, "payroll_run.disbursed", "disburse")
     await session.commit()
     return result

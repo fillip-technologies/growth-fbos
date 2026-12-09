@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     notifications_enabled: bool = False
     notification_timeout_seconds: float = 3.0
 
+    # Payroll runs, bank and ID details seen or changed go in the audit trail through insight's
+    # /internal/audit-events (F3). Off until switched on.
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://localhost:8008"
+
     # Money with no currency of its own (a settlement for an employee without a salary) is in this one.
     default_currency: str = "INR"
     # The time zone used when identity can't say an organization's (attendance dates and lateness).
