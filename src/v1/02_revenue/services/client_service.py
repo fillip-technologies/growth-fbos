@@ -87,6 +87,8 @@ def format_client_response(client: Client, contacts: list[ClientContact]) -> Cli
 
 
 class ClientService:
+    """Manage customer accounts (`clients` table, C2)."""
+
     @staticmethod
     async def list_clients(
         session: AsyncSession,
@@ -284,3 +286,6 @@ class ClientService:
         session.add(contact)
         await session.flush()
         return ContactResponse.model_validate(contact)
+
+
+CustomerService = ClientService

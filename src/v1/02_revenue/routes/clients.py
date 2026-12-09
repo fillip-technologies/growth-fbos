@@ -23,7 +23,7 @@ async def list_clients(
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[ClientResponse]:
-    """List clients with keyset cursor pagination."""
+    """List customers with keyset cursor pagination."""
     return await ClientService.list_clients(
         session=session,
         org_id=org_id,
@@ -55,7 +55,7 @@ async def create_client(
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ClientResponse:
-    """Create a new client with GSTIN verification."""
+    """Create a new customer with GSTIN verification."""
     client = await ClientService.create_client(session=session, org_id=org_id, payload=payload)
     await session.commit()
     notifications.customer_assigned(actor, client)
@@ -70,7 +70,7 @@ async def get_client(
     org_id: OrgId,
     response: Response,
 ) -> ClientResponse:
-    """Retrieve client details by id."""
+    """Retrieve customer details by id."""
     client = await ClientService.get_client(session=session, client_id=client_id, org_id=org_id)
     response.headers["ETag"] = f'"{client.version}"'
     return client
@@ -86,7 +86,7 @@ async def update_client(
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> ClientResponse:
-    """Update client fields with optimistic concurrency control."""
+    """Update customer fields with optimistic concurrency control."""
     client = await ClientService.update_client(
         session=session,
         client_id=client_id,
@@ -112,7 +112,7 @@ async def add_client_contact(
     org_id: OrgId,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ContactResponse:
-    """Add a new contact person to the specified client."""
+    """Add a new contact person to the specified customer."""
     contact = await ClientService.add_contact(
         session=session,
         client_id=client_id,

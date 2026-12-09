@@ -34,6 +34,8 @@ logger = logging.getLogger("identity.client_service")
 
 
 class ClientService:
+    """Manage platform tenants (`clients` table, C2)."""
+
     def _build_response(
         self, client: Client, active_organizations_count: Optional[int] = None
     ) -> ClientResponse:

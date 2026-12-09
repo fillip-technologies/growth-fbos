@@ -10,6 +10,8 @@ from database.types import UUIDType
 
 
 class Client(Base):
+    """A customer record (`clients` table) belonging to an organization (C2)."""
+
     __tablename__ = "clients"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -40,6 +42,8 @@ class Client(Base):
 
 
 class ClientContact(Base):
+    """A contact person belonging to a customer (`client_contacts` table, C2)."""
+
     __tablename__ = "client_contacts"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -52,3 +56,7 @@ class ClientContact(Base):
     phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     contact_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+Customer = Client
+CustomerContact = ClientContact

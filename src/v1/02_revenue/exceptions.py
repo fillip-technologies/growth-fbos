@@ -57,15 +57,15 @@ class AuthServiceUnavailableError(RevenueServiceError):
 
 
 class ClientNotFoundError(RevenueServiceError):
-    """404: Client not found or outside the caller's scope."""
+    """404: Customer (`clients` table) not found or outside the caller's scope."""
 
     def __init__(self, client_id: Optional[str] = None) -> None:
-        message = f"Client '{client_id}' not found" if client_id else "Client not found"
+        message = f"Customer '{client_id}' not found" if client_id else "Customer not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "CLIENT_NOT_FOUND", message)
 
 
 class ContactNotFoundError(RevenueServiceError):
-    """404: Client contact not found."""
+    """404: Customer contact not found."""
 
     def __init__(self, contact_id: Optional[str] = None) -> None:
         message = f"Contact '{contact_id}' not found" if contact_id else "Contact not found"
@@ -181,14 +181,14 @@ class ClientAddressRequiredError(RevenueServiceError):
 
 
 class DuplicateClientError(RevenueServiceError):
-    """409: Same GSTIN, PAN or email domain as an existing client."""
+    """409: Same GSTIN, PAN or email domain as an existing customer."""
 
     def __init__(self, existing_id: Optional[uuid.UUID] = None, field: str = "GSTIN") -> None:
         meta = {"existing_client_id": str(existing_id)} if existing_id else {}
         super().__init__(
             status.HTTP_409_CONFLICT,
             "DUPLICATE_CLIENT",
-            f"A client with the same {field} already exists.",
+            f"A customer with the same {field} already exists.",
             meta=meta,
         )
 
@@ -391,13 +391,13 @@ class InvoiceOverallocatedError(RevenueServiceError):
 
 
 class AllocationClientMismatchError(RevenueServiceError):
-    """422: A payment can only settle invoices of the client who paid."""
+    """422: A payment can only settle invoices of the customer who paid."""
 
     def __init__(self) -> None:
         super().__init__(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "ALLOCATION_CLIENT_MISMATCH",
-            "A payment can only be allocated to invoices of the client who made it.",
+            "A payment can only be allocated to invoices of the customer who made it.",
         )
 
 

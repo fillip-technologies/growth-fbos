@@ -78,13 +78,13 @@ class PlatformAdminRequiredError(IdentityServiceError):
 
 
 class ClientAdminRequiredError(IdentityServiceError):
-    """403: The caller is not a client or platform admin."""
+    """403: The caller is not a tenant (`client_admin`) or platform admin."""
 
     def __init__(self) -> None:
         super().__init__(
             status_code=status.HTTP_403_FORBIDDEN,
             code="CLIENT_ADMIN_REQUIRED",
-            message="Client administrator access is required for this action",
+            message="Tenant administrator access is required for this action",
         )
 
 
@@ -471,29 +471,29 @@ class ClientCredentialsInvalidError(IdentityServiceError):
 
 
 class ClientNotFoundError(IdentityServiceError):
-    """404: Tenancy client (customer account) not found."""
+    """404: Tenant (`clients` table) not found."""
 
     def __init__(self) -> None:
         super().__init__(
             status_code=status.HTTP_404_NOT_FOUND,
             code="CLIENT_NOT_FOUND",
-            message="Client not found",
+            message="Tenant not found",
         )
 
 
 class ClientCodeAlreadyExistsError(IdentityServiceError):
-    """409: A client with this code already exists."""
+    """409: A tenant with this code already exists."""
 
     def __init__(self, code_val: str) -> None:
         super().__init__(
             status_code=status.HTTP_409_CONFLICT,
             code="CLIENT_CODE_EXISTS",
-            message=f"A client with code '{code_val}' already exists",
+            message=f"A tenant with code '{code_val}' already exists",
         )
 
 
 class SubscriptionExpiredError(IdentityServiceError):
-    """403: The client's service window has ended (or not started), or the client is not active."""
+    """403: The tenant's service window has ended (or not started), or the tenant is not active."""
 
     def __init__(self, message: str = "Your organization's subscription is not active. Please contact support to renew.") -> None:
         super().__init__(
@@ -537,13 +537,13 @@ class OrgCodeAlreadyExistsError(IdentityServiceError):
 
 
 class ClientOrganizationLimitReachedError(IdentityServiceError):
-    """403: Client has reached its maximum organization quota."""
+    """403: Tenant has reached its maximum organization quota."""
 
     def __init__(self, limit: int, current: int) -> None:
         super().__init__(
             status_code=status.HTTP_403_FORBIDDEN,
             code="CLIENT_ORGANIZATION_LIMIT_REACHED",
-            message=f"Client has reached the maximum allowed limit of {limit} organizations",
+            message=f"Tenant has reached the maximum allowed limit of {limit} organizations",
             meta={"limit": limit, "current": current},
         )
 

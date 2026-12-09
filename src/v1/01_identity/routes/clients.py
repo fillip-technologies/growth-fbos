@@ -19,7 +19,7 @@ router = APIRouter()
     "",
     response_model=ClientResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a client",
+    summary="Create a tenant",
 )
 async def create_client(
     body: ClientCreateRequest,
@@ -39,7 +39,7 @@ async def create_client(
     "",
     response_model=PaginatedResponse[ClientResponse],
     status_code=status.HTTP_200_OK,
-    summary="List clients",
+    summary="List tenants",
 )
 async def list_clients(
     limit: int = Query(25, ge=1, le=100),
@@ -54,14 +54,14 @@ async def list_clients(
     "/me",
     response_model=ClientResponse,
     status_code=status.HTTP_200_OK,
-    summary="Get the caller's own client (subscription window, quotas)",
+    summary="Get the caller's own tenant (subscription window, quotas)",
 )
 async def get_my_client(
     current_user: TokenPayload = Depends(require_client_admin),
     db: AsyncSession = Depends(get_db_session),
 ) -> ClientResponse:
-    # Declared before "/{client_id}" so "me" is not parsed as a UUID. The client comes
-    # from the token, never from the URL, so a client admin can only ever see their own.
+    # Declared before "/{client_id}" so "me" is not parsed as a UUID. The tenant comes
+    # from the token, never from the URL, so a tenant admin can only ever see their own.
     if current_user.client_id is None:
         raise ClientAdminRequiredError()
     return await client_service.get_client(session=db, client_id=current_user.client_uuid)
@@ -71,7 +71,7 @@ async def get_my_client(
     "/{client_id}",
     response_model=ClientResponse,
     status_code=status.HTTP_200_OK,
-    summary="Get a client",
+    summary="Get a tenant",
 )
 async def get_client(
     client_id: uuid.UUID,
@@ -85,7 +85,7 @@ async def get_client(
     "/{client_id}",
     response_model=ClientResponse,
     status_code=status.HTTP_200_OK,
-    summary="Update a client",
+    summary="Update a tenant",
 )
 async def update_client(
     client_id: uuid.UUID,
@@ -99,7 +99,7 @@ async def update_client(
 @router.delete(
     "/{client_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Permanently delete a client and everything it owns",
+    summary="Permanently delete a tenant and everything it owns",
 )
 async def delete_client(
     client_id: uuid.UUID,
