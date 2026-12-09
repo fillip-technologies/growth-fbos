@@ -236,6 +236,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.policy.read", "insight", "View company policies, SOPs and revision history"),
     ("insight.policy.acknowledge", "insight", "Acknowledge published policies and SOPs"),
     ("insight.policy.manage", "insight", "Create, revise, publish and retire company policies and SOPs"),
+    ("insight.compliance.read", "insight", "View company risk register, compliance calendar and internal audit findings"),
+    ("insight.compliance.manage", "insight", "Manage enterprise risks, compliance evidence and internal audits"),
 ]
 
 ADMIN_ROLE_CODE = "admin"
@@ -277,6 +279,7 @@ SENSITIVE_READ_CODES = {
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
+    "insight.compliance.read",
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",

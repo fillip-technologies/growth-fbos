@@ -105,6 +105,22 @@ class InvalidStateTransitionError(InsightServiceError):
         super().__init__(status.HTTP_409_CONFLICT, "INVALID_STATE_TRANSITION", message)
 
 
+class ComplianceNotFoundError(InsightServiceError):
+    def __init__(self, entity: str, item_id: Optional[str] = None) -> None:
+        msg = f"{entity} '{item_id}' not found" if item_id else f"{entity} not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class DuplicateComplianceCodeError(InsightServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CODE",
+            f"Compliance requirement with code '{code}' already exists in this organization.",
+            meta={"code": code},
+        )
+
+
 # --- Validation (422) --------------------------------------------------------
 
 

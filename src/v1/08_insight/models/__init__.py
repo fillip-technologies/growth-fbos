@@ -13,10 +13,13 @@ from models.analytics import (
 from models.audit import (
     AuditAnchor,
     AuditEvent,
+    AuditObservation,
     ComplianceEvidence,
     ComplianceRequirement,
+    EnterpriseRisk,
     GovernancePolicy,
     GovernancePolicyVersion,
+    InternalAudit,
     PolicyAcknowledgement,
 )
 
@@ -30,6 +33,9 @@ __all__ = [
     "PolicyAcknowledgement",
     "ComplianceRequirement",
     "ComplianceEvidence",
+    "EnterpriseRisk",
+    "InternalAudit",
+    "AuditObservation",
     # Analytics Models (9)
     "DimOrgUnit",
     "DimDate",

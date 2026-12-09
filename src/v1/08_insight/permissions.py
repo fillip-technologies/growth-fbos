@@ -20,6 +20,10 @@ POLICY_READ = "insight.policy.read"
 POLICY_ACKNOWLEDGE = "insight.policy.acknowledge"
 POLICY_MANAGE = "insight.policy.manage"
 
+# Risk, compliance & internal audit (M9).
+COMPLIANCE_READ = "insight.compliance.read"
+COMPLIANCE_MANAGE = "insight.compliance.manage"
+
 ALL = frozenset(
     [
         AUDIT_READ,
@@ -30,5 +34,7 @@ ALL = frozenset(
         POLICY_READ,
         POLICY_ACKNOWLEDGE,
         POLICY_MANAGE,
+        COMPLIANCE_READ,
+        COMPLIANCE_MANAGE,
     ]
 )
