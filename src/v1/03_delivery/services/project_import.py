@@ -36,7 +36,7 @@ from schemas.project_import import (
     ProjectImportRowsPage,
     RowProblem,
 )
-from services.codes import next_work_unit_code
+from services.codes import next_work_unit_code, reserve_work_unit_codes
 from services.identity_client import Actor, IdentityClient, OrgUnit
 from services.revenue_client import CustomerRef, RevenueClient
 
@@ -922,6 +922,22 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
     )
     by_ref = {w.external_ref: w for w in existing if w.external_ref}
     used_codes = {w.code.lower() for w in existing}
+    explicit_create_codes = {
+        (r.data or {}).get("code", "").lower()
+        for r in rows
+        if r.action not in ("skip", "error", "update") and (r.data or {}).get("code")
+    }
+    auto_code_count = sum(
+        1 for r in rows if r.action not in ("skip", "error", "update") and not (r.data or {}).get("code")
+    )
+    reserved_codes = iter(
+        await reserve_work_unit_codes(
+            session,
+            actor.organization_id,
+            auto_code_count,
+            used_codes | explicit_create_codes,
+        )
+    )
 
     created = updated = skipped = 0
     for row in rows:
@@ -965,11 +981,7 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
 
         code = data.get("code")
         if not code:
-            while True:
-                candidate = await next_work_unit_code(session, actor.organization_id)
-                if candidate.lower() not in used_codes:
-                    code = candidate
-                    break
+            code = next(reserved_codes)
         used_codes.add(code.lower())
 
         unit = WorkUnit(
@@ -999,7 +1011,6 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
             version=1,
         )
         session.add(unit)
-        await session.flush()
         if row.external_ref:
             by_ref[row.external_ref] = unit
         session.add(
@@ -1104,7 +1115,6 @@ async def _write_milestones(session: AsyncSession, actor: Actor, job: ProjectImp
             status=data["status"],
         )
         session.add(ms)
-        await session.flush()
         existing_ms[key] = ms
         row.milestone_id = ms.id
         row.outcome = "created"

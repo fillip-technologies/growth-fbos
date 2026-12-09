@@ -228,3 +228,68 @@ async def test_only_users_with_work_unit_import_permission_can_import(client_as)
     importer = client_as(uuid.uuid4(), permissions.WORK_UNIT_IMPORT)
     res = await importer.get(f"{IMPORTS}/format")
     assert res.status_code == 200 and "customer_code" in {c["key"] for c in res.json()["columns"]}
+
+
+async def test_ten_thousand_projects_and_milestone_updates_in_batches_of_500(
+    async_client, db_session, people, fake_revenue
+):
+    people.add_unit("Core Team", code="CORE")
+    fake_revenue.add_customer("ACME-001", "Acme Ltd")
+
+    job = await start(async_client, 10_000, kind="projects")
+    # Batch > 500 must be rejected.
+    oversized = await async_client.post(
+        f"{IMPORTS}/{job['id']}/rows",
+        json={"rows": [{"row_no": 2 + i, "values": {"name": f"P {i}", "customer_code": "ACME-001"}} for i in range(501)]},
+    )
+    assert oversized.status_code in (400, 422)
+
+    for batch_idx in range(20):
+        offset = batch_idx * 500
+        rows = [
+            {
+                "external_ref": f"P-10K-{offset + i}",
+                "name": f"Project {offset + i}",
+                "type_code": "project",
+                "customer_code": "ACME-001",
+                "owning_unit_code": "CORE",
+                "planned_start": "2026-01-01",
+                "planned_end": "2026-12-31",
+            }
+            for i in range(500)
+        ]
+        checked = await check(async_client, job["id"], rows, first_row=2 + offset)
+        assert checked["project_import"]["error_rows"] == 0
+
+    assert (await db_session.execute(select(func.count(WorkUnit.id)))).scalar_one() == 0
+
+    page = await async_client.get(f"{IMPORTS}/{job['id']}/rows", params={"limit": 100, "after_row": 9901})
+    assert page.status_code == 200 and len(page.json()["data"]) == 100
+
+    res = await async_client.post(f"{IMPORTS}/{job['id']}/run", json={})
+    assert res.status_code == 200, res.text
+    assert (res.json()["status"], res.json()["created"], res.json()["skipped"]) == ("imported", 10_000, 0)
+    assert (await db_session.execute(select(func.count(WorkUnit.id)))).scalar_one() == 10_000
+    assert (await db_session.execute(select(func.count(Task.id)))).scalar_one() == 0
+    assert (await db_session.execute(select(func.count(OutboxEvent.id)))).scalar_one() == 0
+
+    # Milestones import + update_existing check.
+    first_unit = (await db_session.execute(select(WorkUnit).where(WorkUnit.external_ref == "P-10K-0"))).scalar_one()
+    ms_job = await start(async_client, 1, kind="milestones")
+    await check(
+        async_client,
+        ms_job["id"],
+        [{"project_code": first_unit.code, "code": "M1", "name": "Kickoff", "planned_date": "2026-02-01"}],
+    )
+    assert (await async_client.post(f"{IMPORTS}/{ms_job['id']}/run", json={})).json()["created"] == 1
+
+    ms_upd = await start(async_client, 1, kind="milestones", update_existing=True)
+    mchk = await check(
+        async_client,
+        ms_upd["id"],
+        [{"project_code": first_unit.code, "code": "M1", "name": "Kickoff Revised", "planned_date": "2026-02-15"}],
+    )
+    assert mchk["rows"][0]["action"] == "update"
+    assert (await async_client.post(f"{IMPORTS}/{ms_upd['id']}/run", json={})).json()["updated"] == 1
+    [ms] = (await db_session.execute(select(Milestone).where(Milestone.work_unit_id == first_unit.id))).scalars()
+    assert ms.name == "Kickoff Revised"

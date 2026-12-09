@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.activity import Activity
 from models.client import Client, ClientContact
-from services import client_import, notification_client
+from services import client_import, mail_client, notification_client
 from services.client_import import FORMAT, check_values, column_key
 from services.identity_client import Person
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID, valid_gstin
@@ -220,3 +220,64 @@ async def test_only_people_with_client_import_permission_can_import(client_as):
     importer = client_as("revenue.client.import")
     res = await importer.get(f"{IMPORTS}/format")
     assert res.status_code == 200 and "gstin" in {c["key"] for c in res.json()["columns"]}
+
+
+async def test_ten_thousand_customers_in_batches_of_500_with_zero_notifications(
+    async_client, db_session, monkeypatch
+):
+    notified: list = []
+    sent_mails: list = []
+
+    async def fake_send_mail(payload):
+        sent_mails.append(payload)
+        return {}
+
+    monkeypatch.setattr(notification_client.notification_client, "notify", lambda *a, **kw: notified.append(a))
+    monkeypatch.setattr(mail_client.mail_client, "send", fake_send_mail)
+
+    job = await start(async_client, 10_000)
+    oversized = await async_client.post(
+        f"{IMPORTS}/{job['id']}/rows",
+        json={"rows": [{"row_no": 2 + i, "values": {"name": f"Client {i}"}} for i in range(501)]},
+    )
+    assert oversized.status_code in (400, 422)
+
+    for batch_idx in range(20):
+        offset = batch_idx * 500
+        rows = [
+            {
+                "external_ref": f"CUST-10K-{offset + i}",
+                "name": f"Customer {offset + i}",
+                "billing_city": "Bengaluru",
+                "billing_country": "IN",
+                "contact_name": f"Contact {offset + i}",
+                "contact_email": f"c{offset + i}@example.in",
+                "is_primary": "yes",
+            }
+            for i in range(500)
+        ]
+        checked = await check(async_client, job["id"], rows, first_row=2 + offset)
+        assert checked["client_import"]["error_rows"] == 0
+
+    assert (await db_session.execute(select(func.count(Client.id)).where(Client.organization_id == TEST_ORG_ID))).scalar_one() == 0
+
+    page = await async_client.get(f"{IMPORTS}/{job['id']}/rows", params={"limit": 100, "after_row": 9901})
+    assert page.status_code == 200 and len(page.json()["data"]) == 100
+
+    res = await async_client.post(f"{IMPORTS}/{job['id']}/run", json={})
+    assert res.status_code == 200, res.text
+    assert (res.json()["status"], res.json()["created"], res.json()["skipped"]) == ("imported", 10_000, 0)
+    assert (
+        await db_session.execute(select(func.count(Client.id)).where(Client.organization_id == TEST_ORG_ID))
+    ).scalar_one() == 10_000
+    assert (
+        await db_session.execute(select(func.count(ClientContact.id)))
+    ).scalar_one() == 10_000
+    assert (
+        await db_session.execute(
+            select(func.count(Activity.id)).where(
+                Activity.organization_id == TEST_ORG_ID, Activity.subject_type == "client", Activity.activity_type == "imported"
+            )
+        )
+    ).scalar_one() == 10_000
+    assert notified == [] and sent_mails == []

@@ -586,6 +586,7 @@ async def check_rows(
 
     existing_by_ref, existing_by_code = await _existing_by_refs_and_codes(session, org_id, refs, codes_lower)
     prior_refs, prior_codes = await _seen_elsewhere_in_file(session, job.id, refs, codes_lower, row_nos)
+    matcher = await client_matches.ClientMatcher.load(session, org_id)
 
     first_ref_in_batch: dict[str, tuple[int, str]] = {}
     first_code_in_batch: dict[str, tuple[int, str]] = {}
@@ -648,9 +649,7 @@ async def check_rows(
                 verb = "updated (details and contacts)" if job.update_existing else "skipped"
                 row.warn("external_ref", f"Already imported as {existing_ref.code} ({existing_ref.name}): it will be {verb}.")
             elif not row.errors:
-                matches = await client_matches.find_matches(
-                    session,
-                    org_id,
+                matches = matcher.match(
                     gstin=data["gstin"],
                     pan=data["pan"],
                     email=data["contact_email"],
@@ -723,10 +722,18 @@ def _code_sequence(code: str) -> int:
     return int(match.group(1)) if match else 0
 
 
-async def _add_contact_if_new(session: AsyncSession, client_id: uuid.UUID, data: dict) -> bool:
+async def _add_contact_if_new(
+    session: AsyncSession,
+    client_id: uuid.UUID,
+    data: dict,
+    contacts_cache: Optional[dict[uuid.UUID, list[ClientContact]]] = None,
+) -> bool:
     if not data.get("has_contact"):
         return False
-    existing = list((await session.execute(select(ClientContact).where(ClientContact.client_id == client_id))).scalars())
+    if contacts_cache is not None:
+        existing = contacts_cache.setdefault(client_id, [])
+    else:
+        existing = list((await session.execute(select(ClientContact).where(ClientContact.client_id == client_id))).scalars())
     email = data.get("contact_email")
     name = (data.get("contact_name") or "").strip()
     already = any(
@@ -740,17 +747,17 @@ async def _add_contact_if_new(session: AsyncSession, client_id: uuid.UUID, data:
     if data.get("is_primary") and has_primary:
         for current in existing:
             current.is_primary = False
-    session.add(
-        ClientContact(
-            client_id=client_id,
-            name=name or email or "Contact",
-            designation=data.get("contact_designation"),
-            email=email,
-            phone=data.get("contact_phone"),
-            is_primary=make_primary,
-        )
+    contact = ClientContact(
+        client_id=client_id,
+        name=name or email or "Contact",
+        designation=data.get("contact_designation"),
+        email=email,
+        phone=data.get("contact_phone"),
+        is_primary=make_primary,
     )
-    await session.flush()
+    session.add(contact)
+    if contacts_cache is not None:
+        existing.append(contact)
     return True
 
 
@@ -772,6 +779,14 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
     by_ref: dict[str, Client] = {c.external_ref: c for c in existing_clients if c.external_ref}
     used_codes: set[str] = {c.code.lower() for c in existing_clients}
     by_code: dict[str, Client] = {c.code.lower(): c for c in existing_clients}
+    contacts_cache: dict[uuid.UUID, list[ClientContact]] = {c.id: [] for c in existing_clients}
+    if existing_clients:
+        for contact in (
+            await session.execute(
+                select(ClientContact).join(Client, Client.id == ClientContact.client_id).where(Client.organization_id == actor.organization_id)
+            )
+        ).scalars():
+            contacts_cache.setdefault(contact.client_id, []).append(contact)
     next_seq = max([len(existing_clients), *(_code_sequence(c.code) for c in existing_clients if c.code.startswith("CL-"))]) + 1
 
     created = updated = skipped = 0
@@ -790,7 +805,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
                 row.outcome = "skipped"
                 skipped += 1
                 continue
-            await _add_contact_if_new(session, parent.id, data)
+            await _add_contact_if_new(session, parent.id, data, contacts_cache)
             row.client_id = parent.id
             row.outcome = "updated"
             updated += 1
@@ -817,7 +832,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
                 existing.source = data["source"]
             existing.attributes = merge_attributes(existing.attributes, {"imported": _imported_details(row, job)})
             existing.version += 1
-            await _add_contact_if_new(session, existing.id, data)
+            await _add_contact_if_new(session, existing.id, data, contacts_cache)
             session.add(
                 Activity(
                     organization_id=actor.organization_id,
@@ -866,11 +881,10 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             version=1,
         )
         session.add(client)
-        await session.flush()
         if row.external_ref:
             by_ref[row.external_ref] = client
         by_code[code.lower()] = client
-        await _add_contact_if_new(session, client.id, data)
+        await _add_contact_if_new(session, client.id, data, contacts_cache)
         session.add(
             Activity(
                 organization_id=actor.organization_id,

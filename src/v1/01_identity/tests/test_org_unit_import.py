@@ -6,7 +6,7 @@ import uuid
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -197,3 +197,55 @@ async def test_only_users_with_import_permission_can_import(async_client, db_ses
     act_as(importer.id)
     res = await async_client.get(f"{IMPORTS}/format")
     assert res.status_code == 200 and "code" in {c["key"] for c in res.json()["columns"]}
+
+
+async def test_ten_thousand_org_units_in_batches_of_500_with_zero_emails(
+    async_client, db_session, monkeypatch
+):
+    sent_mails: list = []
+
+    async def fake_send(*a, **kw):
+        sent_mails.append(a)
+        return False
+
+    monkeypatch.setattr(email_service.email_service, "send", fake_send)
+
+    # Batch > 500 must be rejected before checking or storing rows.
+    job = await start(async_client, 10_000)
+    oversized = await async_client.post(
+        f"{IMPORTS}/{job['id']}/rows",
+        json={"rows": [{"row_no": 2 + i, "values": {"code": f"OU-{i:05d}", "name": f"Unit {i}"}} for i in range(501)]},
+    )
+    assert oversized.status_code in (400, 422)
+
+    # Check 10,000 rows in 20 batches of 500: batch 1 creates 500 roots, batches 2..20 nest underneath.
+    for batch_idx in range(20):
+        offset = batch_idx * 500
+        rows = []
+        for i in range(500):
+            idx = offset + i
+            if batch_idx == 0:
+                rows.append({"code": f"OU-{idx:05d}", "name": f"Branch {idx}", "unit_type": "branch"})
+            else:
+                parent_idx = idx % 500
+                rows.append({
+                    "code": f"OU-{idx:05d}",
+                    "name": f"Dept {idx}",
+                    "parent_code": f"OU-{parent_idx:05d}",
+                    "unit_type": "department",
+                })
+        checked = await check(async_client, job["id"], rows, first_row=2 + offset)
+        assert checked["org_unit_import"]["error_rows"] == 0
+
+    assert (await db_session.execute(select(func.count(OrgUnit.id)).where(OrgUnit.organization_id == TEST_ORG_ID))).scalar_one() == 0
+
+    page = await async_client.get(f"{IMPORTS}/{job['id']}/rows", params={"limit": 100, "after_row": 9901})
+    assert page.status_code == 200 and len(page.json()["data"]) == 100
+
+    res = await async_client.post(f"{IMPORTS}/{job['id']}/run", json={})
+    assert res.status_code == 200, res.text
+    assert (res.json()["status"], res.json()["created"], res.json()["skipped"]) == ("imported", 10_000, 0)
+    assert (
+        await db_session.execute(select(func.count(OrgUnit.id)).where(OrgUnit.organization_id == TEST_ORG_ID))
+    ).scalar_one() == 10_000
+    assert sent_mails == []

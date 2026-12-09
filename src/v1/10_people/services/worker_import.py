@@ -27,6 +27,7 @@ from models.absence import LeaveAccrualLedger, LeavePlan
 from models.payroll import SalaryStructure
 from models.worker import SensitiveAccessLog, Worker, WorkerBankAccount, WorkerTimelineEvent
 from models.worker_import import WorkerImport, WorkerImportRow
+from models.worker_post import WorkerPost
 from schemas.worker_import import (
     ColumnFormat,
     RowProblem,
@@ -40,11 +41,9 @@ from schemas.worker_import import (
     WorkerImportRowsPage,
 )
 from services import crypto
-from services.codes import next_worker_code
+from services.codes import reserve_worker_codes
 from services.document_catalog import ACCOUNT_RE, IFSC_RE
 from services.identity_client import Actor, IdentityClient, IdentityOrgUnit
-from services.leave_service import post_ledger_transaction
-from services.posts import start_primary_post
 
 MAX_FILE_ROWS = 10_000
 MAX_BATCH_ROWS = 500
@@ -904,8 +903,25 @@ async def _write_people(
     by_ref: dict[str, Worker] = {w.external_ref: w for w in existing if w.external_ref}
     by_code: dict[str, Worker] = {w.worker_code.lower(): w for w in existing if w.worker_code}
     used_codes = set(by_code)
+    explicit_create_codes = {
+        (r.data or {}).get("worker_code", "").lower()
+        for r in rows
+        if r.action not in ("skip", "error", "update") and (r.data or {}).get("worker_code")
+    }
+    auto_code_count = sum(
+        1 for r in rows if r.action not in ("skip", "error", "update") and not (r.data or {}).get("worker_code")
+    )
+    reserved_codes = iter(
+        await reserve_worker_codes(
+            session,
+            actor.organization_id,
+            auto_code_count,
+            used_codes=used_codes | explicit_create_codes,
+        )
+    )
 
     created = updated = skipped = 0
+    created_workers: list[Worker] = []
     manager_links: list[tuple[Worker, str]] = []
     login_requests: list[tuple[Worker, Optional[str]]] = []
 
@@ -958,11 +974,7 @@ async def _write_people(
 
         wcode = data.get("worker_code")
         if not wcode:
-            while True:
-                candidate = await next_worker_code(session, actor.organization_id)
-                if candidate.lower() not in used_codes:
-                    wcode = candidate
-                    break
+            wcode = next(reserved_codes)
         used_codes.add(wcode.lower())
 
         worker = Worker(
@@ -991,8 +1003,7 @@ async def _write_people(
             last_working_date=_d(data.get("last_working_date")),
         )
         session.add(worker)
-        await session.flush()
-        await start_primary_post(session, worker)
+        created_workers.append(worker)
         if row.external_ref:
             by_ref[row.external_ref] = worker
         by_code[wcode.lower()] = worker
@@ -1016,11 +1027,27 @@ async def _write_people(
         row.outcome = "created"
         created += 1
 
-    # Pass 2: resolve reporting managers now that every employee in the file has an id.
+    # Pass 2: resolve reporting managers now that every employee in the file has an id,
+    # then create primary posts once with final manager_id in one flush.
     for worker, manager_code in manager_links:
         mgr = by_code.get(manager_code.lower()) or by_ref.get(manager_code)
         if mgr is not None and mgr.id != worker.id:
             worker.manager_id = mgr.id
+    for worker in created_workers:
+        session.add(
+            WorkerPost(
+                organization_id=worker.organization_id,
+                worker_id=worker.id,
+                post_type="primary",
+                title=worker.designation,
+                unit_id=worker.unit_id,
+                position_id=None,
+                manager_id=worker.manager_id,
+                start_date=worker.date_of_joining,
+                status="active",
+                role_codes=[],
+            )
+        )
     await session.flush()
 
     # Pass 3: provision Identity users without invite for non-exited workers with create_login=yes (Q2).
@@ -1252,16 +1279,30 @@ async def _write_leave_balances(session: AsyncSession, actor: Actor, job: Worker
             )
         ).scalars()
     )
-    opening_sums = {
-        (wid, pid): Decimal(str(total))
-        for wid, pid, total in (
-            await session.execute(
-                select(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id, func.coalesce(func.sum(LeaveAccrualLedger.units_days), 0))
-                .where(LeaveAccrualLedger.organization_id == actor.organization_id, LeaveAccrualLedger.transaction_type == "opening_balance")
-                .group_by(LeaveAccrualLedger.worker_id, LeaveAccrualLedger.leave_plan_id)
+    opening_sums: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
+    running_balances: dict[tuple[uuid.UUID, uuid.UUID], Decimal] = {}
+    balance_rows = (
+        await session.execute(
+            select(
+                LeaveAccrualLedger.worker_id,
+                LeaveAccrualLedger.leave_plan_id,
+                LeaveAccrualLedger.transaction_type,
+                func.coalesce(func.sum(LeaveAccrualLedger.units_days), 0),
             )
-        ).all()
-    }
+            .where(LeaveAccrualLedger.organization_id == actor.organization_id)
+            .group_by(
+                LeaveAccrualLedger.worker_id,
+                LeaveAccrualLedger.leave_plan_id,
+                LeaveAccrualLedger.transaction_type,
+            )
+        )
+    ).all()
+    for wid_key, pid_key, tx_type, total in balance_rows:
+        val = Decimal(str(total))
+        pair = (wid_key, pid_key)
+        running_balances[pair] = running_balances.get(pair, Decimal("0")) + val
+        if tx_type == "opening_balance":
+            opening_sums[pair] = opening_sums.get(pair, Decimal("0")) + val
 
     created = updated = skipped = 0
     for row in rows:
@@ -1281,30 +1322,40 @@ async def _write_leave_balances(session: AsyncSession, actor: Actor, job: Worker
             prev_opening = opening_sums.get((wid, pid), Decimal("0"))
             delta = target_days - prev_opening
             if delta != Decimal("0"):
-                await post_ledger_transaction(
-                    session,
-                    actor.organization_id,
-                    wid,
-                    pid,
-                    "opening_balance",
-                    delta,
-                    eff_date,
-                    reference_id=ref_id,
-                    description=f"Opening balance adjusted to {target_days}d via {job.file_name} (row {row.row_no})",
+                new_balance = running_balances.get((wid, pid), Decimal("0")) + delta
+                running_balances[(wid, pid)] = new_balance
+                opening_sums[(wid, pid)] = prev_opening + delta
+                session.add(
+                    LeaveAccrualLedger(
+                        organization_id=actor.organization_id,
+                        worker_id=wid,
+                        leave_plan_id=pid,
+                        transaction_type="opening_balance",
+                        units_days=delta,
+                        balance_after=new_balance,
+                        reference_id=ref_id,
+                        effective_date=eff_date,
+                        description=f"Opening balance adjusted to {target_days}d via {job.file_name} (row {row.row_no})",
+                    )
                 )
             row.outcome = "updated"
             updated += 1
         else:
-            await post_ledger_transaction(
-                session,
-                actor.organization_id,
-                wid,
-                pid,
-                "opening_balance",
-                target_days,
-                eff_date,
-                reference_id=ref_id,
-                description=data.get("description") or f"Imported opening balance from {job.file_name} (row {row.row_no})",
+            new_balance = running_balances.get((wid, pid), Decimal("0")) + target_days
+            running_balances[(wid, pid)] = new_balance
+            opening_sums[(wid, pid)] = opening_sums.get((wid, pid), Decimal("0")) + target_days
+            session.add(
+                LeaveAccrualLedger(
+                    organization_id=actor.organization_id,
+                    worker_id=wid,
+                    leave_plan_id=pid,
+                    transaction_type="opening_balance",
+                    units_days=target_days,
+                    balance_after=new_balance,
+                    reference_id=ref_id,
+                    effective_date=eff_date,
+                    description=data.get("description") or f"Imported opening balance from {job.file_name} (row {row.row_no})",
+                )
             )
             row.outcome = "created"
             created += 1
@@ -1472,6 +1523,10 @@ async def _write_salary_structures(session: AsyncSession, actor: Actor, job: Wor
             await session.execute(select(SalaryStructure).where(SalaryStructure.organization_id == actor.organization_id))
         ).scalars()
     }
+    current_by_worker: dict[uuid.UUID, list[SalaryStructure]] = {}
+    for s in existing.values():
+        if s.is_current:
+            current_by_worker.setdefault(s.worker_id, []).append(s)
 
     # Process chronological order per worker so latest effective_from keeps is_current=True when importing history.
     ordered_rows = sorted(
@@ -1491,15 +1546,8 @@ async def _write_salary_structures(session: AsyncSession, actor: Actor, job: Wor
         eff = date.fromisoformat(data["effective_from"])
         is_current = bool(data.get("is_current"))
         if is_current:
-            await session.execute(
-                update(SalaryStructure)
-                .where(
-                    SalaryStructure.organization_id == actor.organization_id,
-                    SalaryStructure.worker_id == wid,
-                    SalaryStructure.is_current == True,
-                )
-                .values(is_current=False)
-            )
+            for prev_struct in current_by_worker.pop(wid, []):
+                prev_struct.is_current = False
 
         if row.action == "update":
             struct = existing.get((wid, data["effective_from"]))
@@ -1536,10 +1584,11 @@ async def _write_salary_structures(session: AsyncSession, actor: Actor, job: Wor
                 is_current=is_current,
             )
             session.add(struct)
-            await session.flush()
             existing[(wid, data["effective_from"])] = struct
             row.outcome = "created"
             created += 1
+        if is_current:
+            current_by_worker.setdefault(wid, []).append(struct)
 
         session.add(
             WorkerTimelineEvent(
@@ -1728,6 +1777,24 @@ async def _write_bank_details(session: AsyncSession, actor: Actor, job: WorkerIm
     )
     by_key = {(a.worker_id, a.ifsc, a.account_last4): a for a in existing_rows}
     has_primary_worker = {a.worker_id for a in existing_rows if a.is_primary}
+    accts_by_worker: dict[uuid.UUID, list[WorkerBankAccount]] = {}
+    for a in existing_rows:
+        accts_by_worker.setdefault(a.worker_id, []).append(a)
+    clear_inactive_wids = {
+        r.worker_id
+        for r in rows
+        if r.worker_id and r.action not in ("skip", "error") and bool((r.data or {}).get("is_primary"))
+    }
+    if clear_inactive_wids:
+        await session.execute(
+            update(WorkerBankAccount)
+            .where(
+                WorkerBankAccount.organization_id == actor.organization_id,
+                WorkerBankAccount.worker_id.in_(clear_inactive_wids),
+                WorkerBankAccount.status == "inactive",
+            )
+            .values(is_primary=False)
+        )
 
     created = updated = skipped = 0
     for row in rows:
@@ -1757,11 +1824,8 @@ async def _write_bank_details(session: AsyncSession, actor: Actor, job: WorkerIm
             acct.verified_at = None
             acct.details_changed_by = actor.user_id
             if wants_primary:
-                await session.execute(
-                    update(WorkerBankAccount)
-                    .where(WorkerBankAccount.organization_id == actor.organization_id, WorkerBankAccount.worker_id == wid)
-                    .values(is_primary=False)
-                )
+                for other in accts_by_worker.get(wid, []):
+                    other.is_primary = False
                 acct.is_primary = True
                 has_primary_worker.add(wid)
             session.add(
@@ -1789,11 +1853,8 @@ async def _write_bank_details(session: AsyncSession, actor: Actor, job: WorkerIm
 
         make_primary = wants_primary or (wid not in has_primary_worker)
         if wants_primary and wid in has_primary_worker:
-            await session.execute(
-                update(WorkerBankAccount)
-                .where(WorkerBankAccount.organization_id == actor.organization_id, WorkerBankAccount.worker_id == wid)
-                .values(is_primary=False)
-            )
+            for other in accts_by_worker.get(wid, []):
+                other.is_primary = False
         acct = WorkerBankAccount(
             id=uuid.uuid4(),
             organization_id=actor.organization_id,
@@ -1811,8 +1872,8 @@ async def _write_bank_details(session: AsyncSession, actor: Actor, job: WorkerIm
             details_changed_by=actor.user_id,
         )
         session.add(acct)
-        await session.flush()
         by_key[key] = acct
+        accts_by_worker.setdefault(wid, []).append(acct)
         if make_primary:
             has_primary_worker.add(wid)
 
