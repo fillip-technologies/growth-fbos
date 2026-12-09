@@ -212,6 +212,11 @@ services:
     environment:
       # Service-to-service URL inside the compose network (overrides the .env's localhost default)
       IDENTITY_SERVICE_URL: http://identity:8000
+      DOCUMENTS_SERVICE_URL: http://documents:8000
+      REVENUE_SERVICE_URL: http://revenue:8000
+      DELIVERY_SERVICE_URL: http://delivery:8000
+      PEOPLE_SERVICE_URL: http://people:8000
+      FINANCE_SERVICE_URL: http://finance:8000
     depends_on:
       db:
         condition: service_healthy
