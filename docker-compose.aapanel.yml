@@ -42,7 +42,7 @@ services:
     # Records documents attach to: revenue's (in this compose) and inventory's (the Fixly backend).
     environment:
       CLIENT_ADMIN_BASE_URL: https://fbos.fillipsoftware.com
-      SUBJECT_SERVICES: '{"revenue": "http://revenue:8000/api/revenue/v1", "delivery": "http://delivery:8000/api/delivery/v1", "inventory": "https://fixly-backend.fillipsoftware.com/api/inventory/v1", "people": "http://people:8000/api/people/v1", "finance": "http://finance:8000/api/finance/v1"}'
+      SUBJECT_SERVICES: '{"revenue": "http://revenue:8000/api/revenue/v1", "delivery": "http://delivery:8000/api/delivery/v1", "inventory": "https://fixly-backend.fillipsoftware.com/api/inventory/v1", "insight": "http://insight:8000/api/insight/v1", "people": "http://people:8000/api/people/v1", "finance": "http://finance:8000/api/finance/v1"}'
       # Small pool on the shared Hostinger database user, recycled before the per-connection
       # idle timeout (DB_SESSION_WAIT_TIMEOUT) — wins over older values in the server's .env.
       DB_POOL_SIZE: "5"

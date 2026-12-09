@@ -24,6 +24,7 @@ class Settings(BaseSettings):
         "revenue": "http://localhost:8002/api/revenue/v1",
         "delivery": "http://localhost:8003/api/delivery/v1",
         "inventory": "http://localhost:3000/api/inventory/v1",
+        "insight": "http://localhost:8008/api/insight/v1",
         "people": "http://localhost:8010/api/people/v1",
         "finance": "http://localhost:8011/api/finance/v1",
     }
@@ -41,6 +42,7 @@ class Settings(BaseSettings):
     # Optional explicit override for the share URL prefix (when set, takes precedence over client_admin_base_url).
     public_share_base_url: str = ""
     max_upload_size_bytes: int = 104857600  # 100 MB default max
+    max_service_upload_size_bytes: int = 20 * 1024 * 1024  # 20 MB default max for /internal/service-documents
     # No virus scanner is wired in yet. While this is off, uploads are recorded as
     # `not_scanned` and can be downloaded; when on, they stay `pending` until a scanner
     # marks them clean.

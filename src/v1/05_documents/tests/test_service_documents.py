@@ -1,0 +1,89 @@
+"""Service-only file storage via POST /internal/service-documents (RB-1)."""
+
+import base64
+import uuid
+
+from config import Settings, settings
+from database.session import get_db_session
+from main import app
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from tests.conftest import TEST_ORG_ID, TEST_USER_ID
+
+pytestmark = pytest.mark.asyncio
+
+SERVICE_STORE = "/api/documents/v1/internal/service-documents"
+
+
+def _payload(subject_id: uuid.UUID, content: bytes = b"col1,col2\n1,2\n", **overrides) -> dict:
+    return {
+        "organization_id": str(TEST_ORG_ID),
+        "owner_user_id": str(TEST_USER_ID),
+        "file_name": "sales-report.csv",
+        "mime_type": "text/csv",
+        "content_base64": base64.b64encode(content).decode(),
+        "category_code": "report",
+        "title": "Sales report run",
+        "subject": {"type": "insight.report_run", "id": str(subject_id)},
+    } | overrides
+
+
+async def test_service_upload_works_without_authorization_header(db_session: AsyncSession, monkeypatch):
+    async def override_get_db():
+        yield db_session
+
+    monkeypatch.setattr(settings, "internal_service_token", "svc-secret")
+    app.dependency_overrides[get_db_session] = override_get_db
+    try:
+        run_id = uuid.uuid4()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as anon_client:
+            # Missing token is refused with 403 even in development mode when token is configured.
+            denied = await anon_client.post(SERVICE_STORE, json=_payload(run_id))
+            assert denied.status_code == 403
+
+            res = await anon_client.post(
+                SERVICE_STORE,
+                json=_payload(run_id),
+                headers={"X-FBOS-Internal-Token": "svc-secret"},
+            )
+            assert res.status_code == 201, res.json()
+            doc = res.json()
+            assert doc["title"] == "Sales report run"
+            assert doc["category"]["code"] == "report"
+            assert doc["current_version"]["file_name"] == "sales-report.csv"
+            assert doc["current_version"]["mime_type"] == "text/csv"
+            assert doc["owner"]["id"] == str(TEST_USER_ID)
+            assert [(l["subject"]["type"], l["subject"]["id"]) for l in doc["links"]] == [
+                ("insight.report_run", str(run_id))
+            ]
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_service_upload_enforces_20mb_default_size_cap_and_returns_413(db_session: AsyncSession, monkeypatch):
+    async def override_get_db():
+        yield db_session
+
+    defaults = Settings(_env_file=None)
+    assert defaults.max_service_upload_size_bytes == 20 * 1024 * 1024
+    assert "insight" in defaults.subject_services
+
+    monkeypatch.setattr(settings, "internal_service_token", "")
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "max_service_upload_size_bytes", 16)
+    app.dependency_overrides[get_db_session] = override_get_db
+    try:
+        run_id = uuid.uuid4()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as anon_client:
+            too_big = await anon_client.post(SERVICE_STORE, json=_payload(run_id, content=b"x" * 17))
+            assert too_big.status_code == 413
+            body = too_big.json()
+            assert body["code"] == "FILE_TOO_LARGE"
+            assert body["meta"]["max_bytes"] == 16
+
+            bad_cat = await anon_client.post(SERVICE_STORE, json=_payload(run_id, category_code="nope"))
+            assert bad_cat.status_code == 422
+    finally:
+        app.dependency_overrides.clear()

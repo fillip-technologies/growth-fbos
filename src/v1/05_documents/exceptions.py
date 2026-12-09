@@ -85,13 +85,15 @@ class CategoryNotFoundError(DocumentsServiceError):
 
 
 class FileTooLargeError(DocumentsServiceError):
-    """413: Exceeds 100 MB or the category limit."""
+    """413: Exceeds the upload limit or the category limit."""
 
     def __init__(self, max_bytes: int = 104857600) -> None:
+        mb = max_bytes / (1024 * 1024)
+        limit_label = f"{int(mb)} MB" if mb >= 1 and mb.is_integer() else f"{max_bytes} bytes"
         super().__init__(
             status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
             code="FILE_TOO_LARGE",
-            message="Exceeds 100 MB or the category limit.",
+            message=f"Exceeds {limit_label} or the category limit.",
             meta={"max_bytes": max_bytes},
         )
 
