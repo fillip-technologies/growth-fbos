@@ -33,6 +33,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("identity.org_unit.create", "identity", "Add branches, departments and teams"),
     ("identity.org_unit.update", "identity", "Edit branches, departments and teams"),
     ("identity.org_unit.move", "identity", "Move departments and teams"),
+    ("identity.org_unit.import", "identity", "Import branches, departments and teams from a CSV file (administrators)"),
     ("identity.calendar.read", "identity", "Read working calendars"),
     ("identity.calendar.create", "identity", "Create working calendars"),
     ("identity.calendar.update", "identity", "Update working calendars"),
@@ -69,6 +70,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.collection.write", "revenue", "Log collection follow-ups and refresh overdue cases"),
     ("revenue.client.read", "revenue", "View customers and their contacts"),
     ("revenue.client.write", "revenue", "Add and edit customers and their contacts"),
+    ("revenue.client.import", "revenue", "Import customers and contacts from a CSV file (administrators)"),
     ("revenue.client_service.read", "revenue", "View the outside services clients use"),
     ("revenue.client_service.write", "revenue", "Add, edit and delete client services, providers and categories"),
     ("revenue.tax.read", "revenue", "View tax setup: registrations, rates and rules, packs, numbering, billing settings and tax reports"),
@@ -78,11 +80,14 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.invoice.write_off", "revenue", "Write off invoice balances customers will not pay"),
     ("revenue.tds_receivable.read", "revenue", "View TDS customers withheld from their payments"),
     ("revenue.tds_receivable.write", "revenue", "Track TDS certificates and reconcile TDS against Form 26AS"),
+    ("revenue.tender.read", "revenue", "View tenders, bid checklists, document packs, EMD tracking and win rates"),
+    ("revenue.tender.write", "revenue", "Create and manage tenders, bid/no-bid decisions, checklists, bids, EMD and award status"),
     ("revenue.summary.read", "revenue", "View company-wide revenue, receivables, pipeline and AMC totals (CEO Command Center)"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),
     ("delivery.work_unit.install_template", "delivery", "Set up a project from its team's template: milestones, stage boards and tasks with their people and dates (as the head of the project's team or its manager)"),
+    ("delivery.work_unit.import", "delivery", "Import projects and milestones from CSV files (administrators)"),
     ("delivery.change_request.approve", "delivery", "Approve or reject project change requests"),
     ("delivery.task.read", "delivery", "View tasks and work on the ones assigned to you (own records only: just the tasks you're assigned, review or created)"),
     ("delivery.task.write", "delivery", "Create, edit, assign, block and cancel tasks and set up recurring tasks"),
@@ -98,6 +103,12 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.workflow.manage", "delivery", "Design workflows and publish their versions"),
     ("delivery.workflow.operate", "delivery", "Start workflows and move them between stages"),
     ("delivery.workflow.approve", "delivery", "Approve or reject workflow steps that need approval"),
+    ("delivery.support.read", "delivery", "View customer support tickets, SLAs and satisfaction scores"),
+    ("delivery.support.write", "delivery", "Create, assign, escalate, resolve and close support tickets"),
+    ("delivery.dev.read", "delivery", "View software requirements, sprints, releases and PR links"),
+    ("delivery.dev.write", "delivery", "Create and manage software sprints, backlog requirements, PR links and releases"),
+    ("delivery.qa.read", "delivery", "View QA test cases, test runs, defects and release sign-offs"),
+    ("delivery.qa.write", "delivery", "Create and execute QA test cases, test runs, defects and release sign-offs"),
     ("delivery.summary.read", "delivery", "View company-wide project counts and project costs by category (CEO Command Center)"),
     ("control.approval.read", "control", "View approval requests and policies, decide the requests waiting for you and delegate your own approvals (own records only: just the requests you raised or are asked to decide)"),
     ("control.approval.write", "control", "Raise approval requests and cancel the ones you raised"),
@@ -149,6 +160,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("assets.asset.dispose", "assets", "Decommission and dispose of company assets"),
     ("assets.setup.manage", "assets", "Manage asset categories, types, vendors and accounts"),
     ("assets.credential.reveal", "assets", "Decrypt and reveal stored asset credentials"),
+    ("assets.infra.read", "assets", "View IT infrastructure resources, expiry alerts and IT help-desk tickets"),
+    ("assets.infra.request", "assets", "Raise internal IT help-desk tickets"),
+    ("assets.infra.write", "assets", "Manage domains, SSL certificates, hosting, servers and resolve IT tickets"),
     ("assets.summary.read", "assets", "View company-wide software and asset costs (CEO Command Center)"),
     # Management (planning, KPIs and scorecards, budgets, scenarios, resources and capacity)
     ("management.fiscal_year.read", "management", "View fiscal years"),
@@ -162,6 +176,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("management.check_in.write", "management", "Check in on goals and initiatives you own (confidence and narrative)"),
     ("management.budget.read", "management", "View budgets, their lines, actuals and variance"),
     ("management.budget.manage", "management", "Prepare and submit budgets, allocate them to initiatives and post actuals"),
+    ("management.budget.approve", "management", "Approve or reject budgets sent for approval (after the unit head, or when no unit is set)"),
     ("management.scenario.read", "management", "View what-if scenarios"),
     ("management.scenario.manage", "management", "Create and change what-if scenarios"),
     ("management.kpi.read", "management", "View KPI definitions, sources and thresholds"),
@@ -171,6 +186,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("management.period_close.manage", "management", "Close planning periods, freezing their KPI results, and restate closed results"),
     ("management.kpi_target.read", "management", "View KPI targets (own records only: those scoped to you and your goals)"),
     ("management.kpi_target.manage", "management", "Set, revise and submit KPI targets for approval"),
+    ("management.kpi_target.approve", "management", "Approve or reject KPI targets when their unit has no head"),
     ("management.corrective_action.read", "management", "View corrective actions, and update those you own"),
     ("management.corrective_action.manage", "management", "Raise, reassign and close corrective actions"),
     ("management.resource.read", "management", "View resources, their skills and time off"),
@@ -190,6 +206,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("people.recruitment.interview", "people", "See interviews assigned to you and give feedback on them"),
     ("people.employee.read", "people", "View employee directory, org chart and profiles"),
     ("people.employee.manage", "people", "Manage employee records, historical data, designations and promotions"),
+    ("people.worker.import", "people", "Import employees, leave balances, salary structures and bank details from CSV files (administrators)"),
     ("people.attendance.read", "people", "View attendance, clock-in/out logs and overtime records"),
     ("people.attendance.manage", "people", "Manage work shifts, approve regularizations and overtime claims"),
     ("people.leave.apply", "people", "Apply for leaves and view personal balance ledger"),
@@ -219,6 +236,14 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.audit.read", "insight", "Search, verify and export the audit trail of what everyone did"),
     ("insight.analytics.read", "insight", "View analytics dashboards, metric series and report runs"),
     ("insight.report.run", "insight", "Run analytics reports"),
+    ("insight.report.read", "insight", "Run reports and view or download report results"),
+    ("insight.report.manage", "insight", "Create, edit and delete custom report definitions"),
+    ("insight.alert.manage", "insight", "Create, manage, evaluate and resolve analytics alert rules"),
+    ("insight.policy.read", "insight", "View company policies, SOPs and revision history"),
+    ("insight.policy.acknowledge", "insight", "Acknowledge published policies and SOPs"),
+    ("insight.policy.manage", "insight", "Create, revise, publish and retire company policies and SOPs"),
+    ("insight.compliance.read", "insight", "View company risk register, compliance calendar and internal audit findings"),
+    ("insight.compliance.manage", "insight", "Manage enterprise risks, compliance evidence and internal audits"),
 ]
 
 ADMIN_ROLE_CODE = "admin"
@@ -260,15 +285,25 @@ SENSITIVE_READ_CODES = {
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
+    "insight.report.read",
+    "insight.compliance.read",
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",
+    # People: every pay run, payslip and salary structure. Everyone reads their own pay through
+    # /workers/me/payslips and /workers/me/salary-structure without it.
+    "people.compensation.read",
 }
 
 
 # Beyond reading, what every member may do: ask another team for work (delivery routes it), and
 # keep their own tasks that belong to no team.
-MEMBER_ACTION_CODES = {"delivery.task.request", "delivery.task.personal"}
+MEMBER_ACTION_CODES = {
+    "delivery.task.request",
+    "delivery.task.personal",
+    "insight.policy.acknowledge",
+    "assets.infra.request",
+}
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):

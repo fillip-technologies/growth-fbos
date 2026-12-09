@@ -18,6 +18,22 @@ import services.position_service as service
 
 router = APIRouter(tags=["positions"])
 
+# Salary ranges are pay information: the people who see pay, and the people who make offers.
+PAY_BAND_READERS = (permissions.COMPENSATION_READ, permissions.RECRUITMENT_MANAGE)
+
+
+def _may_read_pay_bands(actor) -> bool:
+    return any(actor.has(code) for code in PAY_BAND_READERS)
+
+
+def _profile_response(profile, show_amounts: bool) -> JobProfileResponse:
+    response = JobProfileResponse.model_validate(profile)
+    if response.pay_band and not show_amounts:
+        response.pay_band = response.pay_band.model_copy(
+            update={"minimum_annual": None, "midpoint_annual": None, "maximum_annual": None}
+        )
+    return response
+
 
 @router.post("/pay-bands", response_model=PayBandResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_MANAGE, permissions.RECRUITMENT_MANAGE))])
 async def create_pay_band(
@@ -32,7 +48,7 @@ async def create_pay_band(
     return band
 
 
-@router.get("/pay-bands", response_model=List[PayBandResponse], dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ))])
+@router.get("/pay-bands", response_model=List[PayBandResponse], dependencies=[Depends(require_any_permission(*PAY_BAND_READERS))])
 async def list_pay_bands(
     session: DatabaseSession,
     org_id: OrgId,
@@ -52,7 +68,7 @@ async def create_job_profile(
     """Create a corporate job matrix definition (levels L1 to L7, families)."""
     profile = await service.create_job_profile(session, org_id, payload)
     await session.commit()
-    return profile
+    return _profile_response(profile, _may_read_pay_bands(actor))
 
 
 @router.get("/job-profiles", response_model=List[JobProfileResponse], dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ))])
@@ -61,8 +77,9 @@ async def list_job_profiles(
     org_id: OrgId,
     actor: CurrentActor,
 ):
-    """List corporate job profiles."""
-    return await service.list_job_profiles(session, org_id)
+    """List corporate job profiles. A profile's band shows its salary range only to those who may read pay bands."""
+    show_amounts = _may_read_pay_bands(actor)
+    return [_profile_response(profile, show_amounts) for profile in await service.list_job_profiles(session, org_id)]
 
 
 @router.post("/positions", response_model=PositionResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_MANAGE, permissions.RECRUITMENT_MANAGE))])

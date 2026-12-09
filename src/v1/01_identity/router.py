@@ -6,6 +6,7 @@ from routes.clients import router as clients_router
 from routes.organizations import router as organizations_router
 from routes.internal_employment import router as internal_employment_router
 from routes.org_units import router as org_units_router
+from routes.org_unit_imports import router as org_unit_imports_router
 from routes.rbac import (
     internal_router,
     permissions_router,
@@ -26,6 +27,7 @@ core_router.include_router(clients_router, prefix="/clients", tags=["clients"])
 core_router.include_router(organizations_router, prefix="/organizations", tags=["organizations"])
 core_router.include_router(users_router, prefix="/users", tags=["users"])
 core_router.include_router(org_units_router, prefix="/org-units", tags=["org-units"])
+core_router.include_router(org_unit_imports_router, prefix="/org-unit-imports", tags=["org-unit-imports"])
 core_router.include_router(roles_router, prefix="/roles", tags=["roles"])
 core_router.include_router(permissions_router, prefix="/permissions", tags=["permissions"])
 core_router.include_router(role_assignments_router, prefix="/role-assignments", tags=["role-assignments"])

@@ -322,3 +322,21 @@ class VersionConflictError(HTTPException):
             status_code=status.HTTP_412_PRECONDITION_FAILED,
             detail={"code": "VERSION_CONFLICT", "message": f"Resource was modified. Current version: {current_version}.", "status": 412, "meta": {"current_version": current_version}},
         )
+
+
+class InfraResourceNotFoundError(HTTPException):
+    def __init__(self, resource_id: Optional[str] = None) -> None:
+        message = f"IT infrastructure resource '{resource_id}' not found" if resource_id is not None else "IT infrastructure resource not found"
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "INFRA_RESOURCE_NOT_FOUND", "message": message, "status": 404},
+        )
+
+
+class ItTicketNotFoundError(HTTPException):
+    def __init__(self, ticket_id: Optional[str] = None) -> None:
+        message = f"IT ticket '{ticket_id}' not found" if ticket_id is not None else "IT ticket not found"
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "IT_TICKET_NOT_FOUND", "message": message, "status": 404},
+        )

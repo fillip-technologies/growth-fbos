@@ -106,7 +106,11 @@ async def list_workflow_definitions(
     session: DatabaseSession,
     org_id: OrgId,
     subject_type: Optional[str] = Query(None),
-    vertical_id: Optional[uuid.UUID] = Query(None),
+    vertical_id: Optional[uuid.UUID] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated (C1.4): workflow definitions are no longer scoped by vertical; ignored.",
+    ),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),

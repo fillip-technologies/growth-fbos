@@ -106,3 +106,73 @@ async def test_payroll_run_and_reimbursement_settlement(async_client: AsyncClien
     disburse_res = await client.post(f"/api/people/v1/payroll/runs/{run_id}/disburse")
     assert disburse_res.status_code == 200
     assert disburse_res.json()["status"] == "disbursed"
+
+
+@pytest.mark.asyncio
+async def test_an_employee_reads_only_their_own_pay_without_the_pay_permission(async_client: AsyncClient):
+    """people.compensation.read is sensitive: without it, an employee still sees their own paid payslips and salary, and files claims."""
+    from dependencies import get_actor
+    from main import app
+    from services.identity_client import Actor
+    from tests.conftest import TEST_ORG_ID
+
+    employee_user_id = uuid.uuid4()
+    worker = await async_client.post(
+        "/v1/workers",
+        json={
+            "first_name": "Own", "last_name": "Pay", "work_email": "own.pay@company.com", "user_id": str(employee_user_id),
+            "designation": "Engineer", "date_of_joining": "2025-01-01",
+        },
+    )
+    assert worker.status_code == 201, worker.text
+    worker_id = worker.json()["id"]
+    other = await async_client.post(
+        "/v1/workers",
+        json={"first_name": "Some", "last_name": "One", "work_email": "some.one@company.com", "designation": "Engineer", "date_of_joining": "2025-01-01"},
+    )
+    salary = {
+        "currency": "INR", "basic_salary": 50000.0, "hra": 20000.0, "special_allowance": 10000.0,
+        "pf_deduction": 1800.0, "pt_deduction": 200.0, "tds_tax": 5000.0, "gross_monthly": 80000.0,
+        "annual_ctc": 960000.0, "effective_from": "2025-01-01", "is_current": True,
+    }
+    for wid in (worker_id, other.json()["id"]):
+        assert (await async_client.post("/api/people/v1/salary-structures", json={"worker_id": wid, **salary})).status_code == 201
+    run = (await async_client.post("/api/people/v1/payroll/runs", json={"year": 2026, "month": 3})).json()
+
+    def as_employee():
+        app.dependency_overrides[get_actor] = lambda: Actor(
+            user_id=employee_user_id, organization_id=TEST_ORG_ID, user_type="employee", name="Own", permissions=frozenset(),
+        )
+
+    admin = app.dependency_overrides[get_actor]
+    as_employee()
+    # A run not yet paid out stays hidden.
+    assert (await async_client.get("/v1/workers/me/payslips")).json() == []
+
+    app.dependency_overrides[get_actor] = admin
+    assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/disburse")).status_code == 200
+
+    as_employee()
+    slips = (await async_client.get("/v1/workers/me/payslips")).json()
+    assert [s["worker_id"] for s in slips] == [worker_id]
+    assert slips[0]["status"] == "paid"
+    mine = await async_client.get("/v1/workers/me/salary-structure")
+    assert mine.status_code == 200 and mine.json()["worker_id"] == worker_id
+
+    # Everyone else's pay still needs the permission.
+    assert (await async_client.get("/api/people/v1/payroll/runs")).status_code == 403
+    assert (await async_client.get(f"/api/people/v1/payroll/runs/{run['id']}")).status_code == 403
+    assert (await async_client.get(f"/api/people/v1/salary-structures/{other.json()['id']}")).status_code == 403
+
+    # Filing and listing one's own claims needs no pay permission; filing for someone else does.
+    claim = {"category": "travel", "amount": 400.0, "currency": "INR", "spent_date": "2026-03-05", "description": "Cab"}
+    filed = await async_client.post("/api/people/v1/reimbursements", json={"worker_id": worker_id, **claim})
+    assert filed.status_code == 201, filed.text
+    assert (await async_client.post("/api/people/v1/reimbursements", json={"worker_id": other.json()["id"], **claim})).status_code == 404
+    assert [c["worker_id"] for c in (await async_client.get("/api/people/v1/reimbursements")).json()] == [worker_id]
+
+
+@pytest.mark.asyncio
+async def test_me_pay_routes_need_an_employee_record(async_client: AsyncClient):
+    assert (await async_client.get("/v1/workers/me/payslips")).status_code == 404
+    assert (await async_client.get("/v1/workers/me/salary-structure")).status_code == 404

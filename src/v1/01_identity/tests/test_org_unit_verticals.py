@@ -1,11 +1,16 @@
 """
 Branch- and department-level verticals: own vs inherited, teams following their
-department, and custom fields filtered to what applies in a unit.
+department, and custom fields keyed by object_type alone (C1.5).
 """
+import logging
+import uuid
+
 import httpx
 import pytest
 import pytest_asyncio
 
+from models.vertical import FieldDefinition
+from tests.conftest import TEST_ORG_ID
 from tests.test_vertical_packs import make_vertical, section
 
 API = "/api/identity/v1"
@@ -122,12 +127,11 @@ async def test_moving_a_department_changes_what_it_inherits(async_client, struct
 
 
 @pytest.mark.asyncio
-async def test_custom_fields_are_filtered_to_a_units_verticals(async_client, structure):
+async def test_custom_fields_ignore_unit_vertical_filters(async_client, structure, caplog):
     s = structure
-    # A construction-only pack, installed company-wide, plus a manual set for every vertical.
     res = await async_client.post(
         f"{API}/vertical-packs",
-        json={"vertical_id": s["construction"]["id"], "code": "build", "name": "Build",
+        json={"code": "build", "name": "Build",
               "content": {"sections": [section("work.work_unit", {"key": "permit", "label": "Permit", "type": "text"})]}},
     )
     pack_id = res.json()["id"]
@@ -143,15 +147,11 @@ async def test_custom_fields_are_filtered_to_a_units_verticals(async_client, str
         assert res.status_code == 200, res.text
         return {d["object_type"] for d in res.json()["data"]}
 
-    # The QA team inherits Software from the branch: construction fields don't apply there.
-    in_team = await async_client.get(f"{API}/field-definitions", params={"org_unit_id": s["team"]["id"]})
-    assert object_types(in_team) == {"task.task"}
-
-    await set_verticals(async_client, s["dept"]["id"], s["construction"]["id"])
-    in_team = await async_client.get(f"{API}/field-definitions", params={"org_unit_id": s["team"]["id"]})
+    # Under C1.5, field definitions are keyed by object_type alone: org_unit_id filtering is ignored.
+    with caplog.at_level(logging.WARNING):
+        in_team = await async_client.get(f"{API}/field-definitions", params={"org_unit_id": s["team"]["id"]})
     assert object_types(in_team) == {"task.task", "work.work_unit"}
-
-    # Without a unit, everything is listed as before.
+    assert any("Ignoring deprecated scoping parameters" in rec.message for rec in caplog.records)
     assert object_types(await async_client.get(f"{API}/field-definitions")) == {"task.task", "work.work_unit"}
 
 
@@ -174,11 +174,10 @@ async def test_user_inherits_verticals_from_home_unit(async_client, structure):
     assert names(data["effective"]) == ["Software"]
     assert data["inherited_from"]["id"] == s["branch"]["id"]
 
-    # 2. Check field definitions filtered by user_id
+    # 2. Installed field sets carry no vertical and ignore user_id vertical scoping.
     res_pack = await async_client.post(
         f"{API}/vertical-packs",
         json={
-            "vertical_id": s["construction"]["id"],
             "code": "build-user-test",
             "name": "Build User Test",
             "content": {"sections": [section("work.work_unit", {"key": "permit_code", "label": "Permit Code", "type": "text"})]},
@@ -189,28 +188,27 @@ async def test_user_inherits_verticals_from_home_unit(async_client, structure):
     await async_client.post(f"{API}/vertical-packs/{pack_id}/versions/1/publish")
     await async_client.put(f"{API}/vertical-packs/{pack_id}/installation", json={"version_no": 1})
 
-    # User in QA team (Software) does not see construction fields
     defs = await async_client.get(f"{API}/field-definitions", params={"user_id": user_id})
     assert defs.status_code == 200
-    assert not any(d["object_type"] == "work.work_unit" and d.get("vertical_id") == s["construction"]["id"] for d in defs.json()["data"])
+    assert any(d["object_type"] == "work.work_unit" and d.get("vertical_id") is None for d in defs.json()["data"])
 
 
 @pytest.mark.asyncio
-async def test_scoped_field_definitions(async_client, structure):
+async def test_scoped_field_definitions_and_legacy_rows(async_client, db_session, structure, caplog):
     s = structure
-    res_pack = await async_client.post(
-        f"{API}/vertical-packs",
-        json={
-            "vertical_id": s["construction"]["id"],
-            "code": "build-scoped",
-            "name": "Build Scoped",
-            "content": {"sections": [section("work.work_unit", {"key": "permit", "label": "Permit", "type": "text"})]},
-        },
+    # Legacy DB row retains readable vertical_id.
+    db_session.add(
+        FieldDefinition(
+            organization_id=TEST_ORG_ID,
+            vertical_id=uuid.UUID(s["construction"]["id"]),
+            object_type="work.work_unit",
+            version_no=1,
+            json_schema={"type": "object", "properties": {"permit": {"type": "string"}}},
+            ui_schema={},
+            status="published",
+        )
     )
-    assert res_pack.status_code == 201
-    pack_id = res_pack.json()["id"]
-    await async_client.post(f"{API}/vertical-packs/{pack_id}/versions/1/publish")
-    await async_client.put(f"{API}/vertical-packs/{pack_id}/installation", json={"version_no": 1})
+    await db_session.commit()
 
     # Global definition:
     manual = await async_client.post(
@@ -219,24 +217,20 @@ async def test_scoped_field_definitions(async_client, structure):
     )
     assert manual.status_code == 201
 
-    # 1. Without scoped parameter: returns definitions across all verticals (including construction)
     all_defs = await async_client.get(f"{API}/field-definitions")
     assert all_defs.status_code == 200
-    assert any(d.get("vertical_id") is not None for d in all_defs.json()["data"])
+    assert any(d.get("vertical_id") == s["construction"]["id"] for d in all_defs.json()["data"])
+    assert any(d.get("vertical_id") is None for d in all_defs.json()["data"])
 
-    # 2. With scoped=true and no unit/vertical: returns only global definitions (none with vertical_id)
-    scoped_defs = await async_client.get(
-        f"{API}/field-definitions", params={"scoped": "true"}
-    )
-    assert scoped_defs.status_code == 200
-    assert not any(d.get("vertical_id") is not None for d in scoped_defs.json()["data"])
-    assert any(d.get("vertical_id") is None for d in scoped_defs.json()["data"])
-
-    # 3. With scoped=true and Construction vertical: returns Construction definition
-    const_defs = await async_client.get(
-        f"{API}/field-definitions",
-        params={"vertical_id": s["construction"]["id"], "scoped": "true"},
-    )
-    assert const_defs.status_code == 200
-    assert any(d.get("vertical_id") == s["construction"]["id"] for d in const_defs.json()["data"])
+    # Under C1.5, scoped=true and vertical_id parameters are ignored (deprecated), returning all definitions.
+    with caplog.at_level(logging.WARNING):
+        scoped_defs = await async_client.get(f"{API}/field-definitions", params={"scoped": "true"})
+        const_defs = await async_client.get(
+            f"{API}/field-definitions",
+            params={"vertical_id": s["construction"]["id"], "scoped": "true"},
+        )
+    assert scoped_defs.status_code == 200 and const_defs.status_code == 200
+    assert {d["id"] for d in scoped_defs.json()["data"]} == {d["id"] for d in all_defs.json()["data"]}
+    assert {d["id"] for d in const_defs.json()["data"]} == {d["id"] for d in all_defs.json()["data"]}
+    assert sum("Ignoring deprecated scoping parameters" in rec.message for rec in caplog.records) >= 2
 

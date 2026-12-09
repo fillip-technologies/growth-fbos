@@ -1,4 +1,5 @@
 import hashlib
+import json
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -10,6 +11,9 @@ from exceptions import ValidationFailedError
 from models.audit import AuditAnchor, AuditEvent
 from schemas.audit import (
     AuditActorRef,
+    AuditEventBatch,
+    AuditEventBatchResult,
+    AuditEventIn,
     AuditChangeItem,
     AuditContextData,
     AuditEventResponse,
@@ -47,8 +51,8 @@ def _to_audit_event_response(event: AuditEvent) -> AuditEventResponse:
         source_service=event.source_service,
         event_type=event.event_type,
         action=event.action,
-        actor=AuditActorRef(type=event.actor_type, id=event.actor_id, name="User"),
-        subject=AuditSubjectRef(type=event.subject_type, id=event.subject_id),
+        actor=AuditActorRef(type=event.actor_type, id=event.actor_id, name=(event.context or {}).get("actor_name") or "User"),
+        subject=AuditSubjectRef(type=event.subject_type, id=event.subject_id, label=(event.context or {}).get("subject_label")),
         changes=changes,
         context=context,
         severity=event.severity,
@@ -194,6 +198,73 @@ async def verify_audit_integrity(
         valid=is_valid,
         archive_object_key=archive_key,
     )
+
+
+# --- Recording (other services, through /internal/audit-events) ------------
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+
+def row_hash(event: AuditEvent) -> str:
+    """SHA-256 over the stored fields, so a row changed later no longer matches its day's anchor."""
+    body = {
+        "id": str(event.id),
+        "organization_id": str(event.organization_id),
+        "occurred_at": _utc(event.occurred_at).isoformat(),
+        "category": event.category,
+        "source_service": event.source_service,
+        "event_type": event.event_type,
+        "action": event.action,
+        "actor_type": event.actor_type,
+        "actor_id": str(event.actor_id) if event.actor_id else None,
+        "subject_type": event.subject_type,
+        "subject_id": str(event.subject_id) if event.subject_id else None,
+        "changes": event.changes,
+        "context": event.context,
+        "severity": event.severity,
+    }
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _to_row(item: AuditEventIn) -> AuditEvent:
+    context = item.context.model_dump(exclude_none=True) if item.context else {}
+    if item.actor_name:
+        context["actor_name"] = item.actor_name
+    if item.subject_label:
+        context["subject_label"] = item.subject_label
+    event = AuditEvent(
+        id=item.id,
+        organization_id=item.organization_id,
+        occurred_at=_utc(item.occurred_at),
+        category=item.category,
+        source_service=item.source_service,
+        event_type=item.event_type,
+        action=item.action,
+        actor_type=item.actor_type,
+        actor_id=item.actor_id,
+        subject_type=item.subject_type,
+        subject_id=item.subject_id,
+        changes=[change.model_dump(mode="json") for change in item.changes] or None,
+        context=context or None,
+        severity=item.severity,
+    )
+    event.row_hash = row_hash(event)
+    return event
+
+
+async def record_events(session: AsyncSession, batch: AuditEventBatch) -> AuditEventBatchResult:
+    """Append the batch. An id already stored (a retried send) is skipped, never overwritten."""
+    ids = [item.id for item in batch.events]
+    existing = set((await session.execute(select(AuditEvent.id).where(AuditEvent.id.in_(ids)))).scalars().all())
+    fresh: dict[uuid.UUID, AuditEventIn] = {}
+    for item in batch.events:
+        if item.id not in existing:
+            fresh.setdefault(item.id, item)
+    session.add_all(_to_row(item) for item in fresh.values())
+    await session.flush()
+    return AuditEventBatchResult(stored=len(fresh), already_stored=len(batch.events) - len(fresh))
 
 
 def _compute_merkle_root(row_hashes: list[str]) -> str:

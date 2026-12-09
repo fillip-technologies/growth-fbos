@@ -65,8 +65,17 @@ class Settings(BaseSettings):
     notifications_enabled: bool = False
     notification_timeout_seconds: float = 3.0
 
+    # Payroll runs, bank and ID details seen or changed go in the audit trail through insight's
+    # /internal/audit-events (F3). Off until switched on.
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://localhost:8008"
+
     # Money with no currency of its own (a settlement for an employee without a salary) is in this one.
     default_currency: str = "INR"
+    # The time zone used when identity can't say an organization's (attendance dates and lateness).
+    default_timezone: str = "Asia/Kolkata"
+    timezone_cache_seconds: int = 600
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
@@ -74,7 +83,9 @@ class Settings(BaseSettings):
 
     assets_service_url: str = "http://localhost:8009"
     delivery_service_url: str = "http://localhost:8003"
+    # Leave is approved through control's /internal/approvals routes (gap plan C4.3).
     control_service_url: str = "http://localhost:8004"
+    control_timeout_seconds: float = 5.0
     documents_service_url: str = "http://localhost:8005"
     communication_service_url: str = "http://localhost:8006"
     management_service_url: str = "http://localhost:8007"

@@ -23,6 +23,17 @@ class AuthServiceUnavailableError(PeopleServiceError):
         )
 
 
+class ApprovalsUnavailableError(PeopleServiceError):
+    """503: Approvals (the control service) could not be reached; nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "APPROVALS_UNAVAILABLE",
+            "Approvals could not be reached right now, so nothing was changed. Try again shortly.",
+        )
+
+
 class AuthenticationRequiredError(HTTPException):
     def __init__(self) -> None:
         super().__init__(

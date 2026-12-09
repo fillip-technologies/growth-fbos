@@ -12,5 +12,9 @@ SETUP_MANAGE = "assets.setup.manage"
 
 CREDENTIAL_REVEAL = "assets.credential.reveal"
 
+INFRA_READ = "assets.infra.read"
+INFRA_REQUEST = "assets.infra.request"
+INFRA_WRITE = "assets.infra.write"
+
 # The business summary (CEO Command Center): company-wide software and asset costs, totals only.
 SUMMARY_READ = "assets.summary.read"

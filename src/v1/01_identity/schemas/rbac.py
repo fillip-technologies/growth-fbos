@@ -75,7 +75,10 @@ class RoleAssignmentCreate(BaseModel):
     user_id: uuid.UUID
     role_id: uuid.UUID
     scope_unit_id: Optional[uuid.UUID] = Field(None, description="Omit for organization-wide scope")
-    scope_vertical_id: Optional[uuid.UUID] = Field(None, description="Limit the grant to one vertical")
+    scope_vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.2): vertical-scoped role assignments are no longer allowed and return 422.",
+    )
     self_only: bool = False
     valid_to: Optional[datetime] = Field(None, description="Optional expiry for temporary access")
     reason: str = Field(..., min_length=1)
@@ -132,7 +135,13 @@ class GrantsResponse(BaseModel):
 
     user_id: uuid.UUID
     organization_id: uuid.UUID
+    user_type: Optional[str] = None
+    name: Optional[str] = None
+    is_superuser: bool = False
     grants: list[GrantItem]
+    own_records_only: list[str] = Field(default_factory=list)
+    unit_scopes: Optional[dict[str, list[uuid.UUID]]] = None
+    member_unit_ids: Optional[list[uuid.UUID]] = None
     computed_at: datetime
     ttl_seconds: int = 300
 
@@ -179,6 +188,18 @@ class PeopleResponse(BaseModel):
     has_more: bool = False
 
 
+class ActivePerson(PersonRef):
+    # The person's home unit (revenue sends a quotation to the head of its owner's unit).
+    home_unit_id: Optional[uuid.UUID] = None
+
+
+class ActivePeopleResponse(BaseModel):
+    """Active people of an organization, or of one of its units, with their home units (internal)."""
+
+    data: list[ActivePerson]
+    has_more: bool = False
+
+
 class PersonByEmail(BaseModel):
     id: uuid.UUID
     name: str
@@ -217,3 +238,15 @@ class EmployeesResponse(BaseModel):
 
     data: list[EmployeeRef]
     has_more: bool = False
+
+
+class OrganizationVerticalScopeCount(BaseModel):
+    organization_id: uuid.UUID
+    count: int
+
+
+class VerticalScopedRoleAssignmentsReport(BaseModel):
+    """Count of legacy role assignments scoped by vertical (C1.2)."""
+
+    total: int
+    by_organization: list[OrganizationVerticalScopeCount] = Field(default_factory=list)

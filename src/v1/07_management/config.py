@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     revenue_pull_enabled: bool = False
     revenue_pull_interval_seconds: int = 86400
 
+    # Mirrors Delivery cost entries into approved project-scoped Management budgets (C7). ONE server only.
+    delivery_cost_pull_enabled: bool = False
+    delivery_cost_pull_interval_seconds: int = 86400
+
 
 @lru_cache
 def get_settings() -> Settings:

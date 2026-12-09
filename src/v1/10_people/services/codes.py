@@ -51,6 +51,54 @@ async def next_worker_code(session: AsyncSession, organization_id: uuid.UUID, pr
     return f"{prefix}-{year}-{num:04d}"
 
 
+async def reserve_worker_codes(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    count: int,
+    prefix: str = "EMP",
+    used_codes: set[str] | None = None,
+) -> list[str]:
+    """Reserve a contiguous batch of auto-generated worker codes with one sequence lock."""
+    if count <= 0:
+        return []
+    year = datetime.now(timezone.utc).year
+    period_key = str(year)
+    sequence_key = f"WORKER:{prefix}"
+    used = used_codes if used_codes is not None else set()
+
+    first_num = await next_number(
+        session, organization_id, sequence_key=sequence_key, period_key=period_key, prefix=prefix
+    )
+    if count > 1:
+        series = (
+            await session.execute(
+                select(CodeSequence)
+                .where(
+                    CodeSequence.organization_id == organization_id,
+                    CodeSequence.sequence_key == sequence_key,
+                    CodeSequence.period_key == period_key,
+                )
+                .with_for_update()
+            )
+        ).scalar_one()
+        series.next_value += count - 1
+        await session.flush()
+
+    codes: list[str] = []
+    for num in range(first_num, first_num + count):
+        candidate = f"{prefix}-{year}-{num:04d}"
+        if candidate.lower() in used:
+            continue
+        used.add(candidate.lower())
+        codes.append(candidate)
+    while len(codes) < count:
+        candidate = await next_worker_code(session, organization_id, prefix=prefix)
+        if candidate.lower() not in used:
+            used.add(candidate.lower())
+            codes.append(candidate)
+    return codes
+
+
 async def next_position_code(session: AsyncSession, organization_id: uuid.UUID, prefix: str = "POS") -> str:
     year = datetime.now(timezone.utc).year
     num = await next_number(session, organization_id, sequence_key=f"POSITION:{prefix}", period_key=str(year), prefix=prefix)

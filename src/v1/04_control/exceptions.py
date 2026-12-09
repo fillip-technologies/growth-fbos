@@ -59,6 +59,17 @@ class AuthServiceUnavailableError(ControlServiceError):
         )
 
 
+class ApproverLookupUnavailableError(ControlServiceError):
+    """503: Identity could not be asked who heads a unit or who holds a permission."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "APPROVER_LOOKUP_UNAVAILABLE",
+            "Approvers could not be looked up right now. Try again shortly.",
+        )
+
+
 # --- Not found (404) ---------------------------------------------------------
 
 
@@ -125,6 +136,30 @@ class StepNotActiveError(ControlServiceError):
         super().__init__(status.HTTP_409_CONFLICT, "STEP_NOT_ACTIVE", "Deciding on a waiting or finished step.")
 
 
+class SubjectChangedError(ControlServiceError):
+    """409: The subject changed after the request was raised: the requester submits it again."""
+
+    def __init__(self, raised_on: Optional[str], given: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SUBJECT_CHANGED",
+            "This was changed after it was sent for approval. It has to be sent again.",
+            meta={"request_version": raised_on, "decision_version": given},
+        )
+
+
+class DecideInOwningServiceError(ControlServiceError):
+    """409: A request its own service raised is decided from that service's screen."""
+
+    def __init__(self, subject_type: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DECIDE_FROM_ITS_OWN_SCREEN",
+            "Approve or reject this from its own screen.",
+            meta={"subject_type": subject_type},
+        )
+
+
 class DelegationOverlapError(ControlServiceError):
     def __init__(self) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "DELEGATION_OVERLAP", "Two delegations for the same user overlap in time.")
@@ -149,12 +184,23 @@ class NotAnApproverError(ControlServiceError):
         )
 
 
+class NotAllowedToDecideError(ControlServiceError):
+    """403: This person may not decide this request (named by the requesting service, or approved an earlier step)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_ALLOWED_TO_DECIDE",
+            "You can't decide this one: someone else has to.",
+        )
+
+
 class SelfApprovalNotAllowedError(ControlServiceError):
     def __init__(self) -> None:
         super().__init__(
             status.HTTP_403_FORBIDDEN,
             "SELF_APPROVAL_NOT_ALLOWED",
-            "Requester equals approver and the policy forbids self-approval.",
+            "Someone else must approve a request you raised.",
         )
 
 
@@ -167,6 +213,18 @@ class NoApprovalPolicyError(ControlServiceError):
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "NO_APPROVAL_POLICY",
             "No active policy matches and the organization requires one.",
+        )
+
+
+class InvalidConditionError(ControlServiceError):
+    """422: A policy condition uses an operator the engine can't run."""
+
+    def __init__(self, operators: set[str]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "INVALID_CONDITION",
+            "A condition uses operators the approval engine doesn't support.",
+            meta={"operators": sorted(operators)},
         )
 
 

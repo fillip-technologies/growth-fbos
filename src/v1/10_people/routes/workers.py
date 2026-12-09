@@ -27,8 +27,10 @@ from schemas.worker import (
 from services.identity_client import IdentityClient
 import services.worker_service as service
 import services.bank_accounts as banks
+import services.payroll_service as payroll
 import services.worker_documents as worker_docs
 from exceptions import WorkerNotFoundError
+from schemas.payroll import PayslipResponse, SalaryStructureResponse
 from schemas.worker_documents import BankAccountResponse, OnboardingResponse
 from sqlalchemy import select
 from models.worker import Worker
@@ -185,6 +187,18 @@ async def list_my_bank_accounts(session: DatabaseSession, actor: CurrentActor):
     """The caller's own bank accounts, account numbers masked."""
     accounts = await banks.list_accounts(session, actor.organization_id, await _own_worker_id(session, actor))
     return [banks.to_response(a) for a in accounts]
+
+
+@router.get("/me/payslips", response_model=list[PayslipResponse])
+async def list_my_payslips(session: DatabaseSession, actor: CurrentActor):
+    """The caller's own payslips from paid-out payroll runs, newest first. No pay permission needed."""
+    return await payroll.list_own_payslips(session, actor.organization_id, await _own_worker_id(session, actor))
+
+
+@router.get("/me/salary-structure", response_model=Optional[SalaryStructureResponse])
+async def get_my_salary_structure(session: DatabaseSession, actor: CurrentActor):
+    """The caller's own current salary structure (null when none is set). No pay permission needed."""
+    return await payroll.get_worker_salary_structure(session, actor.organization_id, await _own_worker_id(session, actor))
 
 
 @router.get("/summary", response_model=WorkforceSummary, dependencies=[Depends(require_permission(permissions.EMPLOYEE_READ))])

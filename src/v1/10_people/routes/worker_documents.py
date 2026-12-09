@@ -16,6 +16,7 @@ from schemas.worker_documents import (
     RevealResponse,
 )
 import services.bank_accounts as banks
+from services.audit_client import audit_client
 import services.worker_documents as documents
 
 router = APIRouter(tags=["worker-documents"])
@@ -97,7 +98,14 @@ async def reveal_document_number(session: DatabaseSession, actor: CurrentActor, 
 
 @router.get("/workers/{worker_id}/bank-accounts", response_model=list[BankAccountResponse], dependencies=[CAN_SEE_BANK, IN_SEE_BANK])
 async def list_bank_accounts(session: DatabaseSession, actor: CurrentActor, worker_id: uuid.UUID):
-    return [banks.to_response(a) for a in await banks.list_accounts(session, actor.organization_id, worker_id)]
+    """Someone's bank accounts, numbers masked. Each look is recorded in the audit trail (gap plan F3)."""
+    accounts = await banks.list_accounts(session, actor.organization_id, worker_id)
+    audit_client.record(
+        actor.organization_id, category="sensitive_access", event_type="bank_account.view", action="view",
+        subject_type="people.worker", subject_id=worker_id, subject_label="bank_accounts",
+        actor_id=actor.user_id, actor_name=actor.name,
+    )
+    return [banks.to_response(a) for a in accounts]
 
 
 @router.post("/workers/{worker_id}/bank-accounts", response_model=BankAccountResponse, status_code=201, dependencies=[CAN_MANAGE, IN_MANAGE])

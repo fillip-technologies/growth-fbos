@@ -12,6 +12,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.lead import Lead, LeadEvent
+from models.opportunity import Opportunity
+from models.quotation import Quotation
 from services import lead_import
 from services.identity_client import Person
 from services.lead_import import FORMAT, check_values, column_key, parse_date
@@ -57,7 +59,7 @@ async def test_rows_that_cannot_be_imported_say_why():
     assert None in problems(check_values({"contact_name": "Asha"}, TODAY))  # no email and no phone
     assert "contact_email" in problems(check_values({"contact_name": "Asha", "contact_email": "not-an-email"}, TODAY))
     assert "contact_phone" in problems(check_values({"contact_name": "Asha", "contact_phone": "call me"}, TODAY))
-    assert "status" in problems(check_values({"contact_name": "Asha", "contact_phone": "9876543210", "status": "converted"}, TODAY))
+    assert "customer_code" in problems(check_values({"contact_name": "Asha", "contact_phone": "9876543210", "status": "converted"}, TODAY))
     assert "status" in problems(check_values({"contact_name": "Asha", "contact_phone": "9876543210", "status": "hot"}, TODAY))
     assert "consent" in problems(check_values({"contact_name": "Asha", "contact_phone": "9876543210", "consent": "maybe"}, TODAY))
     future = check_values({"contact_name": "Asha", "contact_phone": "9876543210", "created_on": "2027-01-01"}, TODAY)
@@ -320,3 +322,50 @@ async def test_imports_are_listed_newest_first(async_client):
     assert [j["id"] for j in listed][:2] in ([second["id"], first["id"]], [first["id"], second["id"]])
     assert listed[0]["started_by"]["name"] == "Test Admin"
     assert (await async_client.get(f"{IMPORTS}/{uuid.uuid4()}")).status_code == 404
+
+
+async def test_converted_leads_link_to_existing_customer_without_opportunity_or_quotation(async_client, db_session):
+    c_job = (await async_client.post(f"{BASE}/client-imports", json={"file_name": "c.csv", "total_rows": 1})).json()
+    await async_client.post(
+        f"{BASE}/client-imports/{c_job['id']}/rows",
+        json={"rows": [{"row_no": 2, "values": {"external_ref": "C-10", "code": "ACME-10", "name": "Acme Ltd"}}]},
+    )
+    assert (await async_client.post(f"{BASE}/client-imports/{c_job['id']}/run", json={})).status_code == 200
+
+    # Unknown customer_code refused cleanly.
+    bad = await start(async_client, 1)
+    checked_bad = await check(
+        async_client,
+        bad["id"],
+        [{"external_ref": "L-BAD", "contact_name": "Mia", "contact_email": "mia@x.in", "status": "converted", "customer_code": "MISSING"}],
+    )
+    assert checked_bad["rows"][0]["action"] == "error"
+    assert "customer_code" in {e["column"] for e in checked_bad["rows"][0]["errors"]}
+
+    # Matching customer_code links the lead cleanly with zero opportunities/quotations made up (Q6).
+    good = await start(async_client, 1)
+    checked_good = await check(
+        async_client,
+        good["id"],
+        [
+            {
+                "external_ref": "L-CONV-1",
+                "contact_name": "Priya",
+                "contact_email": "priya@acme.in",
+                "status": "converted",
+                "customer_code": "acme-10",
+                "created_on": "2025-05-10",
+                "next_follow_up_on": "2026-12-31",
+            }
+        ],
+    )
+    assert checked_good["rows"][0]["action"] == "create"
+    assert "next_follow_up_on" in {w["column"] for w in checked_good["rows"][0]["warnings"]}
+    res = await async_client.post(f"{IMPORTS}/{good['id']}/run", json={})
+    assert res.status_code == 200 and res.json()["created"] == 1
+
+    [lead] = (await db_session.execute(select(Lead).where(Lead.external_ref == "L-CONV-1"))).scalars()
+    assert lead.status == "converted" and lead.client_id is not None
+    assert lead.converted_at == datetime(2025, 5, 10)
+    assert (await db_session.execute(select(func.count(Opportunity.id)))).scalar_one() == 0
+    assert (await db_session.execute(select(func.count(Quotation.id)))).scalar_one() == 0

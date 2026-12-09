@@ -1,14 +1,17 @@
 """Endpoints only other FBOS services call (guarded by the internal service token)."""
-from typing import Literal
+from datetime import date
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query
 
-from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
-from exceptions import ExpenseNotFoundError, PermissionDeniedError
+from dependencies import CurrentActor, DatabaseSession, get_delivery_client, get_identity_client, verify_internal_caller
+from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedError
 import permissions
-from schemas.finance import SubjectAccessResponse
+from schemas.finance import ReportRowsResponse, SubjectAccessResponse
 from services import expense_service, investment_service
+from services.delivery_client import DeliveryClient
+from services.identity_client import IdentityClient
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
 
@@ -52,3 +55,45 @@ async def get_subject_access(
         investment = await investment_service.get_investment(session, actor.organization_id, subject_id)
         organization_id, label = investment.organization_id, investment.name
     return SubjectAccessResponse(type=subject_type, id=subject_id, organization_id=organization_id, label=label)
+
+
+@router.get(
+    "/report-rows/{source}",
+    response_model=ReportRowsResponse,
+    summary="Expense report rows matching the caller's list visibility (internal, RB-4d)",
+)
+async def list_report_rows(
+    source: str,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    category: Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    project: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    after: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+    identity: IdentityClient = Depends(get_identity_client),
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> ReportRowsResponse:
+    if source != "expenses":
+        raise NotFoundError("NOT_FOUND", f"Report source '{source}'")
+    actor = await identity.resolve_user_grants(user_id, organization_id)
+    rows, next_after = await expense_service.list_expense_report_rows(
+        session,
+        organization_id,
+        actor,
+        identity=identity,
+        delivery=delivery,
+        from_date=from_date,
+        to_date=to_date,
+        category=category,
+        department=department,
+        project=project,
+        status=status,
+        after=after,
+        limit=limit,
+    )
+    return ReportRowsResponse(rows=rows, next_after=next_after)

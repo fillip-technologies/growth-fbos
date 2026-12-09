@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from exceptions import ValidationFailedError
 import permissions
 import services.budget_service as service
 from dependencies import Control, CurrentActor, DatabaseSession, OrgId, require_permission
@@ -34,10 +35,15 @@ async def list_budgets(
     org_id: OrgId,
     fiscal_year_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
+    project_id: Optional[uuid.UUID] = Query(None),
+    work_unit_id: Optional[uuid.UUID] = Query(None, description="Compatibility alias for project_id"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[BudgetResponse]:
-    return await service.list_budgets(session, org_id, fiscal_year_id, status_, limit, cursor)
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
+    return await service.list_budgets(session, org_id, fiscal_year_id, status_, limit, cursor, project_id=resolved_project_id)
 
 
 @router.post("/budgets", response_model=BudgetResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE])
@@ -107,6 +113,18 @@ async def revise_budget(budget_id: uuid.UUID, session: DatabaseSession, org_id: 
     budget = await service.revise_budget(session, org_id, budget_id)
     await session.commit()
     return budget
+
+
+@router.get("/budgets/{budget_id}/actuals", response_model=ListResponse[BudgetActualResponse], dependencies=[CAN_READ])
+async def list_budget_actuals(
+    budget_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    line_id: Optional[uuid.UUID] = Query(None),
+    source_type: Optional[str] = Query(None),
+) -> ListResponse[BudgetActualResponse]:
+    """List actual spend rows across every line in a budget."""
+    return ListResponse(data=await service.list_budget_actuals(session, org_id, budget_id, line_id, source_type))
 
 
 @router.get("/budgets/{budget_id}/variance", response_model=VarianceResponse, dependencies=[CAN_READ])

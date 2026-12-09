@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     delivery_service_url: str = "http://localhost:8003"
     delivery_timeout_seconds: float = 10.0
 
+    # Quotation discounts are approved through the control service (gap plan C4.4): its
+    # /internal/approvals routes, with the internal token.
+    control_service_url: str = "http://localhost:8004"
+    control_timeout_seconds: float = 5.0
+
     # In-app notifications (lead assigned, quotation approved...) go to the communication
     # service's /internal/notifications. Empty turns them off.
     communication_service_url: str = ""

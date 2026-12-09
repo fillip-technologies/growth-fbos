@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime, time, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import List, Optional, Tuple
 
@@ -25,6 +26,7 @@ from schemas.attendance import (
     OvertimeClaimCreate,
     WorkShiftCreate,
 )
+from services.local_time import local_wall_time, to_utc, zone_named
 
 
 def calculate_overtime(shift: WorkShift, clock_out: datetime, working_minutes: Optional[int] = None) -> Tuple[int, Decimal]:
@@ -125,11 +127,15 @@ async def clock_in(
     session: AsyncSession,
     organization_id: uuid.UUID,
     data: ClockInRequest,
+    zone: Optional[ZoneInfo] = None,
 ) -> DailyAttendance:
+    """Kept in UTC; the day and lateness are the organization's local ones (`zone`; services/local_time.py)."""
     await _require_worker(session, organization_id, data.worker_id)
+    zone = zone or zone_named(None)
 
-    clock_in_dt = data.clock_in_time or datetime.now(timezone.utc)
-    work_date = clock_in_dt.date()
+    clock_in_dt = to_utc(data.clock_in_time or datetime.now(timezone.utc), zone)
+    local_in = local_wall_time(clock_in_dt, zone)
+    work_date = local_in.date()
 
     # Check for existing record
     existing = await session.execute(
@@ -146,9 +152,8 @@ async def clock_in(
     late_minutes = 0
 
     if shift:
-        cin_naive = clock_in_dt.replace(tzinfo=None) if clock_in_dt.tzinfo else clock_in_dt
         shift_start = datetime.combine(work_date, shift.start_time)
-        diff_minutes = int((cin_naive - shift_start).total_seconds() / 60)
+        diff_minutes = int((local_in - shift_start).total_seconds() / 60)
         if diff_minutes > shift.grace_period_minutes:
             is_late = True
             late_minutes = diff_minutes
@@ -189,11 +194,15 @@ async def clock_out(
     session: AsyncSession,
     organization_id: uuid.UUID,
     data: ClockOutRequest,
+    zone: Optional[ZoneInfo] = None,
 ) -> DailyAttendance:
+    """Kept in UTC; the day and overtime are the organization's local ones (`zone`; services/local_time.py)."""
     await _require_worker(session, organization_id, data.worker_id)
+    zone = zone or zone_named(None)
 
-    clock_out_dt = data.clock_out_time or datetime.now(timezone.utc)
-    work_date = clock_out_dt.date()
+    clock_out_dt = to_utc(data.clock_out_time or datetime.now(timezone.utc), zone)
+    local_out = local_wall_time(clock_out_dt, zone)
+    work_date = local_out.date()
 
     existing = await session.execute(
         select(DailyAttendance).where(
@@ -221,9 +230,8 @@ async def clock_out(
 
     # Calculate working minutes
     if att.clock_in_time and att.clock_out_time:
-        t_in = att.clock_in_time.replace(tzinfo=None) if att.clock_in_time.tzinfo else att.clock_in_time
-        t_out = att.clock_out_time.replace(tzinfo=None) if att.clock_out_time.tzinfo else att.clock_out_time
-        duration_minutes = int((t_out - t_in).total_seconds() / 60)
+        t_in = to_utc(att.clock_in_time, timezone.utc)  # both stored in UTC
+        duration_minutes = int((clock_out_dt - t_in).total_seconds() / 60)
         att.working_minutes = max(duration_minutes, 0)
 
 
@@ -236,7 +244,7 @@ async def clock_out(
 
         if shift:
             # Overtime computation
-            raw_ot, ot_hours = calculate_overtime(shift, att.clock_out_time, att.working_minutes)
+            raw_ot, ot_hours = calculate_overtime(shift, local_out, att.working_minutes)
             await session.flush()
             existing_ot = await session.execute(
                 select(OvertimeRecord).where(
@@ -273,11 +281,16 @@ async def create_attendance_record(
     session: AsyncSession,
     organization_id: uuid.UUID,
     data: AttendanceRecordCreate,
+    zone: Optional[ZoneInfo] = None,
 ) -> DailyAttendance:
     """
-    Direct attendance creation enabling back-dating and historical imports.
+    Direct attendance creation enabling back-dating and historical imports. Times without a zone are
+    the organization's local ones (`zone`); they are kept in UTC.
     """
     await _require_worker(session, organization_id, data.worker_id)
+    zone = zone or zone_named(None)
+    clock_in_utc = to_utc(data.clock_in_time, zone) if data.clock_in_time else None
+    clock_out_utc = to_utc(data.clock_out_time, zone) if data.clock_out_time else None
 
     # Check if record already exists for worker on this date
     existing = await session.execute(
@@ -292,10 +305,8 @@ async def create_attendance_record(
         raise ConflictError(f"Attendance record already exists for {data.work_date}")
 
     working_minutes = 0
-    if data.clock_in_time and data.clock_out_time:
-        t_in = data.clock_in_time.replace(tzinfo=None) if data.clock_in_time.tzinfo else data.clock_in_time
-        t_out = data.clock_out_time.replace(tzinfo=None) if data.clock_out_time.tzinfo else data.clock_out_time
-        working_minutes = max(int((t_out - t_in).total_seconds() / 60), 0)
+    if clock_in_utc and clock_out_utc:
+        working_minutes = max(int((clock_out_utc - clock_in_utc).total_seconds() / 60), 0)
 
 
     att = DailyAttendance(
@@ -303,8 +314,8 @@ async def create_attendance_record(
         worker_id=data.worker_id,
         shift_id=data.shift_id,
         work_date=data.work_date,
-        clock_in_time=data.clock_in_time,
-        clock_out_time=data.clock_out_time,
+        clock_in_time=clock_in_utc,
+        clock_out_time=clock_out_utc,
         working_minutes=working_minutes,
         status=data.status,
         work_location=data.work_location,
@@ -434,17 +445,20 @@ async def create_regularization(
     session: AsyncSession,
     organization_id: uuid.UUID,
     data: AttendanceRegularizationCreate,
+    zone: Optional[ZoneInfo] = None,
 ) -> AttendanceRegularization:
+    """The requested times are kept in UTC; times without a zone are the organization's local ones."""
     await _require_worker(session, organization_id, data.worker_id)
     await _require_own_attendance(session, organization_id, data.worker_id, data.attendance_id)
+    zone = zone or zone_named(None)
 
     reg = AttendanceRegularization(
         organization_id=organization_id,
         worker_id=data.worker_id,
         attendance_id=data.attendance_id,
         work_date=data.work_date,
-        requested_clock_in=data.requested_clock_in,
-        requested_clock_out=data.requested_clock_out,
+        requested_clock_in=to_utc(data.requested_clock_in, zone),
+        requested_clock_out=to_utc(data.requested_clock_out, zone),
         reason=data.reason,
         status="pending",
     )
@@ -488,8 +502,8 @@ async def approve_regularization(
 
         working_minutes = 0
         if reg.requested_clock_in and reg.requested_clock_out:
-            t_in = reg.requested_clock_in.replace(tzinfo=None) if reg.requested_clock_in.tzinfo else reg.requested_clock_in
-            t_out = reg.requested_clock_out.replace(tzinfo=None) if reg.requested_clock_out.tzinfo else reg.requested_clock_out
+            t_in = to_utc(reg.requested_clock_in, timezone.utc)  # both kept in UTC
+            t_out = to_utc(reg.requested_clock_out, timezone.utc)
             working_minutes = max(int((t_out - t_in).total_seconds() / 60), 0)
 
 

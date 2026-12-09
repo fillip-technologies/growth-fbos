@@ -212,9 +212,9 @@ async def get_capacity(
     session: DatabaseSession,
     org_id: OrgId,
     names: Names,
-    unit_id: uuid.UUID = Query(...),
     from_: date = Query(..., alias="from"),
     to: date = Query(...),
+    unit_id: Optional[uuid.UUID] = Query(None),
 ) -> CapacitySummaryResponse:
-    """Get capacity for a unit."""
+    """Get capacity for a unit, or across the whole organization when unit_id is omitted."""
     return await allocation_service.capacity_summary(session, org_id, names, unit_id, from_, to)

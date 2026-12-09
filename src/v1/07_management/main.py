@@ -13,8 +13,9 @@ from router import router
 from services.capacity_worker import run_forever
 from services.control_client import ControlClient
 from services.identity_client import IdentityClient
+from services.delivery_cost_pull import run_forever as run_delivery_cost_pull
 from services.revenue_pull import run_forever as run_revenue_pull
-from services.source_clients import AbsenceClient, EffortClient, RevenueClient
+from services.source_clients import AbsenceClient, DeliveryCostClient, EffortClient, RevenueClient
 
 
 @asynccontextmanager
@@ -33,11 +34,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.revenue_service_url, timeout=settings.source_timeout_seconds
     ) as revenue_http:
         app.state.identity_client = IdentityClient(identity_http, settings.internal_service_token)
-        app.state.control_client = ControlClient(control_http)
+        app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
+        app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
         app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)
         pull = asyncio.create_task(run_revenue_pull(app.state.revenue_client)) if settings.revenue_pull_enabled else None
+        cost_pull = (
+            asyncio.create_task(run_delivery_cost_pull(app.state.delivery_cost_client))
+            if settings.delivery_cost_pull_enabled
+            else None
+        )
         worker = (
             asyncio.create_task(
                 run_forever(app.state.identity_client, app.state.absence_client, app.state.effort_client)
@@ -46,7 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         yield
-        for task in (worker, pull):
+        for task in (worker, pull, cost_pull):
             if task is not None:
                 task.cancel()
     await dispose_engine()

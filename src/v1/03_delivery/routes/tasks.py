@@ -21,6 +21,7 @@ from schemas.tasks import (
     AssignmentResponse,
     BoardResponse,
     ChecklistItemResponse,
+    ChecklistItemInput,
     ChecklistItemUpdate,
     CommentCreate,
     CommentResponse,
@@ -103,7 +104,8 @@ async def task_filters(
     subject_type: Optional[str] = Query(None),
     subject_id: Optional[uuid.UUID] = Query(None),
     work_unit_id: Optional[uuid.UUID] = Query(None),
-    include_workstreams: bool = Query(False, description="Also include tasks in child workstreams of `work_unit_id`"),
+    project_id: Optional[uuid.UUID] = Query(None, description="Alias for work_unit_id"),
+    include_workstreams: bool = Query(False, description="Also include tasks in child workstreams of the project"),
     task_type: Optional[list[str]] = Query(None, description="Task type codes"),
     discipline: Optional[str] = Query(None, description="general, software, sales, creative, operations, ..."),
     due_before: Optional[datetime] = Query(None),
@@ -123,6 +125,9 @@ async def task_filters(
     """The filters the task list, board and queue share; only what the caller may see (services/views.py)."""
     if due_from is not None and due_to is not None and due_from > due_to:
         raise ValidationFailedError("due_from", "due_from is after due_to")
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
@@ -133,7 +138,7 @@ async def task_filters(
         priority=priority,
         subject_type=subject_type,
         subject_id=subject_id,
-        work_unit_id=work_unit_id,
+        work_unit_id=resolved_project_id,
         include_workstreams=include_workstreams,
         task_types=task_type,
         discipline=discipline,
@@ -552,6 +557,27 @@ async def cancel_task(
     return await names(task)
 
 
+@router.post("/tasks/{task_id}/checklist", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
+async def add_checklist_item(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    payload: ChecklistItemInput,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> TaskResponse:
+    """
+    Add one checklist item `{text, mandatory}` to an open task: a task manager, or anyone on their own
+    personal task. Returns the task with its new version; If-Match is checked when sent.
+    """
+    task = await service.add_checklist_item(session, org_id, actor, task_id, payload, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{task.version}"'
+    return await names(task)
+
+
 @router.patch("/tasks/{task_id}/checklist/{item_id}", response_model=ChecklistItemResponse, dependencies=[CAN_READ, IN_VIEW])
 async def update_checklist_item(
     names: NameUsers,
@@ -649,14 +675,18 @@ async def get_time_summary(
     user_id: Optional[uuid.UUID] = Query(None, description="Only this person's time"),
     unit_id: Optional[uuid.UUID] = Query(None, description="Only time on tasks this team owns"),
     work_unit_id: Optional[uuid.UUID] = Query(None, description="Only time on this project's tasks"),
+    project_id: Optional[uuid.UUID] = Query(None, description="Alias for work_unit_id"),
 ) -> TimeSummary:
     """Minutes recorded between two days: per person, per team owning the tasks, and per week. Someone who
     may read only their own time gets just theirs."""
     if date_to < date_from or (date_to - date_from).days > 366:
         raise ValidationFailedError("date_to", "Pick a range of at most a year, ending after it starts")
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
     own_only = actor.user_id if actor.only_own(permissions.TIME_ENTRY_READ) else None
     return await stats.time_summary(
-        session, org_id, date_from, date_to, only_user_id=own_only, user_id=user_id, unit_id=unit_id, work_unit_id=work_unit_id
+        session, org_id, date_from, date_to, only_user_id=own_only, user_id=user_id, unit_id=unit_id, work_unit_id=resolved_project_id
     )
 
 

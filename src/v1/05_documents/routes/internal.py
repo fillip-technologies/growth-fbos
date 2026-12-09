@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 
 from dependencies import CurrentCaller, DatabaseSession, verify_internal_caller
-from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, StoredFileCreate, SubjectDocumentsResponse
+from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, ServiceStoredFileCreate, StoredFileCreate, SubjectDocumentsResponse
 from services.document_service import document_service
 from services.subject_documents import subject_documents
 from services.upload_service import upload_service
@@ -47,6 +47,20 @@ async def copy_links(data: LinkCopyCreate, session: DatabaseSession, caller: Cur
 )
 async def store_file(data: StoredFileCreate, session: DatabaseSession, caller: CurrentCaller) -> DocumentResponse:
     return await upload_service.store_file(session=session, caller=caller, data=data)
+
+
+@router.post(
+    "/service-documents",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Store a service-generated file without a user login token (internal)",
+    description=(
+        "For background workers storing generated files (such as scheduled or queued reports) "
+        "on behalf of an explicit organization and owner_user_id using X-FBOS-Internal-Token only."
+    ),
+)
+async def store_service_file(data: ServiceStoredFileCreate, session: DatabaseSession) -> DocumentResponse:
+    return await upload_service.store_service_file(session=session, data=data)
 
 
 @router.get(

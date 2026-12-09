@@ -2,6 +2,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 import pytest
+from tests.conftest import AS_APPROVER
 from tests.conftest import TEST_ORG_ID
 from httpx import AsyncClient
 
@@ -93,7 +94,7 @@ async def test_double_entry_leave_ledger_and_approvals(async_client: AsyncClient
     req_id = req_res.json()["id"]
 
     # 7. Approve leave request
-    appr_res = await client.patch(f"/api/people/v1/leaves/requests/{req_id}/approve?approved=true")
+    appr_res = await client.patch(f"/api/people/v1/leaves/requests/{req_id}/approve?approved=true", headers=AS_APPROVER)
     assert appr_res.status_code == 200
     assert appr_res.json()["status"] == "approved"
 
@@ -124,7 +125,7 @@ async def test_internal_absences_lists_only_approved_leave_of_linked_workers(asy
             "worker_id": worker, "leave_plan_id": plan, "start_date": start, "end_date": end,
             "days_count": days, "reason": "x"})).json()["id"]
         if approve:
-            await client.patch(f"/api/people/v1/leaves/requests/{req}/approve?approved=true")
+            await client.patch(f"/api/people/v1/leaves/requests/{req}/approve?approved=true", headers=AS_APPROVER)
 
     await request_leave("a@x.com", linked_user, "2026-04-06", "2026-04-08", 3.0, True)
     await request_leave("b@x.com", str(uuid.uuid4()), "2026-04-07", "2026-04-07", 0.5, True)

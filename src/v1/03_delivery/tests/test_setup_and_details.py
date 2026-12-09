@@ -249,7 +249,13 @@ async def test_project_team_milestones_risks_and_change_requests(async_client):
     assert (approved["approved_schedule_impact_days"], approved["approved_cost_impact"]["amount"]) == (7, "4000.00")
     moved = await ok(await async_client.get(f"{BASE}/work-units/{pid}"))
     assert moved["planned_end"] == (date.fromisoformat(project["planned_end"]) + timedelta(days=7)).isoformat()
-    assert (moved["budget"]["approved"]["amount"], moved["budget"]["planned"]["amount"]) == ("4000.00", "4000.00")
+    # Delivery no longer creates WorkBudget rows on CR approval or budget POST (moved to Management, C7).
+    assert moved["budget"] == {}
+    for retired_path in (f"{BASE}/work-units/{pid}/budgets", f"{BASE}/work-units/{pid}/budget", f"{BASE}/work-budgets"):
+        gone = await async_client.post(retired_path, json={"planned_amount": 1000})
+        assert gone.status_code == 410, gone.text
+        assert gone.json()["detail"]["code"] == "WORK_BUDGETS_MOVED"
+        assert gone.json()["detail"]["meta"]["management_budgets_path"] == "/api/management/v1/budgets"
     rejected = await ok(await async_client.post(f"{BASE}/change-requests/{rejected['id']}/reject", json={"reason": "Over budget"}, headers={"If-Match": '"1"'}))
     assert (rejected["status"], rejected["decision_note"]) == ("rejected", "Over budget")
     listed = await ok(await async_client.get(f"{BASE}/work-units/{pid}/change-requests"))

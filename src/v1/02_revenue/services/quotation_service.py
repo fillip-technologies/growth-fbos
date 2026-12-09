@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    ApprovalsUnavailableError,
     ChangeNoteRequiredError,
     InvalidStateTransitionError,
     OfferingNotFoundError,
@@ -18,6 +19,8 @@ from exceptions import (
     QuotationApprovalRequiredError,
     QuotationFrozenError,
     QuotationNotFoundError,
+    QuotationSelfApprovalError,
+    SendBackReasonRequiredError,
     ValidityInPastError,
     VersionConflictError,
 )
@@ -49,7 +52,8 @@ from schemas.quotation import (
     OpportunityRef,
 )
 from schemas.tax import LineTax, TaxAmount, WithholdingPreview
-from services import opportunity_stage, proposal_service, quotation_events
+from services import opportunity_stage, proposal_service, quotation_approvals, quotation_events
+from services.quotation_approvals import QuotationApprovals
 from services.client_service import require_billing_address
 from services.opportunity_stage import OPEN_STAGES
 from services.lead_service import convert_on_acceptance
@@ -88,13 +92,22 @@ WITHDRAWAL_REASONS = {
 }
 # A copy made once the copied quotation's date has passed is valid this long.
 COPY_VALID_DAYS = 30
-# Over this discount (of the subtotal), a quotation is approved before it goes to the customer.
-APPROVAL_DISCOUNT_PCT = 20.0
 
 
-def needs_discount_approval(quote: Quotation) -> bool:
-    subtotal = float(quote.subtotal or 0)
-    return subtotal > 0 and float(quote.discount_total or 0) / subtotal * 100.0 > APPROVAL_DISCOUNT_PCT
+async def _hold_for_approval(
+    session: AsyncSession, org_id: uuid.UUID, quote: Quotation, approvals: Optional[QuotationApprovals],
+    actor_user_id: Optional[uuid.UUID],
+) -> None:
+    """The discount is over the organization's limit: the quotation waits on a control request (C4.4)."""
+    if approvals is None:
+        raise ApprovalsUnavailableError()
+    # Control first: when it can't be reached nothing here has changed (503).
+    request_id = await quotation_approvals.raise_request(
+        session, approvals, quote, actor_user_id, subject_version=quote.version + 1
+    )
+    quote.status = "pending_approval"
+    quote.version += 1
+    quote.approved_request_id = request_id
 
 
 async def _ensure_proposal_first(session: AsyncSession, opp: Opportunity) -> None:
@@ -404,6 +417,22 @@ async def _items_as_input(session: AsyncSession, quote: Quotation) -> list[Quota
     ]
 
 
+async def _check_decider(
+    session: AsyncSession, org_id: uuid.UUID, quote: Quotation, actor_user_id: Optional[uuid.UUID], action: str
+) -> None:
+    """Only a quotation waiting for approval is decided, and never by its submitter or the opportunity owner (A10)."""
+    if quote.status != "pending_approval":
+        raise InvalidStateTransitionError(quote.status, action)
+    if actor_user_id is None:
+        return
+    if actor_user_id == await quotation_events.last_actor(session, quote.id, "submitted"):
+        raise QuotationSelfApprovalError()
+    if quote.opportunity_id:
+        opportunity = await session.get(Opportunity, quote.opportunity_id)
+        if opportunity is not None and opportunity.owner_user_id == actor_user_id:
+            raise QuotationSelfApprovalError()
+
+
 def _clean_name(name: Optional[str]) -> Optional[str]:
     return (name or "").strip() or None
 
@@ -577,6 +606,7 @@ class QuotationService:
         org_id: uuid.UUID,
         if_match: Optional[str] = None,
         actor_user_id: Optional[uuid.UUID] = None,
+        approvals: Optional[QuotationApprovals] = None,
     ) -> QuotationResponse:
         quote = await get_quote_in_org(session, org_id, quotation_id)
         _check_version(if_match, quote.version)
@@ -584,14 +614,12 @@ class QuotationService:
         if quote.status != "draft":
             raise InvalidStateTransitionError(quote.status, "submit")
 
-        # Approval policy: a discount over the limit waits for approval; otherwise approved immediately.
-        if needs_discount_approval(quote):
-            quote.status = "pending_approval"
-            quote.approved_request_id = uuid.uuid4()
+        # A discount over the organization's limit waits for approval in control; otherwise approved now.
+        if await quotation_approvals.needs_approval(session, org_id, quote):
+            await _hold_for_approval(session, org_id, quote, approvals, actor_user_id)
         else:
             quote.status = "approved"
-
-        quote.version += 1
+            quote.version += 1
         await quotation_events.record(session, org_id, quote, "submitted", actor_user_id, data={"status": quote.status})
         return await QuotationService.get_quotation(session, quotation_id, org_id)
 
@@ -603,6 +631,7 @@ class QuotationService:
         if_match: Optional[str] = None,
         actor_user_id: Optional[uuid.UUID] = None,
         via_email: bool = False,
+        approvals: Optional[QuotationApprovals] = None,
     ) -> QuotationResponse:
         """
         Marks the quotation sent. Emailing it records its own event and timeline line
@@ -615,12 +644,10 @@ class QuotationService:
             raise InvalidStateTransitionError(quote.status, "send")
 
         # A discount over the limit is approved first: Send sends it for approval instead.
-        if quote.status == "draft" and needs_discount_approval(quote):
+        if quote.status == "draft" and await quotation_approvals.needs_approval(session, org_id, quote):
             if via_email:
                 raise QuotationApprovalRequiredError()
-            quote.status = "pending_approval"
-            quote.approved_request_id = uuid.uuid4()
-            quote.version += 1
+            await _hold_for_approval(session, org_id, quote, approvals, actor_user_id)
             await quotation_events.record(
                 session, org_id, quote, "submitted", actor_user_id, data={"status": quote.status}
             )
@@ -757,16 +784,61 @@ class QuotationService:
         org_id: uuid.UUID,
         if_match: Optional[str] = None,
         actor_user_id: Optional[uuid.UUID] = None,
+        approvals: Optional[QuotationApprovals] = None,
     ) -> QuotationResponse:
-        """Approve a quotation held for its discount (over 20%), so it can be sent."""
+        """
+        Approve a quotation held for its discount. Control decides whether the caller may (A3, A4,
+        A10) and whether more approvals are needed; the quotation is approved once control's request is.
+        """
         quote = await get_quote_in_org(session, org_id, quotation_id)
         _check_version(if_match, quote.version)
-        if quote.status != "pending_approval":
-            raise InvalidStateTransitionError(quote.status, "approve")
+        await _check_decider(session, org_id, quote, actor_user_id, "approve")
+        if approvals is None:
+            raise ApprovalsUnavailableError()
 
-        quote.status = "approved"
+        outcome = await quotation_approvals.decide(session, approvals, quote, "approve")
+        if outcome.request_completed and outcome.request.status == "approved":
+            quote.status = "approved"
+            quote.version += 1
+            await quotation_events.record(session, org_id, quote, "approved", actor_user_id)
+        else:
+            # One step of several: the quotation waits for the next approver.
+            await quotation_events.record(session, org_id, quote, "approval_step", actor_user_id)
+        return await QuotationService.get_quotation(session, quotation_id, org_id)
+
+    @staticmethod
+    async def send_back_quotation(
+        session: AsyncSession,
+        quotation_id: uuid.UUID,
+        org_id: uuid.UUID,
+        reason: str,
+        if_match: Optional[str] = None,
+        actor_user_id: Optional[uuid.UUID] = None,
+        approvals: Optional[QuotationApprovals] = None,
+    ) -> QuotationResponse:
+        """
+        An approver sends a quotation held for its discount back to its author (A13): it returns to
+        `draft` with the reason in `status_note`; submitting it again opens a new request.
+        """
+        quote = await get_quote_in_org(session, org_id, quotation_id)
+        _check_version(if_match, quote.version)
+        reason = (reason or "").strip()
+        if not reason:
+            raise SendBackReasonRequiredError()
+        await _check_decider(session, org_id, quote, actor_user_id, "send_back")
+        if approvals is None:
+            raise ApprovalsUnavailableError()
+
+        await quotation_approvals.decide(session, approvals, quote, "request_revision", comment=reason)
+        quote.status = "draft"
+        quote.status_note = reason
+        quote.status_reason = None
+        quote.approved_request_id = None
         quote.version += 1
-        await quotation_events.record(session, org_id, quote, "approved", actor_user_id)
+        await quotation_events.record(
+            session, org_id, quote, "sent_back", actor_user_id, note=reason,
+            timeline=f"Quotation {label(quote)} sent back for changes: {reason}",
+        )
         return await QuotationService.get_quotation(session, quotation_id, org_id)
 
     @staticmethod
@@ -1045,6 +1117,7 @@ async def list_quotations(
                 opportunity=OpportunityRef(id=opp.id, name=opp.name) if opp else None,
                 valid_until=quote.valid_until,
                 created_at=quote.created_at,
+                version=quote.version,
             )
             for quote, client, opp in rows
         ],

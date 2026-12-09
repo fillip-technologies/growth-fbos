@@ -37,7 +37,7 @@ from finance.tax.store import load_snapshot
 from models.client import Client
 from models.client_tax_profile import ClientTaxProfile
 from models.document_tax import DocumentTaxLine
-from models.finance_settings import FinanceSettings
+from models.finance_settings import BillingSettings
 from models.tax_registration import OrgTaxRegistration
 
 # The base vocabulary for customers without a tax profile; packs list the full set per regime.
@@ -66,7 +66,7 @@ class TaxCalculation:
     snapshot: ConfigSnapshot
     registration: OrgTaxRegistration
     regime: RegimeData
-    settings: FinanceSettings
+    settings: BillingSettings
 
 
 # ---------------------------------------------------------------- parties
@@ -221,7 +221,7 @@ def category_for_rate(snapshot: ConfigSnapshot, regime_code: str, percent: Decim
 
 
 def resolve_category(
-    snapshot: ConfigSnapshot, regime_code: str, regime: RegimeData, settings: FinanceSettings, line: DocumentLineSpec
+    snapshot: ConfigSnapshot, regime_code: str, regime: RegimeData, settings: BillingSettings, line: DocumentLineSpec
 ) -> str:
     if line.category_code:
         return line.category_code

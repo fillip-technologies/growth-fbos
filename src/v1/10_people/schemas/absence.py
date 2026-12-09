@@ -101,5 +101,8 @@ class LeaveRequestResponse(BaseModel):
     reason: str
     status: str
     approved_by: Optional[uuid.UUID] = None
+    # The employee's name (on the list), and the control request the request waits on (C4.3).
+    worker_name: Optional[str] = None
+    approval_request_id: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime

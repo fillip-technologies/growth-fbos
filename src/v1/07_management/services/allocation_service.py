@@ -151,14 +151,13 @@ async def list_availability(
 
 
 async def capacity_summary(
-    session: AsyncSession, org_id: uuid.UUID, directory: Directory, unit_id: uuid.UUID, from_date: date, to_date: date
+    session: AsyncSession, org_id: uuid.UUID, directory: Directory, unit_id: Optional[uuid.UUID], from_date: date, to_date: date
 ) -> CapacitySummaryResponse:
     capacity_ledger.check_window(from_date, to_date)
-    resources = (
-        await session.execute(
-            select(Resource).where(Resource.organization_id == org_id, Resource.unit_id == unit_id, Resource.status == "active")
-        )
-    ).scalars().all()
+    query = select(Resource).where(Resource.organization_id == org_id, Resource.status == "active")
+    if unit_id is not None:
+        query = query.where(Resource.unit_id == unit_id)
+    resources = (await session.execute(query)).scalars().all()
     ids = [resource.id for resource in resources]
     totals = await _ledger_totals(session, ids, from_date, to_date)
     capacity = sum(t[0] for t in totals.values())
@@ -175,7 +174,7 @@ async def capacity_summary(
             by_skill[code][0] += resource_capacity
             by_skill[code][1] += resource_allocated
     return CapacitySummaryResponse(
-        unit=await directory.unit(unit_id) or UnitRef(id=unit_id),
+        unit=(await directory.unit(unit_id) or UnitRef(id=unit_id)) if unit_id is not None else None,
         from_=from_date,
         to=to_date,
         capacity_minutes=capacity,

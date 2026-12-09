@@ -20,6 +20,7 @@ from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, Te
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, OrgUnit, Person
 from services.names import name_cache
+from services.revenue_client import CustomerRef, RevenueUnavailableError
 from utils.timing import track_queries
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
@@ -45,6 +46,8 @@ class FakePeopleDirectory:
         # identity's /internal/org-units: the organization's units and their status.
         self.units: dict[uuid.UUID, OrgUnit] = {}
         self.units_unavailable = False
+        self.people_with_email: dict[str, Person] = {}
+        self.units_by_code: dict[str, OrgUnit] = {}
 
     def add(self, name: str, *unit_ids: uuid.UUID, person_id: Optional[uuid.UUID] = None) -> Person:
         person = Person(id=person_id or uuid.uuid4(), name=name)
@@ -75,15 +78,33 @@ class FakePeopleDirectory:
         wanted = set(user_ids)
         return {p.id: p.name for p in [*self.everyone, *self.former] if p.id in wanted}
 
-    def add_unit(self, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None) -> uuid.UUID:
-        unit = OrgUnit(id=unit_id or uuid.uuid4(), name=name, status=status)
+    def add_unit(
+        self, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None, code: Optional[str] = None
+    ) -> uuid.UUID:
+        resolved_code = code or name.upper().replace(" ", "-")
+        unit = OrgUnit(id=unit_id or uuid.uuid4(), name=name, status=status, code=resolved_code)
         self.units[unit.id] = unit
+        self.units_by_code[resolved_code.lower()] = unit
         return unit.id
 
     async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict[uuid.UUID, OrgUnit]:
         if self.units_unavailable:
             raise OrgUnitsUnavailableError()
         return {unit_id: self.units[unit_id] for unit_id in unit_ids if unit_id in self.units}
+
+    async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, OrgUnit]:
+        if self.units_unavailable:
+            raise OrgUnitsUnavailableError()
+        wanted = {c.strip().lower() for c in codes}
+        return {k: v for k, v in self.units_by_code.items() if k in wanted}
+
+    async def people_by_email(
+        self, organization_id: uuid.UUID, emails: list[str], permission: Optional[str] = None
+    ) -> dict[str, Person]:
+        if self.unavailable:
+            raise PeopleNamesUnavailableError()
+        wanted = {e.strip().lower() for e in emails}
+        return {e: p for e, p in self.people_with_email.items() if e.lower() in wanted}
 
     async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
         if self.unavailable:
@@ -100,6 +121,35 @@ def people() -> Iterator[FakePeopleDirectory]:
     name_cache.clear()  # names kept from another test would hide this one's directory
     yield directory
     del app.state.identity_client
+
+
+class FakeRevenueDirectory:
+    """Stands in for revenue's /internal/clients/by-code during delivery tests."""
+
+    def __init__(self) -> None:
+        self.customers: dict[str, CustomerRef] = {}
+        self.unavailable = False
+
+    def add_customer(
+        self, code: str, name: str = "Acme Ltd", status: str = "active", client_id: Optional[uuid.UUID] = None
+    ) -> CustomerRef:
+        ref = CustomerRef(id=client_id or uuid.uuid4(), code=code, name=name, status=status)
+        self.customers[code.lower()] = ref
+        return ref
+
+    async def clients_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, CustomerRef]:
+        if self.unavailable:
+            raise RevenueUnavailableError()
+        wanted = {c.strip().lower() for c in codes}
+        return {k: v for k, v in self.customers.items() if k in wanted}
+
+
+@pytest.fixture(autouse=True)
+def fake_revenue() -> Iterator[FakeRevenueDirectory]:
+    directory = FakeRevenueDirectory()
+    app.state.revenue_client = directory
+    yield directory
+    del app.state.revenue_client
 
 
 @pytest_asyncio.fixture(scope="function")

@@ -17,7 +17,10 @@ class WorkflowDefinitionCreate(BaseModel):
     code: str = Field(..., pattern=r"^[a-z0-9\-]+$")
     name: str = Field(..., min_length=1, max_length=255)
     subject_type: str
-    vertical_id: Optional[uuid.UUID] = None
+    vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.4): workflow definitions are no longer scoped by vertical; ignored.",
+    )
 
 
 class WorkflowDefinitionResponse(BaseModel):

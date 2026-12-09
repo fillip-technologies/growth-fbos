@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
 
 import services.mail_service as mail_service
 import services.notification_service as service
+import services.webhook_service as webhook_service
 from dependencies import DatabaseSession, verify_internal_caller
 from schemas.emails import EmailCreate, EmailSender, EmailSent
 from schemas.notifications import NotificationCreate, NotificationCreated
@@ -16,13 +17,19 @@ async def create_notification(
     payload: NotificationCreate,
     session: DatabaseSession,
     response: Response,
+    background: BackgroundTasks,
 ) -> NotificationCreated:
-    """Raise a notification: one inbox item for each recipient."""
+    """Raise a notification: one inbox item for each recipient. Webhooks go out after the answer."""
     result, created = await service.create_notification(session, payload)
     if not created:
         response.status_code = status.HTTP_200_OK
         return result
+    targets = await webhook_service.subscribed_targets(session, payload.organization_id, payload.event_type)
     await session.commit()
+    if targets:
+        background.add_task(
+            webhook_service.send_event, targets, payload.event_type, service.webhook_payload(payload, result.id)
+        )
     return result
 
 

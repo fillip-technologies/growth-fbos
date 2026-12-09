@@ -1,17 +1,22 @@
 from datetime import date
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 
 from dependencies import CurrentActor, DatabaseSession, People, verify_internal_caller
-from exceptions import ValidationFailedError
+from exceptions import SubjectNotFoundError, ValidationFailedError
+from models.financial import CostEntry
 from models.task_tracking import TimeEntry
+from models.work_unit import WorkUnit
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
+from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
+from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
 from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
+from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -74,6 +79,60 @@ async def list_effort(
     )
 
 
+@router.get(
+    "/cost-entries",
+    response_model=CostEntryFeedResponse,
+    summary="Project cost entries for Management budget actuals (internal, C7)",
+    description=(
+        "Read by Management to mirror Delivery cost entries into project BudgetActual rows. "
+        "Every entry's `id` (or `source_event_id`) is stable for idempotent mirroring."
+    ),
+)
+async def list_cost_entries(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    from_date: date = Query(..., alias="from"),
+    to_date: date = Query(..., alias="to"),
+    project_id: Optional[uuid.UUID] = Query(None),
+    work_unit_id: Optional[uuid.UUID] = Query(None),
+) -> CostEntryFeedResponse:
+    if to_date < from_date:
+        raise ValidationFailedError("to", "'to' must not be before 'from'.")
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided.")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
+    query = (
+        select(CostEntry)
+        .join(WorkUnit, WorkUnit.id == CostEntry.work_unit_id)
+        .where(
+            WorkUnit.organization_id == organization_id,
+            CostEntry.occurred_on >= from_date,
+            CostEntry.occurred_on <= to_date,
+        )
+        .order_by(CostEntry.occurred_on, CostEntry.id)
+    )
+    if resolved_project_id is not None:
+        query = query.where(CostEntry.work_unit_id == resolved_project_id)
+    entries = (await session.execute(query)).scalars().all()
+    return CostEntryFeedResponse(
+        data=[
+            CostEntryFeedRow(
+                id=entry.id,
+                project_id=entry.work_unit_id,
+                work_unit_id=entry.work_unit_id,
+                category=entry.category,
+                amount=float(entry.amount),
+                currency=entry.currency,
+                occurred_on=entry.occurred_on,
+                source_type=entry.source_type,
+                source_ref=entry.source_ref,
+                source_event_id=entry.source_event_id,
+            )
+            for entry in entries
+        ]
+    )
+
+
 @router.post(
     "/tasks",
     response_model=ActivityTaskResult,
@@ -110,3 +169,67 @@ async def complete_activity_task(
     result = await activity_tasks.complete_task(session, actor, task_id, payload, people)
     await session.commit()
     return result
+
+
+@router.get(
+    "/work-units/names",
+    response_model=WorkUnitNamesResponse,
+    summary="Readable project names for work unit IDs (internal)",
+)
+async def list_work_unit_names(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    id: list[uuid.UUID] = Query(...),
+) -> WorkUnitNamesResponse:
+    wanted = list(dict.fromkeys(id))[:200]
+    if not wanted:
+        return WorkUnitNamesResponse(data=[])
+    rows = (
+        await session.execute(
+            select(WorkUnit.id, WorkUnit.name).where(
+                WorkUnit.organization_id == organization_id,
+                WorkUnit.id.in_(wanted),
+            )
+        )
+    ).all()
+    return WorkUnitNamesResponse(data=[WorkUnitNameRef(id=wu_id, name=wu_name) for wu_id, wu_name in rows])
+
+
+@router.get(
+    "/report-rows/{source}",
+    response_model=ReportRowsResponse,
+    summary="Task report rows with list-screen visibility rules applied (internal, RB-4b)",
+)
+async def list_report_rows(
+    source: str,
+    session: DatabaseSession,
+    people: People,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+    date_field: DateField = Query("due"),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    team: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    assignee: Optional[str] = Query(None),
+    after: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+) -> ReportRowsResponse:
+    if source != "tasks":
+        raise SubjectNotFoundError()
+    actor = await people.resolve_user_grants(user_id, organization_id)
+    rows, next_after = await list_task_report_rows(
+        session,
+        organization_id,
+        actor,
+        identity=people,
+        date_field=date_field,
+        from_date=from_date,
+        to_date=to_date,
+        team=team,
+        status=status,
+        assignee=assignee,
+        after=after,
+        limit=limit,
+    )
+    return ReportRowsResponse(rows=rows, next_after=next_after)

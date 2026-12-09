@@ -13,6 +13,7 @@ from schemas.rbac import (
     EmployeesResponse,
     GrantsResponse,
     PeopleByEmailResponse,
+    ActivePeopleResponse,
     PeopleResponse,
     PermissionResponse,
     RoleAssignmentCreate,
@@ -22,7 +23,9 @@ from schemas.rbac import (
     RoleResponse,
     UnitHeadsResponse,
     UnitsResponse,
+    VerticalScopedRoleAssignmentsReport,
 )
+from services import access_audit
 from services.access_control import Actor
 from services.employee_directory import active_employees
 from services.auth_cache import auth_cache
@@ -31,6 +34,7 @@ from services.unit_members import (
     NAMES_LIMIT,
     active_people,
     org_units,
+    org_units_by_code,
     people_by_email,
     people_names,
     unit_heads,
@@ -97,6 +101,7 @@ async def create_role(
         organization_id=actor.organization_id,
         data=body,
     )
+    access_audit.role_created(actor, role.id, role.code, role.name, role.permissions)
     response.headers["Location"] = f"/api/identity/v1/roles/{role.id}"
     return role
 
@@ -124,6 +129,7 @@ async def replace_role_permissions(
         role_id=role_id,
         data=body,
         if_match=if_match,
+        actor=actor,
     )
     return role
 
@@ -233,11 +239,15 @@ async def revoke_role_assignment(
 )
 async def get_effective_grants(
     user_id: uuid.UUID = Query(..., description="User ID to compute grants for"),
+    organization_id: Optional[uuid.UUID] = Query(None, description="Target organization (enforces membership / client ownership)"),
+    with_units: bool = Query(False, description="Include unit_scopes and member_unit_ids for unit-scoped services"),
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
     db: AsyncSession = Depends(get_db_session),
 ) -> GrantsResponse:
     verify_internal_caller(x_fbos_internal_token)
-    return await rbac_service.get_effective_grants(session=db, user_id=user_id)
+    return await rbac_service.get_effective_grants(
+        session=db, user_id=user_id, organization_id=organization_id, with_units=with_units
+    )
 
 
 @internal_router.get(
@@ -304,7 +314,7 @@ async def _unit_scopes(db: AsyncSession, actor: Actor) -> dict[str, list[uuid.UU
 
 @internal_router.get(
     "/people",
-    response_model=PeopleResponse,
+    response_model=ActivePeopleResponse,
     status_code=status.HTTP_200_OK,
     summary="Active people of an organization, or of one of its units (internal)",
 )
@@ -319,7 +329,7 @@ async def list_people(
     ),
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
     db: AsyncSession = Depends(get_db_session),
-) -> PeopleResponse:
+) -> ActivePeopleResponse:
     """
     Other services ask who may be given work in a unit (delivery) or who holds a permission
     (revenue hands leads only to people who may work them), and whether one person may.
@@ -449,6 +459,23 @@ async def list_org_units_internal(
 
 
 @internal_router.get(
+    "/org-units/by-code",
+    response_model=UnitsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Org units of an organization looked up by code (internal)",
+)
+async def list_org_units_by_code_internal(
+    organization_id: uuid.UUID = Query(..., description="The organization the caller acts in"),
+    code: list[str] = Query(..., description=f"The unit codes to look up, any case (at most {NAMES_LIMIT})"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> UnitsResponse:
+    """Delivery checks imported projects' owning_unit_code against active organization units."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await org_units_by_code(db, organization_id, code)
+
+
+@internal_router.get(
     "/organizations",
     response_model=ActiveOrganizationsResponse,
     status_code=status.HTTP_200_OK,
@@ -461,6 +488,22 @@ async def list_active_organizations(
     """For jobs that run per company with no one signed in (the gateway's nightly snapshots)."""
     verify_internal_caller(x_fbos_internal_token)
     return ActiveOrganizationsResponse(data=await active_organizations(db))
+
+
+@internal_router.get(
+    "/role-assignments/vertical-scoped-count",
+    response_model=VerticalScopedRoleAssignmentsReport,
+    status_code=status.HTTP_200_OK,
+    summary="Count legacy vertical-scoped role assignments (internal)",
+)
+async def get_vertical_scoped_role_assignments_count(
+    organization_id: Optional[uuid.UUID] = Query(None, description="Optional organization to scope the count to"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> VerticalScopedRoleAssignmentsReport:
+    """Reports legacy vertical-scoped role assignments ahead of future C1.7 column removal."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await rbac_service.count_vertical_scoped_assignments(db, organization_id=organization_id)
 
 
 async def _permission_catalog(db: AsyncSession) -> list[str]:

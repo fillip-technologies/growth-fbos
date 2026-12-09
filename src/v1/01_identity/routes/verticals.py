@@ -1,3 +1,4 @@
+import logging
 from typing import Literal, Optional
 import uuid
 
@@ -26,10 +27,10 @@ from schemas.vertical import (
     VerticalResponse,
     VerticalUpdate,
 )
-from models.user import User
 from services.access_control import Actor
-from services.org_unit_vertical_service import org_unit_vertical_service
 from services.vertical_service import vertical_service
+
+logger = logging.getLogger("identity.routes.verticals")
 
 verticals_router = APIRouter()
 object_types_router = APIRouter()
@@ -146,16 +147,26 @@ async def list_object_types(
 )
 async def list_field_definitions(
     object_type: Optional[str] = Query(None, description="Filter by object type"),
-    vertical_id: Optional[uuid.UUID] = Query(None, description="Filter by vertical id"),
+    vertical_id: Optional[uuid.UUID] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated (C1.5): field definitions are keyed by object_type alone; ignored.",
+    ),
     definition_status: Optional[Literal["draft", "published", "retired"]] = Query(None, alias="status"),
     org_unit_id: Optional[uuid.UUID] = Query(
-        None, description="Only definitions that apply in this unit: no vertical, or one of the unit's verticals"
+        None,
+        deprecated=True,
+        description="Deprecated (C1.5): vertical scoping removed; ignored.",
     ),
     user_id: Optional[uuid.UUID] = Query(
-        None, description="Only definitions that apply to this user's home unit: no vertical, or one of the unit's verticals"
+        None,
+        deprecated=True,
+        description="Deprecated (C1.5): vertical scoping removed; ignored.",
     ),
     scoped: bool = Query(
-        False, description="When true, only returns definitions matching the resolved vertical(s) or global (vertical_id is null). If no vertical matches, returns only global definitions."
+        False,
+        deprecated=True,
+        description="Deprecated (C1.5): field definitions are keyed by object_type alone; ignored.",
     ),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
@@ -163,28 +174,19 @@ async def list_field_definitions(
     actor: Actor = Depends(require_permission("identity.field_definition.read")),
     db: AsyncSession = Depends(get_db_session),
 ) -> PaginatedResponse[FieldDefinitionResponse]:
-    unit_vertical_ids = None
-    target_unit_id = org_unit_id
-    if not target_unit_id and user_id:
-        user = await db.get(User, user_id)
-        if user and user.organization_id == actor.organization_id and user.home_unit_id:
-            target_unit_id = user.home_unit_id
-    if target_unit_id:
-        unit_vertical_ids = await org_unit_vertical_service.effective_vertical_ids(
-            session=db, organization_id=actor.organization_id, unit_id=target_unit_id
+    if vertical_id is not None or org_unit_id is not None or user_id is not None or scoped:
+        logger.warning(
+            "Ignoring deprecated scoping parameters on GET /field-definitions (vertical_id=%s, org_unit_id=%s, user_id=%s, scoped=%s) (C1.5)",
+            vertical_id,
+            org_unit_id,
+            user_id,
+            scoped,
         )
-    elif scoped:
-        if vertical_id:
-            unit_vertical_ids = [vertical_id]
-        else:
-            unit_vertical_ids = []
     return await vertical_service.list_field_definitions(
         session=db,
         organization_id=actor.organization_id,
         object_type=object_type,
-        vertical_id=vertical_id,
         status=definition_status,
-        applicable_vertical_ids=unit_vertical_ids,
         limit=limit,
         cursor=cursor,
         sort=sort,
@@ -288,10 +290,14 @@ async def replace_form_fields(
     "",
     response_model=PaginatedResponse[VerticalPackResponse],
     status_code=status.HTTP_200_OK,
-    summary="List the client's vertical packs",
+    summary="List the client's field sets (vertical packs)",
 )
 async def list_vertical_packs(
-    vertical_id: Optional[uuid.UUID] = Query(None, description="Filter by vertical id"),
+    vertical_id: Optional[uuid.UUID] = Query(
+        None,
+        deprecated=True,
+        description="Deprecated (C1.5): field sets are not scoped by vertical; ignored.",
+    ),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
     actor: Actor = Depends(require_pack_access),
@@ -342,7 +348,7 @@ async def get_vertical_pack(
     "/{pack_id}",
     response_model=VerticalPackResponse,
     status_code=status.HTTP_200_OK,
-    summary="Rename a vertical pack or move it to another vertical",
+    summary="Rename or update a field set (vertical pack)",
 )
 async def update_vertical_pack(
     pack_id: uuid.UUID,

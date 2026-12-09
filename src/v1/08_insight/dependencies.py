@@ -9,10 +9,15 @@ from config import settings
 from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
+from services.report_clients import ReportClients
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_report_clients(request: Request) -> Optional[ReportClients]:
+    return getattr(request.app.state, "report_clients", None)
 
 
 async def get_actor(
@@ -45,6 +50,18 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
     return guard
 
 
+def require_any_permission(*accepted: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold at least one of the accepted permissions."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if any(actor.has(permission) for permission in accepted):
+            return actor
+        raise PermissionDeniedError(accepted[0])
+
+    guard.__name__ = f"require_{accepted[0].replace('.', '_')}"
+    return guard
+
+
 def verify_internal_caller(
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
 ) -> None:
@@ -69,12 +86,16 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
+ReportClientsDep = Annotated[Optional[ReportClients], Depends(get_report_clients)]
 
 __all__ = [
     "get_db_session",
     "get_actor",
     "get_identity_client",
+    "get_report_clients",
+    "ReportClientsDep",
     "require_permission",
+    "require_any_permission",
     "verify_internal_caller",
     "CurrentActor",
     "DatabaseSession",

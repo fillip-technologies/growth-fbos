@@ -8,11 +8,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
 from services.identity_client import Actor, IdentityClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_control_client(request: Request) -> ControlClient:
+    return request.app.state.control_client
+
+
+def get_delivery_client(request: Request) -> Optional[DeliveryClient]:
+    return getattr(request.app.state, "delivery_client", None)
 
 
 async def get_actor(
@@ -42,6 +52,18 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
         return actor
 
     guard.__name__ = f"require_{permission.replace('.', '_')}"
+    return guard
+
+
+def require_any_permission(*codes: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold at least one of `codes` (the first is named when refused)."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if not any(actor.has(code) for code in codes):
+            raise PermissionDeniedError(codes[0])
+        return actor
+
+    guard.__name__ = "require_any_" + "_or_".join(code.replace(".", "_") for code in codes)
     return guard
 
 

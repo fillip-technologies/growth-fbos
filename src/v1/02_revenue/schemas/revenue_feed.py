@@ -1,6 +1,7 @@
 """Revenue earned, as the management service reads it (internal feed)."""
 
 from datetime import date
+from typing import Any, Optional
 import uuid
 
 from pydantic import BaseModel
@@ -18,3 +19,10 @@ class RevenueActualRow(BaseModel):
 
 class RevenueActualListResponse(BaseModel):
     data: list[RevenueActualRow]
+
+
+class ReportRowsResponse(BaseModel):
+    """One page of source rows returned to Insight's report worker or forecasting."""
+
+    rows: list[dict[str, Any]]
+    next_after: Optional[str] = None

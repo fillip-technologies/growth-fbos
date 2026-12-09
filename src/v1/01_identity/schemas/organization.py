@@ -64,6 +64,8 @@ class ActiveOrganization(BaseModel):
     client_id: uuid.UUID
     name: str
     relationship: str
+    # The company's time zone (IANA, e.g. Asia/Kolkata): local dates and times, such as attendance.
+    timezone: Optional[str] = None
 
 
 class ActiveOrganizationsResponse(BaseModel):

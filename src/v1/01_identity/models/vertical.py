@@ -31,8 +31,9 @@ class Vertical(Base):
 
 class VerticalPack(Base):
     """
-    A client's own setup bundle for one vertical. Its content lives in versions; each
-    organization of the client installs one published version (see VerticalPackInstallation).
+    A client's own reusable custom-field set (historically tied to a vertical; vertical_id is now
+    optional/deprecated under C1.5). Its content lives in versions; each organization of the client
+    installs one published version (see VerticalPackInstallation).
     """
 
     __tablename__ = "vertical_packs"
@@ -42,15 +43,15 @@ class VerticalPack(Base):
     client_id: Mapped[uuid.UUID] = mapped_column(
         UUIDType, ForeignKey("clients.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    vertical_id: Mapped[uuid.UUID] = mapped_column(
-        UUIDType, ForeignKey("verticals.id", ondelete="CASCADE"), nullable=False, index=True
+    vertical_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("verticals.id", ondelete="CASCADE"), nullable=True, index=True
     )
     code: Mapped[str] = mapped_column(String(100), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)
 
-    vertical: Mapped["Vertical"] = relationship("Vertical", lazy="joined")
+    vertical: Mapped[Optional["Vertical"]] = relationship("Vertical", lazy="joined")
     versions: Mapped[list["VerticalPackVersion"]] = relationship(
         "VerticalPackVersion",
         back_populates="pack",

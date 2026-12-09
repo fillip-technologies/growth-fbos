@@ -18,6 +18,7 @@ List responses load related rows (types, templates, budgets, deliverables) for t
 page in one query each, never one query per row.
 """
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -63,6 +64,7 @@ from schemas.common import Money, PageResponse
 from schemas.work_units import (
     ChangeRequestApprove,
     ChangeRequestCreate,
+    ChangeRequestProject,
     ChangeRequestResponse,
     DeliverableResponse,
     MemberResponse,
@@ -99,6 +101,8 @@ from services.pagination import paginate
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
+
+logger = logging.getLogger(__name__)
 
 WORK_UNIT_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"planned", "active", "cancelled"},
@@ -1282,9 +1286,11 @@ async def create_change_request(
     return _to_change_request_response(cr)
 
 
-def _to_change_request_response(cr: ChangeRequest) -> ChangeRequestResponse:
+def _to_change_request_response(cr: ChangeRequest, project: Optional[WorkUnit] = None) -> ChangeRequestResponse:
     return ChangeRequestResponse(
         id=cr.id,
+        work_unit_id=cr.work_unit_id,
+        project=ChangeRequestProject(id=project.id, code=project.code, name=project.name) if project is not None else None,
         cr_no=cr.cr_no,
         title=cr.title,
         reason=cr.reason or "",
@@ -1309,6 +1315,34 @@ async def list_change_requests(
     query = select(ChangeRequest).where(ChangeRequest.work_unit_id == work_unit_id)
     rows, page = await paginate(session, query, ChangeRequest, limit, cursor, order_by=ChangeRequest.cr_no)
     return PageResponse(data=[_to_change_request_response(cr) for cr in rows], page=page)
+
+
+async def list_change_requests_across_projects(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    view: Optional[ProjectView],
+    status: Optional[str],
+    limit: int,
+    cursor: Optional[str],
+) -> PageResponse[ChangeRequestResponse]:
+    """
+    Change requests of every project the caller may see (all of them when `view` is None), with
+    their project: the approval dashboard's list, e.g. `status=submitted`.
+    """
+    conditions = [WorkUnit.organization_id == org_id]
+    if view is not None:
+        conditions.append(visible_work_units(org_id, view))
+    query = select(ChangeRequest).join(WorkUnit, WorkUnit.id == ChangeRequest.work_unit_id).where(*conditions)
+    if status:
+        query = query.where(ChangeRequest.status == status)
+    rows, page = await paginate(session, query, ChangeRequest, limit, cursor)
+    projects = {
+        wu.id: wu
+        for wu in (
+            await session.execute(select(WorkUnit).where(WorkUnit.id.in_({cr.work_unit_id for cr in rows})))
+        ).scalars()
+    } if rows else {}
+    return PageResponse(data=[_to_change_request_response(cr, projects.get(cr.work_unit_id)) for cr in rows], page=page)
 
 
 async def _get_change_request(session: AsyncSession, org_id: uuid.UUID, change_request_id: uuid.UUID) -> ChangeRequest:
@@ -1364,31 +1398,17 @@ async def approve_change_request(
     if days and work_unit.planned_end is not None:
         work_unit.planned_end = work_unit.planned_end + timedelta(days=days)
     if cost:
-        await _add_to_budget(session, work_unit, cost)
+        logger.info(
+            "Approved change request %s cost impact (%s %s) on project %s; Delivery WorkBudgets are retired (manage budgets in Management, C7).",
+            cr.cr_no,
+            cost,
+            work_unit.currency,
+            work_unit.id,
+        )
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
     return _to_change_request_response(cr)
-
-
-async def _add_to_budget(session: AsyncSession, work_unit: WorkUnit, amount: Decimal) -> None:
-    """A new budget version with `amount` on top of the latest one; earlier versions stay."""
-    latest = (
-        await session.execute(
-            select(WorkBudget).where(WorkBudget.work_unit_id == work_unit.id).order_by(WorkBudget.version_no.desc())
-        )
-    ).scalars().first()
-    planned = Decimal(str(latest.planned_amount)) if latest else Decimal("0")
-    approved = Decimal(str(latest.approved_amount)) if latest else Decimal("0")
-    session.add(
-        WorkBudget(
-            work_unit_id=work_unit.id,
-            currency=latest.currency if latest else work_unit.currency,
-            planned_amount=planned + amount,
-            approved_amount=approved + amount,
-            version_no=(latest.version_no + 1) if latest else 1,
-        )
-    )
 
 
 async def reject_change_request(

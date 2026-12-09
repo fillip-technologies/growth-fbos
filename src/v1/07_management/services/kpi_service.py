@@ -717,6 +717,8 @@ async def submit_target(
             "stretch_value": float(target.stretch_value) if target.stretch_value is not None else None,
             "revision_no": target.revision_no,
             "scope": _target_scope(target).model_dump(mode="json"),
+            # The unit head approves; with no unit, the KPI target approvers.
+            "unit_id": str(target.scope_unit_id) if target.scope_unit_id else None,
         },
     )
     target.status = "pending_approval"
@@ -1060,12 +1062,26 @@ async def list_corrective_actions(
     owner_user_id: Optional[uuid.UUID],
     limit: int,
     cursor: Optional[str],
+    *,
+    period_id: Optional[uuid.UUID] = None,
+    kpi_result_id: Optional[uuid.UUID] = None,
+    kpi_code: Optional[str] = None,
 ) -> PageResponse[CorrectiveActionResponse]:
     query = select(CorrectiveAction).where(CorrectiveAction.organization_id == org_id)
     if status is not None:
         query = query.where(CorrectiveAction.status == status)
     if owner_user_id is not None:
         query = query.where(CorrectiveAction.owner_user_id == owner_user_id)
+    if kpi_result_id is not None:
+        query = query.where(CorrectiveAction.kpi_result_id == kpi_result_id)
+    if period_id is not None or kpi_code is not None:
+        query = query.join(KPIResult, KPIResult.id == CorrectiveAction.kpi_result_id)
+        if period_id is not None:
+            query = query.where(KPIResult.period_id == period_id)
+        if kpi_code is not None:
+            query = query.join(KPIDefinition, KPIDefinition.id == KPIResult.kpi_definition_id).where(
+                KPIDefinition.code == kpi_code
+            )
     rows, page = await paginate_by_id(session, query, CorrectiveAction, limit, cursor)
     refs = _Refs(session)
     return PageResponse(data=[await _action_response(row, directory, refs) for row in rows], page=page)

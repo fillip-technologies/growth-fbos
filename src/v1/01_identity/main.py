@@ -6,15 +6,19 @@ from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings
-from database.session import dispose_engine, warm_pool
+from database.session import async_session_factory, dispose_engine, warm_pool
 from exceptions import IdentityServiceError
 import models  # noqa: F401 - Register all models with Base.metadata
 from router import router
 from schemas.auth import JwksResponse
 from services.auth_cache import auth_cache
+from services.audit_client import audit_client
 from services.auth_service import auth_service
+from services.rbac_service import rbac_service
 from utils.timing import ServerTimingMiddleware
 
 # Rejected requests are logged with their reason; uvicorn's access log only shows the status.
@@ -58,16 +62,44 @@ _PROBLEM_META: dict[str, tuple[str, bool]] = {
     "VALIDATION_FAILED": ("Some fields are invalid", False),
     "USER_NOT_INVITED": ("The user is not awaiting an invitation", False),
     "SELF_MODIFICATION_FORBIDDEN": ("You can't change your own access", False),
+    "ORG_UNIT_IMPORT_NOT_FOUND": ("Organization unit import not found", False),
+    "ORG_UNIT_IMPORT_CLOSED": ("This import has already finished", False),
+    "ORG_UNIT_IMPORT_TOO_MANY_ROWS": ("More rows sent than the import was started for", False),
+    "ORG_UNIT_IMPORT_NOT_CHECKED": ("Check the whole file before importing it", False),
+    "ORG_UNIT_IMPORT_HAS_ERRORS": ("Some rows have errors", False),
+    "ORG_UNIT_IMPORT_FAILED": ("Import failed and nothing was imported", False),
 }
 
+
+
+async def _log_vertical_scoped_assignments() -> None:
+    try:
+        async with async_session_factory() as session:
+            report = await rbac_service.count_vertical_scoped_assignments(session)
+        if report.total:
+            logger.warning(
+                "Legacy vertical-scoped role assignments still present: %d across %d organization(s)",
+                report.total,
+                len(report.by_organization),
+            )
+        else:
+            logger.info("Legacy vertical-scoped role assignments: 0")
+    except (SQLAlchemyError, OSError) as exc:
+        logger.debug("Skipped vertical-scoped role assignment startup count: %s", exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Schema is owned by Alembic (`alembic upgrade head` runs in start.sh).
     await warm_pool()
+    await _log_vertical_scoped_assignments()
     await auth_cache.connect(settings.redis_url)
-    yield
+    async with httpx.AsyncClient(base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds) as insight_http:
+        if settings.audit_enabled:
+            audit_client.start(insight_http, settings.internal_service_token, "identity")
+        yield
+        audit_client.stop()
+        await audit_client.drain()
     await auth_cache.close()
     await dispose_engine()
 

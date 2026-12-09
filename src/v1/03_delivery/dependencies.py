@@ -10,10 +10,15 @@ from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
 from services.names import UserNamer
+from services.revenue_client import RevenueClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_revenue_client(request: Request) -> RevenueClient:
+    return request.app.state.revenue_client
 
 
 async def get_actor(
@@ -69,6 +74,7 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 # Who belongs to which team, asked of identity (services/assignees.py).
 People = Annotated[IdentityClient, Depends(get_identity_client)]
+Revenue = Annotated[RevenueClient, Depends(get_revenue_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 

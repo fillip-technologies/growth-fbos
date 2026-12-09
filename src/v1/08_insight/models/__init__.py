@@ -1,5 +1,6 @@
 from database.base import Base
 from models.analytics import (
+    AlertEvent,
     AlertRule,
     Dashboard,
     DimDate,
@@ -13,9 +14,13 @@ from models.analytics import (
 from models.audit import (
     AuditAnchor,
     AuditEvent,
+    AuditObservation,
     ComplianceEvidence,
     ComplianceRequirement,
+    EnterpriseRisk,
     GovernancePolicy,
+    GovernancePolicyVersion,
+    InternalAudit,
     PolicyAcknowledgement,
 )
 
@@ -25,9 +30,13 @@ __all__ = [
     "AuditEvent",
     "AuditAnchor",
     "GovernancePolicy",
+    "GovernancePolicyVersion",
     "PolicyAcknowledgement",
     "ComplianceRequirement",
     "ComplianceEvidence",
+    "EnterpriseRisk",
+    "InternalAudit",
+    "AuditObservation",
     # Analytics Models (9)
     "DimOrgUnit",
     "DimDate",
@@ -36,6 +45,7 @@ __all__ = [
     "MetricDaily",
     "Dashboard",
     "AlertRule",
+    "AlertEvent",
     "ReportDefinition",
     "ReportRun",
 ]

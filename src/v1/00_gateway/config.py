@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # Who is calling: Identity's internal /authz/actor. The token must match Identity's
     # INTERNAL_SERVICE_TOKEN (Identity skips the check in development when it is unset).
     internal_service_token: str = ""
+    # The approvals inbox waits this long for each service before leaving it out (C4.1).
+    inbox_timeout_seconds: float = 5.0
     identity_timeout_seconds: float = 5.0
 
     # The CEO Command Center reads one summary per service and company; each call gets this long.

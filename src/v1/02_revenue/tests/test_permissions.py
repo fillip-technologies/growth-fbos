@@ -109,6 +109,8 @@ TAX_ROUTES = [
     ("PATCH", f"/tds-receivables/{SOME_ID}", permissions.TDS_RECEIVABLE_WRITE),
     ("GET", "/reports/gst-vs-cash?period=2026-09", permissions.TAX_READ),
     ("PUT", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_WRITE),
+    ("GET", "/client-imports/format", permissions.CLIENT_IMPORT),
+    ("POST", "/client-imports", permissions.CLIENT_IMPORT),
 ]
 
 

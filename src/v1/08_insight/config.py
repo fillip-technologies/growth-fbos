@@ -20,5 +20,18 @@ class Settings(BaseSettings):
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
 
+    # Background report builder worker (off by default and in tests; enabled where reports run).
+    report_worker_enabled: bool = False
+    report_worker_interval_seconds: float = 5.0
+    report_row_cap: int = 50_000
+
+    # Internal service URLs used by the report worker (and M12 forecasting).
+    documents_service_url: str = "http://localhost:8005"
+    revenue_service_url: str = "http://localhost:8002"
+    delivery_service_url: str = "http://localhost:8003"
+    people_service_url: str = "http://localhost:8010"
+    finance_service_url: str = "http://localhost:8011"
+    service_timeout_seconds: float = 30.0
+
 
 settings = Settings()

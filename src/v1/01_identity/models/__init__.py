@@ -3,6 +3,7 @@ from models.organization import Organization
 from models.platform_admin import PlatformAdmin, PlatformRefreshToken
 from models.calendar import Calendar, CalendarHoliday, CalendarWorkingDay
 from models.org_unit import OrgUnit, OrgUnitVertical
+from models.org_unit_import import OrgUnitImport, OrgUnitImportRow
 from models.vertical import (
     FieldDefinition,
     ObjectType,
@@ -29,6 +30,8 @@ __all__ = [
     "CalendarWorkingDay",
     "OrgUnit",
     "OrgUnitVertical",
+    "OrgUnitImport",
+    "OrgUnitImportRow",
     "Vertical",
     "VerticalPack",
     "VerticalPackInstallation",

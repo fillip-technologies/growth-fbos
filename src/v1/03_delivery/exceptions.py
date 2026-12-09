@@ -959,3 +959,57 @@ class LastBoardColumnError(DeliveryServiceError):
 
     def __init__(self) -> None:
         super().__init__(status.HTTP_409_CONFLICT, "LAST_BOARD_COLUMN", "A board needs at least one column.")
+
+
+class WorkBudgetsMovedError(DeliveryServiceError):
+    """410: Project budgets now live in Management (`budgets`), not Delivery (`work_budgets`, C7)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_410_GONE,
+            "WORK_BUDGETS_MOVED",
+            "Project budgets are now kept with the other budgets (/api/management/v1/budgets).",
+            meta={"management_budgets_path": "/api/management/v1/budgets"},
+        )
+
+
+class SupportTicketNotFoundError(DeliveryServiceError):
+    def __init__(self, ticket_id: Optional[str] = None) -> None:
+        msg = f"Support ticket '{ticket_id}' not found" if ticket_id else "Support ticket not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "SUPPORT_TICKET_NOT_FOUND", msg)
+
+
+class DevSprintNotFoundError(DeliveryServiceError):
+    def __init__(self, sprint_id: Optional[str] = None) -> None:
+        msg = f"Sprint '{sprint_id}' not found" if sprint_id else "Sprint not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_SPRINT_NOT_FOUND", msg)
+
+
+class DevRequirementNotFoundError(DeliveryServiceError):
+    def __init__(self, req_id: Optional[str] = None) -> None:
+        msg = f"Requirement '{req_id}' not found" if req_id else "Requirement not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_REQUIREMENT_NOT_FOUND", msg)
+
+
+class DevReleaseNotFoundError(DeliveryServiceError):
+    def __init__(self, release_id: Optional[str] = None) -> None:
+        msg = f"Release '{release_id}' not found" if release_id else "Release not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "DEV_RELEASE_NOT_FOUND", msg)
+
+
+class QaTestCaseNotFoundError(DeliveryServiceError):
+    def __init__(self, case_id: Optional[str] = None) -> None:
+        msg = f"Test case '{case_id}' not found" if case_id else "Test case not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_TEST_CASE_NOT_FOUND", msg)
+
+
+class QaTestRunNotFoundError(DeliveryServiceError):
+    def __init__(self, run_id: Optional[str] = None) -> None:
+        msg = f"Test run '{run_id}' not found" if run_id else "Test run not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_TEST_RUN_NOT_FOUND", msg)
+
+
+class QaDefectNotFoundError(DeliveryServiceError):
+    def __init__(self, defect_id: Optional[str] = None) -> None:
+        msg = f"Defect '{defect_id}' not found" if defect_id else "Defect not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "QA_DEFECT_NOT_FOUND", msg)

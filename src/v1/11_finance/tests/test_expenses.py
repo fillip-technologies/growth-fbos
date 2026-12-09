@@ -213,3 +213,26 @@ async def test_documents_may_attach_to_an_expense(client_as, admin):
     assert attach.status_code == 403
     outsider = client_as(*permissions.ALL, org_id=OTHER_ORG_ID)
     assert (await outsider.get(path)).status_code == 404
+
+
+async def test_project_id_alias_on_expenses(admin):
+    project_a = str(uuid.uuid4())
+    project_b = str(uuid.uuid4())
+
+    created = await record(admin, project_id=project_a)
+    assert (created["project_id"], created["work_unit_id"]) == (project_a, project_a)
+
+    listed = (await admin.get(f"{BASE}/expenses", params={"project_id": project_a})).json()["data"]
+    assert [row["id"] for row in listed] == [created["id"]]
+
+    mismatch_query = await admin.get(f"{BASE}/expenses", params={"project_id": project_a, "work_unit_id": project_b})
+    assert mismatch_query.status_code == 422
+
+    updated = await admin.patch(f"{BASE}/expenses/{created['id']}", json={"project_id": project_b})
+    assert updated.status_code == 200, updated.text
+    assert (updated.json()["project_id"], updated.json()["work_unit_id"]) == (project_b, project_b)
+
+    mismatch_patch = await admin.patch(
+        f"{BASE}/expenses/{created['id']}", json={"project_id": project_a, "work_unit_id": project_b}
+    )
+    assert mismatch_patch.status_code == 422

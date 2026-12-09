@@ -23,12 +23,12 @@ from exceptions import (
 from models.rbac import PEOPLE_SOURCE, Permission, Role, RoleAssignment, RolePermission
 from models.user import User
 from models.user_permission import UserPermission
-from models.vertical import Vertical
 from schemas.common import PageInfo, PaginatedResponse
 from schemas.rbac import (
     GrantItem,
     GrantsResponse,
     OrgUnitRef,
+    OrganizationVerticalScopeCount,
     PermissionResponse,
     RoleAssignmentCreate,
     RoleAssignmentResponse,
@@ -38,9 +38,11 @@ from schemas.rbac import (
     RoleResponse,
     UserRef,
     VerticalRef,
+    VerticalScopedRoleAssignmentsReport,
 )
 from schemas.user import RolePresetInput
 from services.access_control import Actor, Grant, load_grants
+from services import access_audit
 from services.event_publisher import event_publisher
 from services.user_permission_service import user_permission_service
 
@@ -215,6 +217,7 @@ class RbacService:
         role_id: uuid.UUID,
         data: RolePermissionsReplace,
         if_match: Optional[str] = None,
+        actor: Optional[Actor] = None,
     ) -> RoleResponse:
         if if_match is None:
             raise PreconditionRequiredError()
@@ -237,6 +240,7 @@ class RbacService:
                 f"ETag mismatch. Current version is '{role.version}'"
             )
         permission_codes = await self._validated_permission_codes(session, data.permissions)
+        old_codes = [rp.permission_code for rp in role.role_permissions]
 
         # Delete existing permissions
         await session.execute(
@@ -265,6 +269,10 @@ class RbacService:
             },
         )
 
+        access_audit.role_permissions_changed(
+            actor, organization_id, role.id, f"{role.name} ({role.code})", old_codes,
+            [rp.permission_code for rp in role.role_permissions],
+        )
         return self._build_role_response(role)
 
     async def list_permissions(
@@ -409,10 +417,11 @@ class RbacService:
         if user.status == "deactivated":
             raise ValidationFailedError.for_field("user_id", "The user is deactivated")
 
-        if data.scope_vertical_id:
-            vert = await session.get(Vertical, data.scope_vertical_id)
-            if not vert:
-                raise ValidationFailedError.for_field("scope_vertical_id", "Unknown vertical")
+        if data.scope_vertical_id is not None:
+            raise ValidationFailedError.for_field(
+                "scope_vertical_id",
+                "Role assignments can no longer be scoped by business line (vertical); use an org unit or company-wide scope.",
+            )
 
         grants, presets = await user_permission_service.resolve(
             session,
@@ -458,9 +467,6 @@ class RbacService:
                 .order_by(RoleAssignment.valid_from.desc())
             )
         ).scalars().first()
-        if data.scope_vertical_id:
-            assignment = await session.get(RoleAssignment, assignment_id)
-            assignment.scope_vertical_id = data.scope_vertical_id
         await session.commit()
 
         stmt = (
@@ -486,6 +492,9 @@ class RbacService:
                 "granted_permissions": sorted(g.code for g in new_grants),
                 "actor_id": str(actor.user_id),
             },
+        )
+        access_audit.role_granted(
+            actor, assignment.user_id, assignment.role.code, assignment.scope_unit_id, [g.code for g in new_grants]
         )
         return self._build_role_assignment_response(assignment)
 
@@ -570,7 +579,7 @@ class RbacService:
                     f"You can't remove '{row.permission_code}': it is broader than the access you hold",
                 )
 
-        user_id, role_id = assignment.user_id, assignment.role_id
+        user_id, role_id, role_code = assignment.user_id, assignment.role_id, assignment.role.code
         revoked_codes = await self.apply_revocation(session, assignment, granted_rows, revoked_rows, still_granted_by)
         await session.commit()
 
@@ -585,6 +594,7 @@ class RbacService:
                 "actor_id": str(actor.user_id),
             },
         )
+        access_audit.role_revoked(actor, user_id, role_code, revoked_codes, reason)
 
     async def list_permission_codes(self, session: AsyncSession) -> list[str]:
         """Every code in the permission catalog — what a client admin holds."""
@@ -594,33 +604,118 @@ class RbacService:
         self,
         session: AsyncSession,
         user_id: uuid.UUID,
+        organization_id: Optional[uuid.UUID] = None,
+        with_units: bool = False,
     ) -> GrantsResponse:
-        """The user's own permissions (user-based access); client admins hold the full catalog."""
+        """
+        The user's own permissions (user-based access); client admins hold the full catalog across
+        their client's organizations. When `organization_id` is supplied, users outside that org
+        (or client_admins of another client) fail closed with empty grants.
+        """
+        from models.organization import Organization
+        from services.unit_members import units_at_or_below, units_belonged_to
+
         user = await session.get(User, user_id)
         if not user:
             raise UserNotFoundError()
 
         now = datetime.now(timezone.utc)
-        if user.status != "active":
-            grants: list[GrantItem] = []
-        elif user.user_type == "client_admin":
-            grants = [
-                GrantItem(permission=code, scope_path=None, vertical_id=None, self_only=False)
-                for code in await self.list_permission_codes(session)
-            ]
-        else:
-            grants = [
-                GrantItem(permission=g.permission, scope_path=g.scope_path, vertical_id=None, self_only=g.self_only)
-                for g in await load_grants(session, user.id)
-            ]
+        target_org_id = organization_id or user.organization_id
+        is_superuser = False
+        grants: list[GrantItem] = []
+
+        if user.status == "active":
+            if user.user_type == "client_admin":
+                org_allowed = organization_id is None or organization_id == user.organization_id
+                if not org_allowed and organization_id is not None:
+                    home_org = await session.get(Organization, user.organization_id)
+                    target_org = await session.get(Organization, organization_id)
+                    org_allowed = (
+                        home_org is not None
+                        and target_org is not None
+                        and target_org.client_id == home_org.client_id
+                        and target_org.status == "active"
+                    )
+                if org_allowed:
+                    is_superuser = True
+                    grants = [
+                        GrantItem(permission=code, scope_path=None, vertical_id=None, self_only=False)
+                        for code in await self.list_permission_codes(session)
+                    ]
+            elif organization_id is None or user.organization_id == organization_id:
+                grants = [
+                    GrantItem(permission=g.permission, scope_path=g.scope_path, vertical_id=None, self_only=g.self_only)
+                    for g in await load_grants(session, user.id)
+                ]
+
+        own_records_only: list[str] = []
+        if not is_superuser and grants:
+            grants_by_code: dict[str, list[GrantItem]] = {}
+            for g in grants:
+                grants_by_code.setdefault(g.permission, []).append(g)
+            own_records_only = sorted(
+                code for code, code_grants in grants_by_code.items() if all(g.self_only for g in code_grants)
+            )
+
+        unit_scopes: Optional[dict[str, list[uuid.UUID]]] = None
+        member_unit_ids: Optional[list[uuid.UUID]] = None
+        if with_units:
+            if is_superuser or not grants:
+                unit_scopes = {}
+                member_unit_ids = []
+            else:
+                paths_by_code: dict[str, set[str]] = {}
+                by_code: dict[str, list[GrantItem]] = {}
+                for g in grants:
+                    by_code.setdefault(g.permission, []).append(g)
+                for code, code_grants in by_code.items():
+                    if any(g.scope_path is None and not g.self_only for g in code_grants):
+                        continue
+                    paths = {g.scope_path for g in code_grants if g.scope_path is not None and not g.self_only}
+                    if paths:
+                        paths_by_code[code] = paths
+                covered = (
+                    await units_at_or_below(session, target_org_id, set().union(*paths_by_code.values()))
+                    if paths_by_code
+                    else {}
+                )
+                unit_scopes = {
+                    code: sorted({unit_id for path in paths for unit_id in covered.get(path, ())}, key=str)
+                    for code, paths in sorted(paths_by_code.items())
+                }
+                member_unit_ids = await units_belonged_to(session, target_org_id, user.id)
 
         return GrantsResponse(
             user_id=user.id,
-            organization_id=user.organization_id,
+            organization_id=target_org_id,
+            user_type=user.user_type,
+            name=user.name,
+            is_superuser=is_superuser,
             grants=grants,
+            own_records_only=own_records_only,
+            unit_scopes=unit_scopes,
+            member_unit_ids=member_unit_ids,
             computed_at=now,
             ttl_seconds=300,
         )
+
+    async def count_vertical_scoped_assignments(
+        self,
+        session: AsyncSession,
+        organization_id: Optional[uuid.UUID] = None,
+    ) -> VerticalScopedRoleAssignmentsReport:
+        """Report how many legacy vertical-scoped role assignments still exist (C1.2)."""
+        query = (
+            select(RoleAssignment.organization_id, func.count(RoleAssignment.id))
+            .where(RoleAssignment.scope_vertical_id.is_not(None))
+            .group_by(RoleAssignment.organization_id)
+            .order_by(RoleAssignment.organization_id)
+        )
+        if organization_id is not None:
+            query = query.where(RoleAssignment.organization_id == organization_id)
+        rows = (await session.execute(query)).all()
+        by_org = [OrganizationVerticalScopeCount(organization_id=org_id, count=count) for org_id, count in rows]
+        return VerticalScopedRoleAssignmentsReport(total=sum(item.count for item in by_org), by_organization=by_org)
 
 
 rbac_service = RbacService()

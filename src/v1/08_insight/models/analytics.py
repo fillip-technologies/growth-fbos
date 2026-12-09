@@ -7,10 +7,12 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -140,6 +142,36 @@ class AlertRule(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
+class AlertEvent(Base):
+    """
+    Recorded alert evaluation trigger when a metric breaches an AlertRule threshold or trend check.
+    """
+
+    __tablename__ = "alert_events"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "evaluated_day", name="uq_alert_events_rule_day"),
+        Index("ix_alert_events_org_status", "organization_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    rule_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("alert_rules.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    metric_code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    evaluated_day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    observed_value: Mapped[float] = mapped_column(Numeric(14, 4), nullable=False)
+    threshold_value: Mapped[float] = mapped_column(Numeric(14, 4), nullable=False)
+    operator: Mapped[str] = mapped_column(String(32), nullable=False)
+    severity: Mapped[str] = mapped_column(String(50), nullable=False, default="warning")
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="open")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    acknowledged_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class ReportDefinition(Base):
     """
     Configured analytics report specification with dataset query, parameter schema, and schedule.
@@ -153,6 +185,8 @@ class ReportDefinition(Base):
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     dataset: Mapped[str] = mapped_column(String(100), nullable=False)
+    columns: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    filters: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     parameters_schema: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     schedule_rule: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
@@ -170,7 +204,11 @@ class ReportRun(Base):
     )
     requested_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     parameters: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    format: Mapped[str] = mapped_column(String(20), nullable=False, default="csv", server_default="csv")
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     output_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    row_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

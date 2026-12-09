@@ -3,13 +3,14 @@ from models.accounting import AccountingExport
 from models.activity import Activity
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client, ClientContact
+from models.client_import import ClientImport, ClientImportRow
 from models.client_tax_profile import ClientTaxProfile
 from models.client_service import ClientServiceRecord, ServiceCategory, ServiceProvider
 from models.collection import CollectionCase, CollectionCaseInvoice, CollectionFollowup
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
-from models.finance_settings import FinanceSettings
+from models.finance_settings import BillingSettings, FinanceSettings
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.lead import Lead, LeadEvent
@@ -23,6 +24,7 @@ from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.renewal import Renewal
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
+from models.tender import Tender, TenderChecklistItem, TenderDocument, TenderEvent
 from models.webhook import WebhookInbox
 
 __all__ = [
@@ -30,6 +32,8 @@ __all__ = [
     # Commercial (CRM) models
     "Client",
     "ClientContact",
+    "ClientImport",
+    "ClientImportRow",
     "ServiceCategory",
     "ServiceProvider",
     "ClientServiceRecord",
@@ -71,9 +75,15 @@ __all__ = [
     "TaxConfigRevision",
     "TaxPackApplication",
     "OrgTaxRegistration",
+    "BillingSettings",
     "FinanceSettings",
     "ClientTaxProfile",
     "DocumentTaxLine",
     "TdsReceivable",
     "InvoiceWriteOff",
+    # Tenders (M1)
+    "Tender",
+    "TenderChecklistItem",
+    "TenderDocument",
+    "TenderEvent",
 ]

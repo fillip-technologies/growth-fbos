@@ -99,6 +99,24 @@ class StoredFileCreate(BaseModel):
     change_note: Optional[str] = Field(None, max_length=500)
 
 
+class ServiceStoredFileCreate(BaseModel):
+    """Internal: a service-generated file stored with X-FBOS-Internal-Token only (no user JWT)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organization_id: uuid.UUID
+    owner_user_id: uuid.UUID
+    file_name: str = Field(..., min_length=1, max_length=255)
+    mime_type: str = Field(..., min_length=1, max_length=100)
+    content_base64: str = Field(..., min_length=1)
+    category_code: str = Field(..., min_length=1, max_length=100)
+    title: Optional[str] = Field(None, max_length=500)
+    subject: SubjectRefInput
+    link_role: str = Field("attachment", max_length=50)
+    document_id: Optional[uuid.UUID] = None
+    change_note: Optional[str] = Field(None, max_length=500)
+
+
 class LinkCopyResult(BaseModel):
     copied: int
 

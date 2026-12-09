@@ -10,7 +10,7 @@ from database.types import UUIDType
 
 
 class Client(Base):
-    """A customer account (tenant) that owns one or more organizations."""
+    """A tenant account (`clients` table) that owns one or more organizations (C2)."""
 
     __tablename__ = "clients"
 
@@ -31,4 +31,7 @@ class Client(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
+
+
+Tenant = Client
 

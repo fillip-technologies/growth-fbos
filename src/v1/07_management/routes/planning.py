@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, Header, Query, status
 
 import permissions
 import services.kpi_service as kpi_service
+import services.plan_service as plan_service
 import services.planning_service as service
 from dependencies import CurrentActor, DatabaseSession, Names, OrgId, require_permission
 from schemas.common import ListResponse, PageResponse
+from schemas.plan import PlanResponse
 from schemas.planning import (
     CheckInCreate,
     CheckInResponse,
@@ -136,6 +138,22 @@ async def close_period(period_id: uuid.UUID, session: DatabaseSession, org_id: O
     closed = await kpi_service.close_period(session, org_id, period_id)
     await session.commit()
     return closed
+
+
+# --- Combined Plan & Goals tree (U1) ------------------------------------------
+
+
+@router.get("/plan", response_model=PlanResponse, dependencies=[CAN_READ_GOALS])
+async def get_plan(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    period_id: Optional[uuid.UUID] = Query(None),
+    status_: Optional[str] = Query(None, alias="status"),
+    owner_user_id: Optional[uuid.UUID] = Query(None),
+) -> PlanResponse:
+    """Combined hierarchical read of goals -> KPIs (with period results) -> initiatives -> milestones."""
+    return await plan_service.get_plan(session, actor, names, period_id, status_, owner_user_id)
 
 
 # --- Strategic goals ----------------------------------------------------------

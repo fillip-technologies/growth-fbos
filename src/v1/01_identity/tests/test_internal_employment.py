@@ -197,3 +197,68 @@ async def test_employees_come_with_their_roles_earliest_first_without_the_ones_p
     assert [r["code"] for r in by_name["Asha"]["roles"]] == ["sales_manager", "trainer"]  # not job_access: it follows the job
     assert by_name["Asha"]["roles"][0]["name"] == "Sales_Manager"  # the role's name, as set up in Identity
     assert by_name["Bina"]["roles"] == []
+
+
+@pytest.mark.asyncio
+async def test_provision_user_without_invite_creates_login_with_zero_emails_and_blocks_duplicates(
+    async_client, db_session, monkeypatch
+):
+    from models.auth import UserCredential
+    from services import email_service
+
+    sent: list = []
+    async def fake_send(*a, **kw):
+        sent.append(a)
+        return False
+    monkeypatch.setattr(email_service.email_service, "send", fake_send)
+
+    unit = await make_unit(async_client, "HR-UNIT", "branch")
+    res = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={
+            "name": "Meera Nair",
+            "email": "Meera@Company.in",
+            "phone": "+919876543210",
+            "employee_code": "EMP-42",
+            "home_unit_id": unit,
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert (body["email"], body["status"]) == ("meera@company.in", "invited")
+    assert sent == []
+
+    cred = await db_session.get(UserCredential, uuid.UUID(body["user_id"]))
+    assert cred is not None and cred.invitation_token is None
+
+    # Asked again while the login is unused (an import run failed after making it): the same login back.
+    again = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={"name": "Meera Nair", "email": "meera@company.in"},
+    )
+    assert again.status_code == 201 and again.json()["user_id"] == body["user_id"]
+    assert len((await db_session.execute(select(User).where(User.email == "meera@company.in"))).scalars().all()) == 1
+
+    # Emails-taken finds her; for her own organization she is free to take over while unused.
+    def taken_for(**params):
+        return async_client.get(
+            f"{API}/internal/people/emails-taken", params={"email": ["MEERA@company.in", "free@company.in"], **params}
+        )
+
+    taken = await taken_for()
+    assert taken.status_code == 200 and taken.json()["taken"] == ["meera@company.in"]
+    assert (await taken_for(organization_id=str(TEST_ORG_ID))).json()["taken"] == []
+    assert (await taken_for(organization_id=str(uuid.uuid4()))).json()["taken"] == ["meera@company.in"]
+
+    # Once the login is in use (here: an invitation went out), the email is refused again.
+    cred.invitation_token = "sent"
+    await db_session.commit()
+    dup = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={"name": "Meera 2", "email": "meera@company.in"},
+    )
+    assert dup.status_code == 409 and dup.json()["code"] == "EMAIL_ALREADY_EXISTS"
+    assert (await taken_for(organization_id=str(TEST_ORG_ID))).json()["taken"] == ["meera@company.in"]

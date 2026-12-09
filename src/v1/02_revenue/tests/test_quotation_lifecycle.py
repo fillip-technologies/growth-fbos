@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from models.activity import Activity
 from models.quotation import Quotation
+from tests.conftest import AS_APPROVER
 from tests.test_sales_flow import BASE, _act, _qualified_lead, _quotation, _sent_quotation
 
 pytestmark = pytest.mark.asyncio
@@ -223,7 +224,7 @@ async def test_every_step_is_in_the_history(async_client, db_session):
     converted = await _qualified_lead(async_client)
     quote = await _quotation(async_client, converted["opportunity"]["id"], discount_pct=30)
     for action in ("submit", "approve", "send", "accept"):
-        res = await _act(async_client, quote, action)
+        res = await _act(async_client, quote, action, headers=AS_APPROVER if action == "approve" else None)
         assert res.status_code == 200, res.json()
         quote = res.json()
 

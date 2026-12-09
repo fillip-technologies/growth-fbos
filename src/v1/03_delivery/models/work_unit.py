@@ -17,7 +17,10 @@ class WorkUnit(Base):
     """
 
     __tablename__ = "work_units"
-    __table_args__ = (UniqueConstraint("organization_id", "code", name="uq_work_units_org_code"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "code", name="uq_work_units_org_code"),
+        UniqueConstraint("organization_id", "external_ref", name="uq_work_units_org_external_ref"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     # Self-reference for hierarchical parent-child structures (e.g., Program -> Project -> Sub-project)
@@ -26,6 +29,7 @@ class WorkUnit(Base):
     )
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     objective: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 

@@ -93,7 +93,7 @@ class QuotationValidityUpdate(BaseModel):
 
 
 QuotationEventType = Literal[
-    "created", "submitted", "approved", "sent", "emailed", "changes_requested", "revised",
+    "created", "submitted", "approval_step", "approved", "sent_back", "sent", "emailed", "changes_requested", "revised",
     "accepted", "rejected", "withdrawn", "not_chosen", "validity_extended", "renamed", "made_main",
 ]
 
@@ -211,3 +211,11 @@ class QuotationListItem(BaseModel):
     opportunity: Optional[OpportunityRef] = None
     valid_until: Optional[date] = None
     created_at: datetime
+    # For If-Match on approve or send back, straight from the list (R5).
+    version: int = 0
+
+
+class QuotationSendBack(BaseModel):
+    """An approver sends a quotation held for its discount back to its author, saying what to change."""
+
+    reason: str = Field(..., min_length=1, max_length=2000)

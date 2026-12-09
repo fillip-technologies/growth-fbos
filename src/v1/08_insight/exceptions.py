@@ -78,9 +78,87 @@ class ReportNotFoundError(InsightServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
 
 
+class DuplicateReportCodeError(InsightServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CODE",
+            f"A report with code '{code}' already exists in this organization.",
+            meta={"code": code},
+        )
+
+
 class ReportRunNotFoundError(InsightServiceError):
     def __init__(self, run_id: Optional[str] = None) -> None:
         msg = f"Report run '{run_id}' not found" if run_id else "Report run not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class SubjectNotFoundError(InsightServiceError):
+    """404: Requested subject type or record does not exist in this organization."""
+
+    def __init__(self, subject_type: str) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", f"No such '{subject_type}' record")
+
+
+class SubjectLockedError(InsightServiceError):
+    """409: Report runs receive generated files from the system only, never manual uploads."""
+
+    def __init__(self, subject_type: str, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SUBJECT_LOCKED",
+            "Report runs do not accept uploaded files.",
+            meta={"status": current_status},
+        )
+
+
+class PolicyNotFoundError(InsightServiceError):
+    def __init__(self, policy_id: Optional[str] = None) -> None:
+        msg = f"Policy '{policy_id}' not found" if policy_id else "Policy not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class DuplicatePolicyCodeError(InsightServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CODE",
+            f"A policy or SOP with code '{code}' already exists in this organization.",
+            meta={"code": code},
+        )
+
+
+class InvalidStateTransitionError(InsightServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "INVALID_STATE_TRANSITION", message)
+
+
+class ComplianceNotFoundError(InsightServiceError):
+    def __init__(self, entity: str, item_id: Optional[str] = None) -> None:
+        msg = f"{entity} '{item_id}' not found" if item_id else f"{entity} not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class DuplicateComplianceCodeError(InsightServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CODE",
+            f"Compliance requirement with code '{code}' already exists in this organization.",
+            meta={"code": code},
+        )
+
+
+class AlertRuleNotFoundError(InsightServiceError):
+    def __init__(self, rule_id: Optional[str] = None) -> None:
+        msg = f"Alert rule '{rule_id}' not found" if rule_id else "Alert rule not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class AlertEventNotFoundError(InsightServiceError):
+    def __init__(self, event_id: Optional[str] = None) -> None:
+        msg = f"Alert event '{event_id}' not found" if event_id else "Alert event not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
 
 

@@ -15,6 +15,7 @@ class NotificationCreate(BaseModel):
     organization_id: uuid.UUID
     recipient_user_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
     event_type: str = Field(..., min_length=1, max_length=100, description="e.g. revenue.lead.assigned.v1")
+    event_category: Optional[str] = Field(None, min_length=1, max_length=100)
     title: str = Field(..., min_length=1, max_length=255)
     body: str = Field("", max_length=2000)
     # A path inside the web console (e.g. /leads/<id>): never an absolute or protocol-relative

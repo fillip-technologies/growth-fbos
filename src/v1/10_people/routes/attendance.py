@@ -2,14 +2,19 @@
 
 import uuid
 from datetime import date
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_identity_client
+from services.identity_client import IdentityClient
+from services.local_time import organization_zone
 from exceptions import PermissionDeniedError
 from permissions import ATTENDANCE_MANAGE, ATTENDANCE_READ
+from models.attendance import AttendanceRegularization, OvertimeRecord
+import services.pending_lists as pending
 from services.access_scope import (
+    scoped_worker_ids,
     own_or_managed_worker,
     refuse_self_decision,
     worker_ids_in,
@@ -81,12 +86,13 @@ async def clock_in_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: ClockInRequest,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     worker = await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
     if data.clock_in_time is not None and not worker_scope(actor, ATTENDANCE_MANAGE).covers(worker):
         raise PermissionDeniedError(ATTENDANCE_MANAGE)  # only someone who manages attendance sets a time by hand
-    result = await clock_in(session, org_id, data)
+    result = await clock_in(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -97,12 +103,13 @@ async def clock_out_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: ClockOutRequest,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     worker = await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
     if data.clock_out_time is not None and not worker_scope(actor, ATTENDANCE_MANAGE).covers(worker):
         raise PermissionDeniedError(ATTENDANCE_MANAGE)  # only someone who manages attendance sets a time by hand
-    result = await clock_out(session, org_id, data)
+    result = await clock_out(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -117,11 +124,12 @@ async def create_attendance_record_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: AttendanceRecordCreate,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     """Direct attendance entry for historical back-dating and existing employee data import."""
     actor.require_permission(ATTENDANCE_MANAGE)
     await worker_in_scope(session, actor, data.worker_id, ATTENDANCE_MANAGE)
-    result = await create_attendance_record(session, org_id, data)
+    result = await create_attendance_record(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
 
@@ -165,6 +173,21 @@ async def claim_overtime_endpoint(
     return result
 
 
+@router.get("/overtime/claims", response_model=List[OvertimeResponse])
+async def list_overtime_claims_endpoint(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    status: Optional[str] = Query(None, description="e.g. pending: waiting for a decision"),
+    limit: int = Query(200, ge=1, le=pending.MAX_ROWS),
+):
+    """Overtime claims of everyone the caller may approve them for, with each employee's name, oldest first."""
+    actor.require_permission(ATTENDANCE_MANAGE)
+    worker_ids = scoped_worker_ids(actor, org_id, ATTENDANCE_MANAGE)
+    rows = await pending.rows_with_names(session, OvertimeRecord, org_id, worker_ids, status, limit)
+    return [pending.with_name(OvertimeResponse, record, name) for record, name in rows]
+
+
 @router.patch("/overtime/claims/{id}/approve", response_model=OvertimeResponse)
 async def approve_overtime_endpoint(
     id: uuid.UUID,
@@ -195,12 +218,28 @@ async def create_regularization_endpoint(
     org_id: OrgId,
     actor: CurrentActor,
     data: AttendanceRegularizationCreate,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(ATTENDANCE_READ)
     await own_or_managed_worker(session, actor, data.worker_id, ATTENDANCE_MANAGE)
-    result = await create_regularization(session, org_id, data)
+    result = await create_regularization(session, org_id, data, await organization_zone(identity, org_id))
     await session.commit()
     return result
+
+
+@router.get("/attendance/regularizations", response_model=List[AttendanceRegularizationResponse])
+async def list_regularizations_endpoint(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    status: Optional[str] = Query(None, description="e.g. pending: waiting for a decision"),
+    limit: int = Query(200, ge=1, le=pending.MAX_ROWS),
+):
+    """Attendance corrections of everyone the caller may approve them for, with each employee's name, oldest first."""
+    actor.require_permission(ATTENDANCE_MANAGE)
+    worker_ids = scoped_worker_ids(actor, org_id, ATTENDANCE_MANAGE)
+    rows = await pending.rows_with_names(session, AttendanceRegularization, org_id, worker_ids, status, limit)
+    return [pending.with_name(AttendanceRegularizationResponse, record, name) for record, name in rows]
 
 
 @router.patch(

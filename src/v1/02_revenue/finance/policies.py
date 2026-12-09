@@ -12,28 +12,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finance.deadlines import Deadline
 from finance.errors import FinanceConflictError, TaxConfigError
 from finance.tax.config_schema import RegimeData
-from models.finance_settings import FinanceSettings
+from models.finance_settings import BillingSettings
 
 # When no registration (and so no regime) is involved, e.g. a quotation number.
 CALENDAR_YEAR_START = "01-01"
 
 
-def defaults(org_id: uuid.UUID) -> FinanceSettings:
+def defaults(org_id: uuid.UUID) -> BillingSettings:
     """An unsaved settings row with every column at its declared default."""
     values = {
         column.key: column.default.arg
-        for column in FinanceSettings.__table__.columns
+        for column in BillingSettings.__table__.columns
         if column.default is not None and not callable(column.default.arg)
     }
-    return FinanceSettings(organization_id=org_id, **values)
+    return BillingSettings(organization_id=org_id, **values)
 
 
-async def load_settings(session: AsyncSession, org_id: uuid.UUID) -> FinanceSettings:
-    saved = await session.get(FinanceSettings, org_id)
+async def load_settings(session: AsyncSession, org_id: uuid.UUID) -> BillingSettings:
+    saved = await session.get(BillingSettings, org_id)
     return saved if saved is not None else defaults(org_id)
 
 
-def fiscal_year_start(settings: FinanceSettings, regime: Optional[RegimeData]) -> str:
+def fiscal_year_start(settings: BillingSettings, regime: Optional[RegimeData]) -> str:
     if settings.fiscal_year_start:
         return settings.fiscal_year_start
     if regime is not None:
@@ -41,26 +41,26 @@ def fiscal_year_start(settings: FinanceSettings, regime: Optional[RegimeData]) -
     return CALENDAR_YEAR_START
 
 
-def due_date(settings: FinanceSettings, issued_on: date, requested: Optional[date]) -> date:
+def due_date(settings: BillingSettings, issued_on: date, requested: Optional[date]) -> date:
     if requested is not None:
         return requested
     return date.fromordinal(issued_on.toordinal() + settings.default_payment_terms_days)
 
 
-def default_category(settings: FinanceSettings, regime: RegimeData) -> Optional[str]:
+def default_category(settings: BillingSettings, regime: RegimeData) -> Optional[str]:
     return settings.default_tax_category or regime.default_category
 
 
-def schedules_contracts(settings: FinanceSettings) -> bool:
+def schedules_contracts(settings: BillingSettings) -> bool:
     """Whether activating a contract builds its billing schedule."""
     return settings.billing_mode != "manual"
 
 
-def bills_everything_upfront(settings: FinanceSettings) -> bool:
+def bills_everything_upfront(settings: BillingSettings) -> bool:
     return settings.billing_mode == "full_upfront"
 
 
-def require_schedule_line(settings: FinanceSettings, contract_has_schedule: bool, schedule_line_given: bool) -> None:
+def require_schedule_line(settings: BillingSettings, contract_has_schedule: bool, schedule_line_given: bool) -> None:
     if settings.invoice_requires_schedule and contract_has_schedule and not schedule_line_given:
         raise FinanceConflictError(
             "INVOICE_REQUIRES_SCHEDULE_LINE",
@@ -68,7 +68,7 @@ def require_schedule_line(settings: FinanceSettings, contract_has_schedule: bool
         )
 
 
-def check_credit_note_deadline(settings: FinanceSettings, deadlines: list[Deadline], today: date, reason: Optional[str]) -> None:
+def check_credit_note_deadline(settings: BillingSettings, deadlines: list[Deadline], today: date, reason: Optional[str]) -> None:
     missed = [deadline for deadline in deadlines if deadline.severity == "block" and today > deadline.due_on]
     if not missed:
         return

@@ -9,6 +9,7 @@ import services.template_installs as installs
 import services.work_units as service
 from services.views import project_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
+from exceptions import WorkBudgetsMovedError
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
 from schemas.template_installs import InstallPreview, ProjectPlan, TemplateChoice, TemplateInstall
@@ -531,6 +532,25 @@ async def list_change_requests(
     return await names(await service.list_change_requests(session, org_id, work_unit_id, limit, cursor))
 
 
+@router.get("/change-requests", response_model=PageResponse[ChangeRequestResponse], dependencies=[CAN_DECIDE_CHANGES])
+async def list_change_requests_across_projects(
+    names: NameUsers,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    status_: Optional[str] = Query(None, alias="status", description="e.g. submitted: waiting for a decision"),
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ChangeRequestResponse]:
+    """
+    Change requests of every project the caller may see, each with its project: for whoever may
+    approve them (the same permission as approving).
+    """
+    view = await project_view(session, actor)
+    return await names(
+        await service.list_change_requests_across_projects(session, actor.organization_id, view, status_, limit, cursor)
+    )
+
+
 @router.post(
     "/change-requests/{change_request_id}/approve", response_model=ChangeRequestResponse,
     dependencies=[CAN_DECIDE_CHANGES],
@@ -604,3 +624,26 @@ async def get_project_plan(
 ) -> ProjectPlan:
     """The project's milestones with their progress, each with its board of stages and task cards."""
     return await names(await installs.project_plan(session, actor, people, work_unit_id))
+
+
+@router.post(
+    "/work-units/{work_unit_id}/budgets",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+@router.post(
+    "/work-units/{work_unit_id}/budget",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+@router.post(
+    "/work-budgets",
+    status_code=status.HTTP_410_GONE,
+    dependencies=[CAN_WRITE],
+    summary="Retired: project budgets live in Management (C7)",
+)
+async def create_work_budget_retired(work_unit_id: Optional[uuid.UUID] = None) -> None:
+    """Delivery no longer accepts WorkBudget creation; point callers to Management `/api/management/v1/budgets`."""
+    raise WorkBudgetsMovedError()

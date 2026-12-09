@@ -22,6 +22,7 @@ TDS_RECEIVABLE_WRITE = "revenue.tds_receivable.write"
 # Existing codes the new routes reuse.
 CLIENT_READ = "revenue.client.read"
 CLIENT_WRITE = "revenue.client.write"
+CLIENT_IMPORT = "revenue.client.import"
 
 # The business summary (CEO Command Center): revenue, receivables, pipeline, AMC, totals only.
 SUMMARY_READ = "revenue.summary.read"
@@ -38,3 +39,7 @@ LEAD_IMPORT = "revenue.lead.import"
 # Opportunities, and the proposals and quotations on them.
 OPPORTUNITY_READ = "revenue.opportunity.read"
 OPPORTUNITY_WRITE = "revenue.opportunity.write"
+
+# Tenders and bids (M1).
+TENDER_READ = "revenue.tender.read"
+TENDER_WRITE = "revenue.tender.write"

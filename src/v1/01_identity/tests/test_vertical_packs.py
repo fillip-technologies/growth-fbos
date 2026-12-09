@@ -3,6 +3,7 @@ Client-designed verticals and vertical packs: design (versions), preview and ins
 
 The default `async_client` acts as TEST_USER, who holds the whole permission catalog.
 """
+import logging
 from datetime import date, timedelta
 import uuid
 
@@ -11,6 +12,7 @@ import pytest
 
 from models.client import Client
 from models.organization import Organization
+from models.vertical import FieldDefinition, VerticalPack, VerticalPackVersion
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_user_access import act_as, make_user
 
@@ -32,10 +34,9 @@ async def make_vertical(client: httpx.AsyncClient, code: str = "construction") -
 
 
 async def make_published_pack(client: httpx.AsyncClient, sections: list[dict], code: str = "house") -> dict:
-    vertical = await make_vertical(client)
     res = await client.post(
         f"{API}/vertical-packs",
-        json={"vertical_id": vertical["id"], "code": code, "name": "House pack", "content": {"sections": sections}},
+        json={"code": code, "name": "House pack", "content": {"sections": sections}},
     )
     assert res.status_code == 201, res.text
     pack = res.json()
@@ -70,12 +71,12 @@ async def test_client_creates_renames_and_archives_its_own_verticals(async_clien
     active = await async_client.get(f"{API}/verticals", params={"status": "active"})
     assert active.json()["data"] == []
 
-    # A pack can't be started on an archived vertical.
+    # Field sets (vertical packs) are independent of verticals: passing an archived vertical_id or none succeeds.
     res = await async_client.post(
         f"{API}/vertical-packs", json={"vertical_id": vertical["id"], "code": "p", "name": "P"}
     )
-    assert res.status_code == 422
-    assert res.json()["code"] == "VERTICAL_PACK_INVALID"
+    assert res.status_code == 201, res.text
+    assert res.json()["vertical"] is None
 
 
 # --------------------------------------------------------------------------- design
@@ -161,12 +162,13 @@ async def test_install_creates_fields_and_is_idempotent(async_client):
     assert res.status_code == 200, res.text
     assert res.json()["version_no"] == 1
 
+    assert pack["vertical"] is None
     live = await live_definitions(async_client)
     assert len(live) == 2
     work = next(d for d in live if d["object_type"] == "work.work_unit")
     assert work["source_pack_id"] == pack["id"]
     assert work["source_pack_version"] == 1
-    assert work["vertical_id"] == pack["vertical"]["id"]
+    assert work["vertical_id"] is None
     assert work["json_schema"] == {
         "type": "object",
         "properties": {
@@ -312,4 +314,46 @@ async def test_packs_are_shared_across_a_clients_organizations_only(async_client
     assert (await async_client.put(f"{url}/installation", json={"version_no": 1})).status_code == 404
     assert (await async_client.get(f"{API}/vertical-packs")).json()["data"] == []
     assert (await async_client.get(f"{API}/verticals")).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_vertical_column_stays_readable_while_new_packs_have_none(async_client, db_session, caplog):
+    vertical = await make_vertical(async_client, "healthcare")
+    org = await db_session.get(Organization, TEST_ORG_ID)
+    legacy_pack = VerticalPack(
+        client_id=org.client_id,
+        vertical_id=uuid.UUID(vertical["id"]),
+        code="legacy-health",
+        name="Legacy Health Pack",
+    )
+    legacy_pack.versions.append(
+        VerticalPackVersion(
+            version_no=1,
+            content={"sections": [section("work.work_unit", SITE)]},
+            status="published",
+            revision=1,
+        )
+    )
+    db_session.add(legacy_pack)
+    db_session.add(
+        FieldDefinition(
+            organization_id=TEST_ORG_ID,
+            vertical_id=uuid.UUID(vertical["id"]),
+            object_type="task.task",
+            version_no=1,
+            json_schema={"type": "object", "properties": {"ward": {"type": "string"}}},
+            ui_schema={},
+            status="published",
+        )
+    )
+    await db_session.commit()
+
+    listed_packs = (await async_client.get(f"{API}/vertical-packs")).json()["data"]
+    assert listed_packs[0]["vertical"]["id"] == vertical["id"]
+    with caplog.at_level(logging.WARNING):
+        await async_client.patch(f"{API}/vertical-packs/{legacy_pack.id}", json={"vertical_id": str(uuid.uuid4())})
+    assert any("Ignoring deprecated vertical_id" in rec.message for rec in caplog.records)
+
+    defs = (await async_client.get(f"{API}/field-definitions", params={"object_type": "task.task"})).json()["data"]
+    assert defs[0]["vertical_id"] == vertical["id"]
 

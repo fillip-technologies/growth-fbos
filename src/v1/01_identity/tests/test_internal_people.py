@@ -365,3 +365,28 @@ async def test_units_need_the_internal_token(async_client, monkeypatch):
     params = {"organization_id": str(TEST_ORG_ID), "unit_id": [str(uuid.uuid4())]}
     assert (await async_client.get(UNITS, params=params)).status_code == 403
     assert (await async_client.get(UNITS, params=params, headers={"X-FBOS-Internal-Token": "s3cret"})).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_one_person_comes_with_their_home_unit(async_client, db_session):
+    """Revenue asks for the opportunity owner's unit, to send a quotation discount to its head (C4.4)."""
+    unit = await make_unit(async_client, "BR-HU", "branch")
+    owner = await make_person(db_session, "Owner", home_unit_id=unit)
+    await db_session.commit()
+    res = await async_client.get(PEOPLE, params={"organization_id": str(TEST_ORG_ID), "user_id": str(owner.id)})
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == [{"id": str(owner.id), "name": "Owner", "home_unit_id": unit}]
+
+
+@pytest.mark.asyncio
+async def test_units_can_be_looked_up_by_code_case_insensitively(async_client):
+    branch = await make_unit(async_client, "BR-LOOK", "branch")
+    dept = await make_unit(async_client, "DEL-WEB", "department", branch)
+    res = await async_client.get(
+        f"{UNITS}/by-code",
+        params={"organization_id": str(TEST_ORG_ID), "code": ["del-web", "MISSING"]},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == [
+        {"id": dept, "code": "DEL-WEB", "name": "DEL-WEB", "unit_type": "department", "status": "active"}
+    ]

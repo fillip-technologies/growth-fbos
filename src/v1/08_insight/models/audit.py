@@ -125,3 +125,103 @@ class ComplianceEvidence(Base):
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GovernancePolicyVersion(Base):
+    """Revision history for a Policy or SOP stored beside GovernancePolicy (M5)."""
+
+    __tablename__ = "governance_policy_versions"
+    __table_args__ = (UniqueConstraint("policy_id", "version_no", name="uq_policy_versions_num"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("governance_policies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="policy")  # policy | sop
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    review_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # draft | published | superseded
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", index=True)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class EnterpriseRisk(Base):
+    """Company risk register item scored on 1-5 likelihood x impact (M9)."""
+
+    __tablename__ = "enterprise_risks"
+    __table_args__ = (UniqueConstraint("organization_id", "risk_key", name="uq_enterprise_risks_org_key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    risk_key: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, default="operational")
+    likelihood: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    impact: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    inherent_score: Mapped[int] = mapped_column(Integer, nullable=False, default=9)
+    residual_likelihood: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    residual_impact: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    mitigation_plan: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    review_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # open | mitigating | accepted | closed
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="open", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class InternalAudit(Base):
+    """Scheduled or active internal audit engagement (M9)."""
+
+    __tablename__ = "internal_audits"
+    __table_args__ = (UniqueConstraint("organization_id", "audit_no", name="uq_internal_audits_org_no"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    audit_no: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    framework: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    scope: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    lead_auditor_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    scheduled_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    scheduled_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # planned | in_progress | completed | cancelled
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="planned", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AuditObservation(Base):
+    """Finding/observation recorded during an internal audit with remediation lifecycle (M9)."""
+
+    __tablename__ = "audit_observations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    audit_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("internal_audits.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requirement_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("compliance_requirements.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    obs_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    finding: Mapped[str] = mapped_column(Text, nullable=False)
+    recommendation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    remediation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # open | remediated | verified | closed
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="open", index=True)
+    verified_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

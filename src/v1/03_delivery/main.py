@@ -13,6 +13,7 @@ from services.calendars import working_calendars
 from services import documents_client
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.revenue_client import RevenueClient
 from services.outbox_worker import start_worker
 from utils.timing import ServerTimingMiddleware
 
@@ -40,6 +41,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as documents_http:
         identity = IdentityClient(http, settings.internal_service_token)
         app.state.identity_client = identity
+        app.state.revenue_client = RevenueClient(
+            revenue_http if settings.revenue_service_url else None, settings.internal_service_token
+        )
         documents_client.configure(DocumentsClient(documents_http, settings.internal_service_token))
         working_calendars.start(identity)
         await warm_pool()

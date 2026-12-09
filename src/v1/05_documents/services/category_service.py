@@ -63,6 +63,29 @@ class CategoryService:
             raise CategoryUnknownError(code)
         return category
 
+    async def ensure_default_category(self, session: AsyncSession, org_id: uuid.UUID, code: str) -> DocumentCategory:
+        """Return the category if present, or seed the matching built-in default on older orgs."""
+        try:
+            return await self.get_by_code(session, org_id, code)
+        except CategoryUnknownError:
+            default = next((item for item in DEFAULT_CATEGORIES if item[0] == code), None)
+            if not default:
+                raise
+            cat = DocumentCategory(
+                id=uuid.uuid4(),
+                organization_id=org_id,
+                code=default[0],
+                name=default[1],
+                default_classification=default[2],
+            )
+            session.add(cat)
+            try:
+                await session.flush()
+                return cat
+            except IntegrityError:
+                await session.rollback()
+                return await self.get_by_code(session, org_id, code)
+
     async def create_category(
         self, session: AsyncSession, org_id: uuid.UUID, data: CategoryCreate
     ) -> CategoryResponse:

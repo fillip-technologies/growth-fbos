@@ -14,6 +14,7 @@ from schemas.lead import LeadResponse
 from schemas.quotation import QuotationResponse
 from services.identity_client import Actor
 from services.notification_client import notification_client
+from services import quotation_events
 
 logger = logging.getLogger("revenue.notifications")
 
@@ -57,6 +58,25 @@ async def quotation_approved(session: AsyncSession, actor: Actor, quotation: Quo
         event_type="revenue.quotation.approved.v1",
         title=f"Quotation {quotation.quote_no} approved",
         body=f"{actor.name} approved the discount. It can be sent to {quotation.client.name} now.",
+        action_url=f"/quotations/{quotation.id}",
+        subject_type="quotation",
+        subject_id=quotation.id,
+    )
+
+
+async def quotation_sent_back(session: AsyncSession, actor: Actor, quotation: QuotationResponse, reason: str) -> None:
+    """The quotation's author (whoever submitted it, else the opportunity owner) hears why it came back."""
+    opportunity = await _opportunity_of(session, quotation)
+    submitter = await quotation_events.last_actor(session, quotation.id, "submitted")
+    recipients = [uid for uid in {submitter or (opportunity.owner_user_id if opportunity else None)} if uid]
+    if not recipients:
+        return
+    notification_client.notify(
+        actor,
+        recipients,
+        event_type="revenue.quotation.sent_back.v1",
+        title=f"Quotation {quotation.quote_no} sent back",
+        body=f"{actor.name} sent it back: {reason}",
         action_url=f"/quotations/{quotation.id}",
         subject_type="quotation",
         subject_id=quotation.id,

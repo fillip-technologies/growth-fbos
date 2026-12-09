@@ -40,6 +40,7 @@ from models.separation import (
 )
 from models.role_change import RoleChange, RoleChangeApprover, RoleChangeDelegation, RoleChangeStep
 from models.worker_post import WorkerPost
+from models.worker_import import WorkerImport, WorkerImportRow
 from models.worker import (
     PositionAssignment,
     Worker,
@@ -63,6 +64,8 @@ __all__ = [
     "Position",
     # Worker & Employee Master
     "Worker",
+    "WorkerImport",
+    "WorkerImportRow",
     "PositionAssignment",
     "WorkerTimelineEvent",
     "RoleChange",

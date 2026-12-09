@@ -32,6 +32,7 @@ from services.document_catalog import (
     normalize_number,
 )
 from services.identity_client import Actor
+from services.audit_client import stage as audit_stage
 
 PENDING, UPLOADED, VERIFIED, REJECTED = "pending", "uploaded", "verified", "rejected"
 
@@ -50,6 +51,15 @@ def log_access(session: AsyncSession, actor: Actor, worker_id: uuid.UUID, action
             action=action,
             target=target,
         )
+    )
+    # The company-wide audit trail gets the same line once the change is saved (gap plan F3).
+    kind = target.split(":", 1)[0]  # bank_account, document
+    audit_stage(
+        session, actor.organization_id,
+        category="sensitive_access", event_type=f"{kind}.{action}", action=action,
+        subject_type="people.worker", subject_id=worker_id, subject_label=target,
+        actor_id=actor.user_id, actor_name=actor.name,
+        severity="warning" if action == "reveal" else "info",
     )
 
 

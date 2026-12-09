@@ -5,7 +5,11 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.approvals as service
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+import services.inbox as inbox_service
+from services.approval_audit import audit_decision
+from services.approval_notices import after_change
+from dependencies import CurrentActor, DatabaseSession, Identity, OrgId, UserId, require_permission
+from services.approval_engine import Decider
 from schemas.approvals import (
     ApprovalCancel,
     ApprovalPolicyInput,
@@ -16,6 +20,7 @@ from schemas.approvals import (
     DecisionResult,
     DelegationCreate,
     DelegationResponse,
+    InboxResponse,
 )
 from schemas.common import PageResponse
 
@@ -43,14 +48,34 @@ IN_VIEW = Depends(_request_in_view)
 async def create_approval_request(
     payload: ApprovalRequestCreate,
     session: DatabaseSession,
+    identity: Identity,
     org_id: OrgId,
     user_id: UserId,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ApprovalRequestResponse:
     """Create an approval request."""
-    req = await service.create_approval_request(session, org_id, user_id, payload, idempotency_key)
+    req = await service.create_approval_request(session, identity, org_id, user_id, payload, idempotency_key)
     await session.commit()
+    await after_change(session, identity, org_id, req.id, step_started=req.status == "in_progress")
     return req
+
+
+@router.get("/inbox", response_model=InboxResponse)
+async def approvals_inbox(
+    session: DatabaseSession,
+    identity: Identity,
+    actor: CurrentActor,
+    kind: Optional[str] = Query(None, description="Only this subject type, e.g. finance.expense"),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> InboxResponse:
+    """
+    What waits for the caller's decision now, oldest first, with the exact `total` (gap plan C4.1).
+    Open to every signed-in user: it shows only requests the caller is asked to decide (their own
+    data, like a "my counts" summary), so no permission code is needed. `link` opens the screen
+    where it is decided.
+    """
+    return await inbox_service.inbox(session, identity, actor, kind, limit, offset)
 
 
 @router.get("/requests", response_model=PageResponse[ApprovalRequestResponse], dependencies=[CAN_READ])
@@ -89,13 +114,18 @@ async def make_decision(
     request_id: uuid.UUID,
     payload: DecisionCreate,
     session: DatabaseSession,
-    org_id: OrgId,
-    user_id: UserId,
+    identity: Identity,
+    actor: CurrentActor,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> DecisionResult:
-    """Approve, reject or request revision."""
-    result = await service.make_decision(session, org_id, user_id, request_id, payload, idempotency_key)
+    """Approve, reject or request revision: an approver of the active step, or a holder of its pool permission."""
+    decider = Decider(user_id=actor.user_id, holds=actor.permissions, is_superuser=actor.is_superuser)
+    result = await service.make_decision(session, identity, actor.organization_id, decider, request_id, payload, idempotency_key)
     await session.commit()
+    audit_decision(
+        actor.organization_id, result, payload.decision, payload.comment, actor.user_id, actor.name, idempotency_key
+    )
+    await after_change(session, identity, actor.organization_id, request_id, result.step_completed and not result.request_completed)
     return result
 
 

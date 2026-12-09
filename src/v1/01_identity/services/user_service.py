@@ -44,6 +44,7 @@ from schemas.user import (
     UserUpdateRequest,
 )
 from services.access_control import Actor
+from services import access_audit
 from services.event_publisher import event_publisher
 from services.rate_limiter import rate_limiter
 from services.unit_members import HOME_UNIT_ROLE, TEAM_MEMBER_ROLE, belongs_to
@@ -528,6 +529,12 @@ class UserService:
             "identity.user.invited.v1",
             await self._invitation_event(session, actor, user, token, expires_at),
         )
+        if grants:
+            access_audit.permissions_replaced(
+                actor, user.organization_id, user.id, user.name or user.email,
+                [g.code for g in grants], [], "Initial access on invitation",
+                roles=[p.role.code for p in presets],
+            )
         return await self._build_user_response(session, user)
 
     async def resend_invitation(
@@ -790,6 +797,9 @@ class UserService:
                     "reason": data.reason,
                     "actor_id": str(actor.user_id),
                 },
+            )
+            access_audit.permissions_replaced(
+                actor, user.organization_id, user.id, user.name or user.email, added, removed, data.reason
             )
         return await user_permission_service.list_for_user(session, user)
 

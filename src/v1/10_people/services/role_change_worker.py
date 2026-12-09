@@ -10,6 +10,7 @@ Background work for People, run inside the service when ROLE_CHANGE_WORKER_ENABL
 import asyncio
 import logging
 from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -20,12 +21,13 @@ import services.identity_sync as identity_sync
 import services.posts as posts
 import services.role_changes as role_changes
 from models.worker import Worker
+from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 
 logger = logging.getLogger("people.role_change_worker")
 
 
-async def run_once() -> int:
+async def run_once(control: Optional[ControlClient] = None) -> int:
     """Apply what is due and tell the people concerned. Returns how many role changes were applied."""
     async with AsyncSessionLocal() as session:
         applied = await role_changes.apply_due_role_changes(session)
@@ -33,7 +35,7 @@ async def run_once() -> int:
         for post in await posts.expire_posts(session, now.date()):
             worker = await session.get(Worker, post.worker_id)
             await identity_sync.queue_sync(session, worker)  # the access that post brought goes with it
-        escalated = await role_changes.escalate_stalled_steps(session, now)
+        escalated = await role_changes.escalate_stalled_steps(session, now, control)
         await identity_sync.queue_due_leavers(session, now.date())
         await session.commit()
         for change in applied:
@@ -62,10 +64,10 @@ async def sync_identity(identity: IdentityClient) -> tuple[int, int]:
         return delivered, checked
 
 
-async def run_forever(identity: IdentityClient) -> None:
+async def run_forever(identity: IdentityClient, control: Optional[ControlClient] = None) -> None:
     while True:
         try:
-            count = await run_once()
+            count = await run_once(control)
             if count:
                 logger.info("Applied %s role change(s)", count)
             changed = await refresh_designations(identity)

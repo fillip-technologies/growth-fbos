@@ -1,0 +1,1133 @@
+"""
+Projects and milestones CSV imports: check every row first, then import together in one transaction (I5).
+
+Rules:
+- Decision Q5: No workflow/project template is installed and zero tasks are created.
+- Delivery asks Revenue (`/internal/clients/by-code`) for customer_code and Identity
+  (`/internal/org-units/by-code`, `/internal/people/by-email`) for team units and project managers.
+- Sends no emails, notifications, or SLA alerts during import.
+"""
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+import re
+from typing import Optional
+import uuid
+
+from fastapi import status
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from exceptions import DeliveryServiceError
+from models.delivery import Milestone
+from models.project_import import ProjectImport, ProjectImportRow
+from models.work_unit import WorkUnit
+from models.work_unit_template import WorkUnitType
+from models.work_unit_tracking import StatusHistory
+from schemas.common import UserRef
+from schemas.project_import import (
+    ColumnFormat,
+    ProjectImportCreate,
+    ProjectImportFormat,
+    ProjectImportKind,
+    ProjectImportResponse,
+    ProjectImportRowInput,
+    ProjectImportRowResponse,
+    ProjectImportRowsPage,
+    RowProblem,
+)
+from services.codes import next_work_unit_code, reserve_work_unit_codes
+from services.identity_client import Actor, IdentityClient, OrgUnit
+from services.revenue_client import CustomerRef, RevenueClient
+
+MAX_FILE_ROWS = 10_000
+MAX_BATCH_ROWS = 500
+LOOKUP_BATCH_SIZE = 200
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-_.]*$")
+_CURRENCY = re.compile(r"^[A-Z]{3}$")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_INDIAN_DATE = re.compile(r"^\d{2}/\d{2}/\d{4}$")
+
+DATE_FORMATS = ["YYYY-MM-DD", "DD/MM/YYYY"]
+PROJECT_STATUSES = ("draft", "planned", "active", "on_hold", "completed", "closed", "cancelled")
+PRIORITIES = ("low", "medium", "high", "critical")
+MILESTONE_STATUSES = ("pending", "in_progress", "submitted", "accepted", "rejected", "completed")
+BOOL_YES = {"yes", "y", "true", "1"}
+BOOL_NO = {"no", "n", "false", "0", ""}
+_DETAIL_LENGTH = 1_000
+
+
+class ProjectImportNotFoundError(DeliveryServiceError):
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "PROJECT_IMPORT_NOT_FOUND", f"Project import '{import_id}' not found")
+
+
+class ProjectImportClosedError(DeliveryServiceError):
+    def __init__(self, import_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROJECT_IMPORT_CLOSED",
+            f"This import is already {import_status}. Start a new import to bring the file in again.",
+            meta={"status": import_status},
+        )
+
+
+class ProjectImportTooManyRowsError(DeliveryServiceError):
+    def __init__(self, total_rows: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PROJECT_IMPORT_TOO_MANY_ROWS",
+            f"This import was started for {total_rows} rows, and more were sent.",
+            meta={"total_rows": total_rows},
+        )
+
+
+class ProjectImportNotCheckedError(DeliveryServiceError):
+    def __init__(self, checked: int, total: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROJECT_IMPORT_NOT_CHECKED",
+            f"Only {checked} of {total} rows are checked. Check the whole file before importing it.",
+            meta={"checked": checked, "total": total},
+        )
+
+
+class ProjectImportHasErrorsError(DeliveryServiceError):
+    def __init__(self, error_rows: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROJECT_IMPORT_HAS_ERRORS",
+            f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true.",
+            meta={"error_rows": error_rows},
+        )
+
+
+class ProjectImportFailedError(DeliveryServiceError):
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "PROJECT_IMPORT_FAILED",
+            "The import failed and nothing was imported. Try again; if it fails again, tell your administrator.",
+            meta={"import_id": str(import_id)},
+        )
+
+
+PROJECT_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="OLD-PRJ-101",
+                 description="Project id in the earlier system. Re-importing matches it instead of duplicating."),
+    ColumnFormat(key="code", label="Project code", required="no", example="PRJ-2026-01",
+                 description="Short unique project code; generated as WU-YYYY-NNNN when blank."),
+    ColumnFormat(key="name", label="Project name", required="yes", example="Website Revamp",
+                 description="Project title."),
+    ColumnFormat(key="objective", label="Objective", required="no", example="Rebuild corporate portal",
+                 description="Brief summary of goals."),
+    ColumnFormat(key="type_code", label="Type code", required="no", allowed=["project", "retainer", "internal"],
+                 example="project", description="Work unit type code; defaults to project."),
+    ColumnFormat(key="customer_code", label="Customer code", required="no", example="ACME-001",
+                 description="Customer code (or external_ref); required for client projects."),
+    ColumnFormat(key="owning_unit_code", label="Team / unit code", required="no", example="DEL-WEB",
+                 description="Code of the department or team that owns this project."),
+    ColumnFormat(key="manager_email", label="Project manager email", required="no", example="ananya@company.in",
+                 description="Work email of an active user."),
+    ColumnFormat(key="planned_start", label="Planned start", required="no", example="2026-01-15",
+                 description="Start date (YYYY-MM-DD or DD/MM/YYYY)."),
+    ColumnFormat(key="planned_end", label="Planned end", required="no", example="2026-06-30",
+                 description="Target completion date, on or after planned_start."),
+    ColumnFormat(key="actual_start", label="Actual start", required="no", example="2026-01-20",
+                 description="Actual start date if already underway."),
+    ColumnFormat(key="actual_end", label="Actual end", required="no", example="2026-05-10",
+                 description="Actual finish date (not in future)."),
+    ColumnFormat(key="status", label="Status", required="no", allowed=list(PROJECT_STATUSES), example="active",
+                 description="Project status; defaults to active."),
+    ColumnFormat(key="priority", label="Priority", required="no", allowed=list(PRIORITIES), example="medium",
+                 description="low, medium, high, or critical; defaults to medium."),
+    ColumnFormat(key="billable", label="Billable", required="no", allowed=["yes", "no"], example="yes",
+                 description="Whether the work is billable to the customer."),
+    ColumnFormat(key="currency", label="Currency", required="no", example="INR",
+                 description="3-letter currency code; defaults to INR."),
+    ColumnFormat(key="progress_pct", label="Progress %", required="no", example="35",
+                 description="Completion percentage (0 to 100)."),
+]
+PROJECT_KNOWN_COLUMNS = {c.key for c in PROJECT_COLUMNS}
+
+MILESTONE_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="OLD-MS-1",
+                 description="Optional milestone id from the old system."),
+    ColumnFormat(key="project_code", label="Project code", required="yes", example="PRJ-2026-01",
+                 description="Code or external_ref of the already-imported project."),
+    ColumnFormat(key="code", label="Milestone code", required="yes", example="MS-1",
+                 description="Unique code within the project."),
+    ColumnFormat(key="name", label="Milestone name", required="yes", example="UAT Sign-off",
+                 description="Milestone title."),
+    ColumnFormat(key="seq", label="Sequence", required="no", example="1",
+                 description="Display order within the project."),
+    ColumnFormat(key="planned_start", label="Planned start", required="no", example="2026-03-01",
+                 description="Planned start date (YYYY-MM-DD or DD/MM/YYYY)."),
+    ColumnFormat(key="planned_date", label="Planned due date", required="yes", example="2026-03-31",
+                 description="Planned due date, on or after planned_start."),
+    ColumnFormat(key="forecast_date", label="Forecast date", required="no", example="2026-04-05",
+                 description="Current expected completion date."),
+    ColumnFormat(key="actual_date", label="Actual date", required="no", example="2026-03-29",
+                 description="Actual completion date (not in future)."),
+    ColumnFormat(key="weight", label="Weight %", required="no", example="25",
+                 description="Weight from 0 to 100; defaults to 0."),
+    ColumnFormat(key="is_billing_milestone", label="Billing milestone", required="no", allowed=["yes", "no"], example="yes",
+                 description="Whether completing this milestone triggers billing."),
+    ColumnFormat(key="requires_client_acceptance", label="Requires acceptance", required="no", allowed=["yes", "no"], example="yes",
+                 description="Whether formal customer sign-off is required."),
+    ColumnFormat(key="status", label="Status", required="no", allowed=list(MILESTONE_STATUSES), example="pending",
+                 description="Milestone status; defaults to pending."),
+]
+
+PROJECT_FORMAT = ProjectImportFormat(
+    kind="projects",
+    columns=PROJECT_COLUMNS,
+    date_formats=DATE_FORMATS,
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with the column names in the first row.",
+        "One project per row (at most 10,000 rows per file). No workflow template is installed and no tasks are created.",
+        "Dates must be YYYY-MM-DD or DD/MM/YYYY.",
+        "Other columns are saved under attributes.imported.",
+        "Import customers before client projects; use GET /project-imports/format?kind=milestones for milestones.",
+    ],
+    template_csv="\n".join([
+        "external_ref,code,name,type_code,customer_code,owning_unit_code,manager_email,planned_start,planned_end,status,priority,billable,currency,progress_pct",
+        "PRJ-101,PRJ-ACME,Acme Portal,project,ACME-001,DEL-WEB,ananya@company.in,2026-01-15,2026-06-30,active,high,yes,INR,25",
+    ]) + "\n",
+)
+
+MILESTONE_FORMAT = ProjectImportFormat(
+    kind="milestones",
+    columns=MILESTONE_COLUMNS,
+    date_formats=DATE_FORMATS,
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with the column names in the first row.",
+        "One milestone per row (at most 10,000 rows per file); import the projects first.",
+        "Dates must be YYYY-MM-DD or DD/MM/YYYY.",
+        "No tasks are created.",
+    ],
+    template_csv="\n".join([
+        "external_ref,project_code,code,name,seq,planned_date,weight,is_billing_milestone,requires_client_acceptance,status",
+        "MS-101,PRJ-ACME,MS-1,Design Sign-off,1,2026-02-28,40,yes,yes,pending",
+    ]) + "\n",
+)
+
+
+def format_for(kind: ProjectImportKind) -> ProjectImportFormat:
+    return MILESTONE_FORMAT if kind == "milestones" else PROJECT_FORMAT
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def column_key(header: str) -> str:
+    return re.sub(r"_+", "_", re.sub(r"[\s\-]+", "_", header.strip().lower())).strip("_")
+
+
+def parse_date(text: str) -> date:
+    if _ISO_DATE.match(text):
+        return date.fromisoformat(text)
+    if _INDIAN_DATE.match(text):
+        day, month, year = (int(p) for p in text.split("/"))
+        return date(year, month, day)
+    raise ValueError(text)
+
+
+@dataclass
+class CheckedRow:
+    data: dict = field(default_factory=dict)
+    errors: list[RowProblem] = field(default_factory=list)
+    warnings: list[RowProblem] = field(default_factory=list)
+
+    def error(self, column: Optional[str], message: str) -> None:
+        self.errors.append(RowProblem(column=column, message=message))
+
+    def warn(self, column: Optional[str], message: str) -> None:
+        self.warnings.append(RowProblem(column=column, message=message))
+
+
+def _cells(values: dict[str, Optional[str]]) -> dict[str, str]:
+    cells: dict[str, str] = {}
+    for header, value in values.items():
+        text = (value or "").strip()
+        if text:
+            cells[column_key(header)] = text
+    return cells
+
+
+def _text(row: CheckedRow, cells: dict[str, str], key: str, length: int) -> Optional[str]:
+    value = cells.get(key)
+    if value is not None and len(value) > length:
+        row.warn(key, f"Longer than {length} characters; the rest is cut off.")
+        value = value[:length]
+    return value
+
+
+def _date(row: CheckedRow, cells: dict[str, str], key: str) -> Optional[date]:
+    raw = cells.get(key)
+    if raw is None:
+        return None
+    try:
+        return parse_date(raw)
+    except ValueError:
+        row.error(key, f"'{raw}' is not a date: write it as YYYY-MM-DD or DD/MM/YYYY.")
+        return None
+
+
+def _bool(row: CheckedRow, cells: dict[str, str], key: str, default: Optional[bool]) -> Optional[bool]:
+    raw = cells.get(key)
+    if raw is None:
+        return default
+    low = raw.lower()
+    if low in BOOL_YES:
+        return True
+    if low in BOOL_NO:
+        return False
+    row.error(key, f"'{raw}' is not yes or no.")
+    return default
+
+
+def _float_pct(row: CheckedRow, cells: dict[str, str], key: str, default: Optional[float]) -> Optional[float]:
+    raw = cells.get(key)
+    if raw is None:
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        row.error(key, f"'{raw}' is not a number.")
+        return default
+    if not 0.0 <= val <= 100.0:
+        row.error(key, f"{key} must be between 0 and 100.")
+        return default
+    return val
+
+
+def check_project_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 100)
+    if data["external_ref"] is None:
+        row.warn("external_ref", "No external_ref: importing this file again would add this project twice.")
+
+    code = _text(row, cells, "code", 100)
+    if code is not None and not _CODE.match(code):
+        row.error("code", f"'{code}' is not a valid code: use letters, digits, -, _, or . only.")
+        code = None
+    data["code"] = code
+
+    data["name"] = _text(row, cells, "name", 255)
+    if not data["name"]:
+        row.error("name", "A project name is needed.")
+
+    data["objective"] = _text(row, cells, "objective", 5000)
+    data["type_code"] = (cells.get("type_code") or "project").lower()
+    data["customer_code"] = _text(row, cells, "customer_code", 100)
+    data["client_id"] = None
+    data["owning_unit_code"] = _text(row, cells, "owning_unit_code", 100)
+    data["owning_unit_id"] = None
+
+    email = cells.get("manager_email")
+    if email is not None and not _EMAIL.match(email):
+        row.error("manager_email", f"'{email}' is not an email address.")
+        email = None
+    data["manager_email"] = email.lower() if email else None
+    data["manager_user_id"] = None
+
+    pstart = _date(row, cells, "planned_start")
+    pend = _date(row, cells, "planned_end")
+    if pstart and pend and pend < pstart:
+        row.error("planned_end", "planned_end cannot be before planned_start.")
+    data["planned_start"] = pstart.isoformat() if pstart else None
+    data["planned_end"] = pend.isoformat() if pend else None
+
+    astart = _date(row, cells, "actual_start")
+    aend = _date(row, cells, "actual_end")
+    if aend and aend > today:
+        row.error("actual_end", "actual_end cannot be in the future.")
+    if astart and aend and aend < astart:
+        row.error("actual_end", "actual_end cannot be before actual_start.")
+    data["actual_start"] = astart.isoformat() if astart else None
+    data["actual_end"] = aend.isoformat() if aend else None
+
+    status_val = column_key(cells.get("status", "")) or "active"
+    if status_val not in PROJECT_STATUSES:
+        row.error("status", f"'{cells['status']}' is not a project status: use {', '.join(PROJECT_STATUSES)}.")
+    data["status"] = status_val
+
+    prio = column_key(cells.get("priority", "")) or "medium"
+    if prio not in PRIORITIES:
+        row.error("priority", f"'{cells['priority']}' is not a priority: use {', '.join(PRIORITIES)}.")
+    data["priority"] = prio
+
+    data["billable"] = _bool(row, cells, "billable", None)
+
+    curr = (cells.get("currency") or "INR").upper()
+    if not _CURRENCY.match(curr):
+        row.error("currency", f"'{curr}' must be a 3-letter currency code.")
+        curr = "INR"
+    data["currency"] = curr
+
+    default_pct = 100.0 if status_val in ("completed", "closed") else 0.0
+    data["progress_pct"] = _float_pct(row, cells, "progress_pct", default_pct)
+
+    data["imported"] = {k: v[:_DETAIL_LENGTH] for k, v in cells.items() if k not in PROJECT_KNOWN_COLUMNS}
+    return row
+
+
+def check_milestone_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 100)
+    data["project_code"] = _text(row, cells, "project_code", 100)
+    data["work_unit_id"] = None
+    if not data["project_code"]:
+        row.error("project_code", "project_code is needed.")
+
+    code = _text(row, cells, "code", 100)
+    if not code:
+        row.error("code", "A milestone code is needed.")
+    elif not _CODE.match(code):
+        row.error("code", f"'{code}' is not a valid milestone code.")
+        code = None
+    data["code"] = code
+
+    data["name"] = _text(row, cells, "name", 255)
+    if not data["name"]:
+        row.error("name", "A milestone name is needed.")
+
+    seq_raw = cells.get("seq")
+    seq: Optional[int] = None
+    if seq_raw is not None:
+        if not seq_raw.isdigit() or int(seq_raw) < 1:
+            row.error("seq", f"'{seq_raw}' must be a positive whole number.")
+        else:
+            seq = int(seq_raw)
+    data["seq"] = seq
+
+    pstart = _date(row, cells, "planned_start")
+    pdate = _date(row, cells, "planned_date")
+    if pdate is None and "planned_date" not in cells:
+        row.error("planned_date", "planned_date is needed.")
+    if pstart and pdate and pdate < pstart:
+        row.error("planned_date", "planned_date cannot be before planned_start.")
+    fdate = _date(row, cells, "forecast_date")
+    adate = _date(row, cells, "actual_date")
+    if adate and adate > today:
+        row.error("actual_date", "actual_date cannot be in the future.")
+
+    data["planned_start"] = pstart.isoformat() if pstart else None
+    data["planned_date"] = pdate.isoformat() if pdate else None
+    data["forecast_date"] = fdate.isoformat() if fdate else None
+    data["actual_date"] = adate.isoformat() if adate else None
+
+    data["weight"] = _float_pct(row, cells, "weight", 0.0)
+    data["is_billing_milestone"] = _bool(row, cells, "is_billing_milestone", False)
+    data["requires_client_acceptance"] = _bool(row, cells, "requires_client_acceptance", False)
+
+    mstatus = column_key(cells.get("status", "")) or "pending"
+    if mstatus not in MILESTONE_STATUSES:
+        row.error("status", f"'{cells['status']}' is not a milestone status: use {', '.join(MILESTONE_STATUSES)}.")
+    data["status"] = mstatus
+    return row
+
+
+# --- Starting, reading ---------------------------------------------------------------------
+
+
+async def _import_in_org(
+    session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, lock: bool = False
+) -> ProjectImport:
+    query = select(ProjectImport).where(ProjectImport.id == import_id, ProjectImport.organization_id == org_id)
+    job = (await session.execute(query.with_for_update() if lock else query)).scalars().first()
+    if job is None:
+        raise ProjectImportNotFoundError(import_id)
+    return job
+
+
+async def to_response(
+    session: AsyncSession, job: ProjectImport, started_by_name: Optional[str] = None
+) -> ProjectImportResponse:
+    counts = dict(
+        (
+            await session.execute(
+                select(ProjectImportRow.action, func.count())
+                .where(ProjectImportRow.import_id == job.id)
+                .group_by(ProjectImportRow.action)
+            )
+        ).all()
+    )
+    return ProjectImportResponse(
+        id=job.id,
+        kind=job.kind,
+        file_name=job.file_name,
+        status=job.status,
+        total_rows=job.total_rows,
+        update_existing=job.update_existing,
+        checked_rows=sum(counts.values()),
+        to_create=counts.get("create", 0),
+        to_update=counts.get("update", 0),
+        to_skip=counts.get("skip", 0),
+        error_rows=counts.get("error", 0),
+        created=job.created,
+        updated=job.updated,
+        skipped=job.skipped,
+        failure=job.failure,
+        started_by=UserRef(id=job.started_by, name=started_by_name or "Someone"),
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        version=job.version,
+    )
+
+
+def row_response(row: ProjectImportRow) -> ProjectImportRowResponse:
+    data = row.data or {}
+    return ProjectImportRowResponse(
+        row_no=row.row_no,
+        external_ref=row.external_ref,
+        code=data.get("code"),
+        name=data.get("name"),
+        action=row.action,
+        errors=[RowProblem(**p) for p in row.errors or []],
+        warnings=[RowProblem(**p) for p in row.warnings or []],
+        outcome=row.outcome,
+        work_unit_id=row.work_unit_id,
+        milestone_id=row.milestone_id,
+    )
+
+
+async def start(session: AsyncSession, actor: Actor, data: ProjectImportCreate) -> ProjectImport:
+    job = ProjectImport(
+        organization_id=actor.organization_id,
+        kind=data.kind,
+        file_name=data.file_name,
+        status="checking",
+        total_rows=data.total_rows,
+        update_existing=data.update_existing,
+        created=0,
+        updated=0,
+        skipped=0,
+        started_by=actor.user_id,
+        started_at=_now(),
+        version=1,
+    )
+    session.add(job)
+    await session.flush()
+    return job
+
+
+async def get(session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID) -> ProjectImport:
+    return await _import_in_org(session, org_id, import_id)
+
+
+async def list_imports(
+    session: AsyncSession, org_id: uuid.UUID, kind: Optional[ProjectImportKind], limit: int
+) -> list[ProjectImport]:
+    query = select(ProjectImport).where(ProjectImport.organization_id == org_id)
+    if kind:
+        query = query.where(ProjectImport.kind == kind)
+    query = query.order_by(ProjectImport.started_at.desc()).limit(limit)
+    return list((await session.execute(query)).scalars())
+
+
+async def list_rows(
+    session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, problems_only: bool, after_row: int, limit: int
+) -> ProjectImportRowsPage:
+    await _import_in_org(session, org_id, import_id)
+    query = (
+        select(ProjectImportRow)
+        .where(ProjectImportRow.import_id == import_id, ProjectImportRow.row_no > after_row)
+        .order_by(ProjectImportRow.row_no)
+    )
+    page: list[ProjectImportRow] = []
+    for row in (await session.execute(query)).scalars():
+        if problems_only and not (row.errors or row.warnings):
+            continue
+        page.append(row)
+        if len(page) > limit:
+            break
+    has_more = len(page) > limit
+    page = page[:limit]
+    return ProjectImportRowsPage(data=[row_response(r) for r in page], next_after_row=page[-1].row_no if has_more else None)
+
+
+# --- Checking ------------------------------------------------------------------------------
+
+
+async def _work_unit_types(session: AsyncSession, org_id: uuid.UUID) -> dict[str, WorkUnitType]:
+    rows = (
+        await session.execute(
+            select(WorkUnitType).where(or_(WorkUnitType.organization_id == org_id, WorkUnitType.organization_id.is_(None)))
+        )
+    ).scalars().all()
+    # Org-specific overrides built-in if same code.
+    by_code: dict[str, WorkUnitType] = {}
+    for wt in sorted(rows, key=lambda r: (r.organization_id is not None,)):
+        by_code[wt.code.lower()] = wt
+    return by_code
+
+
+async def _lookup_people(identity: IdentityClient, org_id: uuid.UUID, emails: set[str]) -> dict[str, uuid.UUID]:
+    found: dict[str, uuid.UUID] = {}
+    ordered = sorted(emails)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        people = await identity.people_by_email(org_id, ordered[start_at : start_at + LOOKUP_BATCH_SIZE])
+        found.update({e.lower(): p.id for e, p in people.items()})
+    return found
+
+
+async def _lookup_units(identity: IdentityClient, org_id: uuid.UUID, codes: set[str]) -> dict[str, OrgUnit]:
+    found: dict[str, OrgUnit] = {}
+    ordered = sorted(codes)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        units = await identity.org_units_by_code(org_id, ordered[start_at : start_at + LOOKUP_BATCH_SIZE])
+        found.update(units)
+    return found
+
+
+async def _lookup_customers(revenue: RevenueClient, org_id: uuid.UUID, codes: set[str]) -> dict[str, CustomerRef]:
+    found: dict[str, CustomerRef] = {}
+    ordered = sorted(codes)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        customers = await revenue.clients_by_code(org_id, ordered[start_at : start_at + LOOKUP_BATCH_SIZE])
+        found.update(customers)
+    return found
+
+
+async def check_rows(
+    session: AsyncSession,
+    identity: IdentityClient,
+    revenue: RevenueClient,
+    org_id: uuid.UUID,
+    import_id: uuid.UUID,
+    rows: list[ProjectImportRowInput],
+) -> tuple[ProjectImport, list[ProjectImportRow]]:
+    job = await _import_in_org(session, org_id, import_id, lock=True)
+    if job.status != "checking":
+        raise ProjectImportClosedError(job.status)
+
+    by_row_no = {r.row_no: r for r in rows}
+    row_nos = set(by_row_no)
+    others = (
+        await session.execute(
+            select(func.count()).where(ProjectImportRow.import_id == job.id, ProjectImportRow.row_no.not_in(row_nos))
+        )
+    ).scalar_one()
+    if others + len(by_row_no) > job.total_rows:
+        raise ProjectImportTooManyRowsError(job.total_rows)
+
+    if job.kind == "milestones":
+        kept = await _check_milestone_rows(session, org_id, job, by_row_no, row_nos)
+    else:
+        kept = await _check_project_rows(session, identity, revenue, org_id, job, by_row_no, row_nos)
+
+    await session.execute(
+        delete(ProjectImportRow).where(ProjectImportRow.import_id == job.id, ProjectImportRow.row_no.in_(row_nos))
+    )
+    session.add_all(kept)
+    job.version += 1
+    await session.flush()
+    return job, kept
+
+
+async def _check_project_rows(
+    session: AsyncSession,
+    identity: IdentityClient,
+    revenue: RevenueClient,
+    org_id: uuid.UUID,
+    job: ProjectImport,
+    by_row_no: dict[int, ProjectImportRowInput],
+    row_nos: set[int],
+) -> list[ProjectImportRow]:
+    today = _now().date()
+    checked = {row_no: check_project_values(r.values, today) for row_no, r in by_row_no.items()}
+
+    types_by_code = await _work_unit_types(session, org_id)
+    customers = await _lookup_customers(
+        revenue, org_id, {c.data["customer_code"] for c in checked.values() if c.data["customer_code"]}
+    )
+    units = await _lookup_units(
+        identity, org_id, {c.data["owning_unit_code"] for c in checked.values() if c.data["owning_unit_code"]}
+    )
+    people = await _lookup_people(
+        identity, org_id, {c.data["manager_email"] for c in checked.values() if c.data["manager_email"]}
+    )
+
+    refs = {c.data["external_ref"] for c in checked.values() if c.data["external_ref"]}
+    codes_lower = {c.data["code"].lower() for c in checked.values() if c.data["code"]}
+
+    existing_by_ref: dict[str, WorkUnit] = {}
+    if refs:
+        found_ref = (
+            await session.execute(select(WorkUnit).where(WorkUnit.organization_id == org_id, WorkUnit.external_ref.in_(refs)))
+        ).scalars()
+        existing_by_ref = {w.external_ref: w for w in found_ref if w.external_ref}
+
+    existing_by_code: dict[str, WorkUnit] = {}
+    if codes_lower:
+        found_code = (
+            await session.execute(select(WorkUnit).where(WorkUnit.organization_id == org_id, func.lower(WorkUnit.code).in_(codes_lower)))
+        ).scalars()
+        existing_by_code = {w.code.lower(): w for w in found_code}
+
+    # Prior rows in this import file for intra-file duplicate detection across batches.
+    prior_refs: dict[str, int] = {}
+    prior_codes: dict[str, int] = {}
+    if refs or codes_lower:
+        prior = (
+            await session.execute(
+                select(ProjectImportRow)
+                .where(ProjectImportRow.import_id == job.id, ProjectImportRow.row_no.not_in(row_nos))
+                .order_by(ProjectImportRow.row_no)
+            )
+        ).scalars()
+        for pr in prior:
+            if pr.external_ref and pr.external_ref in refs:
+                prior_refs.setdefault(pr.external_ref, pr.row_no)
+            pcode = ((pr.data or {}).get("code") or "").lower()
+            if pcode and pcode in codes_lower:
+                prior_codes.setdefault(pcode, pr.row_no)
+
+    first_ref: dict[str, int] = {}
+    first_code: dict[str, int] = {}
+    kept: list[ProjectImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        wt = types_by_code.get(data["type_code"])
+        if wt is None:
+            row.error("type_code", f"Unknown project type '{data['type_code']}'.")
+        else:
+            data["work_unit_type_id"] = str(wt.id)
+            if data["billable"] is None:
+                data["billable"] = wt.requires_client
+
+        ccode = data["customer_code"]
+        if ccode:
+            cust = customers.get(ccode.lower())
+            if cust is None:
+                row.error("customer_code", f"No customer has code '{ccode}': import customers first.")
+            else:
+                data["client_id"] = str(cust.id)
+                data["customer_code"] = cust.code
+        elif wt and wt.requires_client:
+            row.error("customer_code", f"Projects of type '{wt.code}' require a customer_code.")
+
+        ucode = data["owning_unit_code"]
+        if ucode:
+            unit = units.get(ucode.lower())
+            if unit is None:
+                row.error("owning_unit_code", f"No department or team has code '{ucode}'.")
+            elif unit.status != "active":
+                row.error("owning_unit_code", f"Unit '{ucode}' is {unit.status} and cannot own imported projects.")
+            else:
+                data["owning_unit_id"] = str(unit.id)
+        else:
+            row.warn("owning_unit_code", "No owning_unit_code: project will not belong to a team.")
+
+        if data["manager_email"]:
+            mgr = people.get(data["manager_email"])
+            if mgr is None:
+                row.warn("manager_email", f"No active person has email {data['manager_email']}: left without a manager.")
+            else:
+                data["manager_user_id"] = str(mgr)
+
+        ref = data["external_ref"]
+        action = "create"
+        if ref:
+            other = prior_refs.get(ref) or first_ref.get(ref)
+            if other is not None:
+                row.error("external_ref", f"Row {other} already has external_ref '{ref}'.")
+            first_ref.setdefault(ref, row_no)
+            if ref in existing_by_ref:
+                action = "update" if job.update_existing else "skip"
+                verb = "updated" if job.update_existing else "skipped"
+                row.warn("external_ref", f"Already imported as {existing_by_ref[ref].code}: it will be {verb}.")
+
+        code_lower = data["code"].lower() if data["code"] else None
+        if code_lower:
+            other_c = prior_codes.get(code_lower) or first_code.get(code_lower)
+            if other_c is not None:
+                row.error("code", f"Row {other_c} already uses code '{data['code']}'.")
+            first_code.setdefault(code_lower, row_no)
+            existing_c = existing_by_code.get(code_lower)
+            if existing_c and (not ref or existing_c.id != getattr(existing_by_ref.get(ref), "id", None)):
+                row.error("code", f"Project code '{data['code']}' already belongs to '{existing_c.name}'.")
+
+        kept.append(
+            ProjectImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=ref,
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+            )
+        )
+    return kept
+
+
+async def _check_milestone_rows(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    job: ProjectImport,
+    by_row_no: dict[int, ProjectImportRowInput],
+    row_nos: set[int],
+) -> list[ProjectImportRow]:
+    today = _now().date()
+    checked = {row_no: check_milestone_values(r.values, today) for row_no, r in by_row_no.items()}
+
+    project_codes = {c.data["project_code"] for c in checked.values() if c.data["project_code"]}
+    projects_by_code: dict[str, WorkUnit] = {}
+    projects_by_ref: dict[str, WorkUnit] = {}
+    if project_codes:
+        lower_pcodes = {c.lower() for c in project_codes}
+        found = (
+            await session.execute(
+                select(WorkUnit).where(
+                    WorkUnit.organization_id == org_id,
+                    or_(func.lower(WorkUnit.code).in_(lower_pcodes), WorkUnit.external_ref.in_(project_codes)),
+                )
+            )
+        ).scalars().all()
+        for w in found:
+            projects_by_code[w.code.lower()] = w
+            if w.external_ref:
+                projects_by_ref[w.external_ref] = w
+
+    project_ids = {w.id for w in projects_by_code.values()}
+    existing_ms: dict[tuple[uuid.UUID, str], Milestone] = {}
+    if project_ids:
+        ms_rows = (await session.execute(select(Milestone).where(Milestone.work_unit_id.in_(project_ids)))).scalars()
+        existing_ms = {(m.work_unit_id, m.code.lower()): m for m in ms_rows}
+
+    prior_keys: dict[tuple[str, str], int] = {}
+    prior_rows = (
+        await session.execute(
+            select(ProjectImportRow)
+            .where(ProjectImportRow.import_id == job.id, ProjectImportRow.row_no.not_in(row_nos))
+            .order_by(ProjectImportRow.row_no)
+        )
+    ).scalars()
+    for pr in prior_rows:
+        pdata = pr.data or {}
+        if pdata.get("work_unit_id") and pdata.get("code"):
+            prior_keys.setdefault((pdata["work_unit_id"], pdata["code"].lower()), pr.row_no)
+
+    batch_keys: dict[tuple[str, str], int] = {}
+    kept: list[ProjectImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        pcode = data["project_code"]
+        unit: Optional[WorkUnit] = None
+        if pcode:
+            unit = projects_by_code.get(pcode.lower()) or projects_by_ref.get(pcode)
+            if unit is None:
+                row.error("project_code", f"No project has code '{pcode}': import projects first.")
+            else:
+                data["work_unit_id"] = str(unit.id)
+
+        action = "create"
+        if unit is not None and data["code"]:
+            key = (str(unit.id), data["code"].lower())
+            other = prior_keys.get(key) or batch_keys.get(key)
+            if other is not None:
+                row.error("code", f"Row {other} already defines milestone '{data['code']}' on project {unit.code}.")
+            batch_keys.setdefault(key, row_no)
+            if (unit.id, data["code"].lower()) in existing_ms:
+                action = "update" if job.update_existing else "skip"
+                verb = "updated" if job.update_existing else "skipped"
+                row.warn("code", f"Milestone '{data['code']}' already exists on {unit.code}: it will be {verb}.")
+
+        kept.append(
+            ProjectImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=data["external_ref"],
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+                work_unit_id=unit.id if unit is not None else None,
+            )
+        )
+    return kept
+
+
+# --- Importing -----------------------------------------------------------------------------
+
+
+async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_errors: bool) -> ProjectImport:
+    job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
+    if job.status != "checking":
+        raise ProjectImportClosedError(job.status)
+    summary = await to_response(session, job)
+    if summary.checked_rows < job.total_rows:
+        raise ProjectImportNotCheckedError(summary.checked_rows, job.total_rows)
+    if summary.error_rows and not skip_errors:
+        raise ProjectImportHasErrorsError(summary.error_rows)
+
+    try:
+        async with session.begin_nested():
+            created, updated, skipped = await _write_rows(session, actor, job)
+    except (SQLAlchemyError, ValueError) as exc:
+        job.status = "failed"
+        job.failure = f"Import failed cleanly and nothing was imported ({type(exc).__name__})."
+        job.finished_at = _now()
+        job.version += 1
+        return job
+
+    job.status = "imported"
+    job.created = created
+    job.updated = updated
+    job.skipped = skipped
+    job.finished_at = _now()
+    job.version += 1
+    return job
+
+
+async def _write_rows(session: AsyncSession, actor: Actor, job: ProjectImport) -> tuple[int, int, int]:
+    if job.kind == "milestones":
+        return await _write_milestones(session, actor, job)
+    return await _write_projects(session, actor, job)
+
+
+def _d(val: Optional[str]) -> Optional[date]:
+    return date.fromisoformat(val) if val else None
+
+
+async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImport) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(ProjectImportRow).where(ProjectImportRow.import_id == job.id).order_by(ProjectImportRow.row_no)
+            )
+        ).scalars()
+    )
+    existing = list(
+        (await session.execute(select(WorkUnit).where(WorkUnit.organization_id == actor.organization_id))).scalars()
+    )
+    by_ref = {w.external_ref: w for w in existing if w.external_ref}
+    used_codes = {w.code.lower() for w in existing}
+    explicit_create_codes = {
+        (r.data or {}).get("code", "").lower()
+        for r in rows
+        if r.action not in ("skip", "error", "update") and (r.data or {}).get("code")
+    }
+    auto_code_count = sum(
+        1 for r in rows if r.action not in ("skip", "error", "update") and not (r.data or {}).get("code")
+    )
+    reserved_codes = iter(
+        await reserve_work_unit_codes(
+            session,
+            actor.organization_id,
+            auto_code_count,
+            used_codes | explicit_create_codes,
+        )
+    )
+
+    created = updated = skipped = 0
+    for row in rows:
+        data = row.data or {}
+        if row.action in ("skip", "error"):
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        if row.action == "update":
+            unit = by_ref.get(row.external_ref) if row.external_ref else None
+            if unit is None:
+                row.outcome = "skipped"
+                skipped += 1
+                continue
+            unit.name = data["name"]
+            if data.get("objective") is not None:
+                unit.objective = data["objective"]
+            unit.planned_start = _d(data.get("planned_start"))
+            unit.planned_end = _d(data.get("planned_end"))
+            unit.actual_start = _d(data.get("actual_start"))
+            unit.actual_end = _d(data.get("actual_end"))
+            unit.priority = data["priority"]
+            if data.get("billable") is not None:
+                unit.billable = bool(data["billable"])
+            unit.attributes = {**(unit.attributes or {}), "imported": {"file": job.file_name, "row": row.row_no, **(data.get("imported") or {})}}
+            unit.version += 1
+            session.add(
+                StatusHistory(
+                    work_unit_id=unit.id,
+                    from_status=unit.status,
+                    to_status=unit.status,
+                    changed_by=actor.user_id,
+                    reason=f"Updated from {job.file_name} (row {row.row_no}, old ref {row.external_ref}).",
+                )
+            )
+            row.work_unit_id = unit.id
+            row.outcome = "updated"
+            updated += 1
+            continue
+
+        code = data.get("code")
+        if not code:
+            code = next(reserved_codes)
+        used_codes.add(code.lower())
+
+        unit = WorkUnit(
+            id=uuid.uuid4(),
+            organization_id=actor.organization_id,
+            code=code,
+            external_ref=row.external_ref,
+            name=data["name"],
+            objective=data.get("objective"),
+            work_unit_type_id=uuid.UUID(data["work_unit_type_id"]),
+            template_version_id=None,  # Q5: never install a template
+            setup_requested_at=None,
+            owning_unit_id=uuid.UUID(data["owning_unit_id"]) if data.get("owning_unit_id") else None,
+            client_id=uuid.UUID(data["client_id"]) if data.get("client_id") else None,
+            manager_user_id=uuid.UUID(data["manager_user_id"]) if data.get("manager_user_id") else None,
+            planned_start=_d(data.get("planned_start")),
+            planned_end=_d(data.get("planned_end")),
+            actual_start=_d(data.get("actual_start")),
+            actual_end=_d(data.get("actual_end")),
+            status=data["status"],
+            priority=data["priority"],
+            billable=True if data.get("billable") is None else bool(data["billable"]),
+            currency=data["currency"],
+            progress_pct=float(data.get("progress_pct") or 0.0),
+            health="green",
+            attributes={"imported": {"file": job.file_name, "row": row.row_no, **(data.get("imported") or {})}},
+            version=1,
+        )
+        session.add(unit)
+        if row.external_ref:
+            by_ref[row.external_ref] = unit
+        session.add(
+            StatusHistory(
+                work_unit_id=unit.id,
+                from_status=None,
+                to_status=unit.status,
+                changed_by=actor.user_id,
+                reason=f"Imported from {job.file_name} (row {row.row_no}{', old ref ' + row.external_ref if row.external_ref else ''}).",
+            )
+        )
+        row.work_unit_id = unit.id
+        row.outcome = "created"
+        created += 1
+
+    await session.flush()
+    return created, updated, skipped
+
+
+async def _write_milestones(session: AsyncSession, actor: Actor, job: ProjectImport) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(ProjectImportRow).where(ProjectImportRow.import_id == job.id).order_by(ProjectImportRow.row_no)
+            )
+        ).scalars()
+    )
+    unit_ids = {r.work_unit_id for r in rows if r.work_unit_id}
+    units_by_id: dict[uuid.UUID, WorkUnit] = {}
+    existing_ms: dict[tuple[uuid.UUID, str], Milestone] = {}
+    next_seq: dict[uuid.UUID, int] = {}
+    if unit_ids:
+        for w in (await session.execute(select(WorkUnit).where(WorkUnit.id.in_(unit_ids)))).scalars():
+            units_by_id[w.id] = w
+            next_seq[w.id] = 1
+        for ms in (await session.execute(select(Milestone).where(Milestone.work_unit_id.in_(unit_ids)))).scalars():
+            existing_ms[(ms.work_unit_id, ms.code.lower())] = ms
+            next_seq[ms.work_unit_id] = max(next_seq.get(ms.work_unit_id, 1), ms.seq + 1)
+
+    created = updated = skipped = 0
+    for row in rows:
+        data = row.data or {}
+        if row.action in ("skip", "error") or not row.work_unit_id:
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+        unit = units_by_id.get(row.work_unit_id)
+        if unit is None:
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        key = (unit.id, data["code"].lower())
+        if row.action == "update":
+            ms = existing_ms.get(key)
+            if ms is None:
+                row.outcome = "skipped"
+                skipped += 1
+                continue
+            ms.name = data["name"]
+            ms.planned_start = _d(data.get("planned_start"))
+            ms.planned_date = _d(data["planned_date"])
+            ms.forecast_date = _d(data.get("forecast_date"))
+            ms.actual_date = _d(data.get("actual_date"))
+            ms.weight = float(data.get("weight") or 0.0)
+            ms.is_billing_milestone = bool(data.get("is_billing_milestone"))
+            ms.requires_client_acceptance = bool(data.get("requires_client_acceptance"))
+            row.milestone_id = ms.id
+            row.outcome = "updated"
+            updated += 1
+            session.add(
+                StatusHistory(
+                    work_unit_id=unit.id,
+                    from_status=unit.status,
+                    to_status=unit.status,
+                    changed_by=actor.user_id,
+                    reason=f"Milestone {ms.code} updated from {job.file_name} (row {row.row_no}).",
+                )
+            )
+            continue
+
+        seq = data.get("seq")
+        if seq is None:
+            seq = next_seq.get(unit.id, 1)
+            next_seq[unit.id] = seq + 1
+        else:
+            next_seq[unit.id] = max(next_seq.get(unit.id, 1), seq + 1)
+
+        ms = Milestone(
+            id=uuid.uuid4(),
+            work_unit_id=unit.id,
+            code=data["code"],
+            name=data["name"],
+            seq=seq,
+            weight=float(data.get("weight") or 0.0),
+            planned_start=_d(data.get("planned_start")),
+            planned_date=_d(data["planned_date"]),
+            forecast_date=_d(data.get("forecast_date")),
+            actual_date=_d(data.get("actual_date")),
+            is_billing_milestone=bool(data.get("is_billing_milestone")),
+            requires_client_acceptance=bool(data.get("requires_client_acceptance")),
+            status=data["status"],
+        )
+        session.add(ms)
+        existing_ms[key] = ms
+        row.milestone_id = ms.id
+        row.outcome = "created"
+        created += 1
+        session.add(
+            StatusHistory(
+                work_unit_id=unit.id,
+                from_status=unit.status,
+                to_status=unit.status,
+                changed_by=actor.user_id,
+                reason=f"Milestone {ms.code} imported from {job.file_name} (row {row.row_no}).",
+            )
+        )
+
+    await session.flush()
+    return created, updated, skipped

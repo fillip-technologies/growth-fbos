@@ -137,7 +137,10 @@ def _pct(part: int, whole: int) -> Optional[float]:
 
 
 async def _counts(session: AsyncSession, scope_conditions: list, period: Period) -> dict:
-    went_through_review = select(TaskStatusHistory.task_id).where(TaskStatusHistory.from_status.in_(REVIEW_STATUSES))
+    went_through_review = select(TaskStatusHistory.task_id).where(
+        TaskStatusHistory.from_status.in_(REVIEW_STATUSES),
+        TaskStatusHistory.from_status != TaskStatusHistory.to_status,  # left review, not an item added during it
+    )
     has_due = Task.due_at.is_not(None)
     has_original = Task.original_due_at.is_not(None)
     row = (

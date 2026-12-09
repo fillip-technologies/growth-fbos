@@ -6,21 +6,23 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class ClientCreateRequest(BaseModel):
+    """Payload to create a platform tenant (`clients` table, C2)."""
+
     model_config = ConfigDict(extra="ignore")
 
     name: str
     code: str  # unique slug, e.g. "ACME"
-    # Required; also becomes the email of the client's auto-created first organization.
+    # Required; also becomes the email of the tenant's auto-created first organization.
     contact_email: EmailStr
     # When provided, a first client_admin user is invited into the auto-created org.
     admin_email: Optional[EmailStr] = None
     admin_name: Optional[str] = None
-    # Settings for the client's auto-created first organization. Defaults match the
-    # platform's home region; the client admin can change them later via PATCH. The
-    # fiscal year is owned by the client admin, so it is not set here (default "01-04").
+    # Settings for the tenant's auto-created first organization. Defaults match the
+    # platform's home region; the tenant admin can change them later via PATCH. The
+    # fiscal year is owned by the tenant admin, so it is not set here (default "01-04").
     base_currency: str = "INR"
     timezone: str = "Asia/Kolkata"
-    # Service window (inclusive) during which the client may use the platform.
+    # Service window (inclusive) during which the tenant may use the platform.
     # Defaults to today .. one year later when subscription_end is omitted; an explicit
     # null means no expiry (see client_service.create_client).
     subscription_start: Optional[date] = None
@@ -69,4 +71,9 @@ class ClientResponse(BaseModel):
     subscription_state: Optional[str] = None
     active_organizations_count: Optional[int] = None
     created_at: Optional[str] = None
+
+
+TenantCreateRequest = ClientCreateRequest
+TenantUpdateRequest = ClientUpdateRequest
+TenantResponse = ClientResponse
 

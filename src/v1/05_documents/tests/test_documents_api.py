@@ -258,11 +258,12 @@ async def test_share_workflow_and_open_share(async_client, db_session):
     share_data = share_res.json()
     share_id = share_data["id"]
     share_url = share_data["url"]
+    assert share_url.startswith(f"{settings.client_admin_base_url.rstrip('/')}/share/")
     assert share_data["password_protected"] is True
     assert share_data["max_downloads"] == 3
     assert share_data["download_count"] == 0
 
-    # Extract raw token from url: https://share.fbos.example.com/s/{token}
+    # Extract raw token from url: <client_admin_base_url>/share/{token}
     token = share_url.split("/")[-1]
 
     # 3. Open share without password -> 401 SHARE_PASSWORD_REQUIRED
@@ -323,3 +324,41 @@ async def test_restricted_document_cannot_be_shared(async_client, db_session):
     )
     assert share_res.status_code == 422
     assert share_res.json()["code"] == "DOCUMENT_RESTRICTED"
+
+
+@pytest.mark.asyncio
+async def test_share_url_uses_frontend_base_url_with_trailing_slash_stripped(async_client, db_session, monkeypatch):
+    start_res = await async_client.post(
+        "/api/documents/v1/uploads",
+        json={
+            "file_name": "share_url_test.pdf",
+            "mime_type": "application/pdf",
+            "size_bytes": 1000,
+            "sha256": "1234567890abcdef1234567890abcdef",
+            "category_code": "deliverable",
+            "title": "Share URL Test",
+        },
+    )
+    upload_id = start_res.json()["upload_id"]
+    doc_id = (await async_client.post(f"/api/documents/v1/uploads/{upload_id}/complete")).json()["id"]
+    await db_session.execute(update(StorageObject).values(scan_status="clean"))
+    await db_session.commit()
+
+    monkeypatch.setattr(settings, "client_admin_base_url", "https://fbos.example.test/")
+    monkeypatch.setattr(settings, "public_share_base_url", "")
+    res = await async_client.post(
+        f"/api/documents/v1/documents/{doc_id}/shares",
+        json={"expires_at": (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    )
+    assert res.status_code == 201
+    url = res.json()["url"]
+    assert url.startswith("https://fbos.example.test/share/")
+    assert "//share/" not in url
+
+    monkeypatch.setattr(settings, "public_share_base_url", "https://custom.example.test/s/")
+    override_res = await async_client.post(
+        f"/api/documents/v1/documents/{doc_id}/shares",
+        json={"expires_at": (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    )
+    assert override_res.status_code == 201
+    assert override_res.json()["url"].startswith("https://custom.example.test/s/")

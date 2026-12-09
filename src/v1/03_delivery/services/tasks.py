@@ -86,6 +86,7 @@ from schemas.tasks import (
     AssignmentResponse,
     BoardColumn,
     BoardResponse,
+    ChecklistItemInput,
     ChecklistItemResponse,
     ChecklistItemUpdate,
     CommentCreate,
@@ -2034,6 +2035,35 @@ async def cancel_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
     await notify.cancelled(session, task, user_id, data.reason)
     await _end_governing_workflow(session, task)
 
+    task.updated_at = datetime.now(timezone.utc)
+    task.version += 1
+    await session.flush()
+    return await _build_task_response(session, task)
+
+
+async def add_checklist_item(
+    session: AsyncSession, org_id: uuid.UUID, actor: Actor, task_id: uuid.UUID, data: ChecklistItemInput, if_match: Optional[str]
+) -> TaskResponse:
+    """
+    One more item on an open task, last in the list: a task manager on any task they reach, or
+    someone on their own personal task (A21). A mandatory item added while the task is in review
+    doesn't hold up the review (A22). Recorded in the task's history with the status unchanged;
+    the activity feed leaves such rows out (A20).
+    """
+    task = await _get_task(session, org_id, task_id, lock=True)
+    if not actor.has(permissions.TASK_WRITE) and not is_own_personal(actor, task):
+        raise PermissionDeniedError(permissions.TASK_WRITE)
+    if if_match is not None:
+        _check_if_match(if_match, task.version)
+    if task.status in _TERMINAL_TASK_STATUSES:
+        raise InvalidStateTransitionError(task.status, "checklist_add")
+
+    last = await session.execute(select(func.max(ChecklistItem.seq)).where(ChecklistItem.task_id == task.id))
+    text = data.text.strip()
+    session.add(
+        ChecklistItem(task_id=task.id, seq=(last.scalar_one() or 0) + 1, text=text, mandatory=bool(data.mandatory))
+    )
+    await _record_status_history(session, task, task.status, task.status, actor.user_id, f"Checklist item added: {text}")
     task.updated_at = datetime.now(timezone.utc)
     task.version += 1
     await session.flush()

@@ -8,6 +8,8 @@ import models  # noqa: F401 — registers every ORM class on Base.metadata
 from config import settings
 from database.session import dispose_engine
 from router import router
+from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 
 
@@ -16,8 +18,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Tables come from Alembic (start.sh runs `alembic upgrade head` before the app starts).
     async with httpx.AsyncClient(
         base_url=settings.identity_service_url, timeout=settings.identity_timeout_seconds
-    ) as http:
+    ) as http, httpx.AsyncClient(
+        base_url=settings.control_service_url, timeout=settings.control_timeout_seconds
+    ) as control_http, httpx.AsyncClient(
+        base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
+    ) as delivery_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
+        app.state.control_client = ControlClient(control_http, settings.internal_service_token)
+        app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         yield
     await dispose_engine()
 

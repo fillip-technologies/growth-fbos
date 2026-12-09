@@ -49,7 +49,10 @@ class FieldDefinitionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     object_type: str
-    vertical_id: Optional[uuid.UUID] = None
+    vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.5): field definitions are keyed by object_type alone; ignored.",
+    )
     json_schema: dict[str, Any]
     ui_schema: Optional[dict[str, Any]] = None
 
@@ -162,7 +165,8 @@ class FormField(BaseModel):
     options: list[str] = Field(default_factory=list, description="The choices, for choice and multi_choice only")
     help: Optional[str] = None
     vertical_ids: list[uuid.UUID] = Field(
-        default_factory=list, description="Only on records of these verticals; empty means every vertical"
+        default_factory=list,
+        description="Deprecated (C1.5): fields are keyed by object_type alone; ignored on save and always empty on read.",
     )
     show_when: Optional[ShowWhen] = None
     fields: list[FormEntryField] = Field(default_factory=list, description="Sub-fields per row, for entries only")
@@ -176,10 +180,6 @@ class FormFieldInput(_BaseFormFieldInput, FormField):
     def check_rules(self) -> "FormFieldInput":
         _normalize_choice_and_self_rule(self)
         self.vertical_ids = list(dict.fromkeys(self.vertical_ids))
-        # One rule per field: a vertical rule is which stored list the field sits in, so it
-        # can't be combined with a show/hide rule on another input.
-        if self.vertical_ids and self.show_when:
-            raise ValueError(f"'{self.key}': a field takes one rule, either verticals or another input")
         if self.type == "entries":
             if not self.fields:
                 raise ValueError(f"'{self.key}': an entries field needs at least one sub-field")
@@ -301,7 +301,10 @@ class PackContent(BaseModel):
 class VerticalPackCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    vertical_id: uuid.UUID
+    vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.5): field sets are not tied to a vertical; ignored.",
+    )
     code: str = Field(..., min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9\-]*$")
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = Field(None, max_length=2000)
@@ -311,7 +314,10 @@ class VerticalPackCreate(BaseModel):
 class VerticalPackUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    vertical_id: Optional[uuid.UUID] = None
+    vertical_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Deprecated (C1.5): field sets are not tied to a vertical; ignored.",
+    )
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = Field(None, max_length=2000)
 
@@ -364,7 +370,7 @@ class VerticalPackResponse(BaseModel):
     code: str
     name: str
     description: Optional[str] = None
-    vertical: VerticalRef
+    vertical: Optional[VerticalRef] = None
     versions: list[PackVersionResponse]
     latest_published_version: Optional[int] = None
     draft_version: Optional[int] = None

@@ -14,9 +14,12 @@ import uuid
 
 import httpx
 
-from exceptions import AuthServiceUnavailableError, ControlServiceError
+from exceptions import ApproverLookupUnavailableError, AuthServiceUnavailableError, ControlServiceError
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
+PEOPLE_PATH = "/api/identity/v1/internal/people"
+NAMES_PATH = "/api/identity/v1/internal/people/names"
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,62 @@ class IdentityClient:
             # An identity that predates the field limits nothing.
             own_records_only=frozenset(body.get("own_records_only", [])),
         )
+
+
+    async def unit_heads(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> list[uuid.UUID]:
+        """
+        Who heads the unit and each unit above it, nearest first, each once, skipping units with no
+        active head. A unit identity doesn't know has nobody.
+        """
+        params = {"organization_id": str(organization_id), "unit_id": str(unit_id)}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(UNIT_HEADS_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ApproverLookupUnavailableError() from exc
+        if response.status_code == 404:
+            return []
+        if response.status_code >= 400:
+            raise ApproverLookupUnavailableError()
+        try:
+            heads = [uuid.UUID(u["head_user_id"]) for u in response.json()["data"] if u.get("head_user_id")]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ApproverLookupUnavailableError() from exc
+        return list(dict.fromkeys(heads))
+
+
+    async def holders_of(self, organization_id: uuid.UUID, permission: str) -> list[uuid.UUID]:
+        """The organization's active people holding `permission` (in any scope): whom to tell about a pool step."""
+        params = {"organization_id": str(organization_id), "permission": permission}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ApproverLookupUnavailableError() from exc
+        if response.status_code >= 400:
+            raise ApproverLookupUnavailableError()
+        try:
+            return [uuid.UUID(p["id"]) for p in response.json()["data"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ApproverLookupUnavailableError() from exc
+
+
+    async def names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Names for the inbox (people who left included); empty when identity can't answer, never an error."""
+        if not user_ids:
+            return {}
+        params = {"organization_id": str(organization_id), "user_id": [str(u) for u in user_ids]}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(NAMES_PATH, params=params, headers=headers)
+        except httpx.HTTPError:
+            return {}
+        if response.status_code >= 400:
+            return {}
+        try:
+            return {uuid.UUID(p["id"]): p["name"] for p in response.json()["data"]}
+        except (ValueError, KeyError, TypeError):
+            return {}
 
 
 def _relayed_error(response: httpx.Response) -> Optional[ControlServiceError]:

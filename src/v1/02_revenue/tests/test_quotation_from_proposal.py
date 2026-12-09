@@ -3,6 +3,7 @@
 import httpx
 import pytest
 
+from tests.conftest import AS_APPROVER
 from tests.test_proposals import _emailed, _if_match, _opportunity_with_contact, _with_services
 from tests.test_quotation_emails import outbox  # noqa: F401  (fixture)
 from tests.test_sales_flow import BASE, _act, _offering, _qualified_lead
@@ -99,7 +100,7 @@ async def test_send_holds_a_large_discount_for_approval(async_client, db_session
     assert held.json()["status"] == "pending_approval"
     assert held.json()["pdf_document_id"] is None
 
-    approved = await _act(async_client, held.json(), "approve")
+    approved = await _act(async_client, held.json(), "approve", headers=AS_APPROVER)
     sent = await _act(async_client, approved.json(), "send")
     assert sent.json()["status"] == "sent"
     assert sent.json()["pdf_document_id"]

@@ -16,6 +16,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import pytest
+from tests.conftest import AS_APPROVER
 import httpx
 
 
@@ -247,7 +248,7 @@ async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClie
 
     # Manager approves leave request
     approve_leave_res = await async_client.patch(
-        f"/v1/leaves/requests/{leave_req_id}/approve?approved=true"
+        f"/v1/leaves/requests/{leave_req_id}/approve?approved=true", headers=AS_APPROVER
     )
     assert approve_leave_res.status_code == 200
 
@@ -275,14 +276,14 @@ async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClie
     # and leaves at 18:25 (25 mins extra -> gated by 30-min threshold, 0 OT awarded)
     cin_a = await async_client.post(
         "/v1/attendance/clock-in",
-        json={"worker_id": alice_id, "clock_in_time": "2026-06-02T09:10:00Z"},
+        json={"worker_id": alice_id, "clock_in_time": "2026-06-02T09:10:00+05:30"},
     )
     assert cin_a.status_code == 200
     assert cin_a.json()["is_late"] is False
 
     cout_a = await async_client.post(
         "/v1/attendance/clock-out",
-        json={"worker_id": alice_id, "clock_out_time": "2026-06-02T18:25:00Z"},
+        json={"worker_id": alice_id, "clock_out_time": "2026-06-02T18:25:00+05:30"},
     )
     assert cout_a.status_code == 200
 
@@ -293,11 +294,11 @@ async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClie
     # Case B: Alice works on 2026-06-03 and stays until 18:50 (50 mins extra -> 45m / 0.75h OT awarded)
     await async_client.post(
         "/v1/attendance/clock-in",
-        json={"worker_id": alice_id, "clock_in_time": "2026-06-03T09:00:00Z"},
+        json={"worker_id": alice_id, "clock_in_time": "2026-06-03T09:00:00+05:30"},
     )
     await async_client.post(
         "/v1/attendance/clock-out",
-        json={"worker_id": alice_id, "clock_out_time": "2026-06-03T18:50:00Z"},
+        json={"worker_id": alice_id, "clock_out_time": "2026-06-03T18:50:00+05:30"},
     )
 
     # Submit and approve 0.75h overtime for cash compensation

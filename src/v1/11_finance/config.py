@@ -38,6 +38,15 @@ class Settings(BaseSettings):
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
 
+    # Expenses over the approval threshold are approved through control's /internal/approvals
+    # routes (gap plan C4.2).
+    control_service_url: str = "http://control:8000"
+    control_timeout_seconds: float = 5.0
+
+    # Project names on expense report rows (best-effort lookup on delivery's internal route).
+    delivery_service_url: str = "http://localhost:8003"
+    delivery_timeout_seconds: float = 5.0
+
 
 @lru_cache
 def get_settings() -> Settings:

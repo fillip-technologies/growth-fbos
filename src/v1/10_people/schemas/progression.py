@@ -57,6 +57,8 @@ class BonusDisbursementResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_id: uuid.UUID
+    # The employee's name, on the company-wide lists.
+    worker_name: Optional[str] = None
     bonus_type: str
     amount: Decimal
     currency: str

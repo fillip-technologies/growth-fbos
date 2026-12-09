@@ -51,14 +51,34 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/audit/verify?date=2026-10-01", permissions.AUDIT_READ),
         ("get", "/dashboards/executive", permissions.ANALYTICS_READ),
         ("get", "/metrics/tasks.done?from=2026-10-01&to=2026-10-31", permissions.ANALYTICS_READ),
-        ("post", "/reports/monthly/runs", permissions.REPORT_RUN),
-        ("get", f"/report-runs/{SOME_ID}", permissions.ANALYTICS_READ),
+        ("get", "/report-sources", permissions.REPORT_READ),
+        ("get", "/reports", permissions.REPORT_READ),
+        ("post", "/reports", permissions.REPORT_MANAGE),
+        ("patch", f"/reports/{SOME_ID}", permissions.REPORT_MANAGE),
+        ("delete", f"/reports/{SOME_ID}", permissions.REPORT_MANAGE),
+        ("post", "/reports/monthly/runs", permissions.REPORT_READ),
+        ("get", "/report-runs", permissions.REPORT_READ),
+        ("get", f"/report-runs/{SOME_ID}", permissions.REPORT_READ),
+        ("get", "/policies", permissions.POLICY_READ),
+        ("post", "/policies", permissions.POLICY_MANAGE),
+        ("post", f"/policies/{SOME_ID}/acknowledge", permissions.POLICY_ACKNOWLEDGE),
+        ("get", "/risks", permissions.COMPLIANCE_READ),
+        ("post", "/risks", permissions.COMPLIANCE_MANAGE),
+        ("get", "/compliance/requirements", permissions.COMPLIANCE_READ),
+        ("get", "/internal-audits", permissions.COMPLIANCE_READ),
+        ("get", "/alert-rules", permissions.ANALYTICS_READ),
+        ("post", "/alert-rules", permissions.ALERT_MANAGE),
+        ("post", "/alert-rules/evaluate", permissions.ALERT_MANAGE),
+        ("get", "/alert-events", permissions.ANALYTICS_READ),
+        ("post", f"/alert-events/{SOME_ID}/acknowledge", permissions.ALERT_MANAGE),
+        ("get", "/forecasts/revenue-cash", permissions.ANALYTICS_READ),
+        ("get", "/forecasts/tasks.done", permissions.ANALYTICS_READ),
         ("get", "/metric-snapshots?metric_code=ceo.revenue&from=2026-10-01&to=2026-10-31", permissions.CEO_DASHBOARD_READ),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
     client = client_as()
-    res = await client.request(method.upper(), f"{BASE}{path}", json={} if method == "post" else None)
+    res = await client.request(method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch") else None)
     assert res.status_code == 403, res.text
     detail = res.json()["detail"]
     assert detail["code"] == "PERMISSION_DENIED"

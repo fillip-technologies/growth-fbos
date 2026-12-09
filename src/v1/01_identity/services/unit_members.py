@@ -21,7 +21,7 @@ from models.membership import UnitMembership
 from models.org_unit import OrgUnit
 from models.user import User
 from models.user_permission import UserPermission
-from schemas.rbac import PeopleByEmailResponse, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
+from schemas.rbac import ActivePeopleResponse, ActivePerson, PeopleByEmailResponse, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
 
 # `unit_memberships.member_role`: the one row mirroring `users.home_unit_id` (where they work),
 # and extra rows for teams they also belong to. Only teams take extra members.
@@ -51,13 +51,13 @@ async def active_people(
     user_id: Optional[uuid.UUID],
     limit: int,
     permission: Optional[str] = None,
-) -> PeopleResponse:
+) -> ActivePeopleResponse:
     """
     The organization's active people by name, narrowed to those who work in `unit_id`, to
     `user_id` and to those who hold `permission` when given. A unit outside the organization
     is not found.
     """
-    query = select(User.id, User.name).where(User.organization_id == organization_id, User.status == "active")
+    query = select(User.id, User.name, User.home_unit_id).where(User.organization_id == organization_id, User.status == "active")
     if unit_id is not None:
         unit = await session.get(OrgUnit, unit_id)
         if unit is None or unit.organization_id != organization_id:
@@ -69,8 +69,8 @@ async def active_people(
         query = query.where(holds(permission))
 
     rows = (await session.execute(query.order_by(User.name, User.id).limit(limit + 1))).all()
-    people = [PersonRef(id=row.id, name=row.name) for row in rows[:limit]]
-    return PeopleResponse(data=people, has_more=len(rows) > limit)
+    people = [ActivePerson(id=row.id, name=row.name, home_unit_id=row.home_unit_id) for row in rows[:limit]]
+    return ActivePeopleResponse(data=people, has_more=len(rows) > limit)
 
 
 # The most ids one names lookup (or units lookup) answers.
@@ -85,6 +85,23 @@ async def org_units(session: AsyncSession, organization_id: uuid.UUID, unit_ids:
     rows = (
         await session.execute(
             select(OrgUnit).where(OrgUnit.organization_id == organization_id, OrgUnit.id.in_(wanted)).order_by(OrgUnit.name)
+        )
+    ).scalars().all()
+    return UnitsResponse(
+        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+    )
+
+
+async def org_units_by_code(session: AsyncSession, organization_id: uuid.UUID, codes: list[str]) -> UnitsResponse:
+    """Org units matching any of `codes` (any case, at most NAMES_LIMIT); unknown codes are left out."""
+    wanted = list(dict.fromkeys(c.strip().lower() for c in codes if c.strip()))[:NAMES_LIMIT]
+    if not wanted:
+        return UnitsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(OrgUnit)
+            .where(OrgUnit.organization_id == organization_id, func.lower(OrgUnit.code).in_(wanted))
+            .order_by(OrgUnit.name)
         )
     ).scalars().all()
     return UnitsResponse(

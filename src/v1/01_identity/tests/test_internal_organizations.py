@@ -34,6 +34,7 @@ async def test_lists_active_companies_of_active_clients_only(async_client, db_se
     assert set(rows) == {str(TEST_ORG_ID), str(associate.id)}
     assert rows[str(associate.id)] == {
         "id": str(associate.id), "client_id": str(TEST_CLIENT_ID), "name": "Associate", "relationship": "associate",
+        "timezone": "Asia/Kolkata",
     }
 
 
@@ -45,6 +46,12 @@ async def test_needs_the_internal_token(async_client, monkeypatch):
 
 
 def test_insight_codes_are_in_the_catalog_and_members_do_not_get_them():
-    codes = {"insight.audit.read", "insight.analytics.read", "insight.report.run"}
+    codes = {
+        "insight.audit.read",
+        "insight.analytics.read",
+        "insight.report.run",
+        "insight.report.read",
+        "insight.report.manage",
+    }
     assert codes <= {code for code, _, _ in PERMISSION_CATALOG}
     assert not codes & set(member_permission_codes([code for code, _, _ in PERMISSION_CATALOG]))

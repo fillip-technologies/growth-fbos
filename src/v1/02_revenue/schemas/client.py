@@ -27,7 +27,9 @@ class ContactResponse(BaseModel):
 
 
 class ClientCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=255, description="Client display / trade name")
+    """Create a customer record (`clients` table, C2)."""
+
+    name: str = Field(..., min_length=1, max_length=255, description="Customer display / trade name")
     legal_name: str = Field(..., min_length=1, max_length=512, description="Registered business legal name")
     client_type: Literal["company", "individual", "government"] = "company"
     gstin: Optional[str] = Field(None, description="15-character GST identification number")
@@ -35,7 +37,7 @@ class ClientCreate(BaseModel):
     billing_address: Address
     owner_user_id: uuid.UUID
     source: Optional[str] = None
-    # Back-dating support: when omitted, the client is dated today.
+    # Back-dating support: when omitted, the customer record is dated today.
     created_on: Optional[PastDate] = None
 
 
@@ -85,3 +87,10 @@ class ClientMatch(BaseModel):
     status: str
     gstin: Optional[str] = None
     reasons: List[Literal["gstin", "pan", "email", "name"]]
+
+
+CustomerCreate = ClientCreate
+ProspectCustomerCreate = ProspectCreate
+CustomerUpdate = ClientUpdate
+CustomerResponse = ClientResponse
+CustomerMatch = ClientMatch

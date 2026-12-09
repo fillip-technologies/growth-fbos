@@ -10,6 +10,7 @@ WORK_UNIT_READ = "delivery.work_unit.read"
 WORK_UNIT_WRITE = "delivery.work_unit.write"
 # Install a project template on a project: its milestones, stage boards and tasks (T5).
 WORK_UNIT_INSTALL_TEMPLATE = "delivery.work_unit.install_template"
+WORK_UNIT_IMPORT = "delivery.work_unit.import"
 CHANGE_REQUEST_APPROVE = "delivery.change_request.approve"
 
 TASK_READ = "delivery.task.read"
@@ -31,6 +32,18 @@ WORKFLOW_READ = "delivery.workflow.read"
 WORKFLOW_MANAGE = "delivery.workflow.manage"
 WORKFLOW_OPERATE = "delivery.workflow.operate"
 WORKFLOW_APPROVE = "delivery.workflow.approve"
+
+# Support desk (M6).
+SUPPORT_READ = "delivery.support.read"
+SUPPORT_WRITE = "delivery.support.write"
+
+# Software development (M7).
+DEV_READ = "delivery.dev.read"
+DEV_WRITE = "delivery.dev.write"
+
+# QA & testing (M8).
+QA_READ = "delivery.qa.read"
+QA_WRITE = "delivery.qa.write"
 
 # The business summary (CEO Command Center): company-wide project counts and costs, totals only.
 SUMMARY_READ = "delivery.summary.read"

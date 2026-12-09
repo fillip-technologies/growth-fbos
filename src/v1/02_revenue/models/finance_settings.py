@@ -2,19 +2,22 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Integer, String
+from decimal import Decimal
+
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
 from database.types import UUIDType
 
 
-class FinanceSettings(Base):
+class BillingSettings(Base):
     """
-    How one organization runs billing. Without a row every setting is at its default, so an
-    organization changes nothing until it chooses to. Each behaviour that changes how money
-    flows comes in behind a setting here. Services ask `finance/policies.py`, never these
-    columns directly. Created by the migration `a3f1c7d9e2b4` (finance tax foundation).
+    How one organization runs billing (`finance_settings` table, renamed from FinanceSettings under C6).
+    Without a row every setting is at its default, so an organization changes nothing until it chooses to.
+    Each behaviour that changes how money flows comes in behind a setting here. Services ask
+    `finance/policies.py`, never these columns directly. Created by the migration `a3f1c7d9e2b4`
+    (finance tax foundation).
     """
 
     __tablename__ = "finance_settings"
@@ -43,8 +46,16 @@ class FinanceSettings(Base):
     # What the organization is when customers withhold TDS from it (company, firm, individual…):
     # some sections deduct at different rates by deductee. None: the sections' default rate.
     deductee_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    # A quotation whose discount is over this share of its subtotal (%) is approved before it is sent
+    # (gap plan C4.4, A2). Who approves is Control's policy (the unit head up to 20%, then the sales pool).
+    quotation_approval_discount_pct: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("10"), server_default="10"
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+
+
+FinanceSettings = BillingSettings

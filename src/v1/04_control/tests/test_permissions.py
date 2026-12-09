@@ -23,7 +23,8 @@ from tests.conftest import TEST_ORG_ID
 pytestmark = pytest.mark.asyncio
 
 BASE = "/api/control/v1"
-OPEN_PATHS = {"/health"}
+# The inbox shows only what waits for the caller (their own data): no permission code (C4.1).
+OPEN_PATHS = {"/health", "/v1/approvals/inbox", "/api/control/v1/approvals/inbox"}
 
 ClientAs = Callable[..., httpx.AsyncClient]
 
@@ -114,17 +115,33 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/approvals/delegations", permissions.APPROVAL_READ),
         ("get", "/approvals/policies", permissions.APPROVAL_READ),
         ("post", "/approvals/policies", permissions.APPROVAL_MANAGE),
-        ("get", "/sla/policies", permissions.SLA_READ),
-        ("post", "/sla/policies", permissions.SLA_MANAGE),
-        ("get", "/sla/instances", permissions.SLA_READ),
-        ("get", "/sla/escalations", permissions.SLA_READ),
-        ("post", f"/sla/escalations/{uuid.uuid4()}/acknowledge", permissions.SLA_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
     client = client_as(uuid.uuid4())
     res = await client.request(method.upper(), f"{BASE}{path}", json={} if method == "post" else None)
     assert_denied(res, "PERMISSION_DENIED", required_permission)
+
+
+async def test_retired_sla_routes_return_404(client_as):
+    client = client_as(
+        uuid.uuid4(),
+        permissions.APPROVAL_READ,
+        permissions.APPROVAL_WRITE,
+        permissions.APPROVAL_MANAGE,
+        permissions.SLA_READ,
+        permissions.SLA_WRITE,
+        permissions.SLA_MANAGE,
+    )
+    for method, path in (
+        ("GET", "/sla/policies"),
+        ("POST", "/sla/policies"),
+        ("GET", "/sla/instances"),
+        ("GET", "/sla/escalations"),
+        ("POST", f"/sla/escalations/{uuid.uuid4()}/acknowledge"),
+    ):
+        res = await client.request(method, f"{BASE}{path}", json={} if method == "POST" else None)
+        assert res.status_code == 404, (method, path, res.text)
 
 
 async def test_reading_approvals_does_not_allow_raising_them(client_as):

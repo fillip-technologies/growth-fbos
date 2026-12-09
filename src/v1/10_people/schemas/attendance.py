@@ -1,11 +1,20 @@
 """Pydantic schemas for Shifts, Daily Attendance, and Overtime."""
 
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+
+def _in_utc(value: datetime) -> datetime:
+    """Stored moments are UTC; the database hands them back without a zone (MySQL DATETIME)."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+# A moment as attendance returns it: always with its zone (UTC), so a client shows it in local time.
+UtcDateTime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
 # ---------------------------------------------------------
@@ -78,16 +87,16 @@ class DailyAttendanceResponse(BaseModel):
     worker_id: uuid.UUID
     shift_id: Optional[uuid.UUID] = None
     work_date: date
-    clock_in_time: Optional[datetime] = None
-    clock_out_time: Optional[datetime] = None
+    clock_in_time: Optional[UtcDateTime] = None
+    clock_out_time: Optional[UtcDateTime] = None
     working_minutes: int
     is_late: bool
     late_minutes: int
     status: str
     work_location: Optional[str] = None
     notes: Optional[str] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 # ---------------------------------------------------------
@@ -111,6 +120,8 @@ class OvertimeResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_id: uuid.UUID
+    # The employee's name, on the company-wide lists.
+    worker_name: Optional[str] = None
     daily_attendance_id: Optional[uuid.UUID] = None
     work_date: date
     raw_extra_minutes: int
@@ -121,8 +132,8 @@ class OvertimeResponse(BaseModel):
     project_task_id: Optional[uuid.UUID] = None
     reason: Optional[str] = None
     approved_by: Optional[uuid.UUID] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 # ---------------------------------------------------------
@@ -149,12 +160,14 @@ class AttendanceRegularizationResponse(BaseModel):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_id: uuid.UUID
+    # The employee's name, on the company-wide lists.
+    worker_name: Optional[str] = None
     attendance_id: Optional[uuid.UUID] = None
     work_date: date
-    requested_clock_in: Optional[datetime] = None
-    requested_clock_out: Optional[datetime] = None
+    requested_clock_in: Optional[UtcDateTime] = None
+    requested_clock_out: Optional[UtcDateTime] = None
     reason: str
     status: str
     approved_by: Optional[uuid.UUID] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime

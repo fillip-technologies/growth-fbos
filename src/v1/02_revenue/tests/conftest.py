@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from fastapi import Header
 
 from database.session import get_db_session
-from dependencies import get_actor, get_delivery_client, get_documents_client, get_identity_client
+from dependencies import get_actor, get_control_client, get_delivery_client, get_documents_client, get_identity_client
 from finance.tax.registrations import gstin_check_character
 from main import app
 from models import Base
@@ -24,6 +24,8 @@ from services.identity_client import Actor, Person
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
 TEST_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-000000218f0d")
+APPROVER_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-0000000a9900")
+AS_APPROVER = {"X-Test-User-Id": str(APPROVER_USER_ID)}
 
 
 def valid_gstin(state_code: str, pan: str = "AABCF9876L") -> str:
@@ -153,6 +155,59 @@ def fake_identity() -> FakeIdentity:
     return FakeIdentity()
 
 
+class FakeControl:
+    """
+    Stands in for control's approvals (C4.4). Every raised request is open; a decision finishes it
+    unless `steps_left` says more approvers come first. A test sets `refuse` to have control answer
+    with an error (e.g. NOT_ALLOWED_TO_DECIDE), or `down` to have it unreachable.
+    """
+
+    def __init__(self) -> None:
+        self.raised: list[dict] = []
+        self.decisions: list[dict] = []
+        self.known: set[uuid.UUID] = set()
+        self.steps_left = 0
+        self.refuse: Optional[Exception] = None
+        self.down = False
+
+    async def raise_request(self, actor, *, subject_type, subject_id, subject_version, request_type, title, context):
+        from exceptions import ApprovalsUnavailableError
+        from services.control_client import ApprovalState
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        request_id = uuid.uuid4()
+        self.known.add(request_id)
+        self.raised.append({
+            "id": request_id, "requester": actor.user_id, "subject_id": subject_id, "subject_version": subject_version,
+            "request_type": request_type, "title": title, "context": context,
+        })
+        return ApprovalState(id=request_id, status="in_progress")
+
+    async def decide(self, actor, request_id, *, decision, subject_version, comment=None):
+        from exceptions import ApprovalsUnavailableError, RevenueServiceError
+        from services.control_client import ApprovalState, DecisionOutcome
+
+        if self.down:
+            raise ApprovalsUnavailableError()
+        if request_id not in self.known:
+            raise RevenueServiceError(404, "NOT_FOUND", "Approval request not found")
+        if self.refuse is not None:
+            raise self.refuse
+        self.decisions.append({"request_id": request_id, "actor": actor.user_id, "decision": decision,
+                               "subject_version": subject_version, "comment": comment})
+        if decision == "approve" and self.steps_left > 0:
+            self.steps_left -= 1
+            return DecisionOutcome(ApprovalState(request_id, "in_progress"), step_completed=True, request_completed=False)
+        status = {"approve": "approved", "reject": "rejected", "request_revision": "revision_required"}[decision]
+        return DecisionOutcome(ApprovalState(request_id, status), step_completed=True, request_completed=True)
+
+
+@pytest.fixture
+def fake_control() -> FakeControl:
+    return FakeControl()
+
+
 @pytest_asyncio.fixture(scope="function")
 async def test_engine():
     engine = create_async_engine(
@@ -185,7 +240,8 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(
-    db_session: AsyncSession, fake_documents: FakeDocuments, fake_identity: FakeIdentity, fake_delivery: FakeDelivery
+    db_session: AsyncSession, fake_documents: FakeDocuments, fake_identity: FakeIdentity, fake_delivery: FakeDelivery,
+    fake_control: FakeControl,
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     async def override_get_db():
         yield db_session
@@ -194,9 +250,11 @@ async def async_client(
     # client, chosen with X-Organization-Id. tests/test_auth.py covers the real lookup.
     async def override_get_actor(
         x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+        x_test_user_id: Optional[uuid.UUID] = Header(None, alias="X-Test-User-Id"),
     ) -> Actor:
+        # X-Test-User-Id: act as a second person (e.g. an approver who is not the submitter).
         return Actor(
-            user_id=TEST_USER_ID,
+            user_id=x_test_user_id or TEST_USER_ID,
             organization_id=x_organization_id or TEST_ORG_ID,
             user_type="client_admin",
             name="Test Admin",
@@ -208,6 +266,7 @@ async def async_client(
     app.dependency_overrides[get_documents_client] = lambda: fake_documents
     app.dependency_overrides[get_identity_client] = lambda: fake_identity
     app.dependency_overrides[get_delivery_client] = lambda: fake_delivery
+    app.dependency_overrides[get_control_client] = lambda: fake_control
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

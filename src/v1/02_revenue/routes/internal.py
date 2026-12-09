@@ -1,17 +1,20 @@
 from datetime import date
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import func, or_, select
 
-from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
-from exceptions import InvalidDateRangeError
+from dependencies import CurrentActor, DatabaseSession, Delivery, Identity, verify_internal_caller
+from exceptions import InvalidDateRangeError, SubjectNotFoundError
+from models.client import Client
 from models.invoice import Invoice
-from schemas.revenue_feed import RevenueActualListResponse, RevenueActualRow
+from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
 from schemas.subject_access import SubjectAccessResponse
 from services.activity_service import log_from_source
+from services.invoice_service import InvoiceService
 from services.revenue_rules import REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.subject_access_service import check_subject_access
 
@@ -101,3 +104,85 @@ async def list_revenue_actuals(
             for doc in documents
         ]
     )
+
+
+class InternalClientRef(BaseModel):
+    id: uuid.UUID
+    code: str
+    external_ref: Optional[str] = None
+    name: str
+    status: str
+
+
+class InternalClientListResponse(BaseModel):
+    data: list[InternalClientRef]
+
+
+@router.get(
+    "/clients/by-code",
+    response_model=InternalClientListResponse,
+    summary="Customers of an organization looked up by code or external_ref (internal)",
+)
+async def list_clients_by_code(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    code: list[str] = Query(...),
+) -> InternalClientListResponse:
+    """Delivery checks imported projects' customer_code against Revenue's customers."""
+    wanted = list(dict.fromkeys(c.strip() for c in code if c.strip()))[:200]
+    if not wanted:
+        return InternalClientListResponse(data=[])
+    lower_wanted = {c.lower() for c in wanted}
+    clients = (
+        await session.execute(
+            select(Client).where(
+                Client.organization_id == organization_id,
+                or_(func.lower(Client.code).in_(lower_wanted), Client.external_ref.in_(wanted)),
+            )
+        )
+    ).scalars().all()
+    return InternalClientListResponse(
+        data=[
+            InternalClientRef(id=c.id, code=c.code, external_ref=c.external_ref, name=c.name, status=c.status)
+            for c in clients
+        ]
+    )
+
+
+@router.get(
+    "/report-rows/{source}",
+    response_model=ReportRowsResponse,
+    summary="Sales report rows filtered by the requesting user's invoice visibility (internal, RB-4a)",
+)
+async def list_report_rows(
+    source: str,
+    session: DatabaseSession,
+    identity: Identity,
+    delivery: Delivery,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+    issue_from: Optional[date] = Query(None),
+    issue_to: Optional[date] = Query(None),
+    status: Optional[str] = Query(None),
+    customer: Optional[str] = Query(None),
+    client_id: Optional[uuid.UUID] = Query(None),
+    after: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+) -> ReportRowsResponse:
+    if source != "sales":
+        raise SubjectNotFoundError(source)
+    actor = await identity.resolve_user_grants(user_id, organization_id)
+    rows, next_after = await InvoiceService.list_sales_report_rows(
+        session,
+        organization_id,
+        actor,
+        delivery=delivery,
+        issue_from=issue_from,
+        issue_to=issue_to,
+        status=status,
+        customer=customer,
+        client_id=client_id,
+        after=after,
+        limit=limit,
+    )
+    return ReportRowsResponse(rows=rows, next_after=next_after)

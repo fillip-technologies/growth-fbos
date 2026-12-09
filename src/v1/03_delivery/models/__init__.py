@@ -19,6 +19,10 @@ from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
 from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Transition
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitService
+from models.project_import import ProjectImport, ProjectImportRow
+from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
+from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import Baseline, ProgressSnapshot, StatusHistory
 
@@ -38,6 +42,8 @@ __all__ = [
     "WorkTemplate",
     "WorkTemplateVersion",
     "WorkUnit",
+    "ProjectImport",
+    "ProjectImportRow",
     "WorkUnitService",
     "WorkUnitMember",
     "Phase",
@@ -82,4 +88,18 @@ __all__ = [
     "TaskReview",
     "TaskComment",
     "TaskStatusHistory",
+    # Support desk (M6)
+    "SupportSlaPolicy",
+    "SupportTicket",
+    "SupportTicketComment",
+    # Software development (M7)
+    "DevSprint",
+    "DevRequirement",
+    "DevRelease",
+    # QA & testing (M8)
+    "QaTestCase",
+    "QaTestRun",
+    "QaTestRunResult",
+    "QaDefect",
+    "QaReleaseSignoff",
 ]

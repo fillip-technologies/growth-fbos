@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import ConflictError, ValidationFailedError, WorkerNotFoundError
 from models.absence import LeaveAccrualLedger, LeavePlan, LeaveRequest
 from models.worker import Worker
+from services import leave_approvals
+from services.leave_approvals import LeaveApprovals
 from schemas.absence import (
     BalanceAdjustmentRequest,
     LeaveBalanceSummary,
@@ -147,7 +149,9 @@ async def submit_leave_request(
     session: AsyncSession,
     organization_id: uuid.UUID,
     data: LeaveRequestCreate,
+    approvals: Optional[LeaveApprovals] = None,
 ) -> LeaveRequest:
+    """Checked here (dates, balance), then raised in control for its approvers; 503 and nothing saved when control is down."""
     worker = await session.get(Worker, data.worker_id)
     if not worker or worker.organization_id != organization_id:
         raise WorkerNotFoundError("Worker not found")
@@ -189,6 +193,7 @@ async def submit_leave_request(
         )
 
     leave_req = LeaveRequest(
+        id=uuid.uuid4(),
         organization_id=organization_id,
         worker_id=data.worker_id,
         leave_plan_id=data.leave_plan_id,
@@ -198,6 +203,8 @@ async def submit_leave_request(
         reason=data.reason,
         status="pending",
     )
+    requester = approvals.actor.user_id if approvals is not None else None
+    leave_req.approval_request_id = await leave_approvals.raise_request(session, approvals, leave_req, worker, requester)
     session.add(leave_req)
     await session.flush()
     await session.refresh(leave_req)
@@ -230,18 +237,32 @@ async def list_leave_requests(
     worker_id: Optional[uuid.UUID] = None,
     status: Optional[str] = None,
     worker_ids=None,
-) -> List[LeaveRequest]:
-    """`worker_ids` (a subquery) narrows the list to the employees the caller reaches."""
-    query = select(LeaveRequest).where(LeaveRequest.organization_id == organization_id)
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> tuple[list[tuple[LeaveRequest, str]], int]:
+    """
+    (request, employee name) newest first, and how many match in all. `worker_ids` (a subquery)
+    narrows the list to the employees the caller reaches; `limit`/`offset` page it.
+    """
+    conditions = [LeaveRequest.organization_id == organization_id]
     if worker_ids is not None:
-        query = query.where(LeaveRequest.worker_id.in_(worker_ids))
+        conditions.append(LeaveRequest.worker_id.in_(worker_ids))
     if worker_id:
-        query = query.where(LeaveRequest.worker_id == worker_id)
+        conditions.append(LeaveRequest.worker_id == worker_id)
     if status:
-        query = query.where(LeaveRequest.status == status)
-    query = query.order_by(desc(LeaveRequest.created_at))
-    result = await session.execute(query)
-    return list(result.scalars().all())
+        conditions.append(LeaveRequest.status == status)
+    total = (await session.execute(select(func.count()).select_from(LeaveRequest).where(*conditions))).scalar_one()
+    query = (
+        select(LeaveRequest, Worker.first_name, Worker.last_name)
+        .join(Worker, Worker.id == LeaveRequest.worker_id)
+        .where(*conditions)
+        .order_by(desc(LeaveRequest.created_at), desc(LeaveRequest.id))
+        .offset(offset)
+    )
+    if limit is not None:
+        query = query.limit(limit)
+    rows = (await session.execute(query)).all()
+    return [(row[0], f"{row[1] or ''} {row[2] or ''}".strip()) for row in rows], total
 
 
 async def approve_leave_request(
@@ -250,11 +271,17 @@ async def approve_leave_request(
     request_id: uuid.UUID,
     approver_id: uuid.UUID,
     approved: bool,
+    approvals: Optional[LeaveApprovals] = None,
 ) -> LeaveRequest:
+    """
+    Control decides whether the caller may decide it (gap plan C4.3); the request is approved (and the
+    days debited) or rejected once control's request is finished. One step of several: still pending.
+    """
     leave_req = await get_leave_request(session, organization_id, request_id, lock=True)
 
     if leave_req.status != "pending":
         raise ConflictError(f"Leave request is already {leave_req.status}")
+    worker = await session.get(Worker, leave_req.worker_id)
 
     if approved:
         current_balance = await get_leave_balance(
@@ -265,6 +292,13 @@ async def approve_leave_request(
                 "days_count",
                 f"Insufficient leave balance: requested {leave_req.days_count} days, available {current_balance} days",
             )
+    outcome = await leave_approvals.decide(session, approvals, leave_req, worker, "approve" if approved else "reject")
+    if not outcome.request_completed:
+        await session.flush()
+        await session.refresh(leave_req)
+        return leave_req
+
+    if approved:
         leave_req.status = "approved"
         leave_req.approved_by = approver_id
         # Post double-entry deduction to ledger
