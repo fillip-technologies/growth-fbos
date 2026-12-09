@@ -28,6 +28,8 @@ from services.identity_client import (
     EmploymentState,
     IdentityEmployee,
     IdentityEmployeePage,
+    IdentityOrgUnit,
+    ProvisionedUser,
     RoleOption,
     UnitHead,
 )
@@ -61,6 +63,9 @@ class FakeIdentity:
         # made-up ids; a test that checks the refusal turns this off.
         self.any_login_is_an_employee = True
         self.timezones: dict[uuid.UUID, str] = {}  # organization id -> IANA zone; none known: the default
+        self.units_by_code: dict[str, IdentityOrgUnit] = {}
+        self.taken_emails: set[str] = set()
+        self.provisioned_users: list[dict] = []
 
     async def list_employees(self, organization_id, *, search=None, user_ids=None, limit=50, offset=0):
         self.employee_calls += 1
@@ -110,6 +115,59 @@ class FakeIdentity:
 
     async def organization_timezones(self) -> dict[uuid.UUID, str]:
         return dict(self.timezones)
+
+    def add_unit(self, code: str, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None) -> uuid.UUID:
+        unit = IdentityOrgUnit(id=unit_id or uuid.uuid4(), code=code, name=name, status=status)
+        self.units_by_code[code.lower()] = unit
+        return unit.id
+
+    async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        wanted = {c.strip().lower() for c in codes}
+        return {k: v for k, v in self.units_by_code.items() if k in wanted}
+
+    async def emails_taken(self, emails: list[str]) -> set[str]:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        wanted = {e.strip().lower() for e in emails}
+        existing = {e.email.lower() for e in self.employees.values()} | {e.lower() for e in self.taken_emails}
+        return wanted & existing
+
+    async def provision_user_without_invite(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        name: str,
+        email: str,
+        phone: Optional[str] = None,
+        employee_code: Optional[str] = None,
+        home_unit_id: Optional[uuid.UUID] = None,
+        manager_user_id: Optional[uuid.UUID] = None,
+    ) -> ProvisionedUser:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        low = email.strip().lower()
+        if low in {e.email.lower() for e in self.employees.values()} | {e.lower() for e in self.taken_emails}:
+            from exceptions import PeopleServiceError
+
+            raise PeopleServiceError(409, "EMAIL_ALREADY_EXISTS", "A user with this email already exists")
+        self.taken_emails.add(low)
+        uid = uuid.uuid4()
+        self.provisioned_users.append(
+            {
+                "user_id": uid,
+                "organization_id": organization_id,
+                "name": name,
+                "email": low,
+                "phone": phone,
+                "employee_code": employee_code,
+                "home_unit_id": home_unit_id,
+                "manager_user_id": manager_user_id,
+                "invited": False,
+            }
+        )
+        return ProvisionedUser(user_id=uid, email=low, status="invited")
 
 
 @pytest.fixture

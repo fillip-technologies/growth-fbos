@@ -19,7 +19,9 @@ from exceptions import AuthServiceUnavailableError, PeopleServiceError, Permissi
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 EMPLOYEES_PATH = "/api/identity/v1/internal/people/employees"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
+ORG_UNITS_BY_CODE_PATH = "/api/identity/v1/internal/org-units/by-code"
 EMPLOYMENT_PATH = "/api/identity/v1/internal/people/users"
+EMAILS_TAKEN_PATH = "/api/identity/v1/internal/people/emails-taken"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 ROLES_PATH = "/api/identity/v1/internal/people/roles"
 ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
@@ -40,6 +42,7 @@ ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
     "people.separation.manage",
     "people.role_change.approve",
     "people.role_change.manage",
+    "people.worker.import",
 ])
 
 
@@ -102,6 +105,21 @@ class UnitHead:
     unit_id: uuid.UUID
     name: str
     head_user_id: Optional[uuid.UUID] = None
+
+
+@dataclass(frozen=True)
+class IdentityOrgUnit:
+    id: uuid.UUID
+    code: str
+    name: str
+    status: str
+
+
+@dataclass(frozen=True)
+class ProvisionedUser:
+    user_id: uuid.UUID
+    email: str
+    status: str
 
 
 @dataclass(frozen=True)
@@ -311,6 +329,61 @@ class IdentityClient:
         headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
         body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
         return {uuid.UUID(row["id"]): row["timezone"] for row in body["data"] if row.get("timezone")}
+
+    async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
+        if not codes:
+            return {}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(
+            ORG_UNITS_BY_CODE_PATH,
+            headers=headers,
+            params=[("organization_id", str(organization_id)), *(("code", c) for c in codes)],
+        )
+        return {
+            row["code"].lower(): IdentityOrgUnit(
+                id=uuid.UUID(row["id"]), code=row["code"], name=row["name"], status=row["status"]
+            )
+            for row in body["data"]
+        }
+
+    async def emails_taken(self, emails: list[str]) -> set[str]:
+        if not emails:
+            return set()
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(
+            EMAILS_TAKEN_PATH,
+            headers=headers,
+            params=[("email", e) for e in emails],
+        )
+        return {e.lower() for e in body["taken"]}
+
+    async def provision_user_without_invite(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        name: str,
+        email: str,
+        phone: Optional[str] = None,
+        employee_code: Optional[str] = None,
+        home_unit_id: Optional[uuid.UUID] = None,
+        manager_user_id: Optional[uuid.UUID] = None,
+    ) -> ProvisionedUser:
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(
+            EMPLOYMENT_PATH,
+            headers=headers,
+            method="POST",
+            params={"organization_id": str(organization_id)},
+            json={
+                "name": name,
+                "email": email,
+                "phone": phone,
+                "employee_code": employee_code,
+                "home_unit_id": str(home_unit_id) if home_unit_id else None,
+                "manager_user_id": str(manager_user_id) if manager_user_id else None,
+            },
+        )
+        return ProvisionedUser(user_id=uuid.UUID(body["user_id"]), email=body["email"], status=body["status"])
 
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None,

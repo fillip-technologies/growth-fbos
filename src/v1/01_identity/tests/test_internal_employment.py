@@ -197,3 +197,51 @@ async def test_employees_come_with_their_roles_earliest_first_without_the_ones_p
     assert [r["code"] for r in by_name["Asha"]["roles"]] == ["sales_manager", "trainer"]  # not job_access: it follows the job
     assert by_name["Asha"]["roles"][0]["name"] == "Sales_Manager"  # the role's name, as set up in Identity
     assert by_name["Bina"]["roles"] == []
+
+
+@pytest.mark.asyncio
+async def test_provision_user_without_invite_creates_login_with_zero_emails_and_blocks_duplicates(
+    async_client, db_session, monkeypatch
+):
+    from models.auth import UserCredential
+    from services import email_service
+
+    sent: list = []
+    async def fake_send(*a, **kw):
+        sent.append(a)
+        return False
+    monkeypatch.setattr(email_service.email_service, "send", fake_send)
+
+    unit = await make_unit(async_client, "HR-UNIT", "branch")
+    res = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={
+            "name": "Meera Nair",
+            "email": "Meera@Company.in",
+            "phone": "+919876543210",
+            "employee_code": "EMP-42",
+            "home_unit_id": unit,
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert (body["email"], body["status"]) == ("meera@company.in", "invited")
+    assert sent == []
+
+    cred = await db_session.get(UserCredential, uuid.UUID(body["user_id"]))
+    assert cred is not None and cred.invitation_token is None
+
+    # Duplicate email refused.
+    dup = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={"name": "Meera 2", "email": "meera@company.in"},
+    )
+    assert dup.status_code == 409 and dup.json()["code"] == "EMAIL_ALREADY_EXISTS"
+
+    # Emails-taken lookup finds her cleanly.
+    taken = await async_client.get(
+        f"{API}/internal/people/emails-taken", params={"email": ["MEERA@company.in", "free@company.in"]}
+    )
+    assert taken.status_code == 200 and taken.json()["taken"] == ["meera@company.in"]

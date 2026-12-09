@@ -3,7 +3,7 @@
 import uuid
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class ManagedRole(BaseModel):
@@ -114,3 +114,30 @@ class CanGrantRequest(BaseModel):
 
 class CanGrantResponse(BaseModel):
     not_grantable: list[str] = []  # roles the requester could not grant themselves
+
+
+class InternalProvisionUserRequest(BaseModel):
+    """Create an Identity employee user during HR CSV import without sending an invite email (I6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=255)
+    email: EmailStr
+    phone: Optional[str] = Field(None, max_length=50)
+    employee_code: Optional[str] = Field(None, max_length=100)
+    home_unit_id: Optional[uuid.UUID] = None
+    manager_user_id: Optional[uuid.UUID] = None
+
+
+class InternalProvisionUserResponse(BaseModel):
+    user_id: uuid.UUID
+    organization_id: uuid.UUID
+    email: str
+    name: str
+    employee_code: Optional[str] = None
+    home_unit_id: Optional[uuid.UUID] = None
+    status: str
+
+
+class EmailsTakenResponse(BaseModel):
+    taken: list[str] = []

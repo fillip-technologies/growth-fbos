@@ -11,9 +11,12 @@ from schemas.people_sync import (
     AdoptRolesResponse,
     CanGrantRequest,
     CanGrantResponse,
+    EmailsTakenResponse,
     EmploymentDeclaration,
     EmploymentStatesResponse,
     EmploymentSyncResponse,
+    InternalProvisionUserRequest,
+    InternalProvisionUserResponse,
     RoleOptionsResponse,
 )
 from services import people_sync
@@ -108,3 +111,36 @@ async def check_role_grants(
     """A read: nothing is granted. People adds an Identity admin to the approval when the requester could not grant."""
     verify_internal_caller(x_fbos_internal_token)
     return await people_sync.can_grant(db, organization_id, check)
+
+
+@router.get(
+    "/people/emails-taken",
+    response_model=EmailsTakenResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Which of these emails already belong to an Identity user (internal)",
+)
+async def list_emails_taken(
+    email: list[str] = Query(..., description="Emails to check"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> EmailsTakenResponse:
+    """Used by People CSV import check step before creating logins (`create_login=yes`)."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await people_sync.emails_taken(db, email)
+
+
+@router.post(
+    "/people/users",
+    response_model=InternalProvisionUserResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create an employee login without sending an invitation (internal)",
+)
+async def provision_user_without_invite(
+    payload: InternalProvisionUserRequest,
+    organization_id: uuid.UUID = Query(..., description="The organization the user belongs to"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> InternalProvisionUserResponse:
+    """Used by People CSV import (`create_login=yes`, I6/Q2); creates login without mailing an invitation."""
+    verify_internal_caller(x_fbos_internal_token)
+    return await people_sync.provision_user_without_invite(db, organization_id, payload)

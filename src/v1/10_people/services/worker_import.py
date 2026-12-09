@@ -1,0 +1,918 @@
+"""
+People check-first CSV imports (I6: people; D-6/D-7/D-8 extend kinds cleanly for leave_balances,
+salary_structures, and bank_details).
+
+Rules:
+- Every row is checked in batches <= 500 without writing to employee tables; then `/run`
+  writes all checked rows together in one transaction.
+- Decision Q2: Records only by default (`create_login=no`). With `create_login=yes`, creates
+  the Identity user without sending an invitation email; exited staff NEVER get a login.
+- Manager references resolve in a second pass after workers exist so row order does not fail.
+- Writes one `imported` timeline event per created/updated employee and sends zero notifications.
+"""
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+import re
+from typing import Optional
+import uuid
+
+from fastapi import status
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from exceptions import PeopleServiceError
+from models.worker import Worker, WorkerTimelineEvent
+from models.worker_import import WorkerImport, WorkerImportRow
+from schemas.worker_import import (
+    ColumnFormat,
+    RowProblem,
+    StartedByRef,
+    WorkerImportCreate,
+    WorkerImportFormat,
+    WorkerImportKind,
+    WorkerImportResponse,
+    WorkerImportRowInput,
+    WorkerImportRowResponse,
+    WorkerImportRowsPage,
+)
+from services.codes import next_worker_code
+from services.identity_client import Actor, IdentityClient, IdentityOrgUnit
+from services.posts import start_primary_post
+
+MAX_FILE_ROWS = 10_000
+MAX_BATCH_ROWS = 500
+LOOKUP_BATCH_SIZE = 200
+DATE_FORMATS = ["YYYY-MM-DD", "DD/MM/YYYY"]
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PHONE_CHARACTERS = re.compile(r"^[\d\s+\-().]+$")
+_CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-_.]*$")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_INDIAN_DATE = re.compile(r"^\d{2}/\d{2}/\d{4}$")
+
+EMPLOYMENT_TYPES = ("full_time", "part_time", "contractor", "intern", "freelancer")
+WORKER_STATUSES = ("active", "probation", "on_leave", "noticed", "exited")
+BOOL_YES = {"yes", "y", "true", "1"}
+BOOL_NO = {"no", "n", "false", "0", ""}
+
+
+class WorkerImportNotFoundError(PeopleServiceError):
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "WORKER_IMPORT_NOT_FOUND", f"Worker import '{import_id}' not found")
+
+
+class WorkerImportClosedError(PeopleServiceError):
+    def __init__(self, import_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "WORKER_IMPORT_CLOSED",
+            f"This import is already {import_status}. Start a new import to bring the file in again.",
+        )
+
+
+class WorkerImportTooManyRowsError(PeopleServiceError):
+    def __init__(self, total_rows: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "WORKER_IMPORT_TOO_MANY_ROWS",
+            f"This import was started for {total_rows} rows, and more were sent.",
+        )
+
+
+class WorkerImportNotCheckedError(PeopleServiceError):
+    def __init__(self, checked: int, total: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "WORKER_IMPORT_NOT_CHECKED",
+            f"Only {checked} of {total} rows are checked. Check the whole file before importing it.",
+        )
+
+
+class WorkerImportHasErrorsError(PeopleServiceError):
+    def __init__(self, error_rows: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "WORKER_IMPORT_HAS_ERRORS",
+            f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true.",
+        )
+
+
+class WorkerImportFailedError(PeopleServiceError):
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "WORKER_IMPORT_FAILED",
+            "The import failed and nothing was imported. Try again; if it fails again, tell your administrator.",
+        )
+
+
+PEOPLE_COLUMNS: list[ColumnFormat] = [
+    ColumnFormat(key="external_ref", label="External reference", required="no", example="OLD-EMP-101",
+                 description="Employee id in the earlier system. Re-importing matches it instead of duplicating."),
+    ColumnFormat(key="worker_code", label="Employee code", required="no", example="EMP-101",
+                 description="Unique employee code (generated as EMP-YYYY-NNNN when blank)."),
+    ColumnFormat(key="first_name", label="First name", required="yes", example="Priya",
+                 description="Employee first name (or provide full 'name' column)."),
+    ColumnFormat(key="last_name", label="Last name", required="no", example="Sharma",
+                 description="Employee last name."),
+    ColumnFormat(key="work_email", label="Work email", required="yes", example="priya@company.in",
+                 description="Unique work email address."),
+    ColumnFormat(key="personal_email", label="Personal email", required="no", example="priya.p@gmail.com",
+                 description="Optional personal email."),
+    ColumnFormat(key="phone", label="Phone", required="no", example="9876543210",
+                 description="Phone number (10-digit numbers have +91 added)."),
+    ColumnFormat(key="date_of_birth", label="Date of birth", required="no", example="1994-07-12",
+                 description="Birth date (YYYY-MM-DD or DD/MM/YYYY)."),
+    ColumnFormat(key="gender", label="Gender", required="no", example="female",
+                 description="Optional gender label."),
+    ColumnFormat(key="unit_code", label="Department / unit code", required="no", example="SALES",
+                 description="Organization unit code in Identity."),
+    ColumnFormat(key="designation", label="Designation", required="yes", example="Senior Engineer",
+                 description="Job role / designation title."),
+    ColumnFormat(key="job_title", label="Job title", required="no", example="Backend Engineer",
+                 description="Specific job title; defaults to designation."),
+    ColumnFormat(key="manager_code", label="Manager code", required="no", example="EMP-001",
+                 description="worker_code or external_ref of reporting manager (resolved in second pass)."),
+    ColumnFormat(key="employment_type", label="Employment type", required="no", allowed=list(EMPLOYMENT_TYPES),
+                 example="full_time", description="Defaults to full_time."),
+    ColumnFormat(key="status", label="Status", required="no", allowed=list(WORKER_STATUSES), example="active",
+                 description="active, probation, on_leave, noticed, or exited; defaults to active."),
+    ColumnFormat(key="date_of_joining", label="Date of joining", required="yes", example="2023-04-01",
+                 description="Joining date (YYYY-MM-DD or DD/MM/YYYY), not in the future."),
+    ColumnFormat(key="probation_end_date", label="Probation end date", required="no", example="2023-10-01",
+                 description="On or after date_of_joining."),
+    ColumnFormat(key="confirmation_date", label="Confirmation date", required="no", example="2023-10-02",
+                 description="On or after date_of_joining."),
+    ColumnFormat(key="resignation_date", label="Resignation date", required="no", example="2025-11-01",
+                 description="On or after date_of_joining, not in the future."),
+    ColumnFormat(key="last_working_date", label="Last working date", required="no", example="2025-12-31",
+                 description="On or after date_of_joining."),
+    ColumnFormat(key="create_login", label="Create login", required="no", allowed=["yes", "no"], example="no",
+                 description="Create Identity login without sending an invite; defaults to no. Ignored for exited staff."),
+]
+
+PEOPLE_FORMAT = WorkerImportFormat(
+    kind="people",
+    columns=PEOPLE_COLUMNS,
+    date_formats=DATE_FORMATS,
+    max_rows=MAX_FILE_ROWS,
+    max_batch_rows=MAX_BATCH_ROWS,
+    rules=[
+        "A CSV file in UTF-8, with the column names in the first row.",
+        "One employee per row (at most 10,000 rows per file).",
+        "By default only People employee records are imported (`create_login=no`); setting `create_login=yes` creates Identity logins without sending invitation emails.",
+        "Exited employees (`status=exited`) never get a login.",
+        "Manager references (`manager_code`) are resolved in a second pass, so managers may appear anywhere in the file.",
+    ],
+    template_csv="\n".join([
+        "external_ref,worker_code,first_name,last_name,work_email,phone,unit_code,designation,manager_code,employment_type,status,date_of_joining,create_login",
+        "EXT-1,EMP-001,Asha,Rao,asha@company.in,9876543210,SALES,Head of Sales,,full_time,active,2022-01-10,no",
+        "EXT-2,EMP-002,Vikram,Sen,vikram@company.in,9811122233,SALES,Account Executive,EMP-001,full_time,active,15/06/2024,no",
+    ]) + "\n",
+)
+
+
+def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
+    if kind == "people":
+        return PEOPLE_FORMAT
+    raise WorkerImportNotFoundError(uuid.UUID(int=0))
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def column_key(header: str) -> str:
+    return re.sub(r"_+", "_", re.sub(r"[\s\-]+", "_", header.strip().lower())).strip("_")
+
+
+def parse_date(text: str) -> date:
+    if _ISO_DATE.match(text):
+        return date.fromisoformat(text)
+    if _INDIAN_DATE.match(text):
+        day, month, year = (int(p) for p in text.split("/"))
+        return date(year, month, day)
+    raise ValueError(text)
+
+
+@dataclass
+class CheckedRow:
+    data: dict = field(default_factory=dict)
+    errors: list[RowProblem] = field(default_factory=list)
+    warnings: list[RowProblem] = field(default_factory=list)
+
+    def error(self, column: Optional[str], message: str) -> None:
+        self.errors.append(RowProblem(column=column, message=message))
+
+    def warn(self, column: Optional[str], message: str) -> None:
+        self.warnings.append(RowProblem(column=column, message=message))
+
+
+def _cells(values: dict[str, Optional[str]]) -> dict[str, str]:
+    cells: dict[str, str] = {}
+    for header, value in values.items():
+        text = (value or "").strip()
+        if text:
+            cells[column_key(header)] = text
+    return cells
+
+
+def _text(row: CheckedRow, cells: dict[str, str], key: str, length: int) -> Optional[str]:
+    value = cells.get(key)
+    if value is not None and len(value) > length:
+        row.warn(key, f"Longer than {length} characters; the rest is cut off.")
+        value = value[:length]
+    return value
+
+
+def _date(row: CheckedRow, cells: dict[str, str], key: str) -> Optional[date]:
+    raw = cells.get(key)
+    if raw is None:
+        return None
+    try:
+        return parse_date(raw)
+    except ValueError:
+        row.error(key, f"'{raw}' is not a date: write it as YYYY-MM-DD or DD/MM/YYYY.")
+        return None
+
+
+def _phone(row: CheckedRow, raw: str) -> Optional[str]:
+    if not _PHONE_CHARACTERS.match(raw):
+        row.error("phone", f"'{raw}' is not a phone number.")
+        return None
+    digits = re.sub(r"\D", "", raw)
+    if not 7 <= len(digits) <= 15:
+        row.error("phone", f"'{raw}' needs 7 to 15 digits.")
+        return None
+    if raw.startswith("+"):
+        return f"+{digits}"
+    if len(digits) == 10:
+        row.warn("phone", f"+91 added: {raw} is stored as +91{digits}.")
+        return f"+91{digits}"
+    return digits
+
+
+def check_people_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
+    row = CheckedRow()
+    cells = _cells(values)
+    data = row.data
+
+    data["external_ref"] = _text(row, cells, "external_ref", 100)
+    if data["external_ref"] is None:
+        row.warn("external_ref", "No external_ref: importing this file again would add this employee twice.")
+
+    wcode = _text(row, cells, "worker_code", 50) or _text(row, cells, "employee_code", 50)
+    if wcode is not None and not _CODE.match(wcode):
+        row.error("worker_code", f"'{wcode}' is not a valid code: use letters, digits, -, _, or . only.")
+        wcode = None
+    data["worker_code"] = wcode
+
+    first_name = _text(row, cells, "first_name", 100)
+    last_name = _text(row, cells, "last_name", 100) or ""
+    if not first_name and cells.get("name"):
+        parts = cells["name"].split(None, 1)
+        first_name = parts[0][:100]
+        if len(parts) > 1 and not last_name:
+            last_name = parts[1][:100]
+    if not first_name:
+        row.error("first_name", "first_name is needed.")
+    data["first_name"] = first_name
+    data["last_name"] = last_name
+    data["display_name"] = f"{first_name or ''} {last_name}".strip() or None
+
+    work_email = _text(row, cells, "work_email", 255)
+    if not work_email:
+        row.error("work_email", "work_email is needed.")
+    elif not _EMAIL.match(work_email):
+        row.error("work_email", f"'{work_email}' is not an email address.")
+        work_email = None
+    data["work_email"] = work_email.lower() if work_email else None
+
+    pemail = _text(row, cells, "personal_email", 255)
+    if pemail and not _EMAIL.match(pemail):
+        row.error("personal_email", f"'{pemail}' is not an email address.")
+        pemail = None
+    data["personal_email"] = pemail.lower() if pemail else None
+
+    phone_raw = cells.get("phone")
+    data["phone"] = _phone(row, phone_raw) if phone_raw else None
+
+    dob = _date(row, cells, "date_of_birth")
+    if dob and dob >= today:
+        row.error("date_of_birth", "date_of_birth must be in the past.")
+        dob = None
+    data["date_of_birth"] = dob.isoformat() if dob else None
+    data["gender"] = _text(row, cells, "gender", 50)
+
+    data["unit_code"] = _text(row, cells, "unit_code", 100)
+    data["unit_id"] = None
+
+    designation = _text(row, cells, "designation", 255)
+    if not designation:
+        row.error("designation", "designation is needed.")
+    data["designation"] = designation
+    data["job_title"] = _text(row, cells, "job_title", 255) or designation
+
+    data["manager_code"] = _text(row, cells, "manager_code", 100)
+
+    emp_type = column_key(cells.get("employment_type", "")) or "full_time"
+    if emp_type not in EMPLOYMENT_TYPES:
+        row.error("employment_type", f"'{cells['employment_type']}' must be {', '.join(EMPLOYMENT_TYPES)}.")
+    data["employment_type"] = emp_type
+
+    wstatus = column_key(cells.get("status", "")) or "active"
+    if wstatus not in WORKER_STATUSES:
+        row.error("status", f"'{cells['status']}' must be {', '.join(WORKER_STATUSES)}.")
+    data["status"] = wstatus
+
+    doj = _date(row, cells, "date_of_joining")
+    if doj is None and "date_of_joining" not in cells:
+        row.error("date_of_joining", "date_of_joining is needed.")
+    elif doj and doj > today:
+        row.error("date_of_joining", "date_of_joining cannot be in the future.")
+    data["date_of_joining"] = doj.isoformat() if doj else None
+
+    for key in ("probation_end_date", "confirmation_date", "resignation_date", "last_working_date"):
+        dval = _date(row, cells, key)
+        if dval and doj and dval < doj:
+            row.error(key, f"{key} cannot be before date_of_joining.")
+        if key == "resignation_date" and dval and dval > today:
+            row.error(key, "resignation_date cannot be in the future.")
+        data[key] = dval.isoformat() if dval else None
+
+    raw_login = cells.get("create_login", "").lower()
+    if raw_login not in BOOL_YES | BOOL_NO:
+        row.error("create_login", f"'{cells['create_login']}' is not yes or no.")
+    wants_login = raw_login in BOOL_YES
+    if wants_login and wstatus == "exited":
+        wants_login = False
+        row.warn("create_login", "Exited staff never get a login; create_login ignored.")
+    data["create_login"] = wants_login
+
+    # Quick self-manager check if matching external_ref or worker_code on this row.
+    mcode = data["manager_code"]
+    if mcode and (
+        (data["worker_code"] and mcode.lower() == data["worker_code"].lower())
+        or (data["external_ref"] and mcode == data["external_ref"])
+    ):
+        row.error("manager_code", "An employee cannot be their own manager.")
+
+    return row
+
+
+# --- Starting, reading ---------------------------------------------------------------------
+
+
+async def _import_in_org(
+    session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, lock: bool = False
+) -> WorkerImport:
+    query = select(WorkerImport).where(WorkerImport.id == import_id, WorkerImport.organization_id == org_id)
+    job = (await session.execute(query.with_for_update() if lock else query)).scalars().first()
+    if job is None:
+        raise WorkerImportNotFoundError(import_id)
+    return job
+
+
+async def to_response(
+    session: AsyncSession, job: WorkerImport, started_by_name: Optional[str] = None
+) -> WorkerImportResponse:
+    counts = dict(
+        (
+            await session.execute(
+                select(WorkerImportRow.action, func.count())
+                .where(WorkerImportRow.import_id == job.id)
+                .group_by(WorkerImportRow.action)
+            )
+        ).all()
+    )
+    return WorkerImportResponse(
+        id=job.id,
+        kind=job.kind,
+        file_name=job.file_name,
+        status=job.status,
+        total_rows=job.total_rows,
+        update_existing=job.update_existing,
+        checked_rows=sum(counts.values()),
+        to_create=counts.get("create", 0),
+        to_update=counts.get("update", 0),
+        to_skip=counts.get("skip", 0),
+        error_rows=counts.get("error", 0),
+        created=job.created,
+        updated=job.updated,
+        skipped=job.skipped,
+        failure=job.failure,
+        started_by=StartedByRef(id=job.started_by, name=started_by_name or "Someone"),
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        version=job.version,
+    )
+
+
+def row_response(row: WorkerImportRow) -> WorkerImportRowResponse:
+    data = row.data or {}
+    return WorkerImportRowResponse(
+        row_no=row.row_no,
+        external_ref=row.external_ref,
+        worker_code=data.get("worker_code"),
+        display_name=data.get("display_name"),
+        summary=data.get("summary"),
+        action=row.action,
+        errors=[RowProblem(**p) for p in row.errors or []],
+        warnings=[RowProblem(**p) for p in row.warnings or []],
+        outcome=row.outcome,
+        worker_id=row.worker_id,
+    )
+
+
+async def start(session: AsyncSession, actor: Actor, data: WorkerImportCreate) -> WorkerImport:
+    job = WorkerImport(
+        organization_id=actor.organization_id,
+        kind=data.kind,
+        file_name=data.file_name,
+        status="checking",
+        total_rows=data.total_rows,
+        update_existing=data.update_existing,
+        created=0,
+        updated=0,
+        skipped=0,
+        started_by=actor.user_id,
+        started_at=_now(),
+        version=1,
+    )
+    session.add(job)
+    await session.flush()
+    return job
+
+
+async def get(session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID) -> WorkerImport:
+    return await _import_in_org(session, org_id, import_id)
+
+
+async def list_imports(
+    session: AsyncSession, org_id: uuid.UUID, kind: Optional[WorkerImportKind], limit: int
+) -> list[WorkerImport]:
+    query = select(WorkerImport).where(WorkerImport.organization_id == org_id)
+    if kind:
+        query = query.where(WorkerImport.kind == kind)
+    query = query.order_by(WorkerImport.started_at.desc()).limit(limit)
+    return list((await session.execute(query)).scalars())
+
+
+async def list_rows(
+    session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, problems_only: bool, after_row: int, limit: int
+) -> WorkerImportRowsPage:
+    await _import_in_org(session, org_id, import_id)
+    query = (
+        select(WorkerImportRow)
+        .where(WorkerImportRow.import_id == import_id, WorkerImportRow.row_no > after_row)
+        .order_by(WorkerImportRow.row_no)
+    )
+    page: list[WorkerImportRow] = []
+    for row in (await session.execute(query)).scalars():
+        if problems_only and not (row.errors or row.warnings):
+            continue
+        page.append(row)
+        if len(page) > limit:
+            break
+    has_more = len(page) > limit
+    page = page[:limit]
+    return WorkerImportRowsPage(data=[row_response(r) for r in page], next_after_row=page[-1].row_no if has_more else None)
+
+
+# --- Checking ------------------------------------------------------------------------------
+
+
+async def _lookup_units(identity: IdentityClient, org_id: uuid.UUID, codes: set[str]) -> dict[str, IdentityOrgUnit]:
+    found: dict[str, IdentityOrgUnit] = {}
+    ordered = sorted(codes)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        units = await identity.org_units_by_code(org_id, ordered[start_at : start_at + LOOKUP_BATCH_SIZE])
+        found.update(units)
+    return found
+
+
+async def _lookup_taken_emails(identity: IdentityClient, emails: set[str]) -> set[str]:
+    taken: set[str] = set()
+    ordered = sorted(emails)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        taken.update(await identity.emails_taken(ordered[start_at : start_at + LOOKUP_BATCH_SIZE]))
+    return taken
+
+
+def _has_manager_cycle(start_key: str, manager_edges: dict[str, Optional[str]]) -> bool:
+    seen = {start_key}
+    cur = manager_edges.get(start_key)
+    while cur:
+        if cur in seen:
+            return True
+        seen.add(cur)
+        cur = manager_edges.get(cur)
+    return False
+
+
+async def check_rows(
+    session: AsyncSession,
+    identity: IdentityClient,
+    actor: Actor,
+    import_id: uuid.UUID,
+    rows: list[WorkerImportRowInput],
+) -> tuple[WorkerImport, list[WorkerImportRow]]:
+    job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
+    if job.status != "checking":
+        raise WorkerImportClosedError(job.status)
+
+    by_row_no = {r.row_no: r for r in rows}
+    row_nos = set(by_row_no)
+    others = (
+        await session.execute(
+            select(func.count()).where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.not_in(row_nos))
+        )
+    ).scalar_one()
+    if others + len(by_row_no) > job.total_rows:
+        raise WorkerImportTooManyRowsError(job.total_rows)
+
+    if job.kind == "people":
+        kept = await _check_people_rows(session, identity, actor.organization_id, job, by_row_no, row_nos)
+    else:
+        raise WorkerImportNotFoundError(import_id)
+
+    await session.execute(
+        delete(WorkerImportRow).where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.in_(row_nos))
+    )
+    session.add_all(kept)
+    job.version += 1
+    await session.flush()
+    return job, kept
+
+
+async def _check_people_rows(
+    session: AsyncSession,
+    identity: IdentityClient,
+    org_id: uuid.UUID,
+    job: WorkerImport,
+    by_row_no: dict[int, WorkerImportRowInput],
+    row_nos: set[int],
+) -> list[ProjectImportRow] if False else list[WorkerImportRow]:
+    today = _now().date()
+    checked = {row_no: check_people_values(r.values, today) for row_no, r in by_row_no.items()}
+
+    units = await _lookup_units(identity, org_id, {c.data["unit_code"] for c in checked.values() if c.data["unit_code"]})
+    login_emails = {
+        c.data["work_email"]
+        for c in checked.values()
+        if c.data["work_email"] and c.data["create_login"] and c.data["status"] != "exited"
+    }
+    taken_identity_emails = await _lookup_taken_emails(identity, login_emails)
+
+    # Load existing org workers once (supports external_ref, worker_code, email, and manager_code lookup cleanly).
+    existing_workers = list((await session.execute(select(Worker).where(Worker.organization_id == org_id))).scalars())
+    by_ref = {w.external_ref: w for w in existing_workers if w.external_ref}
+    by_code = {w.worker_code.lower(): w for w in existing_workers if w.worker_code}
+    by_email = {w.work_email.lower(): w for w in existing_workers if w.work_email}
+
+    # Index keys in prior checked rows AND current batch so manager_code can point to anyone in the file.
+    prior_rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow)
+                .where(WorkerImportRow.import_id == job.id, WorkerImportRow.row_no.not_in(row_nos))
+                .order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    prior_refs: dict[str, int] = {}
+    prior_codes: dict[str, int] = {}
+    prior_emails: dict[str, int] = {}
+    file_keys: dict[str, tuple[int, bool]] = {}
+    manager_edges: dict[str, Optional[str]] = {}
+
+    def _register_keys(rno: int, ref: Optional[str], wcode: Optional[str], mcode: Optional[str], has_err: bool) -> None:
+        mkey = mcode.lower() if mcode else None
+        if ref:
+            file_keys.setdefault(ref.lower(), (rno, has_err))
+            manager_edges.setdefault(ref.lower(), mkey)
+        if wcode:
+            file_keys.setdefault(wcode.lower(), (rno, has_err))
+            manager_edges.setdefault(wcode.lower(), mkey)
+
+    for pr in prior_rows:
+        pdata = pr.data or {}
+        if pr.external_ref:
+            prior_refs.setdefault(pr.external_ref, pr.row_no)
+        if pdata.get("worker_code"):
+            prior_codes.setdefault(pdata["worker_code"].lower(), pr.row_no)
+        if pdata.get("work_email"):
+            prior_emails.setdefault(pdata["work_email"].lower(), pr.row_no)
+        _register_keys(pr.row_no, pr.external_ref, pdata.get("worker_code"), pdata.get("manager_code"), bool(pr.errors))
+
+    for rno in sorted(checked):
+        d = checked[rno].data
+        _register_keys(rno, d["external_ref"], d["worker_code"], d["manager_code"], bool(checked[rno].errors))
+
+    first_ref: dict[str, int] = {}
+    first_code: dict[str, int] = {}
+    first_email: dict[str, int] = {}
+    kept: list[WorkerImportRow] = []
+
+    for row_no in sorted(checked):
+        row = checked[row_no]
+        data = row.data
+        ucode = data["unit_code"]
+        if ucode:
+            unit = units.get(ucode.lower())
+            if unit is None:
+                row.error("unit_code", f"No unit has code '{ucode}' in Identity.")
+            elif unit.status != "active":
+                row.error("unit_code", f"Unit '{ucode}' is {unit.status}.")
+            else:
+                data["unit_id"] = str(unit.id)
+
+        ref = data["external_ref"]
+        wcode_low = data["worker_code"].lower() if data["worker_code"] else None
+        email_low = data["work_email"]
+
+        if ref:
+            other = prior_refs.get(ref) or first_ref.get(ref)
+            if other is not None:
+                row.error("external_ref", f"Row {other} already has external_ref '{ref}'.")
+            first_ref.setdefault(ref, row_no)
+
+        if wcode_low:
+            other_c = prior_codes.get(wcode_low) or first_code.get(wcode_low)
+            if other_c is not None:
+                row.error("worker_code", f"Row {other_c} already uses worker_code '{data['worker_code']}'.")
+            first_code.setdefault(wcode_low, row_no)
+
+        if email_low:
+            other_e = prior_emails.get(email_low) or first_email.get(email_low)
+            if other_e is not None:
+                row.error("work_email", f"Row {other_e} already uses work_email '{email_low}'.")
+            first_email.setdefault(email_low, row_no)
+
+        existing_ref = by_ref.get(ref) if ref else None
+        existing_code = by_code.get(wcode_low) if wcode_low else None
+        existing_email = by_email.get(email_low) if email_low else None
+
+        action = "create"
+        if existing_code and (not existing_ref or existing_code.id != existing_ref.id):
+            row.error("worker_code", f"worker_code '{data['worker_code']}' already belongs to {existing_code.work_email}.")
+        if existing_email and (not existing_ref or existing_email.id != existing_ref.id):
+            row.error("work_email", f"work_email '{email_low}' already belongs to another employee.")
+
+        if existing_ref is not None:
+            action = "update" if job.update_existing else "skip"
+            verb = "updated" if job.update_existing else "skipped"
+            row.warn("external_ref", f"Already imported as {existing_ref.worker_code or existing_ref.work_email}: it will be {verb}.")
+        elif email_low and data["create_login"] and email_low in taken_identity_emails:
+            row.error("work_email", f"An Identity user already exists for '{email_low}'; use create_login=no or import-from-users.")
+
+        mcode = data["manager_code"]
+        if mcode:
+            mkey = mcode.lower()
+            own_key = wcode_low or (ref.lower() if ref else None)
+            if own_key and _has_manager_cycle(own_key, manager_edges):
+                row.error("manager_code", f"Reporting cycle detected involving '{mcode}'.")
+            elif mkey not in by_code and mcode not in by_ref:
+                in_file = file_keys.get(mkey)
+                if in_file is None:
+                    row.error("manager_code", f"No employee or row in this file has code/ref '{mcode}'.")
+                elif in_file[1]:
+                    row.error("manager_code", f"Manager '{mcode}' on row {in_file[0]} has errors.")
+
+        kept.append(
+            WorkerImportRow(
+                import_id=job.id,
+                row_no=row_no,
+                external_ref=ref,
+                data=data,
+                errors=[p.model_dump() for p in row.errors],
+                warnings=[p.model_dump() for p in row.warnings],
+                action="error" if row.errors else action,
+            )
+        )
+    return kept
+
+
+# --- Importing -----------------------------------------------------------------------------
+
+
+async def run(
+    session: AsyncSession, identity: IdentityClient, actor: Actor, import_id: uuid.UUID, skip_errors: bool
+) -> WorkerImport:
+    job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
+    if job.status != "checking":
+        raise WorkerImportClosedError(job.status)
+    summary = await to_response(session, job)
+    if summary.checked_rows < job.total_rows:
+        raise WorkerImportNotCheckedError(summary.checked_rows, job.total_rows)
+    if summary.error_rows and not skip_errors:
+        raise WorkerImportHasErrorsError(summary.error_rows)
+
+    try:
+        async with session.begin_nested():
+            created, updated, skipped = await _write_rows(session, identity, actor, job)
+    except (SQLAlchemyError, PeopleServiceError, ValueError) as exc:
+        job.status = "failed"
+        job.failure = f"Import failed cleanly and nothing was imported ({type(exc).__name__})."
+        job.finished_at = _now()
+        job.version += 1
+        return job
+
+    job.status = "imported"
+    job.created = created
+    job.updated = updated
+    job.skipped = skipped
+    job.finished_at = _now()
+    job.version += 1
+    return job
+
+
+async def _write_rows(
+    session: AsyncSession, identity: IdentityClient, actor: Actor, job: WorkerImport
+) -> tuple[int, int, int]:
+    if job.kind == "people":
+        return await _write_people(session, identity, actor, job)
+    raise WorkerImportNotFoundError(job.id)
+
+
+def _d(val: Optional[str]) -> Optional[date]:
+    return date.fromisoformat(val) if val else None
+
+
+async def _write_people(
+    session: AsyncSession, identity: IdentityClient, actor: Actor, job: WorkerImport
+) -> tuple[int, int, int]:
+    rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow).where(WorkerImportRow.import_id == job.id).order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    existing = list(
+        (await session.execute(select(Worker).where(Worker.organization_id == actor.organization_id))).scalars()
+    )
+    by_ref: dict[str, Worker] = {w.external_ref: w for w in existing if w.external_ref}
+    by_code: dict[str, Worker] = {w.worker_code.lower(): w for w in existing if w.worker_code}
+    used_codes = set(by_code)
+
+    created = updated = skipped = 0
+    manager_links: list[tuple[Worker, str]] = []
+    login_requests: list[tuple[Worker, Optional[str]]] = []
+
+    # Pass 1: create or update all workers cleanly.
+    for row in rows:
+        data = row.data or {}
+        if row.action in ("skip", "error"):
+            row.outcome = "skipped"
+            skipped += 1
+            continue
+
+        if row.action == "update":
+            worker = by_ref.get(row.external_ref) if row.external_ref else None
+            if worker is None:
+                row.outcome = "skipped"
+                skipped += 1
+                continue
+            worker.first_name = data["first_name"]
+            worker.last_name = data["last_name"]
+            worker.personal_email = data.get("personal_email")
+            worker.phone = data.get("phone")
+            worker.date_of_birth = _d(data.get("date_of_birth"))
+            worker.gender = data.get("gender")
+            if data.get("unit_id"):
+                worker.unit_id = uuid.UUID(data["unit_id"])
+            worker.designation = data["designation"]
+            worker.job_title = data["job_title"]
+            worker.employment_type = data["employment_type"]
+            worker.probation_end_date = _d(data.get("probation_end_date"))
+            worker.confirmation_date = _d(data.get("confirmation_date"))
+            worker.resignation_date = _d(data.get("resignation_date"))
+            worker.last_working_date = _d(data.get("last_working_date"))
+            if data.get("manager_code"):
+                manager_links.append((worker, data["manager_code"]))
+            session.add(
+                WorkerTimelineEvent(
+                    organization_id=actor.organization_id,
+                    worker_id=worker.id,
+                    event_category="imported",
+                    title="Employee record updated from CSV",
+                    description=f"Updated from {job.file_name} (row {row.row_no}, old ref {row.external_ref}).",
+                    effective_date=worker.date_of_joining,
+                    new_state={"designation": worker.designation, "unit_id": str(worker.unit_id) if worker.unit_id else None},
+                )
+            )
+            row.worker_id = worker.id
+            row.outcome = "updated"
+            updated += 1
+            continue
+
+        wcode = data.get("worker_code")
+        if not wcode:
+            while True:
+                candidate = await next_worker_code(session, actor.organization_id)
+                if candidate.lower() not in used_codes:
+                    wcode = candidate
+                    break
+        used_codes.add(wcode.lower())
+
+        worker = Worker(
+            id=uuid.uuid4(),
+            organization_id=actor.organization_id,
+            worker_code=wcode,
+            external_ref=row.external_ref,
+            user_id=None,
+            first_name=data["first_name"],
+            last_name=data["last_name"],
+            work_email=data["work_email"],
+            personal_email=data.get("personal_email"),
+            phone=data.get("phone"),
+            date_of_birth=_d(data.get("date_of_birth")),
+            gender=data.get("gender"),
+            unit_id=uuid.UUID(data["unit_id"]) if data.get("unit_id") else None,
+            designation=data["designation"],
+            job_title=data["job_title"],
+            manager_id=None,
+            employment_type=data["employment_type"],
+            status=data["status"],
+            date_of_joining=_d(data["date_of_joining"]),
+            probation_end_date=_d(data.get("probation_end_date")),
+            confirmation_date=_d(data.get("confirmation_date")),
+            resignation_date=_d(data.get("resignation_date")),
+            last_working_date=_d(data.get("last_working_date")),
+        )
+        session.add(worker)
+        await session.flush()
+        await start_primary_post(session, worker)
+        if row.external_ref:
+            by_ref[row.external_ref] = worker
+        by_code[wcode.lower()] = worker
+        if data.get("manager_code"):
+            manager_links.append((worker, data["manager_code"]))
+        if data.get("create_login") and worker.status != "exited":
+            login_requests.append((worker, data.get("manager_code")))
+
+        session.add(
+            WorkerTimelineEvent(
+                organization_id=actor.organization_id,
+                worker_id=worker.id,
+                event_category="imported",
+                title=f"Imported employee ({worker.designation})",
+                description=f"Imported from {job.file_name} (row {row.row_no}{', old ref ' + row.external_ref if row.external_ref else ''}).",
+                effective_date=worker.date_of_joining,
+                new_state={"designation": worker.designation, "unit_id": str(worker.unit_id) if worker.unit_id else None},
+            )
+        )
+        row.worker_id = worker.id
+        row.outcome = "created"
+        created += 1
+
+    # Pass 2: resolve reporting managers now that every employee in the file has an id.
+    for worker, manager_code in manager_links:
+        mgr = by_code.get(manager_code.lower()) or by_ref.get(manager_code)
+        if mgr is not None and mgr.id != worker.id:
+            worker.manager_id = mgr.id
+    await session.flush()
+
+    # Pass 3: provision Identity users without invite for non-exited workers with create_login=yes (Q2).
+    # Order parents before direct reports so manager_user_id propagates when both request logins.
+    pending_logins = [w for w, _ in login_requests if w.status != "exited" and w.user_id is None]
+    pending_ids = {w.id for w in pending_logins}
+    all_workers_by_id = {w.id: w for w in by_code.values()}
+    while pending_logins:
+        next_pass: list[Worker] = []
+        progressed = False
+        for worker in pending_logins:
+            if worker.manager_id in pending_ids:
+                next_pass.append(worker)
+                continue
+            mgr = all_workers_by_id.get(worker.manager_id) if worker.manager_id else None
+            provisioned = await identity.provision_user_without_invite(
+                actor.organization_id,
+                name=f"{worker.first_name} {worker.last_name}".strip(),
+                email=worker.work_email,
+                phone=worker.phone,
+                employee_code=worker.worker_code,
+                home_unit_id=worker.unit_id,
+                manager_user_id=mgr.user_id if mgr else None,
+            )
+            worker.user_id = provisioned.user_id
+            pending_ids.discard(worker.id)
+            progressed = True
+        if not progressed:
+            for worker in next_pass:
+                provisioned = await identity.provision_user_without_invite(
+                    actor.organization_id,
+                    name=f"{worker.first_name} {worker.last_name}".strip(),
+                    email=worker.work_email,
+                    phone=worker.phone,
+                    employee_code=worker.worker_code,
+                    home_unit_id=worker.unit_id,
+                    manager_user_id=None,
+                )
+                worker.user_id = provisioned.user_id
+            break
+        pending_logins = next_pass
+
+    await session.flush()
+    return created, updated, skipped

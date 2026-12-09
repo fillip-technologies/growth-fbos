@@ -15,10 +15,24 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import DuplicateCodeError, PermissionDeniedError, UserNotFoundError, ValidationFailedError
+from exceptions import (
+    DuplicateCodeError,
+    IdentityServiceError,
+    OrganizationNotFoundError,
+    OrgUnitNotFoundError,
+    PermissionDeniedError,
+    UserAlreadyExistsError,
+    UserNotFoundError,
+    ValidationFailedError,
+)
+from models.auth import UserCredential
+from models.client import Client
+from models.membership import UnitMembership
 from models.org_unit import OrgUnit
+from models.organization import Organization
 from models.rbac import PEOPLE_SOURCE, Role, RoleAssignment
 from models.user import User
 from models.user_permission import UserPermission
@@ -28,10 +42,13 @@ from schemas.people_sync import (
     AdoptRolesResponse,
     CanGrantRequest,
     CanGrantResponse,
+    EmailsTakenResponse,
     EmploymentApplied,
     EmploymentDeclaration,
     EmploymentState,
     EmploymentSyncResponse,
+    InternalProvisionUserRequest,
+    InternalProvisionUserResponse,
     ManagedRole,
     ManagedRoleState,
     RoleOption,
@@ -41,6 +58,7 @@ from schemas.user import RolePresetInput
 from services.access_control import Actor, load_grants
 from services.event_publisher import event_publisher
 from services.rbac_service import rbac_service
+from services.unit_members import HOME_UNIT_ROLE
 from services.user_permission_service import user_permission_service
 from services.user_service import user_service
 
@@ -329,3 +347,91 @@ async def can_grant(session: AsyncSession, organization_id: uuid.UUID, request: 
         except (ValidationFailedError, PermissionDeniedError):  # an unknown role, or more than the requester holds
             not_grantable.append(code)
     return CanGrantResponse(not_grantable=not_grantable)
+
+
+async def emails_taken(session: AsyncSession, emails: list[str]) -> EmailsTakenResponse:
+    """Lower-cased emails already present anywhere in `users` (global uniqueness before create_login)."""
+    wanted = list(dict.fromkeys(e.strip().lower() for e in emails if e.strip()))[:STATES_LIMIT * 2]
+    if not wanted:
+        return EmailsTakenResponse(taken=[])
+    rows = (await session.execute(select(func.lower(User.email)).where(func.lower(User.email).in_(wanted)))).scalars().all()
+    return EmailsTakenResponse(taken=sorted(set(rows)))
+
+
+async def provision_user_without_invite(
+    session: AsyncSession, organization_id: uuid.UUID, request: InternalProvisionUserRequest
+) -> InternalProvisionUserResponse:
+    """
+    Create an Identity employee user when People imports staff with `create_login=yes` (I6, Q2).
+    Never creates an invitation token or sends an invitation email; admins send invites later.
+    """
+    org = await session.get(Organization, organization_id)
+    if not org:
+        raise OrganizationNotFoundError()
+    if org.status != "active":
+        raise IdentityServiceError(
+            status_code=409,
+            code="ORGANIZATION_NOT_ACTIVE",
+            message="Users cannot be created inside an inactive organization",
+        )
+    client = await session.get(Client, org.client_id)
+    await user_service._assert_user_quota(session, org.id, client)
+
+    email = request.email.strip().lower()
+    existing = (await session.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
+    if existing is not None:
+        raise UserAlreadyExistsError(existing.id if existing.organization_id == org.id else None)
+    await user_service.assert_employee_code_free(session, org.id, request.employee_code)
+
+    home_unit = None
+    if request.home_unit_id is not None:
+        home_unit = await session.get(OrgUnit, request.home_unit_id)
+        if not home_unit or home_unit.organization_id != org.id or home_unit.status != "active":
+            raise OrgUnitNotFoundError()
+
+    await user_service.resolve_manager(session, org.id, request.manager_user_id)
+
+    now = datetime.now(timezone.utc)
+    user = User(
+        id=uuid.uuid4(),
+        organization_id=org.id,
+        name=request.name.strip(),
+        email=email,
+        phone=request.phone,
+        employee_code=request.employee_code,
+        user_type="employee",
+        home_unit_id=home_unit.id if home_unit else None,
+        manager_user_id=request.manager_user_id,
+        status="invited",
+        version=1,
+        created_at=now,
+        people_managed_at=now,
+    )
+    session.add(user)
+    await session.flush()
+
+    if home_unit is not None:
+        session.add(UnitMembership(id=uuid.uuid4(), user_id=user.id, unit_id=home_unit.id, member_role=HOME_UNIT_ROLE))
+
+    session.add(
+        UserCredential(
+            user_id=user.id,
+            password_hash="",
+            invitation_token=None,
+            invitation_token_expires_at=None,
+        )
+    )
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise UserAlreadyExistsError()
+    return InternalProvisionUserResponse(
+        user_id=user.id,
+        organization_id=user.organization_id,
+        email=user.email,
+        name=user.name,
+        employee_code=user.employee_code,
+        home_unit_id=user.home_unit_id,
+        status=user.status,
+    )
