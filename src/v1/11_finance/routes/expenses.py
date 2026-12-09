@@ -42,6 +42,7 @@ async def list_expenses(
     approval_status: Optional[Literal["pending_approval", "approved", "rejected"]] = None,
     payment_status: Optional[Literal["unpaid", "paid"]] = None,
     work_unit_id: Optional[uuid.UUID] = None,
+    project_id: Optional[uuid.UUID] = None,
     org_unit_id: Optional[uuid.UUID] = None,
     q: Optional[str] = Query(None, max_length=100, description="Matches description or vendor"),
     limit: int = Query(25, ge=1, le=100),
@@ -49,6 +50,8 @@ async def list_expenses(
 ) -> PageResponse[ExpenseResponse]:
     if from_date and to_date and to_date < from_date:
         raise ValidationFailedError("to", "must be on or after 'from'")
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
     rows, page = await expense_service.list_expenses(
         session,
         org_id,
@@ -59,7 +62,7 @@ async def list_expenses(
         category_id=category_id,
         approval_status=approval_status,
         payment_status=payment_status,
-        work_unit_id=work_unit_id,
+        work_unit_id=project_id if project_id is not None else work_unit_id,
         org_unit_id=org_unit_id,
         search=q,
     )

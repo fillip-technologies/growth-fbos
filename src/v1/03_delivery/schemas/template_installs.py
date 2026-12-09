@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from schemas.common import UserRef
 from schemas.tasks import TaskPriority, TaskStatus
@@ -165,6 +165,11 @@ class ProjectPlan(BaseModel):
     # Whether the caller may move cards and install (managing the project, or heading its team).
     can_edit: bool = False
     milestones: list[PlanMilestone]
+
+    @computed_field
+    @property
+    def project_id(self) -> uuid.UUID:
+        return self.work_unit_id
 
 
 class TaskBoardPlace(BaseModel):

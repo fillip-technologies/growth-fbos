@@ -12,6 +12,7 @@ import permissions
 import services.boards as service
 import services.template_installs as installs
 from dependencies import CurrentActor, DatabaseSession, NameUsers, People, require_permission
+from exceptions import ValidationFailedError
 from schemas.boards import (
     BoardColumnCreate,
     BoardColumnOrder,
@@ -40,10 +41,18 @@ CAN_READ = Depends(require_permission(permissions.WORK_UNIT_READ))
 
 @router.get("/boards", response_model=PageResponse[BoardSummary], dependencies=[CAN_READ])
 async def list_boards(
-    session: DatabaseSession, actor: CurrentActor, work_unit_id: uuid.UUID = Query(..., description="The project")
+    session: DatabaseSession,
+    actor: CurrentActor,
+    work_unit_id: Optional[uuid.UUID] = Query(None, description="The project"),
+    project_id: Optional[uuid.UUID] = Query(None, description="The project (preferred alias for work_unit_id)"),
 ) -> PageResponse[BoardSummary]:
     """A project's boards; its board is made the first time it's asked for."""
-    boards = await service.list_boards(session, actor, work_unit_id)
+    if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
+        raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
+    resolved_project_id = project_id if project_id is not None else work_unit_id
+    if resolved_project_id is None:
+        raise ValidationFailedError("project_id", "project_id or work_unit_id is required")
+    boards = await service.list_boards(session, actor, resolved_project_id)
     await session.commit()
     return PageResponse(data=boards, page=PageMeta(next_cursor=None, has_more=False, limit=len(boards)))
 

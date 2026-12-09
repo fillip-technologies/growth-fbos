@@ -433,3 +433,38 @@ async def test_projects_filter_by_the_contract_they_deliver(async_client):
     listed = await ok(await async_client.get(f"{BASE}/work-units", params={"contract_id": contract_id}))
 
     assert [p["id"] for p in listed["data"]] == [delivering["id"]]
+
+
+async def test_project_id_and_project_aliases(async_client):
+    project = await create_project(async_client, name="Alias check")
+    summary = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/summary"))
+    assert summary["project"]["id"] == project["id"]
+    assert summary["work_unit"]["id"] == project["id"]
+
+    task = await create_task(async_client, subject={"type": "work.work_unit", "id": project["id"]})
+    assert (task["project_id"], task["work_unit_id"]) == (project["id"], project["id"])
+
+    by_project = await ok(await async_client.get(f"{BASE}/tasks", params={"project_id": project["id"]}))
+    assert [t["id"] for t in by_project["data"]] == [task["id"]]
+
+    boards = await ok(await async_client.get(f"{BASE}/boards", params={"project_id": project["id"]}))
+    assert (boards["data"][0]["project_id"], boards["data"][0]["work_unit_id"]) == (project["id"], project["id"])
+
+    plan = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/plan"))
+    assert (plan["project_id"], plan["work_unit_id"]) == (project["id"], project["id"])
+
+    cr = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{project['id']}/change-requests",
+            json={
+                "title": "Add SSO",
+                "reason": "Enterprise requirement",
+                "scope_impact": "Additional login module",
+                "schedule_impact_days": 3,
+                "cost_impact": {"amount": "5000.00", "currency": "INR"},
+                "amends_contract": False,
+            },
+        ),
+        201,
+    )
+    assert (cr["project_id"], cr["work_unit_id"]) == (project["id"], project["id"])

@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Literal, Optional
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from schemas.common import Currency, MoneyIn, MoneyOut
 
@@ -64,9 +64,19 @@ class ExpenseCreate(BaseModel):
     paid_on: Optional[date] = None
     payment_reference: Optional[str] = Field(None, max_length=120)
     work_unit_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
     document_id: Optional[uuid.UUID] = None
     notes: Optional[str] = Field(None, max_length=5000)
+
+    @model_validator(mode="after")
+    def _sync_project_alias(self) -> "ExpenseCreate":
+        if self.project_id is not None and self.work_unit_id is not None and self.project_id != self.work_unit_id:
+            raise ValueError("project_id and work_unit_id must match when both are provided")
+        return self
+
+    def resolved_work_unit_id(self) -> Optional[uuid.UUID]:
+        return self.project_id if self.project_id is not None else self.work_unit_id
 
 
 class ExpenseUpdate(BaseModel):
@@ -83,9 +93,23 @@ class ExpenseUpdate(BaseModel):
     paid_on: Optional[date] = None
     payment_reference: Optional[str] = Field(None, max_length=120)
     work_unit_id: Optional[uuid.UUID] = None
+    project_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
     document_id: Optional[uuid.UUID] = None
     notes: Optional[str] = Field(None, max_length=5000)
+
+    @model_validator(mode="after")
+    def _sync_project_alias(self) -> "ExpenseUpdate":
+        if (
+            "project_id" in self.model_fields_set
+            and "work_unit_id" in self.model_fields_set
+            and self.project_id != self.work_unit_id
+        ):
+            raise ValueError("project_id and work_unit_id must match when both are provided")
+        return self
+
+    def resolved_work_unit_id(self) -> Optional[uuid.UUID]:
+        return self.project_id if "project_id" in self.model_fields_set else self.work_unit_id
 
 
 class ExpenseDecision(BaseModel):
@@ -126,6 +150,11 @@ class ExpenseResponse(BaseModel):
     created_by: uuid.UUID
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def project_id(self) -> Optional[uuid.UUID]:
+        return self.work_unit_id
 
 
 # --------------------------------------------------------------------------- settings

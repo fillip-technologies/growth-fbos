@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from schemas.common import ClientRef, Money, PastDate, UnitRef, UserRef, VerticalRef
 from schemas.template_structure import TemplateStructure
@@ -232,6 +232,11 @@ class WorkUnitSummaryResponse(BaseModel):
     issues_open: int
     pending_approvals: int
 
+    @computed_field
+    @property
+    def project(self) -> WorkUnitResponse:
+        return self.work_unit
+
 
 class ProgressResponse(BaseModel):
     as_of: date
@@ -407,6 +412,11 @@ class ChangeRequestResponse(BaseModel):
     # What the approver decided; schedule_impact_days / cost_impact keep what was asked for.
     approved_schedule_impact_days: Optional[int] = None
     approved_cost_impact: Optional[Money] = None
+
+    @computed_field
+    @property
+    def project_id(self) -> Optional[uuid.UUID]:
+        return self.work_unit_id
 
 
 class ChangeRequestApprove(BaseModel):

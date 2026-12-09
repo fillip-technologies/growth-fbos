@@ -102,6 +102,7 @@ async def _raise_request(approvals: ExpenseApprovals, expense: Expense, category
             "currency": expense.currency,
             "category": category.name if category is not None else None,
             "unit_id": str(expense.org_unit_id) if expense.org_unit_id else None,
+            "project_id": str(expense.work_unit_id) if expense.work_unit_id else None,
             "work_unit_id": str(expense.work_unit_id) if expense.work_unit_id else None,
             # The recorder is control's requester: barred unless the policy allows self-approval (A1);
             # finance itself still refuses anyone but a superuser deciding their own.
@@ -146,7 +147,8 @@ async def read_expense(session: AsyncSession, organization_id: uuid.UUID, expens
 async def create_expense(session: AsyncSession, approvals: ExpenseApprovals, body: ExpenseCreate) -> ExpenseResponse:
     organization_id = approvals.actor.organization_id
     category = await categories.usable_category(session, organization_id, body.category_id)
-    values = body.model_dump()
+    values = body.model_dump(exclude={"project_id"})
+    values["work_unit_id"] = body.resolved_work_unit_id()
     values["currency"] = body.currency or await settings_service.default_currency(session, organization_id)
     expense = Expense(
         id=uuid.uuid4(), organization_id=organization_id, created_by=approvals.actor.user_id, approval_version=0, **values
@@ -164,7 +166,9 @@ async def update_expense(
 ) -> ExpenseResponse:
     organization_id = approvals.actor.organization_id
     expense = await get_expense(session, organization_id, expense_id)
-    changes = body.model_dump(exclude_unset=True)
+    changes = body.model_dump(exclude_unset=True, exclude={"project_id"})
+    if "project_id" in body.model_fields_set:
+        changes["work_unit_id"] = body.resolved_work_unit_id()
     for field in REQUIRED_FIELDS:
         if field in changes and changes[field] is None:
             raise ValidationFailedError(field, "cannot be empty")

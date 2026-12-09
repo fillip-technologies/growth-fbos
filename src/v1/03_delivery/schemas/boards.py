@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from schemas.common import UserRef
 from schemas.tasks import TaskPriority, TaskStatus
@@ -25,6 +25,11 @@ class BoardSummary(BaseModel):
     name: str
     work_unit_id: uuid.UUID
     version: int
+
+    @computed_field
+    @property
+    def project_id(self) -> uuid.UUID:
+        return self.work_unit_id
 
 
 class BoardUpdate(BaseModel):

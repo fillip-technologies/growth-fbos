@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field
 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
@@ -311,6 +311,11 @@ class TaskResponse(BaseModel):
     created_by: Optional[UserRef] = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def project_id(self) -> Optional[uuid.UUID]:
+        return self.work_unit_id
 
 
 class AssignmentResponse(BaseModel):
