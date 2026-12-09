@@ -114,6 +114,13 @@ class InvalidDateRangeError(RevenueServiceError):
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_DATE_RANGE", message)
 
 
+class CurrencyMismatchError(RevenueServiceError):
+    """422: A client service's cost and price are in different currencies."""
+
+    def __init__(self, message: str = "cost and price must be in the same currency") -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "CURRENCY_MISMATCH", message)
+
+
 class ProviderInUseError(RevenueServiceError):
     """409: Provider still has client services attached."""
 

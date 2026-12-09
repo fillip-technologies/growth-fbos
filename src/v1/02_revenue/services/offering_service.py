@@ -58,6 +58,15 @@ def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapsh
     )
 
 
+def _check_category(snapshot: ConfigSnapshot, code: Optional[str]) -> None:
+    """A category an offering may default to: it exists and, when taxable, has a rate."""
+    if not code:
+        return
+    category = snapshot.category(code)
+    if category.treatment == "taxable" and category.rate is None:
+        raise TaxConfigError("TAX_CATEGORY_RATE_MISSING", f"Category {code} has no rate.")
+
+
 class OfferingService:
     @staticmethod
     async def list_offerings(
@@ -108,10 +117,7 @@ class OfferingService:
         if existing.scalars().first():
             raise DuplicateCodeError(payload.code)
         snapshot = await load_snapshot(session, org_id, date.today())
-        if payload.tax_category_code:
-            category = snapshot.category(payload.tax_category_code)
-            if category.treatment == "taxable" and category.rate is None:
-                raise TaxConfigError("TAX_CATEGORY_RATE_MISSING", f"Category {payload.tax_category_code} has no rate.")
+        _check_category(snapshot, payload.tax_category_code)
 
         offering = Offering(
             organization_id=org_id,
@@ -163,5 +169,12 @@ class OfferingService:
             offering.fulfilment = payload.fulfilment
         if "product_line" in payload.model_fields_set:
             offering.product_line = payload.product_line
+        if "tax_category_code" in payload.model_fields_set:
+            code = (payload.tax_category_code or "").strip() or None
+            _check_category(await load_snapshot(session, org_id, date.today()), code)
+            offering.tax_category_code = code
+            offering.gst_code = None  # a chosen (or cleared) category replaces any legacy rate
+        if "sac_code" in payload.model_fields_set:
+            offering.sac_code = (payload.sac_code or "").strip() or None
         await session.flush()
         return format_offering_response(offering, await _snapshot_if_needed(session, org_id, [offering]))

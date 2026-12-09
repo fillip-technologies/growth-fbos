@@ -15,6 +15,8 @@ class QuotationItemInput(BaseModel):
     quantity: float = Field(1.0, gt=0)
     unit_price: Optional[Money] = None
     discount_pct: float = Field(0.0, ge=0, le=100)
+    # This line's tax category. Omitted: the offering's default, else the company's default.
+    tax_category_code: Optional[str] = Field(None, max_length=100)
 
 
 class QuotationCreate(BaseModel):

@@ -77,6 +77,12 @@ class Settings(BaseSettings):
     website_leads_import_interval_seconds: int = 0
     website_leads_timeout_seconds: float = 15.0
 
+    # Reminders to a client's owner when one of the client's outside services (hosting, insurance...)
+    # renews within this many days. 0 turns them off. They need notifications on
+    # (COMMUNICATION_SERVICE_URL) and are checked every interval; each renewal date is reminded once.
+    service_renewal_reminder_days: int = 0
+    service_renewal_reminder_interval_seconds: int = 21600
+
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.
     default_tax_packs: str = "core,in_gst,in_itd"
@@ -89,6 +95,14 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_id_is_unset(cls, value: object) -> object:
         return None if value == "" else value
+
+    @property
+    def service_renewal_reminders_enabled(self) -> bool:
+        return bool(
+            self.communication_service_url
+            and self.service_renewal_reminder_days > 0
+            and self.service_renewal_reminder_interval_seconds > 0
+        )
 
     @property
     def website_leads_import_enabled(self) -> bool:

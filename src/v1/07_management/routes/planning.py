@@ -168,10 +168,13 @@ async def list_goals(
     owner_user_id: Optional[uuid.UUID] = Query(None),
     parent_goal_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
+    unit_id: Optional[uuid.UUID] = Query(None, description="Goals of this branch, department or team"),
     limit: int = Limit,
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[GoalResponse]:
-    return await service.list_goals(session, org_id, names, period_id, owner_user_id, parent_goal_id, status_, limit, cursor)
+    return await service.list_goals(
+        session, org_id, names, period_id, owner_user_id, parent_goal_id, status_, limit, cursor, unit_id=unit_id
+    )
 
 
 @router.post("/goals", response_model=GoalResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE_GOALS])

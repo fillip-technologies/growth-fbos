@@ -1,6 +1,6 @@
 import uuid
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.common import Money
 from schemas.opportunity import VerticalRef
@@ -15,7 +15,9 @@ class OfferingCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255, description="Display name of service")
     vertical_id: uuid.UUID
     sac_code: Optional[str] = Field(None, max_length=20, description="Services Accounting Code for GST")
-    tax_category_code: Optional[str] = Field(None, max_length=100, description="Tax category from the tax configuration")
+    # Optional: only a default for quotation lines. A line can choose its own; with neither, the
+    # line takes the company's default category from the billing settings.
+    tax_category_code: Optional[str] = Field(None, max_length=100, description="Default tax category for quotation lines")
     gst_rate: Optional[float] = Field(None, ge=0, le=100, description="Legacy: a GST percentage, used when no tax category is given")
     unit: Literal["project", "hour", "month", "unit"] = "project"
     billing_model: Literal["one_time", "recurring", "milestone", "time_and_material"] = "one_time"
@@ -23,12 +25,6 @@ class OfferingCreate(BaseModel):
     default_work_template_code: Optional[str] = None
     fulfilment: Fulfilment = "none"
     product_line: Optional[ProductLine] = None
-
-    @model_validator(mode="after")
-    def taxed_somehow(self) -> "OfferingCreate":
-        if self.tax_category_code is None and self.gst_rate is None:
-            raise ValueError("give a tax_category_code (or, for older clients, a gst_rate)")
-        return self
 
 
 class OfferingResponse(BaseModel):
@@ -59,3 +55,7 @@ class OfferingUpdate(BaseModel):
     fulfilment: Optional[Fulfilment] = None
     # An explicit null clears it.
     product_line: Optional[ProductLine] = None
+    # The default tax category for quotation lines; an explicit null clears it (and any legacy rate).
+    tax_category_code: Optional[str] = Field(None, max_length=100)
+    # An explicit null clears it.
+    sac_code: Optional[str] = Field(None, max_length=20)

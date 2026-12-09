@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import (
     ClientNotFoundError,
     ClientServiceNotFoundError,
+    CurrencyMismatchError,
     DuplicateNameError,
     InvalidDateRangeError,
     PreconditionRequiredError,
@@ -27,6 +28,7 @@ from schemas.client_service import (
     ClientServiceResponse,
     ClientServiceUpdate,
     ProviderRef,
+    ProviderUsage,
     ServiceCategoryCreate,
     ServiceCategoryResponse,
     ServiceCategoryUpdate,
@@ -100,7 +102,58 @@ async def _category_refs(session: AsyncSession, ids: set) -> dict[uuid.UUID, Cat
     return {c.id: CategoryRef(id=c.id, name=c.name) for c in res.scalars().all()}
 
 
-def _format_provider(provider: ServiceProvider, categories: dict[uuid.UUID, CategoryRef]) -> ServiceProviderResponse:
+# How many times a year each recurring billing cycle is paid; one-time and "other" are left out.
+CYCLES_PER_YEAR = {"monthly": 12, "quarterly": 4, "half_yearly": 2, "yearly": 1}
+
+
+def _money(amount, currency: str) -> Optional[Money]:
+    return Money(amount=float(amount), currency=currency) if amount is not None else None
+
+
+def _per_currency(totals: dict[str, float]) -> list[Money]:
+    return [Money(amount=round(amount, 2), currency=currency) for currency, amount in sorted(totals.items())]
+
+
+async def _provider_usage(session: AsyncSession, provider_ids: set) -> dict[uuid.UUID, ProviderUsage]:
+    """Active services per provider: how many, for how many clients, and their yearly cost and price."""
+    if not provider_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                ClientServiceRecord.provider_id, ClientServiceRecord.client_id, ClientServiceRecord.cost,
+                ClientServiceRecord.price, ClientServiceRecord.currency, ClientServiceRecord.billing_cycle,
+            ).where(ClientServiceRecord.provider_id.in_(provider_ids), ClientServiceRecord.status == "active")
+        )
+    ).all()
+    counts: dict[uuid.UUID, int] = {}
+    clients: dict[uuid.UUID, set] = {}
+    costs: dict[uuid.UUID, dict[str, float]] = {}
+    prices: dict[uuid.UUID, dict[str, float]] = {}
+    for provider_id, client_id, cost, price, currency, cycle in rows:
+        counts[provider_id] = counts.get(provider_id, 0) + 1
+        clients.setdefault(provider_id, set()).add(client_id)
+        times = CYCLES_PER_YEAR.get(cycle or "")
+        if times is None:
+            continue
+        for amount, totals in ((cost, costs), (price, prices)):
+            if amount is not None:
+                per_currency = totals.setdefault(provider_id, {})
+                per_currency[currency] = per_currency.get(currency, 0.0) + float(amount) * times
+    return {
+        provider_id: ProviderUsage(
+            active_services=count,
+            clients=len(clients[provider_id]),
+            yearly_cost=_per_currency(costs.get(provider_id, {})),
+            yearly_price=_per_currency(prices.get(provider_id, {})),
+        )
+        for provider_id, count in counts.items()
+    }
+
+
+def _format_provider(
+    provider: ServiceProvider, categories: dict[uuid.UUID, CategoryRef], usage: Optional[ProviderUsage] = None
+) -> ServiceProviderResponse:
     return ServiceProviderResponse(
         id=provider.id,
         name=provider.name,
@@ -111,6 +164,7 @@ def _format_provider(provider: ServiceProvider, categories: dict[uuid.UUID, Cate
         website=provider.website,
         notes=provider.notes,
         version=provider.version,
+        usage=usage or ProviderUsage(),
     )
 
 
@@ -135,7 +189,9 @@ async def _format_records(session: AsyncSession, records: list[ClientServiceReco
             end_date=r.end_date,
             renewal_date=r.renewal_date,
             auto_renew=r.auto_renew,
-            cost=Money(amount=float(r.cost), currency=r.currency) if r.cost is not None else None,
+            cost=_money(r.cost, r.currency),
+            price=_money(r.price, r.currency),
+            margin=_money(float(r.price) - float(r.cost), r.currency) if r.cost is not None and r.price is not None else None,
             billing_cycle=r.billing_cycle,
             status=r.status,
             attributes=r.attributes or {},
@@ -145,6 +201,23 @@ async def _format_records(session: AsyncSession, records: list[ClientServiceReco
         )
         for r in records
     ]
+
+
+def _apply_amounts(record: ClientServiceRecord, changes: dict) -> None:
+    """Set cost and price from a PATCH body (a null clears one); both stay in one currency."""
+    given = {name: changes.pop(name) for name in ("cost", "price") if name in changes}
+    if not given:
+        return
+    currencies = {amount["currency"] for amount in given.values() if amount}
+    kept = [name for name in ("cost", "price") if name not in given and getattr(record, name) is not None]
+    if kept:
+        currencies.add(record.currency)
+    if len(currencies) > 1:
+        raise CurrencyMismatchError()
+    for name, amount in given.items():
+        setattr(record, name, amount["amount"] if amount else None)
+    if currencies:
+        record.currency = currencies.pop()
 
 
 class ClientServiceService:
@@ -219,15 +292,17 @@ class ClientServiceService:
         next_cursor = encode_cursor({"last_name": data_rows[-1].name}) if has_more and data_rows else None
 
         categories = await _category_refs(session, {p.category_id for p in data_rows})
+        usage = await _provider_usage(session, {p.id for p in data_rows})
         return PageResponse(
-            data=[_format_provider(p, categories) for p in data_rows],
+            data=[_format_provider(p, categories, usage.get(p.id)) for p in data_rows],
             page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
         )
 
     @staticmethod
     async def get_provider(session: AsyncSession, org_id: uuid.UUID, provider_id: uuid.UUID) -> ServiceProviderResponse:
         provider = await _get_provider(session, org_id, provider_id)
-        return _format_provider(provider, await _category_refs(session, {provider.category_id}))
+        usage = await _provider_usage(session, {provider.id})
+        return _format_provider(provider, await _category_refs(session, {provider.category_id}), usage.get(provider.id))
 
     @staticmethod
     async def create_provider(
@@ -370,7 +445,8 @@ class ClientServiceService:
             renewal_date=payload.renewal_date,
             auto_renew=payload.auto_renew,
             cost=payload.cost.amount if payload.cost else None,
-            currency=payload.cost.currency if payload.cost else "INR",
+            price=payload.price.amount if payload.price else None,
+            currency=(payload.cost or payload.price).currency if (payload.cost or payload.price) else "INR",
             billing_cycle=payload.billing_cycle,
             status=payload.status,
             attributes=payload.attributes or {},
@@ -397,11 +473,7 @@ class ClientServiceService:
             await _get_provider(session, org_id, changes["provider_id"])
         if changes.get("category_id"):
             await _get_category(session, org_id, changes["category_id"])
-        if "cost" in changes:
-            cost = changes.pop("cost")
-            record.cost = cost["amount"] if cost else None
-            if cost:
-                record.currency = cost["currency"]
+        _apply_amounts(record, changes)
         for field, value in changes.items():
             setattr(record, field, value)
 

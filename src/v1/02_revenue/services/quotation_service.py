@@ -144,6 +144,8 @@ async def _quoted_items(session: AsyncSession, org_id: uuid.UUID, items: List[Qu
         if not offering:
             raise OfferingNotFoundError(str(item.offering_id))
         unit_price = item.unit_price.amount if item.unit_price is not None else (offering.list_price or 0)
+        # The line's own choice, else the offering's default; with neither, the company default applies.
+        category = item.tax_category_code or offering.tax_category_code
         quoted.append(_QuotedItem(
             offering=offering,
             description=item.description or offering.name,
@@ -152,8 +154,8 @@ async def _quoted_items(session: AsyncSession, org_id: uuid.UUID, items: List[Qu
                 quantity=to_decimal(item.quantity),
                 unit_price=to_decimal(unit_price),
                 discount_percent=to_decimal(item.discount_pct),
-                category_code=offering.tax_category_code,
-                legacy_rate=None if offering.tax_category_code else legacy_rate(offering.gst_code),
+                category_code=category,
+                legacy_rate=None if category else legacy_rate(offering.gst_code),
                 classification_code=offering.sac_code,
             ),
         ))
@@ -412,6 +414,7 @@ async def _items_as_input(session: AsyncSession, quote: Quotation) -> list[Quota
             quantity=float(item.quantity),
             unit_price=_money(item.unit_price, quote.currency),
             discount_pct=float(item.discount_pct),
+            tax_category_code=item.tax_category_code,
         )
         for item in rows.scalars()
     ]
