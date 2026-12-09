@@ -61,6 +61,7 @@ async def list_leads(
     unclaimed: bool = Query(False, description="Only open leads nobody has claimed yet"),
     follow_up_due: Optional[date] = Query(None, description="Only open leads with a follow-up on or before this date"),
     source: Optional[str] = Query(None, description="Filter by lead source"),
+    q: Optional[str] = Query(None, description="Lead code, contact name, email, phone or company contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
 ) -> PageResponse[LeadResponse]:
@@ -76,6 +77,7 @@ async def list_leads(
         cursor=cursor,
         unclaimed=unclaimed,
         follow_up_due=follow_up_due,
+        q=q,
     )
 
 

@@ -1,5 +1,5 @@
 """
-`q` on the sales and billing lists (opportunities, contracts, invoices, payments): a case-blind
+`q` on the sales and billing lists (leads, opportunities, contracts, invoices, payments): a case-blind
 "contains" over the record's number or name, its customer's names and the opportunity it came
 from. Under MIN_QUERY characters it narrows nothing. `%` and `_` are matched as themselves.
 """

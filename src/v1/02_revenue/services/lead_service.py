@@ -45,6 +45,7 @@ from services.activity_service import format_activity_response
 from services.activity_tasks import ActivityForTask, DeliveryCaller, activity_row, due_at, tasks_for_activity
 from services.client_service import ClientService
 from services.identity_client import Actor, IdentityClient
+from services.list_search import contains, search_term
 from services.opportunity_service import format_opportunity_detail
 
 LEAD_SUBJECT = "commercial.lead"
@@ -268,6 +269,7 @@ class LeadService:
         cursor: Optional[str] = None,
         unclaimed: bool = False,
         follow_up_due: Optional[date] = None,
+        q: Optional[str] = None,
     ) -> PageResponse[LeadResponse]:
         query = select(Lead).where(Lead.organization_id == org_id)
         if status:
@@ -282,6 +284,11 @@ class LeadService:
             query = query.where(Lead.owner_user_id == owner_user_id)
         if source:
             query = query.where(Lead.source == source)
+        term = search_term(q)
+        if term:
+            query = query.where(
+                contains(term, Lead.name, Lead.contact_name, Lead.contact_email, Lead.contact_phone, Lead.company_name)
+            )
 
         # Newest first; the id breaks ties between leads added in the same second.
         after = decode_cursor(cursor) if cursor else {}
