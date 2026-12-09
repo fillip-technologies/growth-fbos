@@ -6,6 +6,7 @@ Automation rules are stored and returned as drawn but not executed yet.
 """
 
 from collections import Counter
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -45,6 +46,8 @@ from services.pagination import paginate
 from services.refs import vertical_ref
 from services.tasks import WORK_UNIT_SUBJECT
 
+logger = logging.getLogger(__name__)
+
 
 def _require_if_match(if_match: Optional[str]) -> None:
     """WorkflowVersion has no int version column (only version_no/status),
@@ -69,7 +72,7 @@ async def list_workflow_definitions(
     if subject_type is not None:
         query = query.where(WorkflowDefinition.subject_type == subject_type)
     if vertical_id is not None:
-        query = query.where(WorkflowDefinition.vertical_id == vertical_id)
+        logger.warning("Ignoring deprecated vertical_id=%s filter on workflow definitions (C1.4)", vertical_id)
     rows, page = await paginate(session, query, WorkflowDefinition, limit, cursor, order_by=WorkflowDefinition.code)
     return PageResponse(data=await _definition_responses(session, rows), page=page)
 
@@ -113,9 +116,12 @@ async def create_workflow_definition(
     if data.subject_type == WORK_UNIT_SUBJECT:
         raise ProjectWorkflowsRemovedError()
 
+    if data.vertical_id is not None:
+        logger.warning("Ignoring deprecated vertical_id=%s when creating workflow definition (C1.4)", data.vertical_id)
+
     definition = WorkflowDefinition(
         organization_id=org_id,
-        vertical_id=data.vertical_id,
+        vertical_id=None,
         code=data.code,
         name=data.name,
         subject_type=data.subject_type,

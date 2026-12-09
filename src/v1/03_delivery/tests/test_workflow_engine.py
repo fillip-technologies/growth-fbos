@@ -3,6 +3,7 @@ Running workflows (on tasks: projects no longer run them): conditions and exit c
 transition back, stages create their tasks (and wait for the required ones), and approval steps
 wait for a decision.
 """
+import logging
 import uuid
 
 import pytest
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.task_template import TaskTemplate
 from models.work_unit_template import WorkTemplate
+from models.workflow_definition import WorkflowDefinition
 from services.builtins import BUILTIN_TASK_TYPE_IDS, BUILTIN_WORK_UNIT_TYPE_IDS
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_smoke import BASE, ONE_MILESTONE, create_project, create_task, if_match, ok
@@ -176,3 +178,35 @@ async def test_a_template_and_a_new_project_take_no_workflow(async_client, db_se
               "manager_user_id": str(TEST_USER_ID), "planned_start": "2026-01-01", "planned_end": "2026-02-01"},
     )
     assert refused.status_code == 422
+
+
+async def test_workflow_definitions_stop_scoping_by_vertical(async_client, db_session: AsyncSession, caplog):
+    vertical_a, vertical_b = uuid.uuid4(), uuid.uuid4()
+    db_session.add(
+        WorkflowDefinition(
+            organization_id=TEST_ORG_ID,
+            vertical_id=vertical_a,
+            code="legacy-flow",
+            name="Legacy Flow",
+            subject_type="task.task",
+            status="active",
+        )
+    )
+    await db_session.commit()
+
+    with caplog.at_level(logging.WARNING, logger="services.workflows"):
+        created = await ok(
+            await async_client.post(
+                f"{BASE}/workflow/definitions",
+                json={"code": "unscoped-flow", "name": "Unscoped Flow", "subject_type": "task.task", "vertical_id": str(vertical_a)},
+            ),
+            201,
+        )
+        listed = await ok(await async_client.get(f"{BASE}/workflow/definitions", params={"vertical_id": str(vertical_b)}))
+
+    assert created["vertical"] is None
+    by_code = {item["code"]: item for item in listed["data"]}
+    assert set(by_code) >= {"legacy-flow", "unscoped-flow"}
+    assert by_code["legacy-flow"]["vertical"]["id"] == str(vertical_a)
+    assert by_code["unscoped-flow"]["vertical"] is None
+    assert sum("Ignoring deprecated vertical_id" in rec.message for rec in caplog.records) >= 2
