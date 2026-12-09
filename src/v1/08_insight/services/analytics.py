@@ -18,12 +18,14 @@ from schemas.analytics import (
     DashboardResponse,
     MetricPoint,
     MetricSeriesResponse,
+    ReportDefinitionResponse,
     ReportRunCreate,
     ReportRunOutput,
     ReportRunResponse,
     WidgetResponse,
 )
 from schemas.audit import JobResponse
+from schemas.common import PageMeta, PageResponse, decode_cursor, encode_cursor
 from services.ceo_metrics import is_ceo_metric
 
 
@@ -170,6 +172,77 @@ def _period_key(day: date, granularity: str) -> str:
 
 
 # --- Reports -----------------------------------------------------------------
+
+
+async def list_reports(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    limit: int,
+    cursor: Optional[str],
+) -> PageResponse[ReportDefinitionResponse]:
+    query = select(ReportDefinition).where(ReportDefinition.organization_id == org_id)
+    if cursor:
+        last_code = decode_cursor(cursor).get("code")
+        if last_code:
+            query = query.where(ReportDefinition.code > last_code)
+    rows = list((await session.execute(query.order_by(ReportDefinition.code.asc()).limit(limit + 1))).scalars().all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor({"code": rows[-1].code}) if has_more and rows else None
+    return PageResponse(
+        data=[ReportDefinitionResponse.model_validate(r) for r in rows],
+        page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+    )
+
+
+async def list_report_runs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    report_code: Optional[str],
+    status: Optional[str],
+    limit: int,
+    cursor: Optional[str],
+) -> PageResponse[ReportRunResponse]:
+    query = (
+        select(ReportRun, ReportDefinition.code)
+        .join(ReportDefinition, ReportRun.report_id == ReportDefinition.id)
+        .where(ReportDefinition.organization_id == org_id)
+    )
+    if report_code is not None:
+        query = query.where(ReportDefinition.code == report_code)
+    if status is not None:
+        query = query.where(ReportRun.status == status)
+    if cursor:
+        last_id = decode_cursor(cursor).get("id")
+        if last_id:
+            query = query.where(ReportRun.id > uuid.UUID(str(last_id)))
+
+    rows = list((await session.execute(query.order_by(ReportRun.id.asc()).limit(limit + 1))).all())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor({"id": str(rows[-1][0].id)}) if has_more and rows else None
+
+    data: list[ReportRunResponse] = []
+    for run, code in rows:
+        output = ReportRunOutput(document_id=run.output_document_id, file_name=None) if run.output_document_id else None
+        requested_by = {"id": str(run.requested_by), "name": "User"} if run.requested_by else None
+        data.append(
+            ReportRunResponse(
+                id=run.id,
+                report_code=code,
+                status=run.status,
+                requested_by=requested_by,
+                parameters=run.parameters,
+                output=output,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                error=None,
+            )
+        )
+    return PageResponse(
+        data=data,
+        page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+    )
 
 
 async def run_report(

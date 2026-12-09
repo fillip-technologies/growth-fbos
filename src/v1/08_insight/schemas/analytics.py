@@ -59,3 +59,14 @@ class ReportRunResponse(BaseModel):
     started_at: Optional[datetime] = None
     finished_at: Optional[datetime] = None
     error: Optional[str] = None
+
+
+class ReportDefinitionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    dataset: str
+    parameters_schema: Optional[dict[str, Any]] = None
+    schedule_rule: Optional[str] = None

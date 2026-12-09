@@ -10,10 +10,12 @@ import permissions
 from schemas.analytics import (
     DashboardResponse,
     MetricSeriesResponse,
+    ReportDefinitionResponse,
     ReportRunCreate,
     ReportRunResponse,
 )
 from schemas.audit import JobResponse
+from schemas.common import PageResponse
 
 router = APIRouter(tags=["analytics"])
 
@@ -50,6 +52,17 @@ async def get_metric_series(
     )
 
 
+@router.get("/reports", response_model=PageResponse[ReportDefinitionResponse], dependencies=[CAN_READ])
+async def list_reports(
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ReportDefinitionResponse]:
+    """List configured analytics report definitions."""
+    return await service.list_reports(session, org_id, limit, cursor)
+
+
 @router.post(
     "/reports/{report_code}/runs",
     response_model=JobResponse,
@@ -68,6 +81,19 @@ async def run_report(
     job = await service.run_report(session, org_id, report_code, payload, caller_user_id, idempotency_key)
     await session.commit()
     return job
+
+
+@router.get("/report-runs", response_model=PageResponse[ReportRunResponse], dependencies=[CAN_READ])
+async def list_report_runs(
+    session: DatabaseSession,
+    org_id: OrgId,
+    report_code: Optional[str] = Query(None),
+    status_: Optional[str] = Query(None, alias="status"),
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[ReportRunResponse]:
+    """List report runs for the organization."""
+    return await service.list_report_runs(session, org_id, report_code, status_, limit, cursor)
 
 
 @router.get("/report-runs/{run_id}", response_model=ReportRunResponse, dependencies=[CAN_READ])
