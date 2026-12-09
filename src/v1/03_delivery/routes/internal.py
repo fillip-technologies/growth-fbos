@@ -6,15 +6,17 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 
 from dependencies import CurrentActor, DatabaseSession, People, verify_internal_caller
-from exceptions import ValidationFailedError
+from exceptions import SubjectNotFoundError, ValidationFailedError
 from models.financial import CostEntry
 from models.task_tracking import TimeEntry
 from models.work_unit import WorkUnit
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
 from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
+from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
 from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
+from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -167,3 +169,67 @@ async def complete_activity_task(
     result = await activity_tasks.complete_task(session, actor, task_id, payload, people)
     await session.commit()
     return result
+
+
+@router.get(
+    "/work-units/names",
+    response_model=WorkUnitNamesResponse,
+    summary="Readable project names for work unit IDs (internal)",
+)
+async def list_work_unit_names(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    id: list[uuid.UUID] = Query(...),
+) -> WorkUnitNamesResponse:
+    wanted = list(dict.fromkeys(id))[:200]
+    if not wanted:
+        return WorkUnitNamesResponse(data=[])
+    rows = (
+        await session.execute(
+            select(WorkUnit.id, WorkUnit.name).where(
+                WorkUnit.organization_id == organization_id,
+                WorkUnit.id.in_(wanted),
+            )
+        )
+    ).all()
+    return WorkUnitNamesResponse(data=[WorkUnitNameRef(id=wu_id, name=wu_name) for wu_id, wu_name in rows])
+
+
+@router.get(
+    "/report-rows/{source}",
+    response_model=ReportRowsResponse,
+    summary="Task report rows with list-screen visibility rules applied (internal, RB-4b)",
+)
+async def list_report_rows(
+    source: str,
+    session: DatabaseSession,
+    people: People,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+    date_field: DateField = Query("due"),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    team: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    assignee: Optional[str] = Query(None),
+    after: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=1000),
+) -> ReportRowsResponse:
+    if source != "tasks":
+        raise SubjectNotFoundError()
+    actor = await people.resolve_user_grants(user_id, organization_id)
+    rows, next_after = await list_task_report_rows(
+        session,
+        organization_id,
+        actor,
+        identity=people,
+        date_field=date_field,
+        from_date=from_date,
+        to_date=to_date,
+        team=team,
+        status=status,
+        assignee=assignee,
+        after=after,
+        limit=limit,
+    )
+    return ReportRowsResponse(rows=rows, next_after=next_after)
