@@ -121,12 +121,15 @@ async def check_role_grants(
 )
 async def list_emails_taken(
     email: list[str] = Query(..., description="Emails to check"),
+    organization_id: Optional[uuid.UUID] = Query(
+        None, description="The importing organization: its logins left unused by an earlier import are not taken"
+    ),
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
     db: AsyncSession = Depends(get_db_session),
 ) -> EmailsTakenResponse:
     """Used by People CSV import check step before creating logins (`create_login=yes`)."""
     verify_internal_caller(x_fbos_internal_token)
-    return await people_sync.emails_taken(db, email)
+    return await people_sync.emails_taken(db, email, organization_id)
 
 
 @router.post(

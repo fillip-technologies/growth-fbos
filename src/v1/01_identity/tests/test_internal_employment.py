@@ -232,16 +232,33 @@ async def test_provision_user_without_invite_creates_login_with_zero_emails_and_
     cred = await db_session.get(UserCredential, uuid.UUID(body["user_id"]))
     assert cred is not None and cred.invitation_token is None
 
-    # Duplicate email refused.
+    # Asked again while the login is unused (an import run failed after making it): the same login back.
+    again = await async_client.post(
+        EMPLOYMENT,
+        params={"organization_id": str(TEST_ORG_ID)},
+        json={"name": "Meera Nair", "email": "meera@company.in"},
+    )
+    assert again.status_code == 201 and again.json()["user_id"] == body["user_id"]
+    assert len((await db_session.execute(select(User).where(User.email == "meera@company.in"))).scalars().all()) == 1
+
+    # Emails-taken finds her; for her own organization she is free to take over while unused.
+    def taken_for(**params):
+        return async_client.get(
+            f"{API}/internal/people/emails-taken", params={"email": ["MEERA@company.in", "free@company.in"], **params}
+        )
+
+    taken = await taken_for()
+    assert taken.status_code == 200 and taken.json()["taken"] == ["meera@company.in"]
+    assert (await taken_for(organization_id=str(TEST_ORG_ID))).json()["taken"] == []
+    assert (await taken_for(organization_id=str(uuid.uuid4()))).json()["taken"] == ["meera@company.in"]
+
+    # Once the login is in use (here: an invitation went out), the email is refused again.
+    cred.invitation_token = "sent"
+    await db_session.commit()
     dup = await async_client.post(
         EMPLOYMENT,
         params={"organization_id": str(TEST_ORG_ID)},
         json={"name": "Meera 2", "email": "meera@company.in"},
     )
     assert dup.status_code == 409 and dup.json()["code"] == "EMAIL_ALREADY_EXISTS"
-
-    # Emails-taken lookup finds her cleanly.
-    taken = await async_client.get(
-        f"{API}/internal/people/emails-taken", params={"email": ["MEERA@company.in", "free@company.in"]}
-    )
-    assert taken.status_code == 200 and taken.json()["taken"] == ["meera@company.in"]
+    assert (await taken_for(organization_id=str(TEST_ORG_ID))).json()["taken"] == ["meera@company.in"]

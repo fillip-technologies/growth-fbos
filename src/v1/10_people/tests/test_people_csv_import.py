@@ -228,3 +228,34 @@ async def test_only_users_with_worker_import_permission_can_import(async_client)
     )
     res = await async_client.get(f"{IMPORTS}/format")
     assert res.status_code == 200 and "work_email" in {c["key"] for c in res.json()["columns"]}
+
+
+async def test_a_run_that_fails_after_logins_were_made_can_be_run_again(async_client, db_session, identity):
+    """
+    Logins are made in Identity during the run, outside People's transaction. When the run fails
+    part-way (here the user quota runs out), People keeps nothing, and a new import of the same file
+    takes over the logins already made instead of refusing their emails.
+    """
+    rows = [
+        {"external_ref": f"Q-{n}", "worker_code": f"Q-{n}", "first_name": f"Quota{n}", "work_email": f"q{n}@company.in", "designation": "Dev", "date_of_joining": "2024-01-01", "create_login": "yes"}
+        for n in (1, 2)
+    ]
+    identity.provision_limit = 1
+
+    first = await start(async_client, 2)
+    await check(async_client, first["id"], rows)
+    failed = await async_client.post(f"{IMPORTS}/{first['id']}/run", json={})
+    assert failed.status_code == 500 and failed.json()["code"] == "WORKER_IMPORT_FAILED"
+    assert (await db_session.execute(select(func.count(Worker.id)))).scalar_one() == 0
+    [made] = identity.provisioned_users  # the first login exists in Identity, with no employee behind it
+
+    identity.provision_limit = None
+    second = await start(async_client, 2)
+    checked = await check(async_client, second["id"], rows)
+    assert [r["action"] for r in checked["rows"]] == ["create", "create"]
+    res = await async_client.post(f"{IMPORTS}/{second['id']}/run", json={})
+    assert res.status_code == 200 and res.json()["created"] == 2, res.text
+
+    workers = {w.worker_code: w for w in (await db_session.execute(select(Worker))).scalars()}
+    assert workers["Q-1"].user_id == made["user_id"]
+    assert len(identity.provisioned_users) == 2

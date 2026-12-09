@@ -66,6 +66,7 @@ class FakeIdentity:
         self.units_by_code: dict[str, IdentityOrgUnit] = {}
         self.taken_emails: set[str] = set()
         self.provisioned_users: list[dict] = []
+        self.provision_limit: Optional[int] = None  # logins Identity will still make (the user quota)
 
     async def list_employees(self, organization_id, *, search=None, user_ids=None, limit=50, offset=0):
         self.employee_calls += 1
@@ -127,12 +128,22 @@ class FakeIdentity:
         wanted = {c.strip().lower() for c in codes}
         return {k: v for k, v in self.units_by_code.items() if k in wanted}
 
-    async def emails_taken(self, emails: list[str]) -> set[str]:
+    def _unused_login(self, organization_id: Optional[uuid.UUID], email: str) -> Optional[dict]:
+        """A login provisioned for this organization that nothing has used yet (as Identity reports it)."""
+        return next(
+            (
+                u for u in self.provisioned_users
+                if u["organization_id"] == organization_id and u["email"] == email and not u["used"]
+            ),
+            None,
+        )
+
+    async def emails_taken(self, emails: list[str], organization_id: Optional[uuid.UUID] = None) -> set[str]:
         if self.down:
             raise AuthServiceUnavailableError()
         wanted = {e.strip().lower() for e in emails}
         existing = {e.email.lower() for e in self.employees.values()} | {e.lower() for e in self.taken_emails}
-        return wanted & existing
+        return {e for e in wanted & existing if self._unused_login(organization_id, e) is None}
 
     async def provision_user_without_invite(
         self,
@@ -147,7 +158,14 @@ class FakeIdentity:
     ) -> ProvisionedUser:
         if self.down:
             raise AuthServiceUnavailableError()
+        if self.provision_limit is not None and len(self.provisioned_users) >= self.provision_limit:
+            from exceptions import PeopleServiceError
+
+            raise PeopleServiceError(409, "USER_QUOTA_EXCEEDED", "The organization has no logins left")
         low = email.strip().lower()
+        unused = self._unused_login(organization_id, low)
+        if unused is not None:
+            return ProvisionedUser(user_id=unused["user_id"], email=low, status="invited")
         if low in {e.email.lower() for e in self.employees.values()} | {e.lower() for e in self.taken_emails}:
             from exceptions import PeopleServiceError
 
@@ -165,6 +183,7 @@ class FakeIdentity:
                 "home_unit_id": home_unit_id,
                 "manager_user_id": manager_user_id,
                 "invited": False,
+                "used": False,
             }
         )
         return ProvisionedUser(user_id=uid, email=low, status="invited")

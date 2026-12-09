@@ -346,14 +346,18 @@ class IdentityClient:
             for row in body["data"]
         }
 
-    async def emails_taken(self, emails: list[str]) -> set[str]:
+    async def emails_taken(self, emails: list[str], organization_id: Optional[uuid.UUID] = None) -> set[str]:
+        """Emails that already have a login; with `organization_id`, its logins left unused by a failed import are free."""
         if not emails:
             return set()
         headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        params = [("email", e) for e in emails]
+        if organization_id is not None:
+            params.append(("organization_id", str(organization_id)))
         body = await self._get_json(
             EMAILS_TAKEN_PATH,
             headers=headers,
-            params=[("email", e) for e in emails],
+            params=params,
         )
         return {e.lower() for e in body["taken"]}
 

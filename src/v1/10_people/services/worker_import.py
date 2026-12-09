@@ -131,7 +131,7 @@ PEOPLE_COLUMNS: list[ColumnFormat] = [
     ColumnFormat(key="gender", label="Gender", required="no", example="female",
                  description="Optional gender label."),
     ColumnFormat(key="unit_code", label="Department / unit code", required="no", example="SALES",
-                 description="Organization unit code in Identity."),
+                 description="Code of the employee's department or team."),
     ColumnFormat(key="designation", label="Designation", required="yes", example="Senior Engineer",
                  description="Job role / designation title."),
     ColumnFormat(key="job_title", label="Job title", required="no", example="Backend Engineer",
@@ -153,7 +153,7 @@ PEOPLE_COLUMNS: list[ColumnFormat] = [
     ColumnFormat(key="last_working_date", label="Last working date", required="no", example="2025-12-31",
                  description="On or after date_of_joining."),
     ColumnFormat(key="create_login", label="Create login", required="no", allowed=["yes", "no"], example="no",
-                 description="Create Identity login without sending an invite; defaults to no. Ignored for exited staff."),
+                 description="Create a login without sending an invite; defaults to no. Ignored for exited staff."),
 ]
 
 PEOPLE_FORMAT = WorkerImportFormat(
@@ -165,7 +165,7 @@ PEOPLE_FORMAT = WorkerImportFormat(
     rules=[
         "A CSV file in UTF-8, with the column names in the first row.",
         "One employee per row (at most 10,000 rows per file).",
-        "By default only People employee records are imported (`create_login=no`); setting `create_login=yes` creates Identity logins without sending invitation emails.",
+        "By default only employee records are imported (`create_login=no`); setting `create_login=yes` creates logins without sending invitation emails.",
         "Exited employees (`status=exited`) never get a login.",
         "Manager references (`manager_code`) are resolved in a second pass, so managers may appear anywhere in the file.",
     ],
@@ -184,7 +184,7 @@ LEAVE_BALANCE_COLUMNS: list[ColumnFormat] = [
     ColumnFormat(key="work_email", label="Work email", required="no", example="asha@company.in",
                  description="Employee work email used when worker_code is blank."),
     ColumnFormat(key="leave_plan_code", label="Leave plan code", required="yes", example="ANNUAL",
-                 description="Code of an active leave plan in People."),
+                 description="Code of an active leave plan."),
     ColumnFormat(key="days", label="Opening days", required="yes", example="12.5",
                  description="Opening balance in days (0 to 365)."),
     ColumnFormat(key="effective_date", label="Effective date", required="yes", example="2026-01-01",
@@ -627,11 +627,11 @@ async def _lookup_units(identity: IdentityClient, org_id: uuid.UUID, codes: set[
     return found
 
 
-async def _lookup_taken_emails(identity: IdentityClient, emails: set[str]) -> set[str]:
+async def _lookup_taken_emails(identity: IdentityClient, org_id: uuid.UUID, emails: set[str]) -> set[str]:
     taken: set[str] = set()
     ordered = sorted(emails)
     for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
-        taken.update(await identity.emails_taken(ordered[start_at : start_at + LOOKUP_BATCH_SIZE]))
+        taken.update(await identity.emails_taken(ordered[start_at : start_at + LOOKUP_BATCH_SIZE], org_id))
     return taken
 
 
@@ -704,7 +704,7 @@ async def _check_people_rows(
         for c in checked.values()
         if c.data["work_email"] and c.data["create_login"] and c.data["status"] != "exited"
     }
-    taken_identity_emails = await _lookup_taken_emails(identity, login_emails)
+    taken_identity_emails = await _lookup_taken_emails(identity, org_id, login_emails)
 
     # Load existing org workers once (supports external_ref, worker_code, email, and manager_code lookup cleanly).
     existing_workers = list((await session.execute(select(Worker).where(Worker.organization_id == org_id))).scalars())
@@ -763,7 +763,7 @@ async def _check_people_rows(
         if ucode:
             unit = units.get(ucode.lower())
             if unit is None:
-                row.error("unit_code", f"No unit has code '{ucode}' in Identity.")
+                row.error("unit_code", f"No department or team has code '{ucode}'.")
             elif unit.status != "active":
                 row.error("unit_code", f"Unit '{ucode}' is {unit.status}.")
             else:
@@ -806,7 +806,7 @@ async def _check_people_rows(
             verb = "updated" if job.update_existing else "skipped"
             row.warn("external_ref", f"Already imported as {existing_ref.worker_code or existing_ref.work_email}: it will be {verb}.")
         elif email_low and data["create_login"] and email_low in taken_identity_emails:
-            row.error("work_email", f"An Identity user already exists for '{email_low}'; use create_login=no or import-from-users.")
+            row.error("work_email", f"A login already exists for '{email_low}'; set create_login to no for this row.")
 
         mcode = data["manager_code"]
         if mcode:
@@ -1229,7 +1229,7 @@ async def _check_leave_balance_rows(
         worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
         if worker is None:
             if data["worker_code"] or data["work_email"]:
-                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+                row.error("worker_code", f"No employee '{data['worker_code'] or data['work_email']}' found.")
         else:
             data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
             data["worker_code"] = worker.worker_code
@@ -1476,7 +1476,7 @@ async def _check_salary_rows(
         worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
         if worker is None:
             if data["worker_code"] or data["work_email"]:
-                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+                row.error("worker_code", f"No employee '{data['worker_code'] or data['work_email']}' found.")
         else:
             data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
             data["worker_code"] = worker.worker_code
@@ -1726,7 +1726,7 @@ async def _check_bank_rows(
         worker = _find_worker_in_lookup(lookup, data["worker_code"], data["work_email"])
         if worker is None:
             if data["worker_code"] or data["work_email"]:
-                row.error("worker_code", f"Employee '{data['worker_code'] or data['work_email']}' not found in People.")
+                row.error("worker_code", f"No employee '{data['worker_code'] or data['work_email']}' found.")
         else:
             data["display_name"] = f"{worker.first_name} {worker.last_name}".strip()
             data["worker_code"] = worker.worker_code

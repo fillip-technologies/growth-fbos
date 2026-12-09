@@ -349,13 +349,46 @@ async def can_grant(session: AsyncSession, organization_id: uuid.UUID, request: 
     return CanGrantResponse(not_grantable=not_grantable)
 
 
-async def emails_taken(session: AsyncSession, emails: list[str]) -> EmailsTakenResponse:
-    """Lower-cased emails already present anywhere in `users` (global uniqueness before create_login)."""
+def _is_unused_import_login(user: User, credential: Optional[UserCredential], organization_id: uuid.UUID) -> bool:
+    """
+    A login made by an earlier People import that never got further: same organization, still
+    invited, no invitation sent and no password set. A People import run that failed after Identity
+    created it leaves exactly this behind, so a later run may take it over instead of being refused.
+    """
+    return (
+        user.organization_id == organization_id
+        and user.status == "invited"
+        and user.people_managed_at is not None
+        and credential is not None
+        and not credential.password_hash
+        and credential.invitation_token is None
+    )
+
+
+async def emails_taken(
+    session: AsyncSession, emails: list[str], organization_id: Optional[uuid.UUID] = None
+) -> EmailsTakenResponse:
+    """
+    Lower-cased emails already present anywhere in `users` (global uniqueness before create_login).
+    With `organization_id`, logins of that organization left unused by an earlier import are not
+    counted as taken: provisioning them again returns the existing login.
+    """
     wanted = list(dict.fromkeys(e.strip().lower() for e in emails if e.strip()))[:STATES_LIMIT * 2]
     if not wanted:
         return EmailsTakenResponse(taken=[])
-    rows = (await session.execute(select(func.lower(User.email)).where(func.lower(User.email).in_(wanted)))).scalars().all()
-    return EmailsTakenResponse(taken=sorted(set(rows)))
+    rows = (
+        await session.execute(
+            select(User, UserCredential)
+            .outerjoin(UserCredential, UserCredential.user_id == User.id)
+            .where(func.lower(User.email).in_(wanted))
+        )
+    ).all()
+    taken = {
+        user.email.lower()
+        for user, credential in rows
+        if organization_id is None or not _is_unused_import_login(user, credential, organization_id)
+    }
+    return EmailsTakenResponse(taken=sorted(taken))
 
 
 async def provision_user_without_invite(
@@ -374,13 +407,17 @@ async def provision_user_without_invite(
             code="ORGANIZATION_NOT_ACTIVE",
             message="Users cannot be created inside an inactive organization",
         )
-    client = await session.get(Client, org.client_id)
-    await user_service._assert_user_quota(session, org.id, client)
-
     email = request.email.strip().lower()
     existing = (await session.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
     if existing is not None:
+        credential = await session.get(UserCredential, existing.id)
+        if _is_unused_import_login(existing, credential, org.id):
+            # Left by an earlier import run that failed after this login was made: hand it back.
+            return _provisioned(existing)
         raise UserAlreadyExistsError(existing.id if existing.organization_id == org.id else None)
+
+    client = await session.get(Client, org.client_id)
+    await user_service._assert_user_quota(session, org.id, client)
     await user_service.assert_employee_code_free(session, org.id, request.employee_code)
 
     home_unit = None
@@ -426,6 +463,10 @@ async def provision_user_without_invite(
     except IntegrityError:
         await session.rollback()
         raise UserAlreadyExistsError()
+    return _provisioned(user)
+
+
+def _provisioned(user: User) -> InternalProvisionUserResponse:
     return InternalProvisionUserResponse(
         user_id=user.id,
         organization_id=user.organization_id,
