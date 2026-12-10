@@ -6,6 +6,11 @@ and Identity (`/internal/people/...`), reporting conflicts and unlinked employee
 Dry-run by default: reads DB + Identity and reports planned updates, conflicts, and
 employee logins without a worker record. Pass `--apply` to write non-conflicting fills.
 
+When both sides have a different employee code, nothing changes unless `--prefer` says which
+side is right: `--prefer people` copies the employee record's code to the login, `--prefer
+identity` copies the login's code to the employee record. A code already held by someone else
+is never copied; it stays in the report as a conflict (or an Identity problem).
+
 Usage:
   ./.venv/bin/python scripts/sync_employee_codes.py \\
     --people-db-url "mysql+pymysql://user:pass@host:3306/fbos_people" \\
@@ -164,6 +169,7 @@ def _plan_org_sync(
     workers: list[dict[str, Any]],
     states: dict[str, dict[str, Any]],
     identity_employees: list[dict[str, Any]],
+    prefer: Optional[str] = None,
 ) -> dict[str, Any]:
     used_codes: dict[str, str] = {}
     worker_by_user: dict[str, dict[str, Any]] = {}
@@ -207,6 +213,27 @@ def _plan_org_sync(
                     }
                 )
             else:
+                used_codes[i_code.lower()] = w["id"]
+                p_fields["worker_code"] = i_code
+        elif p_code and i_code and p_code.lower() != i_code.lower() and prefer == "people":
+            # Identity refuses a code another login holds and says so in `problems`.
+            i_fields["employee_code"] = p_code
+        elif p_code and i_code and p_code.lower() != i_code.lower() and prefer == "identity":
+            holder = used_codes.get(i_code.lower())
+            if holder is not None and holder != w["id"]:
+                conflicts.append(
+                    {
+                        "organization_id": org_id,
+                        "worker_id": w["id"],
+                        "user_id": uid,
+                        "field": "employee_code",
+                        "people_value": p_code,
+                        "identity_value": i_code,
+                        "reason": f"Code '{i_code}' is already held by worker {holder}",
+                    }
+                )
+            else:
+                used_codes.pop(p_code.lower(), None)
                 used_codes[i_code.lower()] = w["id"]
                 p_fields["worker_code"] = i_code
         elif p_code and i_code and p_code.lower() != i_code.lower():
@@ -368,6 +395,7 @@ async def sync_employee_codes(
     internal_token: str = "",
     organization_id: Optional[str] = None,
     apply: bool = False,
+    prefer: Optional[str] = None,
     http_client: Optional[httpx.AsyncClient] = None,
 ) -> dict[str, Any]:
     """
@@ -392,7 +420,7 @@ async def sync_employee_codes(
                 else {}
             )
             identity_employees = await _fetch_all_employees(client, base_url, headers, org_id)
-            report = _plan_org_sync(org_id, workers, states, identity_employees)
+            report = _plan_org_sync(org_id, workers, states, identity_employees, prefer=prefer)
             if apply:
                 _apply_people_updates(engine, report["people_updates"])
                 report["identity_problems"] = await _apply_identity_updates(
@@ -409,6 +437,7 @@ async def sync_employee_codes(
 
     return {
         "apply": apply,
+        "prefer": prefer,
         "organizations": [
             {
                 **r,
@@ -493,6 +522,12 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help="Write missing codes/phones instead of dry-run reporting.",
     )
     parser.add_argument(
+        "--prefer",
+        choices=("people", "identity"),
+        default=None,
+        help="Which side wins when the two employee codes differ (default: neither; report only).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit machine-readable JSON instead of text summary.",
@@ -516,6 +551,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             internal_token=args.internal_token,
             organization_id=args.organization_id,
             apply=args.apply,
+            prefer=args.prefer,
         )
     )
     if args.json:
