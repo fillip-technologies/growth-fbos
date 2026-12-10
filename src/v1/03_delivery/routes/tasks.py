@@ -36,6 +36,8 @@ from schemas.tasks import (
     HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
+    RecurringRulePreviewRequest,
+    RecurringRulePreviewResponse,
     RecurringRuleResponse,
     RecurringRuleUpdate,
     ReviewCreate,
@@ -952,30 +954,52 @@ async def list_recurring_rules(
 
 
 @router.post(
-    "/recurring-task-rules", response_model=RecurringRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE]
+    "/recurring-task-rules", response_model=RecurringRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE_OR_PERSONAL]
 )
 async def create_recurring_rule(
     names: NameUsers,
     payload: RecurringRuleCreate,
     session: DatabaseSession,
     org_id: OrgId,
-    user_id: UserId,
+    actor: CurrentActor,
     people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> RecurringRuleResponse:
     """Create a recurring task rule, optionally naming who does and who checks each task, when it is due and its labels."""
-    rule = await service.create_recurring_rule(session, people, org_id, payload, created_by=user_id)
+    rule = await service.create_recurring_rule(session, people, org_id, payload, created_by=actor.user_id, actor=actor)
     await session.commit()
     return await names(rule)
 
 
-@router.patch("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_WRITE])
+@router.post("/recurring-task-rules/preview", response_model=RecurringRulePreviewResponse, dependencies=[CAN_READ])
+async def preview_recurring_rule(
+    payload: RecurringRulePreviewRequest,
+    org_id: OrgId,
+) -> RecurringRulePreviewResponse:
+    """Preview the next occurrences and plain-English summary of a repeating rule against working calendars."""
+    return await service.preview_recurring_rule(org_id, payload)
+
+
+@router.get("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_READ])
+async def get_recurring_rule(
+    names: NameUsers,
+    rule_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+) -> RecurringRuleResponse:
+    """One recurring rule by id within the caller's organisation."""
+    return await names(await service.get_recurring_rule(session, org_id, rule_id, actor=actor))
+
+
+@router.patch("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_WRITE_OR_PERSONAL])
 async def update_recurring_rule(
     names: NameUsers,
     rule_id: uuid.UUID,
     payload: RecurringRuleUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     people: People,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> RecurringRuleResponse:
@@ -983,7 +1007,7 @@ async def update_recurring_rule(
     Pause (`status: paused`), resume (`active`) or end (`ended`, for good) a rule, or change its
     schedule, end date, team, assignee, reviewer, due date or labels. Send its version as If-Match.
     """
-    rule = await service.update_recurring_rule(session, people, org_id, rule_id, payload, if_match)
+    rule = await service.update_recurring_rule(session, people, org_id, rule_id, payload, if_match, actor=actor)
     await session.commit()
     return await names(rule)
 

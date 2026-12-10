@@ -108,7 +108,10 @@ from schemas.tasks import (
     HandoverVerify,
     QueueResponse,
     RecurringBlueprint,
+    RecurringPreviewOccurrence,
     RecurringRuleCreate,
+    RecurringRulePreviewRequest,
+    RecurringRulePreviewResponse,
     RecurringRuleResponse,
     RecurringRuleUpdate,
     ReviewCreate,
@@ -136,7 +139,7 @@ from services.assignees import PeopleDirectory, ensure_assignable, keep_if_assig
 from services.assignment_policies import pick_assignee
 from services.calendars import working_calendars
 from services.maker_checker import refuses_self_review, task_review_refusal
-from services.rrules import series
+from services.rrules import ShortMonthRuleError, describe_rrule, series, validate_short_months
 from services.settings import rework_to_previous, team_alerts, working_hours
 from services.work_calendar import AdjustedOccurrence, WorkCalendar, adjust_occurrence
 import services.notifications as notify
@@ -349,6 +352,7 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
     calendars = await _page_calendars(session, tasks)
     governing = await _governing_workflows(session, [t.id for t in tasks])
     templates = await _template_refs(session, {t.template_id for t in tasks if t.template_id})
+    recurring_summaries = await _recurring_summaries(session, {t.recurring_rule_id for t in tasks if t.recurring_rule_id})
     now = datetime.now(timezone.utc)
     for task in tasks:
         workflow = governing.get(task.id)
@@ -361,6 +365,7 @@ async def _task_responses(session: AsyncSession, tasks: list[Task]) -> list[Task
             task, task_types[task.task_type_id], profiles[task.task_type_id], checklists[task.id], now,
             _custom_field_scope(task, project_verticals), calendars.get(task.owning_unit_id), governing.get(task.id),
             templates.get(task.template_id) if task.template_id else None,
+            recurring_summaries.get(task.recurring_rule_id) if task.recurring_rule_id else None,
         )
         for task in tasks
     ]
@@ -393,6 +398,24 @@ async def _template_refs(session: AsyncSession, template_ids: set[uuid.UUID]) ->
         select(TaskTemplate.id, TaskTemplate.code, TaskTemplate.title_template).where(TaskTemplate.id.in_(template_ids))
     )
     return {row.id: TaskTemplateRef(id=row.id, code=row.code, title=row.title_template) for row in rows}
+
+
+async def _recurring_summaries(session: AsyncSession, rule_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """Plain-English repeat summaries for a page of tasks (no query when none come from a rule)."""
+    if not rule_ids:
+        return {}
+    rows = (await session.execute(select(RecurringTaskRule).where(RecurringTaskRule.id.in_(rule_ids)))).scalars().all()
+    return {
+        rule.id: describe_rrule(
+            rule.rrule,
+            _parse_rule_rdates(rule),
+            rule.timezone or "UTC",
+            ends_at=rule.ends_at,
+            policy=rule.on_non_working_day or "move_next",
+            mode=rule.mode or "schedule",
+        )
+        for rule in rows
+    }
 
 
 async def _governing_workflows(session: AsyncSession, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, GoverningWorkflow]:
@@ -496,6 +519,7 @@ def _task_response(
     calendar: Optional[WorkCalendar] = None,
     governing_workflow: Optional[GoverningWorkflow] = None,
     template: Optional[TaskTemplateRef] = None,
+    recurring_summary: Optional[str] = None,
 ) -> TaskResponse:
     attributes = task.attributes or {}
     resolution = resolution_sla(task, profile, now, calendar)
@@ -533,6 +557,7 @@ def _task_response(
         parent_task_id=task.parent_task_id,
         source=task.source,
         recurring_rule_id=task.recurring_rule_id,
+        recurring_summary=recurring_summary,
         start_at=task.start_at,
         due_at=task.due_at,
         original_due_at=task.original_due_at,
@@ -2897,6 +2922,14 @@ def _to_recurring_rule_response(rule: RecurringTaskRule, template_code: Optional
         mode=rule.mode or "schedule",
         due_in_days=rule.due_in_days,
         labels=list(rule.labels or []),
+        summary=describe_rrule(
+            rule.rrule,
+            parsed_rdates,
+            rule.timezone or "UTC",
+            ends_at=rule.ends_at,
+            policy=rule.on_non_working_day or "move_next",
+            mode=rule.mode or "schedule",
+        ),
         created_by=user_ref(rule.created_by),
         version=rule.version or 1,
     )
@@ -3087,18 +3120,33 @@ async def create_recurring_rule(
     org_id: uuid.UUID,
     data: RecurringRuleCreate,
     created_by: Optional[uuid.UUID] = None,
+    actor: Optional[Actor] = None,
 ) -> RecurringRuleResponse:
     has_template = bool(data.template_code)
     has_blueprint = data.blueprint is not None
     if has_template == has_blueprint:
         raise ValidationFailedError("template_code", "Give either a checklist template or a task blueprint, not both.")
+    sent = data.model_fields_set
+    target_unit = data.owning_unit_id if has_template else (data.owning_unit_id if "owning_unit_id" in sent else data.blueprint.owning_unit_id)
+    if actor is not None and not actor.has(permissions.TASK_WRITE):
+        assignee_req = data.assignee_user_id if "assignee_user_id" in sent else (data.blueprint.assignee_user_id if data.blueprint else None)
+        if (
+            has_template
+            or target_unit is not None
+            or data.subject is not None
+            or data.assignee_rule is not None
+            or (assignee_req is not None and assignee_req != actor.user_id)
+        ):
+            raise PermissionDeniedError(permissions.TASK_WRITE)
     if not data.rrule and not data.rdates:
         raise RRuleInvalidError()
+    try:
+        validate_short_months(data.rrule, skip_short_months=data.skip_short_months)
+    except ShortMonthRuleError as exc:
+        raise ValidationFailedError("rrule", str(exc)) from exc
 
     tz_name = data.timezone or "UTC"
     rdates_dt = [as_utc(dt) for dt in (data.rdates or [])]
-    sent = data.model_fields_set
-    target_unit = data.owning_unit_id if has_template else (data.owning_unit_id if "owning_unit_id" in sent else data.blueprint.owning_unit_id)
     cal = await _calendar_for_rule(org_id, target_unit)
 
     try:
@@ -3200,6 +3248,7 @@ async def update_recurring_rule(
     rule_id: uuid.UUID,
     data: RecurringRuleUpdate,
     if_match: Optional[str],
+    actor: Optional[Actor] = None,
 ) -> RecurringRuleResponse:
     """
     Pause, resume, end or change a rule. The write is conditional on the version, status and
@@ -3214,11 +3263,23 @@ async def update_recurring_rule(
     ).scalars().first()
     if rule is None:
         raise RecurringRuleNotFoundError(str(rule_id))
+    sent = data.model_fields_set
+    if actor is not None and not actor.has(permissions.TASK_WRITE):
+        if (
+            rule.template_id is not None
+            or rule.owning_unit_id is not None
+            or rule.created_by != actor.user_id
+            or ("owning_unit_id" in sent and data.owning_unit_id is not None)
+            or ("template_code" in sent and data.template_code is not None)
+            or ("subject" in sent and data.subject is not None)
+            or ("assignee_rule" in sent and data.assignee_rule is not None)
+            or ("assignee_user_id" in sent and data.assignee_user_id not in (None, actor.user_id))
+        ):
+            raise PermissionDeniedError(permissions.TASK_WRITE)
     _check_if_match(if_match, rule.version or 1)
     if rule.status == "ended":
         raise InvalidStateTransitionError("ended", data.status or "changed", "An ended rule stays ended: make a new one")
 
-    sent = data.model_fields_set
     if ("template_code" in sent and data.template_code is not None) and ("blueprint" in sent and data.blueprint is not None):
         raise ValidationFailedError("template_code", "Give either a checklist template or a task blueprint, not both.")
 
@@ -3288,6 +3349,12 @@ async def update_recurring_rule(
         )
         values["blueprint"] = bp_synced.model_dump(mode="json")
 
+    if "rrule" in sent and data.rrule is not None:
+        try:
+            validate_short_months(data.rrule, skip_short_months=data.skip_short_months)
+        except ShortMonthRuleError as exc:
+            raise ValidationFailedError("rrule", str(exc)) from exc
+
     if "rdates" in sent:
         values["rdates"] = _serialize_rdates(data.rdates) if data.rdates else None
 
@@ -3326,6 +3393,96 @@ async def update_recurring_rule(
     if rule.template_id is not None:
         tpl_code = (await session.execute(select(TaskTemplate.code).where(TaskTemplate.id == rule.template_id))).scalar_one_or_none()
     return _to_recurring_rule_response(rule, tpl_code)
+
+
+async def get_recurring_rule(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    *,
+    actor: Optional[Actor] = None,
+) -> RecurringRuleResponse:
+    """Return one recurring task rule scoped to `org_id`."""
+    rule = (
+        await session.execute(
+            select(RecurringTaskRule).where(
+                RecurringTaskRule.id == rule_id,
+                RecurringTaskRule.organization_id == org_id,
+            )
+        )
+    ).scalars().first()
+    if rule is None:
+        raise RecurringRuleNotFoundError(str(rule_id))
+    if (
+        actor is not None
+        and not actor.is_superuser
+        and rule.owning_unit_id is None
+        and actor.user_id not in (rule.created_by, rule.assignee_user_id, rule.reviewer_user_id)
+    ):
+        raise RecurringRuleNotFoundError(str(rule_id))
+    tpl_code: Optional[str] = None
+    if rule.template_id is not None:
+        tpl_code = (await session.execute(select(TaskTemplate.code).where(TaskTemplate.id == rule.template_id))).scalar_one_or_none()
+    return _to_recurring_rule_response(rule, tpl_code)
+
+
+async def preview_recurring_rule(
+    org_id: uuid.UUID,
+    data: RecurringRulePreviewRequest,
+) -> RecurringRulePreviewResponse:
+    """Validate and preview the next occurrences of a recurring schedule against the org calendar."""
+    if not data.rrule and not data.rdates:
+        raise RRuleInvalidError()
+    tz_name = data.timezone or "UTC"
+    try:
+        zone = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValidationFailedError("timezone", f"Unknown timezone '{tz_name}'") from exc
+
+    if data.ends_at is not None and as_utc(data.ends_at) < as_utc(data.starts_at):
+        raise RRuleInvalidError()
+
+    try:
+        validate_short_months(data.rrule, skip_short_months=data.skip_short_months)
+    except ShortMonthRuleError as exc:
+        raise ValidationFailedError("rrule", str(exc)) from exc
+
+    rdates_dt = [as_utc(dt) for dt in (data.rdates or [])]
+    cal = await _calendar_for_rule(org_id, data.owning_unit_id)
+    try:
+        adjusted = adjusted_rule_occurrences(
+            data.rrule,
+            rdates_dt,
+            data.starts_at,
+            tz_name,
+            data.on_non_working_day,
+            cal,
+            ends_at=data.ends_at,
+            max_items=data.limit,
+        )
+    except ValueError as exc:
+        raise RRuleInvalidError() from exc
+
+    dates_out = [
+        RecurringPreviewOccurrence(
+            scheduled_at=occ.scheduled_at,
+            original_at=occ.original_at,
+            local_date=occ.scheduled_at.astimezone(zone).date(),
+            moved_from=occ.moved_from,
+            non_working_reason=occ.non_working_reason if occ.non_working_reason in ("holiday", "weekly_off") else None,
+            was_kept=occ.was_kept,
+        )
+        for occ in adjusted
+    ]
+    summary = describe_rrule(
+        data.rrule,
+        rdates_dt,
+        tz_name,
+        ends_at=data.ends_at,
+        policy=data.on_non_working_day,
+        mode=data.mode,
+    )
+    return RecurringRulePreviewResponse(summary=summary, dates=dates_out, timezone=tz_name)
 
 
 def _rescheduled(

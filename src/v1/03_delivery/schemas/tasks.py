@@ -286,6 +286,7 @@ class TaskResponse(BaseModel):
     parent_task_id: Optional[uuid.UUID] = None
     source: TaskSource
     recurring_rule_id: Optional[uuid.UUID] = None
+    recurring_summary: Optional[str] = None
     start_at: Optional[datetime] = None
     due_at: Optional[datetime] = None
     # The first due date the task was given (null for tasks given one before it was kept).
@@ -598,6 +599,7 @@ class RecurringRuleCreate(BaseModel):
     assignee_rule: Optional[dict] = None
     on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
     mode: RecurringMode = "schedule"
+    skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
     labels: list[str] = Field(default_factory=list, max_length=20)
 
@@ -625,8 +627,39 @@ class RecurringRuleUpdate(BaseModel):
     assignee_rule: Optional[dict] = None
     on_non_working_day: Optional[RecurringNonWorkingDayPolicy] = None
     mode: Optional[RecurringMode] = None
+    skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366)
     labels: Optional[list[str]] = Field(None, max_length=20)
+
+
+class RecurringRulePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500)
+    rdates: Optional[list[datetime]] = Field(None, max_length=200)
+    timezone: str = "UTC"
+    starts_at: datetime
+    ends_at: Optional[datetime] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+    mode: RecurringMode = "schedule"
+    skip_short_months: bool = False
+    limit: int = Field(6, ge=1, le=20)
+
+
+class RecurringPreviewOccurrence(BaseModel):
+    scheduled_at: datetime
+    original_at: datetime
+    local_date: date
+    moved_from: Optional[date] = None
+    non_working_reason: Optional[Literal["holiday", "weekly_off"]] = None
+    was_kept: bool = False
+
+
+class RecurringRulePreviewResponse(BaseModel):
+    summary: str
+    dates: list[RecurringPreviewOccurrence] = Field(default_factory=list)
+    timezone: str
 
 
 class RecurringRuleResponse(BaseModel):
@@ -652,5 +685,6 @@ class RecurringRuleResponse(BaseModel):
     mode: RecurringMode = "schedule"
     due_in_days: Optional[int] = None
     labels: list[str] = Field(default_factory=list)
+    summary: Optional[str] = None
     created_by: Optional[UserRef] = None
     version: int = 1
