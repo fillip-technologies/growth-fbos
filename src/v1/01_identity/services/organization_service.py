@@ -30,6 +30,7 @@ from schemas.organization import (
     OrganizationUpdateRequest,
 )
 from services.event_publisher import event_publisher
+from services.outbox_tasks import queue_org_initialization
 from services.permission_catalog import ADMIN_ROLE_CODE, MEMBER_ROLE_CODE, member_permission_codes
 
 logger = logging.getLogger("identity.organization_service")
@@ -250,6 +251,7 @@ class OrganizationService:
             ))
 
         await self.bootstrap_org(session, org.id, admin_user_id=admin_user_id)
+        queue_org_initialization(session, org.id)
 
         events.insert(0, (
             "identity.organization.created.v1",

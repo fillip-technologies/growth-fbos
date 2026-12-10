@@ -20,6 +20,7 @@ logger = logging.getLogger("identity.outbox")
 DELIVERY_API = "/api/delivery/v1"
 UPSERT_EVENT = "delivery.linked_task.upsert.v1"
 CLOSE_EVENT = "delivery.linked_task.close.v1"
+ORG_INIT_EVENT = "delivery.organization.initialize.v1"
 BATCH_SIZE = 50
 BACKOFF_BASE_SECONDS = 30
 MAX_BACKOFF_SECONDS = 1800
@@ -117,8 +118,26 @@ def queue_linked_task_close(
     return row
 
 
+def queue_org_initialization(session: AsyncSession, organization_id: uuid.UUID) -> Outbox:
+    """Queue Delivery new-company initialization (W-T3: revenue_activities on by default for new companies)."""
+    row = Outbox(
+        organization_id=organization_id,
+        event_type=ORG_INIT_EVENT,
+        aggregate_type="organization",
+        aggregate_id=organization_id,
+        payload={"organization_id": str(organization_id)},
+    )
+    session.add(row)
+    return row
+
+
 async def _deliver_row(http: httpx.AsyncClient, internal_token: str, row: Outbox) -> Optional[str]:
-    path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
+    if row.event_type == UPSERT_EVENT:
+        path = f"{DELIVERY_API}/internal/linked-tasks"
+    elif row.event_type == CLOSE_EVENT:
+        path = f"{DELIVERY_API}/internal/linked-tasks/close"
+    else:
+        path = f"{DELIVERY_API}/internal/organizations/initialize"
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
     try:
         resp = await http.post(path, json=row.payload, headers=headers)
@@ -147,7 +166,7 @@ async def relay_pending(
                     select(Outbox)
                     .where(
                         Outbox.published_at.is_(None),
-                        Outbox.event_type.in_((UPSERT_EVENT, CLOSE_EVENT)),
+                        Outbox.event_type.in_((UPSERT_EVENT, CLOSE_EVENT, ORG_INIT_EVENT)),
                         or_(Outbox.next_attempt_at.is_(None), Outbox.next_attempt_at <= now),
                     )
                     .order_by(Outbox.created_at.asc(), Outbox.id.asc())

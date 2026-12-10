@@ -154,3 +154,31 @@ async def update_settings(
         # Two first changes at once: the other one created the row first.
         raise VersionConflictError(current_version + 1) from exc
     return _response(row)
+
+
+async def initialize_new_organization(session: AsyncSession, org_id: uuid.UUID) -> DeliverySettingsResponse:
+    """
+    Create initial settings for a new organization with `revenue_activities=True` (W-T3).
+    Idempotent: if the organization already has settings (existing company), leaves them unchanged.
+    """
+    existing = await _settings_row(session, org_id)
+    if existing is not None:
+        return _response(existing)
+    row = DeliverySettings(
+        organization_id=org_id,
+        team_assignment_only=False,
+        team_visibility=False,
+        team_alerts=False,
+        working_hours=False,
+        revenue_activities=True,
+        maker_checker=False,
+        rework_to_previous=False,
+    )
+    session.add(row)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        existing = await _settings_row(session, org_id)
+        return _response(existing)
+    return _response(row)

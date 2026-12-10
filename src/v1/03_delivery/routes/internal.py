@@ -25,6 +25,7 @@ from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
 from services.assignee_rules import reassign_tasks_for_holder_change
 from services.linked_tasks import close_linked_task, upsert_linked_task
+from services.settings import initialize_new_organization
 from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
@@ -334,3 +335,31 @@ async def close_linked_task_endpoint(
     result = await close_linked_task(session, payload)
     await session.commit()
     return result
+
+
+class OrgInitRequest(BaseModel):
+    organization_id: uuid.UUID
+
+
+class OrgInitResponse(BaseModel):
+    organization_id: uuid.UUID
+    revenue_activities: bool
+    version: int
+
+
+@router.post(
+    "/organizations/initialize",
+    response_model=OrgInitResponse,
+    summary="Initialize defaults for a newly created organization (internal, W-T3)",
+)
+async def initialize_organization_endpoint(
+    payload: OrgInitRequest,
+    session: DatabaseSession,
+) -> OrgInitResponse:
+    res = await initialize_new_organization(session, payload.organization_id)
+    await session.commit()
+    return OrgInitResponse(
+        organization_id=payload.organization_id,
+        revenue_activities=res.revenue_activities,
+        version=res.version,
+    )

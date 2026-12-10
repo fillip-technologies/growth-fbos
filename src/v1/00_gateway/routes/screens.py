@@ -7,7 +7,9 @@ import uuid
 
 from dependencies import Authorization, CurrentActor, get_bearer_token, get_http_client, get_identity_client, require_permission
 from schemas.inbox import Inbox
+from schemas.my_work import MyWorkResponse, MyWorkSource
 from services.approvals_inbox import load_inbox
+from services.my_work import load_my_work
 import permissions
 from schemas.ceo import CeoScreen
 from schemas.home import HomeSummary
@@ -55,3 +57,20 @@ async def get_approvals_inbox(
     parts answered.
     """
     return await load_inbox(http, authorization, x_organization_id or actor.organization_id, kind, limit, offset)
+
+
+@router.get("/my-work", response_model=MyWorkResponse, tags=["aggregated-screens"])
+async def get_my_work(
+    authorization: Authorization,
+    actor: CurrentActor,
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+    source: Optional[MyWorkSource] = Query(None, description="sales, hiring, projects, or decisions"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> MyWorkResponse:
+    """
+    Unified My Work list (T5-5 / W-T1): combines open assigned tasks, live Control approvals,
+    People role-change decisions, and Delivery task reviews using the caller's own token.
+    """
+    return await load_my_work(http, authorization, x_organization_id or actor.organization_id, source, limit, offset)
