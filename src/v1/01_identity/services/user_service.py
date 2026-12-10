@@ -18,6 +18,7 @@ from exceptions import (
     PreconditionFailedError,
     SelfModificationError,
     UserAlreadyExistsError,
+    UserManagedByPeopleError,
     UserNotFoundError,
     UserNotInvitedError,
     ValidationFailedError,
@@ -58,6 +59,9 @@ INVITATION_TTL = timedelta(hours=72)
 PERM_READ = "identity.user.read"
 PERM_CREATE = "identity.user.create"
 PERM_UPDATE = "identity.user.update"
+_MANAGED_PROFILE_FIELDS = frozenset(
+    {"name", "phone", "employee_code", "home_unit_id", "manager_user_id"}
+)
 PERM_DEACTIVATE = "identity.user.deactivate"
 PERM_ACCESS_READ = "identity.user_permission.read"
 PERM_ACCESS_MANAGE = "identity.user_permission.manage"
@@ -335,17 +339,17 @@ class UserService:
         session: AsyncSession,
         organization_id: uuid.UUID,
         employee_code: Optional[str],
+        exclude_user_id: Optional[uuid.UUID] = None,
     ) -> None:
         if not employee_code:
             return
-        taken = (
-            await session.execute(
-                select(User.id).where(
-                    User.organization_id == organization_id,
-                    func.lower(User.employee_code) == employee_code.lower(),
-                )
-            )
-        ).first()
+        stmt = select(User.id).where(
+            User.organization_id == organization_id,
+            func.lower(User.employee_code) == employee_code.lower(),
+        )
+        if exclude_user_id is not None:
+            stmt = stmt.where(User.id != exclude_user_id)
+        taken = (await session.execute(stmt)).first()
         if taken:
             raise DuplicateCodeError(employee_code)
 
@@ -585,6 +589,13 @@ class UserService:
         self._assert_changeable(actor, user)
 
         provided = data.model_fields_set
+        if (
+            user.user_type == "employee"
+            and user.people_managed_at is not None
+            and (provided & _MANAGED_PROFILE_FIELDS)
+        ):
+            raise UserManagedByPeopleError()
+
         changed: list[str] = []
 
         if "name" in provided and data.name is not None and data.name != user.name:
@@ -593,6 +604,16 @@ class UserService:
         if "phone" in provided and data.phone != user.phone:
             user.phone = data.phone
             changed.append("phone")
+        if "employee_code" in provided and data.employee_code != user.employee_code:
+            if data.employee_code:
+                await self.assert_employee_code_free(
+                    session,
+                    user.organization_id,
+                    data.employee_code,
+                    exclude_user_id=user.id,
+                )
+            user.employee_code = data.employee_code
+            changed.append("employee_code")
         if "manager_user_id" in provided and data.manager_user_id != user.manager_user_id:
             await self.resolve_manager(session, user.organization_id, data.manager_user_id, subject_id=user.id)
             user.manager_user_id = data.manager_user_id

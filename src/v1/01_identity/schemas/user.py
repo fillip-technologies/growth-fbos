@@ -45,6 +45,20 @@ def _clean_optional(value: Optional[str]) -> Optional[str]:
     return value or None
 
 
+def _validate_phone(value: Optional[str]) -> Optional[str]:
+    value = _clean_optional(value)
+    if value is not None and not _PHONE.match(value):
+        raise ValueError("must be a phone number such as +91 98350 12345")
+    return value
+
+
+def _validate_employee_code(value: Optional[str]) -> Optional[str]:
+    value = _clean_optional(value)
+    if value is not None and not _EMPLOYEE_CODE.match(value):
+        raise ValueError("may only contain letters, digits, '-', '_', '/' and '.'")
+    return value
+
+
 class PermissionGrantInput(BaseModel):
     """One permission granted directly to a user."""
 
@@ -108,41 +122,38 @@ class UserInviteRequest(BaseModel):
     @field_validator("phone")
     @classmethod
     def _valid_phone(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _PHONE.match(value):
-            raise ValueError("must be a phone number such as +91 98350 12345")
-        return value
+        return _validate_phone(value)
 
     @field_validator("employee_code")
     @classmethod
     def _valid_employee_code(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _EMPLOYEE_CODE.match(value):
-            raise ValueError("may only contain letters, digits, '-', '_', '/' and '.'")
-        return value
+        return _validate_employee_code(value)
 
 
 class UserUpdateRequest(BaseModel):
     """
-    Fields left out are unchanged; `phone`, `manager_user_id` and `home_unit_id` may be set to
-    null to clear them. Clearing `home_unit_id` needs company-wide rights, since a person with no
-    place is outside every unit-scoped manager's reach.
+    Fields left out are unchanged; `phone`, `employee_code`, `manager_user_id` and `home_unit_id`
+    may be set to null to clear them. Clearing `home_unit_id` needs company-wide rights, since a
+    person with no place is outside every unit-scoped manager's reach.
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     phone: Optional[str] = Field(None, max_length=50)
+    employee_code: Optional[str] = Field(None, max_length=100)
     home_unit_id: Optional[uuid.UUID] = None
     manager_user_id: Optional[uuid.UUID] = None
 
     @field_validator("phone")
     @classmethod
     def _valid_phone(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _PHONE.match(value):
-            raise ValueError("must be a phone number such as +91 98350 12345")
-        return value
+        return _validate_phone(value)
+
+    @field_validator("employee_code")
+    @classmethod
+    def _valid_employee_code(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_employee_code(value)
 
 
 class UserDeactivateRequest(BaseModel):
