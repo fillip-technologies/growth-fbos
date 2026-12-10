@@ -190,8 +190,10 @@ class PeopleResponse(BaseModel):
 
 
 class ActivePerson(PersonRef):
-    # The person's home unit (revenue sends a quotation to the head of its owner's unit).
+    # The person's home unit (revenue sends a quotation to the head of its owner's unit)
+    # and direct reporting manager (delivery resolves "manager_of" rules and My team view).
     home_unit_id: Optional[uuid.UUID] = None
+    manager_user_id: Optional[uuid.UUID] = None
 
 
 class ActivePeopleResponse(BaseModel):

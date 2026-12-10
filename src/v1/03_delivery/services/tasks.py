@@ -136,6 +136,7 @@ from schemas.tasks import (
 )
 import permissions
 from services.assignees import PeopleDirectory, ensure_assignable, keep_if_assignable
+from services.assignee_rules import resolve_assignee_rule, rule_kind_of
 from services.assignment_policies import pick_assignee
 from services.calendars import working_calendars
 from services.maker_checker import refuses_self_review, task_review_refusal
@@ -238,16 +239,18 @@ async def personal_task_rules(actor: Actor, data: TaskCreate, people: PeopleDire
     """
     A task with no team is its creator's own: assigned to them, optionally with someone else
     to review it. Without TASK_WRITE (only TASK_PERSONAL) that is the only task someone may
-    create, and not under another task.
+    create, and not under another task or by role/place.
     """
-    if data.owning_unit_id is None:
+    if not actor.has(permissions.TASK_WRITE) and (
+        data.owning_unit_id is not None or data.parent_task_id is not None or data.assignee_rule is not None
+    ):
+        raise PermissionDeniedError(permissions.TASK_WRITE)
+    if data.owning_unit_id is None and data.assignee_rule is None:
         if data.assignee_user_id not in (None, actor.user_id):
             raise PersonalTaskOwnOnlyError()
         if data.reviewer_user_id is not None:
             await ensure_reviewer(people, actor.organization_id, actor.user_id, data.reviewer_user_id)
         data = data.model_copy(update={"assignee_user_id": actor.user_id})
-    if not actor.has(permissions.TASK_WRITE) and (data.owning_unit_id is not None or data.parent_task_id is not None):
-        raise PermissionDeniedError(permissions.TASK_WRITE)
     return data
 
 
@@ -553,6 +556,7 @@ def _task_response(
         current_performer=user_ref(task.assignee_user_id),
         current_checker=_current_checker(task, governing_workflow),
         assignee=user_ref(task.assignee_user_id),
+        assignee_rule=task.assignee_rule,
         reviewer=user_ref(task.reviewer_user_id),
         parent_task_id=task.parent_task_id,
         source=task.source,
@@ -1016,6 +1020,9 @@ async def create_task(
     people: PeopleDirectory,
     source: str = "manual",
     origin_unit_id: Optional[uuid.UUID] = None,
+    *,
+    revenue: Any = None,
+    people_hr: Any = None,
 ) -> TaskResponse:
     task_type = await _find_task_type(session, org_id, data.task_type_code)
     profile = await load_profile(session, task_type.id)
@@ -1029,9 +1036,30 @@ async def create_task(
     )
     work_unit = await subject_work_unit(session, org_id, data.subject.type, data.subject.id) if data.subject else None
     parent_task = await _get_task(session, org_id, data.parent_task_id) if data.parent_task_id is not None else None
-    if data.assignee_user_id is not None:
-        await ensure_assignable(session, people, org_id, data.owning_unit_id, data.assignee_user_id)
-    await _refuse_self_review(session, org_id, data.assignee_user_id, data.reviewer_user_id)
+    resolved_work_unit_id = work_unit.id if work_unit else (parent_task.work_unit_id if parent_task and data.subject is None else None)
+
+    if data.assignee_rule is not None:
+        assignee_rule_to_store = data.assignee_rule
+        assignee_id = await resolve_assignee_rule(
+            session,
+            people,
+            org_id,
+            data.assignee_rule,
+            owning_unit_id=data.owning_unit_id,
+            creator_id=user_id,
+            reference_user_id=data.assignee_user_id,
+            subject_type=data.subject.type if data.subject else None,
+            subject_id=data.subject.id if data.subject else None,
+            work_unit_id=resolved_work_unit_id,
+            revenue=revenue,
+            people_hr=people_hr,
+        )
+    else:
+        assignee_rule_to_store = None
+        assignee_id = data.assignee_user_id
+        if assignee_id is not None:
+            await ensure_assignable(session, people, org_id, data.owning_unit_id, assignee_id)
+    await _refuse_self_review(session, org_id, assignee_id, data.reviewer_user_id)
 
     task = await _insert_task(
         session,
@@ -1041,11 +1069,12 @@ async def create_task(
         profile=profile,
         subject_type=data.subject.type if data.subject else None,
         subject_id=data.subject.id if data.subject else None,
-        work_unit_id=work_unit.id if work_unit else (parent_task.work_unit_id if parent_task and data.subject is None else None),
+        work_unit_id=resolved_work_unit_id,
         title=data.title,
         description=data.description,
         owning_unit_id=data.owning_unit_id,
-        assignee_user_id=data.assignee_user_id,
+        assignee_user_id=assignee_id,
+        assignee_rule=assignee_rule_to_store,
         reviewer_user_id=data.reviewer_user_id,
         priority=data.priority or "p3",
         start_at=data.start_at,
@@ -1065,7 +1094,10 @@ async def create_task(
     )
     if task.assignee_user_id is not None:
         notify.assigned(session, task, user_id)
-    await _give_out_by_team_policy(session, people, org_id, task)
+    elif assignee_rule_to_store is not None:
+        notify.unassigned_place_holder(session, task, user_id)
+    else:
+        await _give_out_by_team_policy(session, people, org_id, task)
     await _start_type_workflow(session, people, task, user_id)
     return await _build_task_response(session, task)
 
@@ -1123,6 +1155,7 @@ async def _insert_task(
     people: Optional[PeopleDirectory] = None,
     scope_path: Any = _UNSET_SCOPE_PATH,
     recurring_rule_id: Optional[uuid.UUID] = None,
+    assignee_rule: Optional[dict] = None,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
@@ -1153,6 +1186,7 @@ async def _insert_task(
         scope_path=resolved_scope_path,
         recurring_rule_id=recurring_rule_id,
         assignee_user_id=assignee_user_id,
+        assignee_rule=assignee_rule,
         reviewer_user_id=reviewer_user_id,
         task_type_id=task_type.id,
         priority=priority,
@@ -1204,6 +1238,7 @@ async def create_stage_task(
     people: Optional[PeopleDirectory] = None,
     scope_path: Any = _UNSET_SCOPE_PATH,
     recurring_rule_id: Optional[uuid.UUID] = None,
+    assignee_rule: Optional[dict] = None,
 ) -> Task:
     """A task a workflow creates when a stage is entered, from one of the organization's task
     templates. Nobody created it, so it has no creator; `required` ones hold the stage open."""
@@ -1339,6 +1374,9 @@ async def assign_task(
     data: TaskAssign,
     if_match: Optional[str],
     people: PeopleDirectory,
+    *,
+    revenue: Any = None,
+    people_hr: Any = None,
 ) -> TaskResponse:
     task = await _get_task(session, org_id, task_id)
     _check_if_match(if_match, task.version)
@@ -1347,24 +1385,47 @@ async def assign_task(
         raise InvalidStateTransitionError(task.status, "assigned")
 
     from_status = task.status
+    if data.assignee_rule is not None:
+        target_assignee_id = await resolve_assignee_rule(
+            session,
+            people,
+            org_id,
+            data.assignee_rule,
+            owning_unit_id=task.owning_unit_id,
+            creator_id=task.created_by,
+            reference_user_id=data.assignee_user_id or task.assignee_user_id,
+            subject_type=task.subject_type,
+            subject_id=task.subject_id,
+            work_unit_id=task.work_unit_id,
+            revenue=revenue,
+            people_hr=people_hr,
+        )
+        task.assignee_rule = data.assignee_rule
+    else:
+        target_assignee_id = data.assignee_user_id
+        task.assignee_rule = None
+        if target_assignee_id is not None:
+            await ensure_assignable(session, people, org_id, task.owning_unit_id, target_assignee_id)
+
     await _refuse_self_review(
-        session, org_id, data.assignee_user_id,
+        session, org_id, target_assignee_id,
         data.reviewer_user_id if data.reviewer_user_id is not None else task.reviewer_user_id,
     )
-    newly_assigned = task.assignee_user_id != data.assignee_user_id
-    if newly_assigned:
-        await ensure_assignable(session, people, org_id, task.owning_unit_id, data.assignee_user_id)
+    newly_assigned = target_assignee_id is not None and task.assignee_user_id != target_assignee_id
+    unassigned_changed = target_assignee_id is None and task.assignee_user_id is not None
+    if newly_assigned or unassigned_changed:
         await _end_assignments(session, task.id, "assignee", data.note or "Reassigned")
-        session.add(
-            TaskAssignment(
-                task_id=task.id,
-                unit_id=task.owning_unit_id,
-                user_id=data.assignee_user_id,
-                assignment_role="assignee",
-                assigned_by=user_id,
+        if target_assignee_id is not None:
+            session.add(
+                TaskAssignment(
+                    task_id=task.id,
+                    unit_id=task.owning_unit_id,
+                    user_id=target_assignee_id,
+                    assignment_role="assignee",
+                    assigned_by=user_id,
+                )
             )
-        )
-    task.assignee_user_id = data.assignee_user_id
+    task.assignee_user_id = target_assignee_id
     if data.reviewer_user_id is not None and data.reviewer_user_id != task.reviewer_user_id:
         await _end_assignments(session, task.id, "reviewer", data.note or "Reviewer changed")
         session.add(
@@ -1377,14 +1438,18 @@ async def assign_task(
             )
         )
         task.reviewer_user_id = data.reviewer_user_id
-    if task.status in ("open", "draft"):
+    if target_assignee_id is not None and task.status in ("open", "draft"):
         task.status = "assigned"
+    elif target_assignee_id is None and task.status == "assigned":
+        task.status = "open"
 
     if task.status != from_status:
         await _record_status_history(session, task, from_status, task.status, user_id, data.note)
     await _restate_governed(session, task, user_id)
     if newly_assigned:
         notify.assigned(session, task, user_id)
+    elif target_assignee_id is None and data.assignee_rule is not None:
+        notify.unassigned_place_holder(session, task, user_id)
 
     task.updated_at = datetime.now(timezone.utc)
     task.version += 1
@@ -1419,6 +1484,7 @@ async def claim_task(
 
     from_status = task.status
     task.assignee_user_id = user_id
+    task.assignee_rule = None
     task.status = "assigned"
     session.add(TaskAssignment(task_id=task.id, unit_id=task.owning_unit_id, user_id=user_id, assigned_by=user_id))
     await _record_status_history(session, task, from_status, task.status, user_id, "Taken from the team's queue")
@@ -3591,6 +3657,9 @@ async def create_recurring_task(
     occurrence: datetime,
     local_day: date,
     now: datetime,
+    *,
+    revenue: Any = None,
+    people_hr: Any = None,
 ) -> Optional[Task]:
     """
     The task a recurring rule makes at one occurrence, from either its template (`template_id`)
@@ -3632,11 +3701,29 @@ async def create_recurring_task(
         return None
 
     title = recurring_title(raw_title, local_day)
-    target_assignee = rule.assignee_user_id or (rule.created_by if rule.owning_unit_id is None else None)
-    if people is not None:
-        assignee_id = await keep_if_assignable(session, people, rule.organization_id, rule.owning_unit_id, target_assignee)
+    bp_rule = (rule.blueprint or {}).get("assignee_rule") if rule.blueprint else None
+    effective_rule = rule.assignee_rule or bp_rule
+    if effective_rule is not None:
+        assignee_id = await resolve_assignee_rule(
+            session,
+            people,
+            rule.organization_id,
+            effective_rule,
+            owning_unit_id=rule.owning_unit_id,
+            creator_id=rule.created_by,
+            reference_user_id=rule.assignee_user_id,
+            subject_type=rule.subject_type,
+            subject_id=rule.subject_id,
+            work_unit_id=rule.subject_id if rule.subject_type == WORK_UNIT_SUBJECT else None,
+            revenue=revenue,
+            people_hr=people_hr,
+        )
     else:
-        assignee_id = target_assignee
+        target_assignee = rule.assignee_user_id or (rule.created_by if rule.owning_unit_id is None else None)
+        if people is not None:
+            assignee_id = await keep_if_assignable(session, people, rule.organization_id, rule.owning_unit_id, target_assignee)
+        else:
+            assignee_id = target_assignee
     reviewer_id = await _still_a_reviewer(people, rule.organization_id, rule.reviewer_user_id, assignee_id)
     task = await _insert_task(
         session,
@@ -3651,6 +3738,7 @@ async def create_recurring_task(
         description=description,
         owning_unit_id=rule.owning_unit_id,
         assignee_user_id=assignee_id,
+        assignee_rule=effective_rule,
         reviewer_user_id=reviewer_id,
         priority=priority,
         start_at=occurrence,
@@ -3666,7 +3754,12 @@ async def create_recurring_task(
     )
     if template is not None:
         task.template_id = template.id
-    if people is not None and task.owning_unit_id is not None:
+    if effective_rule is not None:
+        if assignee_id is not None:
+            notify.assigned(session, task, None)
+        else:
+            notify.unassigned_place_holder(session, task)
+    elif people is not None and task.owning_unit_id is not None:
         await _give_out_by_team_policy(session, people, rule.organization_id, task)
     await _start_type_workflow(session, people, task, None)
     await session.flush()

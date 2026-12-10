@@ -11,7 +11,18 @@ import services.stats as stats
 import services.tasks as service
 from services.stage_board import stage_board
 from services.views import task_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
+from dependencies import (
+    CurrentActor,
+    DatabaseSession,
+    NameUsers,
+    OrgId,
+    People,
+    PeopleHr,
+    Revenue,
+    UserId,
+    require_any_permission,
+    require_permission,
+)
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
 from schemas.performance import TaskPerformance, TeamAverage
@@ -234,12 +245,14 @@ async def create_task(
     org_id: OrgId,
     actor: CurrentActor,
     people: People,
+    revenue: Revenue,
+    people_hr: PeopleHr,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> TaskResponse:
     """Create a task. With no `owning_unit_id` it is a personal task: the creator's own, assigned to them."""
     payload = await service.personal_task_rules(actor, payload, people)
-    task = await service.create_task(session, org_id, actor.user_id, payload, people)
+    task = await service.create_task(session, org_id, actor.user_id, payload, people, revenue=revenue, people_hr=people_hr)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)
@@ -390,11 +403,15 @@ async def assign_task(
     org_id: OrgId,
     user_id: UserId,
     people: People,
+    revenue: Revenue,
+    people_hr: PeopleHr,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> TaskResponse:
     """Assign or reassign a task."""
-    task = await service.assign_task(session, org_id, user_id, task_id, payload, if_match, people)
+    task = await service.assign_task(
+        session, org_id, user_id, task_id, payload, if_match, people, revenue=revenue, people_hr=people_hr
+    )
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)

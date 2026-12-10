@@ -49,8 +49,21 @@ class FakePeopleDirectory:
         self.people_with_email: dict[str, Person] = {}
         self.units_by_code: dict[str, OrgUnit] = {}
 
-    def add(self, name: str, *unit_ids: uuid.UUID, person_id: Optional[uuid.UUID] = None) -> Person:
-        person = Person(id=person_id or uuid.uuid4(), name=name)
+    def add(
+        self,
+        name: str,
+        *unit_ids: uuid.UUID,
+        person_id: Optional[uuid.UUID] = None,
+        home_unit_id: Optional[uuid.UUID] = None,
+        manager_user_id: Optional[uuid.UUID] = None,
+    ) -> Person:
+        resolved_home = home_unit_id or (unit_ids[0] if unit_ids else None)
+        person = Person(
+            id=person_id or uuid.uuid4(),
+            name=name,
+            home_unit_id=resolved_home,
+            manager_user_id=manager_user_id,
+        )
         self.everyone.append(person)
         for unit_id in unit_ids:
             self.members.setdefault(unit_id, []).append(person)
@@ -133,10 +146,11 @@ def people() -> Iterator[FakePeopleDirectory]:
 
 
 class FakeRevenueDirectory:
-    """Stands in for revenue's /internal/clients/by-code during delivery tests."""
+    """Stands in for revenue's /internal/clients/by-code and /internal/record-owner during delivery tests."""
 
     def __init__(self) -> None:
         self.customers: dict[str, CustomerRef] = {}
+        self.owners: dict[tuple[str, uuid.UUID], uuid.UUID] = {}
         self.unavailable = False
 
     def add_customer(
@@ -152,6 +166,14 @@ class FakeRevenueDirectory:
         wanted = {c.strip().lower() for c in codes}
         return {k: v for k, v in self.customers.items() if k in wanted}
 
+    async def record_owner(
+        self, organization_id: uuid.UUID, subject_type: str, subject_id: uuid.UUID
+    ) -> Optional[uuid.UUID]:
+        if self.unavailable:
+            return None
+        key = subject_type.strip().lower().removeprefix("revenue.")
+        return self.owners.get((key, subject_id))
+
 
 @pytest.fixture(autouse=True)
 def fake_revenue() -> Iterator[FakeRevenueDirectory]:
@@ -159,6 +181,24 @@ def fake_revenue() -> Iterator[FakeRevenueDirectory]:
     app.state.revenue_client = directory
     yield directory
     del app.state.revenue_client
+
+
+class FakePeopleHrDirectory:
+    """Stands in for people's /internal/positions/{id}/holders during delivery tests."""
+
+    def __init__(self) -> None:
+        self.holders: dict[uuid.UUID, list[uuid.UUID]] = {}
+
+    async def position_holders(self, organization_id: uuid.UUID, position_id: uuid.UUID) -> list[uuid.UUID]:
+        return list(self.holders.get(position_id, []))
+
+
+@pytest.fixture(autouse=True)
+def fake_people_hr() -> Iterator[FakePeopleHrDirectory]:
+    directory = FakePeopleHrDirectory()
+    app.state.people_hr_client = directory
+    yield directory
+    del app.state.people_hr_client
 
 
 @pytest_asyncio.fixture(scope="function")

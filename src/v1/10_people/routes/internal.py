@@ -4,11 +4,13 @@ from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import case, select
 
 from dependencies import CurrentActor, DatabaseSession, get_identity_client, verify_internal_caller
 from exceptions import PeopleServiceError, PermissionDeniedError, ValidationFailedError, WorkerNotFoundError
 from models import LeaveRequest, Worker
+from models.worker_post import WorkerPost
 import permissions
 from schemas.absence_feed import AbsenceListResponse, AbsenceRow
 from schemas.report_rows import ReportRowsResponse
@@ -134,3 +136,55 @@ async def list_report_rows(
         limit=limit,
     )
     return ReportRowsResponse(rows=rows, next_after=next_after)
+
+
+class PositionHolderRef(BaseModel):
+    worker_id: uuid.UUID
+    user_id: uuid.UUID
+    unit_id: Optional[uuid.UUID] = None
+    post_type: str
+
+
+class PositionHoldersResponse(BaseModel):
+    position_id: uuid.UUID
+    data: list[PositionHolderRef]
+
+
+@router.get(
+    "/positions/{position_id}/holders",
+    response_model=PositionHoldersResponse,
+    summary="Active login users holding a budgeted position (internal)",
+)
+async def get_position_holders(
+    position_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> PositionHoldersResponse:
+    """Delivery asks People who holds position X when assigning tasks by role (`assignee_rule`)."""
+    rows = (
+        await session.execute(
+            select(Worker.id, Worker.user_id, WorkerPost.unit_id, WorkerPost.post_type)
+            .join(WorkerPost, WorkerPost.worker_id == Worker.id)
+            .where(
+                Worker.organization_id == organization_id,
+                Worker.status.notin_(("exited", "terminated")),
+                Worker.user_id.is_not(None),
+                WorkerPost.organization_id == organization_id,
+                WorkerPost.position_id == position_id,
+                WorkerPost.status == "active",
+            )
+            .order_by(
+                case((WorkerPost.post_type == "primary", 0), else_=1),
+                WorkerPost.start_date.asc(),
+                Worker.id.asc(),
+            )
+        )
+    ).all()
+    return PositionHoldersResponse(
+        position_id=position_id,
+        data=[
+            PositionHolderRef(worker_id=wid, user_id=uid, unit_id=unit_id, post_type=post_type)
+            for wid, uid, unit_id, post_type in rows
+            if uid is not None
+        ],
+    )

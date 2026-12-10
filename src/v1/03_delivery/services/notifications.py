@@ -132,6 +132,21 @@ def request_for_team(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -
     )
 
 
+def unassigned_place_holder(session: AsyncSession, task: Task, by_user_id: Optional[uuid.UUID] = None) -> None:
+    """A task assigned by role/place had no current holder: left in team queue and the head is told."""
+    if task.owning_unit_id is None:
+        return
+    _about_task(
+        session,
+        task,
+        "unassigned_place",
+        "Role vacant: task left in team queue",
+        by_user_id=by_user_id,
+        body="Nobody currently holds the role selected for this task, so it waits in your team's queue.",
+        unit_heads=(task.owning_unit_id, 0),
+    )
+
+
 def handover_for_team(
     session: AsyncSession,
     organization_id: uuid.UUID,

@@ -54,7 +54,15 @@ async def _move(
     return moved.rowcount == 1
 
 
-async def _run_rule(session: AsyncSession, people: PeopleDirectory, rule: RecurringTaskRule, now: datetime) -> bool:
+async def _run_rule(
+    session: AsyncSession,
+    people: PeopleDirectory,
+    rule: RecurringTaskRule,
+    now: datetime,
+    *,
+    revenue=None,
+    people_hr=None,
+) -> bool:
     now = as_utc(now)
     read_next = rule.next_run_at
     ends = as_utc(rule.ends_at) if rule.ends_at else None
@@ -115,11 +123,21 @@ async def _run_rule(session: AsyncSession, people: PeopleDirectory, rule: Recurr
     assert latest is not None
     zone = ZoneInfo(tz_name)
     local_day = latest.astimezone(zone).date()
-    return await create_recurring_task(session, people, rule, latest, local_day, now) is not None
+    return (
+        await create_recurring_task(
+            session, people, rule, latest, local_day, now, revenue=revenue, people_hr=people_hr
+        )
+        is not None
+    )
 
 
 async def run_due_rules(
-    session_factory: async_sessionmaker[AsyncSession], people: PeopleDirectory, now: Optional[datetime] = None
+    session_factory: async_sessionmaker[AsyncSession],
+    people: PeopleDirectory,
+    now: Optional[datetime] = None,
+    *,
+    revenue=None,
+    people_hr=None,
 ) -> int:
     """One run over the rules that are due; each in its own short transaction. Returns how many tasks were made."""
     now = now or datetime.now(timezone.utc)
@@ -143,7 +161,7 @@ async def run_due_rules(
             rule = await session.get(RecurringTaskRule, rule_id)
             if rule is None or rule.status != "active":
                 continue
-            if await _run_rule(session, people, rule, now):
+            if await _run_rule(session, people, rule, now, revenue=revenue, people_hr=people_hr):
                 made += 1
             await session.commit()
     if made:

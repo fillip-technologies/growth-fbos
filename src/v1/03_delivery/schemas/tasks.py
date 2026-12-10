@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, field_validator, model_validator
 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
@@ -68,6 +68,31 @@ class TaskSla(BaseModel):
 # --- Tasks ---------------------------------------------------------------
 
 
+def _validate_assignee_rule(raw: Optional[dict]) -> Optional[dict]:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("assignee_rule must be an object")
+    rule = dict(raw)
+    rule_type = rule.get("type") or rule.get("kind")
+    if rule_type not in ("unit_head", "manager_of", "record_owner", "position"):
+        raise ValueError("assignee_rule.type must be unit_head, manager_of, record_owner, or position")
+    if rule_type == "unit_head":
+        if not rule.get("unit_id"):
+            raise ValueError("unit_head assignee_rule requires unit_id")
+        rule["unit_id"] = str(uuid.UUID(str(rule["unit_id"])))
+    elif rule_type == "manager_of":
+        who = rule.get("user") or "creator"
+        if who not in ("creator", "assignee"):
+            raise ValueError("manager_of assignee_rule user must be 'creator' or 'assignee'")
+        rule["user"] = who
+    elif rule_type == "position":
+        if not rule.get("position_id"):
+            raise ValueError("position assignee_rule requires position_id")
+        rule["position_id"] = str(uuid.UUID(str(rule["position_id"])))
+    return rule
+
+
 class TaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +106,7 @@ class TaskCreate(BaseModel):
         None, description="Team that owns the task. None for a personal task: it is the creator's own, assigned to them."
     )
     assignee_user_id: Optional[uuid.UUID] = Field(None, description="Must be an active member of the owning unit.")
+    assignee_rule: Optional[dict] = None
     reviewer_user_id: Optional[uuid.UUID] = None
     priority: Optional[TaskPriority] = "p3"
     start_at: Optional[datetime] = None
@@ -92,6 +118,19 @@ class TaskCreate(BaseModel):
     attributes: Optional[dict] = Field(None, description="Values for the task type's fields, and the organization's custom fields.")
     # Back-dating support: when omitted, the task is dated today.
     created_on: Optional[PastDate] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_assignee_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+
+    @model_validator(mode="after")
+    def _check_assignee_choice(self) -> "TaskCreate":
+        if self.assignee_rule is not None and self.assignee_user_id is not None:
+            rt = self.assignee_rule.get("type") or self.assignee_rule.get("kind")
+            if not (rt == "manager_of" and self.assignee_rule.get("user") == "assignee"):
+                raise ValueError("Choose either assignee_user_id or assignee_rule, not both.")
+        return self
 
 
 class TaskUpdate(BaseModel):
@@ -110,9 +149,25 @@ class TaskUpdate(BaseModel):
 class TaskAssign(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    assignee_user_id: uuid.UUID
+    assignee_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
     reviewer_user_id: Optional[uuid.UUID] = None
     note: Optional[str] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_assign_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+
+    @model_validator(mode="after")
+    def _check_assign_target(self) -> "TaskAssign":
+        if self.assignee_user_id is None and self.assignee_rule is None:
+            raise ValueError("Give assignee_user_id or assignee_rule.")
+        if self.assignee_user_id is not None and self.assignee_rule is not None:
+            rt = self.assignee_rule.get("type") or self.assignee_rule.get("kind")
+            if not (rt == "manager_of" and self.assignee_rule.get("user") == "assignee"):
+                raise ValueError("Give either assignee_user_id or assignee_rule, not both.")
+        return self
 
 
 class TaskBlock(BaseModel):
@@ -282,6 +337,7 @@ class TaskResponse(BaseModel):
     current_performer: Optional[UserRef] = None
     current_checker: Optional[UserRef] = None
     assignee: Optional[UserRef] = None
+    assignee_rule: Optional[dict] = None
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None
     source: TaskSource
@@ -577,8 +633,14 @@ class RecurringBlueprint(BaseModel):
     labels: list[str] = Field(default_factory=list, max_length=20)
     owning_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
     reviewer_user_id: Optional[uuid.UUID] = None
     subject: Optional[SubjectRefInput] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_bp_assignee_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
 
 
 class RecurringRuleCreate(BaseModel):
@@ -598,6 +660,11 @@ class RecurringRuleCreate(BaseModel):
     reviewer_user_id: Optional[uuid.UUID] = None
     assignee_rule: Optional[dict] = None
     on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_create_rule_assignee(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
     mode: RecurringMode = "schedule"
     skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
@@ -626,6 +693,11 @@ class RecurringRuleUpdate(BaseModel):
     reviewer_user_id: Optional[uuid.UUID] = None
     assignee_rule: Optional[dict] = None
     on_non_working_day: Optional[RecurringNonWorkingDayPolicy] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_upd_rule_assignee(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
     mode: Optional[RecurringMode] = None
     skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366)

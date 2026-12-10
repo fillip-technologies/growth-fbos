@@ -375,13 +375,17 @@ async def test_units_need_the_internal_token(async_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_one_person_comes_with_their_home_unit(async_client, db_session):
-    """Revenue asks for the opportunity owner's unit, to send a quotation discount to its head (C4.4)."""
+    """Revenue asks for the opportunity owner's unit, and delivery asks for manager_user_id."""
     unit = await make_unit(async_client, "BR-HU", "branch")
+    boss = await make_person(db_session, "Boss", home_unit_id=unit)
     owner = await make_person(db_session, "Owner", home_unit_id=unit)
+    owner.manager_user_id = boss.id
     await db_session.commit()
     res = await async_client.get(PEOPLE, params={"organization_id": str(TEST_ORG_ID), "user_id": str(owner.id)})
     assert res.status_code == 200, res.text
-    assert res.json()["data"] == [{"id": str(owner.id), "name": "Owner", "home_unit_id": unit}]
+    assert res.json()["data"] == [
+        {"id": str(owner.id), "name": "Owner", "home_unit_id": unit, "manager_user_id": str(boss.id)}
+    ]
 
 
 @pytest.mark.asyncio

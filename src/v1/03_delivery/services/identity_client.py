@@ -40,6 +40,8 @@ class Person:
 
     id: uuid.UUID
     name: str
+    home_unit_id: Optional[uuid.UUID] = None
+    manager_user_id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True)
@@ -231,7 +233,15 @@ class IdentityClient:
         # identity couldn't answer: never read it as "nobody belongs to the team".
         if response.status_code >= 400:
             raise TeamMembersUnavailableError()
-        return [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]]
+        return [
+            Person(
+                id=uuid.UUID(p["id"]),
+                name=p["name"],
+                home_unit_id=uuid.UUID(p["home_unit_id"]) if p.get("home_unit_id") else None,
+                manager_user_id=uuid.UUID(p["manager_user_id"]) if p.get("manager_user_id") else None,
+            )
+            for p in response.json()["data"]
+        ]
 
 
     async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
