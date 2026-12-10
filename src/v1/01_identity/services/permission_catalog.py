@@ -82,6 +82,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.tds_receivable.write", "revenue", "Track TDS certificates and reconcile TDS against Form 26AS"),
     ("revenue.tender.read", "revenue", "View tenders, bid checklists, document packs, EMD tracking and win rates"),
     ("revenue.tender.write", "revenue", "Create and manage tenders, bid/no-bid decisions, checklists, bids, EMD and award status"),
+    ("revenue.campaign.read", "revenue", "View marketing campaigns, daily ad results and lead performance"),
+    ("revenue.campaign.manage", "revenue", "Create, edit, import daily results for, launch and manage marketing campaigns"),
     ("revenue.summary.read", "revenue", "View company-wide revenue, receivables, pipeline and AMC totals (CEO Command Center)"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),

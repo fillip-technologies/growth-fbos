@@ -21,6 +21,7 @@ from models.worker import (
 )
 from schemas.worker_documents import DocumentReject, DocumentUpsert
 from services import crypto
+from services.outbox_tasks import close_onboarding_if_complete
 from services.document_catalog import (
     ALL_ITEMS,
     BANK_ACCOUNT_ITEM,
@@ -159,6 +160,7 @@ async def verify_document(session: AsyncSession, actor: Actor, worker_id: uuid.U
     doc.rejection_reason = None
     await session.flush()
     log_access(session, actor, worker_id, "verify", f"document:{code}")
+    await close_onboarding_if_complete(session, actor.organization_id, worker_id, actor_user_id=actor.user_id)
     return doc
 
 

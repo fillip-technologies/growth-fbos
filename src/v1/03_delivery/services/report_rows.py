@@ -72,7 +72,7 @@ async def list_task_report_rows(
     if from_date and to_date and to_date < from_date:
         raise ValidationFailedError("to_date", "'to_date' must be on or after 'from_date'")
 
-    view = await task_view(session, actor)
+    view = await task_view(session, actor, people=identity)
 
     # Resolve team / assignee filter strings to IDs (only among visible records) before keyset paging.
     owning_unit_id: Optional[uuid.UUID] = None

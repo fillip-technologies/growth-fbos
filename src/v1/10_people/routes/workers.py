@@ -25,6 +25,7 @@ from schemas.worker import (
     WorkerUpdate,
 )
 from services.identity_client import IdentityClient
+from services.role_change_worker import trigger_identity_sync
 import services.worker_service as service
 import services.bank_accounts as banks
 import services.payroll_service as payroll
@@ -77,6 +78,7 @@ async def list_workers(
     search: Optional[str] = Query(None),
     user_id: Optional[list[uuid.UUID]] = Query(None, description="Only the employee records linked to these logins (repeat it)"),
     has_login: Optional[bool] = Query(None, description="true: only employees with a login; false: only those without one"),
+    needs_completion: Optional[bool] = Query(None, description="true: only employees needing HR details checked or completed"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
 ):
@@ -85,7 +87,8 @@ async def list_workers(
     """
     rows, page = await service.list_workers(
         session, org_id, unit_id=unit_id, status=status, search=search, limit=limit, cursor=cursor, user_ids=user_id,
-        has_login=has_login, identity=identity, scope=worker_scope(actor, *WORKER_PICKER_PERMISSIONS).condition(),
+        has_login=has_login, needs_completion=needs_completion, identity=identity,
+        scope=worker_scope(actor, *WORKER_PICKER_PERMISSIONS).condition(),
     )
     await session.commit()  # a designation that followed a changed role in Identity
     if not actor.has(permissions.EMPLOYEE_READ):
@@ -131,7 +134,13 @@ async def import_workers_from_users(
     """
     created, skipped = await service.import_workers_from_users(session, identity, org_id, payload.users)
     await session.commit()
-    return WorkerImportResult(created=[service._worker_to_response(worker) for worker in created], skipped=skipped)
+    if created:
+        trigger_identity_sync()
+    statuses = await service._sync_statuses(session, created)
+    return WorkerImportResult(
+        created=[service._worker_to_response(worker, statuses.get(worker.id)) for worker in created],
+        skipped=skipped,
+    )
 
 
 @router.post("", response_model=WorkerResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_permission(permissions.EMPLOYEE_MANAGE))])
@@ -150,8 +159,10 @@ async def create_worker(
         raise PermissionDeniedError(permissions.EMPLOYEE_MANAGE)  # only into a unit they manage
     worker = await service.create_worker(session, org_id, payload, identity=identity)
     await session.commit()
-    data = service._worker_to_response(worker)
-    return data
+    if worker.user_id is not None:
+        trigger_identity_sync()
+    statuses = await service._sync_statuses(session, [worker])
+    return service._worker_to_response(worker, statuses.get(worker.id))
 
 
 # --- "My record": the signed-in user's own employee file, view only. -------------------------
@@ -254,13 +265,16 @@ async def update_worker(
     Update worker profile details. Automatically records a timeline milestone if designation changes.
     """
     await worker_in_scope(session, actor, worker_id, permissions.EMPLOYEE_MANAGE)
-    if payload.unit_id is not None:
+    if "unit_id" in payload.model_fields_set:
         scope = worker_scope(actor, permissions.EMPLOYEE_MANAGE)
-        if not scope.everyone and payload.unit_id not in scope.unit_ids:
+        if not scope.everyone and (payload.unit_id is None or payload.unit_id not in scope.unit_ids):
             raise PermissionDeniedError(permissions.EMPLOYEE_MANAGE)  # cannot move someone out of their reach
     worker = await service.update_worker(session, org_id, worker_id, payload)
     await session.commit()
-    return service._worker_to_response(worker)
+    if worker.user_id is not None:
+        trigger_identity_sync()
+    statuses = await service._sync_statuses(session, [worker])
+    return service._worker_to_response(worker, statuses.get(worker.id))
 
 
 @router.post("/{worker_id}/timeline", response_model=TimelineEventResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_permission(permissions.EMPLOYEE_MANAGE))])

@@ -215,6 +215,8 @@ class BillingSettingsResponse(BaseModel):
     deductee_type: Optional[str] = None
     # Over this discount (% of the subtotal) a quotation is approved before it is sent.
     quotation_approval_discount_pct: float = 10.0
+    # Budget limit above which launching or raising a campaign's budget requires approval.
+    ad_campaign_approval_limit: Optional[float] = None
     version: int
 
 
@@ -228,6 +230,7 @@ class BillingSettingsUpdate(BaseModel):
     default_tax_category: Optional[str] = Field(None, max_length=100)
     deductee_type: Optional[str] = Field(None, max_length=40)
     quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
+    ad_campaign_approval_limit: Optional[float] = Field(None, ge=0)
 
 
 FinanceSettingsResponse = BillingSettingsResponse

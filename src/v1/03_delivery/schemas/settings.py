@@ -1,10 +1,34 @@
-import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
+import uuid
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.common import UserRef
+
+
+class AutomaticTaskRuleConfig(BaseModel):
+    enabled: bool = True
+    due_in_days: Optional[int] = Field(default=None, ge=0, le=3650)
+    assignee_rule: Optional[dict[str, Any]] = None
+
+
+class AutomaticTaskRulePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[bool] = None
+    due_in_days: Optional[int] = Field(default=None, ge=0, le=3650)
+    assignee_rule: Optional[dict[str, Any]] = None
+
+
+class AutomaticTaskEventCatalogItem(BaseModel):
+    key: str
+    area: str
+    label: str
+    description: str
+    default_due_in_days: Optional[int] = None
+    default_assignee_label: str
+    default_assignee_rule: Optional[dict[str, Any]] = None
 
 
 class DeliverySettingsResponse(BaseModel):
@@ -17,6 +41,8 @@ class DeliverySettingsResponse(BaseModel):
     revenue_activities: bool
     maker_checker: bool = False
     rework_to_previous: bool = False
+    automatic_tasks: dict[str, AutomaticTaskRuleConfig] = Field(default_factory=dict)
+    automatic_task_catalog: list[AutomaticTaskEventCatalogItem] = Field(default_factory=list)
     # 0 while every setting is still at its default; send it back as If-Match to change them.
     version: int
     updated_at: Optional[datetime] = None
@@ -33,6 +59,7 @@ class DeliverySettingsUpdate(BaseModel):
     revenue_activities: Optional[bool] = None
     maker_checker: Optional[bool] = None
     rework_to_previous: Optional[bool] = None
+    automatic_tasks: Optional[dict[str, AutomaticTaskRulePatch]] = None
 
 
 class AssignablePerson(BaseModel):

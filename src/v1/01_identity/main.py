@@ -1,6 +1,7 @@
+import asyncio
 import logging
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -18,6 +19,8 @@ from schemas.auth import JwksResponse
 from services.auth_cache import auth_cache
 from services.audit_client import audit_client
 from services.auth_service import auth_service
+from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
+from services.outbox_tasks import run_forever as run_task_outbox_forever
 from services.rbac_service import rbac_service
 from utils.timing import ServerTimingMiddleware
 
@@ -94,10 +97,27 @@ async def lifespan(app: FastAPI):
     await warm_pool()
     await _log_vertical_scoped_assignments()
     await auth_cache.connect(settings.redis_url)
-    async with httpx.AsyncClient(base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds) as insight_http:
+    async with httpx.AsyncClient(
+        base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
+    ) as insight_http, httpx.AsyncClient(
+        base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
+    ) as delivery_http:
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "identity")
+        task_outbox_task = (
+            asyncio.create_task(
+                run_task_outbox_forever(delivery_http, settings.internal_service_token, settings.task_outbox_interval_seconds)
+            )
+            if settings.task_outbox_worker_enabled and settings.delivery_service_url
+            else None
+        )
+        if task_outbox_task is not None:
+            task_outbox_task.add_done_callback(log_task_outbox_stop)
         yield
+        if task_outbox_task is not None:
+            task_outbox_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task_outbox_task
         audit_client.stop()
         await audit_client.drain()
     await auth_cache.close()

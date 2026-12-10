@@ -18,6 +18,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         UniqueConstraint("organization_id", "code", name="uq_tasks_org_code"),
+        UniqueConstraint("organization_id", "link_key", name="uq_tasks_org_link_key"),
         # The list, board and queue: someone's own tasks, a team's queue, and work by due date.
         Index("ix_tasks_org_assignee_status", "organization_id", "assignee_user_id", "status"),
         Index("ix_tasks_org_unit_status", "organization_id", "owning_unit_id", "status"),
@@ -42,6 +43,9 @@ class Task(Base):
     work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     workflow_instance_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     stage_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    recurring_rule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("recurring_task_rules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     # A project task installed from its template (T4, migration `d4f6b8c0e2a3`): its milestone,
     # and its card on that milestone's board (the stage column, and its place there: a rank key,
     # services/ranks.py). The column is a planning stage, separate from the task's status.
@@ -53,6 +57,8 @@ class Task(Base):
     )
     board_rank: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
+    # Cross-service linkage & idempotency key for event-created tasks (T5-1)
+    link_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     source: Mapped[str] = mapped_column(String(50), nullable=False, default="manual")
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -65,6 +71,7 @@ class Task(Base):
     origin_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    assignee_rule: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
 
     # Classification & template

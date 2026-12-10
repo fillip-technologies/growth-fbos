@@ -30,6 +30,7 @@ class Worker(Base):
     __tablename__ = "workers"
     __table_args__ = (
         UniqueConstraint("organization_id", "worker_code", name="uq_workers_org_code"),
+        UniqueConstraint("organization_id", "attendance_code", name="uq_workers_org_attendance_code"),
         UniqueConstraint("organization_id", "external_ref", name="uq_workers_org_external_ref"),
         # One worker per identity user. Workers without a login (user_id NULL) are not constrained.
         Index("uq_workers_org_user", "organization_id", "user_id", unique=True),
@@ -39,6 +40,8 @@ class Worker(Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     # EMP-YYYY-XXXX; may be left empty and filled in later (NULLs do not collide in the unique constraint).
     worker_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    # Biometric / attendance machine user code (e.g. "1", "12"), unique per company when set.
+    attendance_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
     external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
 
@@ -81,6 +84,11 @@ class Worker(Base):
 
     # For an employee with a login the designation is their role in Identity; when it was last compared.
     designation_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+
+    # Auto-created employee records flag missing or estimated HR details so HR can complete them.
+    joining_date_needs_check: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    needs_completion: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    completion_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

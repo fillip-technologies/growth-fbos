@@ -12,6 +12,7 @@ from schemas.worker_documents import BankAccountCreate, BankAccountUpdate
 from services import crypto
 from services.document_catalog import ACCOUNT_RE, IFSC_RE
 from services.identity_client import Actor
+from services.outbox_tasks import close_onboarding_if_complete
 from services.worker_documents import ensure_worker, log_access
 
 PENDING, VERIFIED, INACTIVE = "pending", "verified", "inactive"
@@ -191,6 +192,7 @@ async def verify_account(session: AsyncSession, actor: Actor, worker_id: uuid.UU
     account.verified_at = datetime.now(timezone.utc)
     await session.flush()
     log_access(session, actor, worker_id, "verify", f"bank_account:{account.id}")
+    await close_onboarding_if_complete(session, actor.organization_id, worker_id, actor_user_id=actor.user_id)
     return account
 
 

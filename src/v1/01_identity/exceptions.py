@@ -612,6 +612,17 @@ class RoleManagedByPeopleError(IdentityServiceError):
         )
 
 
+class UserManagedByPeopleError(IdentityServiceError):
+    """409: linked employee profile fields (name, phone, code, home unit, manager) are managed on the employee record."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            code="USER_MANAGED_BY_PEOPLE",
+            message="Change this on the employee's record.",
+        )
+
+
 class SelfModificationError(IdentityServiceError):
     """403: Users can't deactivate themselves or change their own permissions."""
 

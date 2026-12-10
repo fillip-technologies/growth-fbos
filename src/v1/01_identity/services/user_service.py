@@ -18,6 +18,7 @@ from exceptions import (
     PreconditionFailedError,
     SelfModificationError,
     UserAlreadyExistsError,
+    UserManagedByPeopleError,
     UserNotFoundError,
     UserNotInvitedError,
     ValidationFailedError,
@@ -29,6 +30,7 @@ from models.org_unit import OrgUnit
 from models.organization import Organization
 from models.rbac import Role, RoleAssignment
 from models.user import User
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from schemas.common import PageInfo, PaginatedResponse
 from schemas.user import (
     HomeUnitRef,
@@ -58,6 +60,9 @@ INVITATION_TTL = timedelta(hours=72)
 PERM_READ = "identity.user.read"
 PERM_CREATE = "identity.user.create"
 PERM_UPDATE = "identity.user.update"
+_MANAGED_PROFILE_FIELDS = frozenset(
+    {"name", "phone", "employee_code", "home_unit_id", "manager_user_id"}
+)
 PERM_DEACTIVATE = "identity.user.deactivate"
 PERM_ACCESS_READ = "identity.user_permission.read"
 PERM_ACCESS_MANAGE = "identity.user_permission.manage"
@@ -120,6 +125,7 @@ class UserService:
             mfa_enabled=bool(cred and cred.otp_enabled),
             managed_by_people=user.people_managed_at is not None,
             last_login_at=iso_utc(user.last_login_at),
+            date_of_joining=user.date_of_joining,
             version=user.version,
             created_at=iso_utc(user.created_at),
             invitation_expires_at=invitation_expires_at,
@@ -334,17 +340,17 @@ class UserService:
         session: AsyncSession,
         organization_id: uuid.UUID,
         employee_code: Optional[str],
+        exclude_user_id: Optional[uuid.UUID] = None,
     ) -> None:
         if not employee_code:
             return
-        taken = (
-            await session.execute(
-                select(User.id).where(
-                    User.organization_id == organization_id,
-                    func.lower(User.employee_code) == employee_code.lower(),
-                )
-            )
-        ).first()
+        stmt = select(User.id).where(
+            User.organization_id == organization_id,
+            func.lower(User.employee_code) == employee_code.lower(),
+        )
+        if exclude_user_id is not None:
+            stmt = stmt.where(User.id != exclude_user_id)
+        taken = (await session.execute(stmt)).first()
         if taken:
             raise DuplicateCodeError(employee_code)
 
@@ -494,6 +500,7 @@ class UserService:
             phone=data.phone,
             employee_code=data.employee_code,
             user_type=data.user_type,
+            date_of_joining=data.date_of_joining,
             home_unit_id=home_unit.id if home_unit else None,
             manager_user_id=data.manager_user_id,
             status="invited",
@@ -516,6 +523,23 @@ class UserService:
             invitation_token_expires_at=expires_at,
         ))
         user_permission_service.add_to_user(session, actor.user_id, user, grants, presets, reason="Initial access on invitation")
+        who = user.name or user.email
+        queue_linked_task(
+            session,
+            org.id,
+            aggregate_type="user",
+            aggregate_id=user.id,
+            link_key=f"identity.invite:{user.id}:join",
+            event_key="identity.user.invited",
+            title=f"Make sure {who} joins",
+            subject_type="identity.user",
+            subject_id=user.id,
+            task_type_code="task",
+            owning_unit_id=user.home_unit_id,
+            assignee_user_id=actor.user_id,
+            due_in_days=3,
+            created_by=actor.user_id,
+        )
 
         try:
             await session.commit()
@@ -583,6 +607,13 @@ class UserService:
         self._assert_changeable(actor, user)
 
         provided = data.model_fields_set
+        if (
+            user.user_type == "employee"
+            and user.people_managed_at is not None
+            and (provided & _MANAGED_PROFILE_FIELDS)
+        ):
+            raise UserManagedByPeopleError()
+
         changed: list[str] = []
 
         if "name" in provided and data.name is not None and data.name != user.name:
@@ -591,6 +622,16 @@ class UserService:
         if "phone" in provided and data.phone != user.phone:
             user.phone = data.phone
             changed.append("phone")
+        if "employee_code" in provided and data.employee_code != user.employee_code:
+            if data.employee_code:
+                await self.assert_employee_code_free(
+                    session,
+                    user.organization_id,
+                    data.employee_code,
+                    exclude_user_id=user.id,
+                )
+            user.employee_code = data.employee_code
+            changed.append("employee_code")
         if "manager_user_id" in provided and data.manager_user_id != user.manager_user_id:
             await self.resolve_manager(session, user.organization_id, data.manager_user_id, subject_id=user.id)
             user.manager_user_id = data.manager_user_id
@@ -611,6 +652,15 @@ class UserService:
 
     async def deactivate_in_session(self, session: AsyncSession, user: User, now: datetime) -> None:
         """End the user's access: status, pending invitation / reset tokens and every session. The caller commits."""
+        if user.status == "invited":
+            queue_linked_task_close(
+                session,
+                user.organization_id,
+                aggregate_type="user",
+                aggregate_id=user.id,
+                link_key=f"identity.invite:{user.id}:join",
+                outcome="revoked",
+            )
         user.status = "deactivated"
         user.version += 1
         cred = await session.get(UserCredential, user.id)

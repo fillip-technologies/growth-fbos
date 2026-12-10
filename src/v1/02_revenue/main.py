@@ -16,6 +16,7 @@ from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 from services.mail_client import mail_client
 from services.notification_client import notification_client
+from services.outbox_tasks import start_task_outbox_loop
 from services.service_renewal_reminders import start_reminder_loop
 from services.website_lead_import import start_import_loop
 from services.website_leads_client import website_leads_client
@@ -64,8 +65,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings.service_renewal_reminder_days,
                 settings.service_renewal_reminder_interval_seconds,
             )
+        task_outbox_task = None
+        if settings.task_outbox_worker_enabled and settings.delivery_service_url:
+            task_outbox_task = start_task_outbox_loop(
+                delivery_http,
+                settings.internal_service_token,
+                settings.task_outbox_interval_seconds,
+            )
         yield
-        for task in (import_task, reminder_task):
+        for task in (import_task, reminder_task, task_outbox_task):
             if task is None:
                 continue
             task.cancel()

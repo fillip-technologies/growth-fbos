@@ -67,6 +67,12 @@ class FakeIdentity:
         self.taken_emails: set[str] = set()
         self.provisioned_users: list[dict] = []
         self.provision_limit: Optional[int] = None  # logins Identity will still make (the user quota)
+        self.calendars: dict[uuid.UUID, dict] = {}
+
+    async def work_calendars(self, organization_id: uuid.UUID) -> dict:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        return self.calendars.get(organization_id, {})
 
     async def list_employees(self, organization_id, *, search=None, user_ids=None, limit=50, offset=0):
         self.employee_calls += 1

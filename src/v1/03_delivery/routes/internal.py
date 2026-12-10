@@ -3,9 +3,10 @@ from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from dependencies import CurrentActor, DatabaseSession, People, verify_internal_caller
+from dependencies import CurrentActor, DatabaseSession, People, PeopleHr, Revenue, verify_internal_caller
 from exceptions import SubjectNotFoundError, ValidationFailedError
 from models.financial import CostEntry
 from models.task_tracking import TimeEntry
@@ -13,9 +14,23 @@ from models.work_unit import WorkUnit
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
 from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
+from schemas.linked_tasks import (
+    LinkedTaskCloseRequest,
+    LinkedTaskCloseResult,
+    LinkedTaskResult,
+    LinkedTaskUpsertRequest,
+)
 from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
 from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
+from services.assignee_rules import reassign_tasks_for_holder_change
+from services.linked_tasks import close_linked_task, upsert_linked_task
+from services.settings import initialize_new_organization
+from services.subject_recurring import (
+    SubjectRecurringSyncRequest,
+    SubjectRecurringSyncResponse,
+    sync_subject_recurring_rules,
+)
 from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
@@ -233,3 +248,137 @@ async def list_report_rows(
         limit=limit,
     )
     return ReportRowsResponse(rows=rows, next_after=next_after)
+
+
+class PlaceHolderChangedRequest(BaseModel):
+    organization_id: uuid.UUID
+    place_type: Literal["unit_head", "position", "manager_of", "record_owner"]
+    unit_id: Optional[uuid.UUID] = None
+    position_id: Optional[uuid.UUID] = None
+    subject_user_id: Optional[uuid.UUID] = None
+    subject_type: Optional[str] = None
+    subject_id: Optional[uuid.UUID] = None
+    new_holder_user_id: Optional[uuid.UUID] = None
+    actor_user_id: Optional[uuid.UUID] = None
+
+
+class PlaceHolderChangedResponse(BaseModel):
+    moved_task_ids: list[uuid.UUID]
+    queued_task_ids: list[uuid.UUID]
+
+
+@router.post(
+    "/place-holders/changed",
+    response_model=PlaceHolderChangedResponse,
+    summary="Reassign open role-based tasks when a holder changes (internal, S6-5)",
+)
+async def handle_place_holder_changed(
+    payload: PlaceHolderChangedRequest,
+    session: DatabaseSession,
+    people: People,
+    people_hr: PeopleHr,
+    revenue: Revenue,
+) -> PlaceHolderChangedResponse:
+    if payload.place_type == "unit_head" and payload.unit_id is None:
+        raise ValidationFailedError("unit_id", "unit_id is required when place_type is unit_head.")
+    if payload.place_type == "position" and payload.position_id is None:
+        raise ValidationFailedError("position_id", "position_id is required when place_type is position.")
+    if payload.place_type == "record_owner" and payload.subject_id is None:
+        raise ValidationFailedError("subject_id", "subject_id is required when place_type is record_owner.")
+    result = await reassign_tasks_for_holder_change(
+        session,
+        people,
+        payload.organization_id,
+        place_type=payload.place_type,
+        unit_id=payload.unit_id,
+        position_id=payload.position_id,
+        subject_user_id=payload.subject_user_id,
+        subject_type=payload.subject_type,
+        subject_id=payload.subject_id,
+        holder_specified="new_holder_user_id" in payload.model_fields_set,
+        new_holder_user_id=payload.new_holder_user_id,
+        actor_user_id=payload.actor_user_id,
+        revenue=revenue,
+        people_hr=people_hr,
+    )
+    await session.commit()
+    return PlaceHolderChangedResponse(**result)
+
+
+@router.post(
+    "/linked-tasks",
+    response_model=LinkedTaskResult,
+    summary="Idempotently create a linked task from an automatic domain event (internal, T5-1)",
+)
+async def create_or_get_linked_task(
+    payload: LinkedTaskUpsertRequest,
+    session: DatabaseSession,
+    people: People,
+    people_hr: PeopleHr,
+    revenue: Revenue,
+) -> LinkedTaskResult:
+    result = await upsert_linked_task(
+        session,
+        payload,
+        people=people,
+        revenue=revenue,
+        people_hr=people_hr,
+    )
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/linked-tasks/close",
+    response_model=LinkedTaskCloseResult,
+    summary="Idempotently close an open linked task when its trigger completes (internal, T5-1)",
+)
+async def close_linked_task_endpoint(
+    payload: LinkedTaskCloseRequest,
+    session: DatabaseSession,
+) -> LinkedTaskCloseResult:
+    result = await close_linked_task(session, payload)
+    await session.commit()
+    return result
+
+
+class OrgInitRequest(BaseModel):
+    organization_id: uuid.UUID
+
+
+class OrgInitResponse(BaseModel):
+    organization_id: uuid.UUID
+    revenue_activities: bool
+    version: int
+
+
+@router.post(
+    "/organizations/initialize",
+    response_model=OrgInitResponse,
+    summary="Initialize defaults for a newly created organization (internal, W-T3)",
+)
+async def initialize_organization_endpoint(
+    payload: OrgInitRequest,
+    session: DatabaseSession,
+) -> OrgInitResponse:
+    res = await initialize_new_organization(session, payload.organization_id)
+    await session.commit()
+    return OrgInitResponse(
+        organization_id=payload.organization_id,
+        revenue_activities=res.revenue_activities,
+        version=res.version,
+    )
+
+
+@router.post(
+    "/recurring-task-rules/sync",
+    response_model=SubjectRecurringSyncResponse,
+    summary="Idempotently create, pause, or end recurring rules for a domain subject (internal, AD-5)",
+)
+async def sync_subject_recurring_rules_endpoint(
+    payload: SubjectRecurringSyncRequest,
+    session: DatabaseSession,
+) -> SubjectRecurringSyncResponse:
+    res = await sync_subject_recurring_rules(session, payload)
+    await session.commit()
+    return res

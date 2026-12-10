@@ -30,6 +30,7 @@ from schemas.opportunity import ClientRef
 from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule
 from services.documents_client import DocumentsClient
+from services.outbox_tasks import queue_linked_task_close
 from services.quotation_service import get_quote_in_org
 
 # Statuses in which the signed copy can still be (re)attached.
@@ -210,6 +211,15 @@ class ContractService:
             session.add(c_term)
 
         await session.flush()
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:prepare_contract",
+            outcome="contract_created",
+            actor_user_id=actor_user_id,
+        )
         await log_on_timeline(
             session, contract, actor_user_id,
             f"Contract {contract.contract_no} created from quotation {quote.quote_no} rev {quote.revision_no}.", "created",
@@ -319,6 +329,15 @@ class ContractService:
 
         contract.status = "active"
         contract.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="contract",
+            aggregate_id=contract.id,
+            link_key=f"revenue.contract:{contract.id}:sign",
+            outcome="signed",
+            actor_user_id=actor_user_id,
+        )
         await session.flush()
         # Staged billing: the contract's money is invoiced line by line from its schedule.
         await build_schedule(session, contract)
@@ -361,6 +380,15 @@ class ContractService:
         contract.signed_document_id = document_id
         contract.signed_at = datetime.now(timezone.utc)
         contract.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="contract",
+            aggregate_id=contract.id,
+            link_key=f"revenue.contract:{contract.id}:sign",
+            outcome="signed",
+            actor_user_id=actor_user_id,
+        )
         await session.flush()
         file_name = (document.get("current_version") or {}).get("file_name")
         await log_on_timeline(

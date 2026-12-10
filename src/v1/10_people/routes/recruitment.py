@@ -32,6 +32,7 @@ import services.interviews as interviews
 from services.onboarding_service import accept_and_onboard_candidate
 from services.recruitment_service import (
     apply_for_job,
+    approve_offer,
     create_candidate,
     create_offer,
     create_requisition,
@@ -42,6 +43,7 @@ from services.recruitment_service import (
     list_offers,
     list_requisitions,
     list_scorecards,
+    send_offer,
     submit_scorecard,
     transition_application_stage,
     update_requisition,
@@ -261,6 +263,38 @@ async def list_offers_endpoint(
 ):
     actor.require_permission(RECRUITMENT_READ)
     return await list_offers(session, org_id, id)
+
+
+@router.post(
+    "/offers/{id}/approve",
+    response_model=JobOfferResponse,
+)
+async def approve_offer_endpoint(
+    id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+):
+    actor.require_permission(RECRUITMENT_MANAGE)
+    result = await approve_offer(session, org_id, id)
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/offers/{id}/send",
+    response_model=JobOfferResponse,
+)
+async def send_offer_endpoint(
+    id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+):
+    actor.require_permission(RECRUITMENT_MANAGE)
+    result = await send_offer(session, org_id, id)
+    await session.commit()
+    return result
 
 
 @router.post(

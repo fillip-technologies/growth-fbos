@@ -356,7 +356,13 @@ async def test_units_are_given_with_their_status_and_never_across_organizations(
     res = await async_client.get(UNITS, params={"organization_id": str(TEST_ORG_ID), "unit_id": [team, str(uuid.uuid4())]})
     assert res.status_code == 200, res.text
     [found] = res.json()["data"]
-    assert (found["id"], found["code"], found["unit_type"], found["status"]) == (team, "SEO", "team", "active")
+    assert (found["id"], found["code"], found["unit_type"], found["status"], found["path"]) == (
+        team,
+        "SEO",
+        "team",
+        "active",
+        f"/{branch}/{department}/{team}/",
+    )
 
 
 @pytest.mark.asyncio
@@ -369,13 +375,17 @@ async def test_units_need_the_internal_token(async_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_one_person_comes_with_their_home_unit(async_client, db_session):
-    """Revenue asks for the opportunity owner's unit, to send a quotation discount to its head (C4.4)."""
+    """Revenue asks for the opportunity owner's unit, and delivery asks for manager_user_id."""
     unit = await make_unit(async_client, "BR-HU", "branch")
+    boss = await make_person(db_session, "Boss", home_unit_id=unit)
     owner = await make_person(db_session, "Owner", home_unit_id=unit)
+    owner.manager_user_id = boss.id
     await db_session.commit()
     res = await async_client.get(PEOPLE, params={"organization_id": str(TEST_ORG_ID), "user_id": str(owner.id)})
     assert res.status_code == 200, res.text
-    assert res.json()["data"] == [{"id": str(owner.id), "name": "Owner", "home_unit_id": unit}]
+    assert res.json()["data"] == [
+        {"id": str(owner.id), "name": "Owner", "home_unit_id": unit, "manager_user_id": str(boss.id)}
+    ]
 
 
 @pytest.mark.asyncio
@@ -388,5 +398,12 @@ async def test_units_can_be_looked_up_by_code_case_insensitively(async_client):
     )
     assert res.status_code == 200, res.text
     assert res.json()["data"] == [
-        {"id": dept, "code": "DEL-WEB", "name": "DEL-WEB", "unit_type": "department", "status": "active"}
+        {
+            "id": dept,
+            "code": "DEL-WEB",
+            "name": "DEL-WEB",
+            "unit_type": "department",
+            "status": "active",
+            "path": f"/{branch}/{dept}/",
+        }
     ]

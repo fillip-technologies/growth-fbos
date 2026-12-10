@@ -46,6 +46,8 @@ class WorkShiftResponse(WorkShiftCreate):
 # Daily Attendance
 # ---------------------------------------------------------
 WorkLocation = Literal["office", "field", "remote"]
+AttendanceStatus = Literal["present", "half_day", "absent", "holiday", "weekly_off", "on_leave", "regularized"]
+AttendanceSource = Literal["app", "manual", "import"]
 
 
 class ClockInRequest(BaseModel):
@@ -67,7 +69,7 @@ class AttendanceRecordCreate(BaseModel):
     clock_in_time: Optional[datetime] = None
     clock_out_time: Optional[datetime] = None
     shift_id: Optional[uuid.UUID] = None
-    status: str = "present"  # present, half_day, absent, holiday, on_leave, regularized
+    status: AttendanceStatus = "present"
     work_location: Optional[WorkLocation] = None
     notes: Optional[str] = None
 
@@ -93,6 +95,7 @@ class DailyAttendanceResponse(BaseModel):
     is_late: bool
     late_minutes: int
     status: str
+    source: str = "app"
     work_location: Optional[str] = None
     notes: Optional[str] = None
     created_at: UtcDateTime

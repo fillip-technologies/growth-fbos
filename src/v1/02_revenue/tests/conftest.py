@@ -120,6 +120,38 @@ class FakeDelivery:
         self.completed.append({"task_id": task_id, "subject": subject, "completion": completion})
         return self._answer("Planned call", completion, task_id)
 
+    async def sync_subject_recurring_rules(
+        self,
+        organization_id,
+        *,
+        subject_type,
+        subject_id,
+        target_status,
+        actor_user_id=None,
+        owner_user_id=None,
+        owning_unit_id=None,
+        items=None,
+        starts_at=None,
+        ends_at=None,
+    ) -> list[str]:
+        if not hasattr(self, "recurring_syncs"):
+            self.recurring_syncs = []
+        self.recurring_syncs.append(
+            {
+                "organization_id": organization_id,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "target_status": target_status,
+                "items": list(items or []),
+            }
+        )
+        if target_status == "ended":
+            return []
+        return [
+            str(uuid.uuid5(uuid.NAMESPACE_OID, f"{subject_id}:{item['code']}"))
+            for item in (items or [])
+        ]
+
 
 @pytest.fixture
 def fake_delivery() -> FakeDelivery:
@@ -179,7 +211,8 @@ class FakeControl:
         request_id = uuid.uuid4()
         self.known.add(request_id)
         self.raised.append({
-            "id": request_id, "requester": actor.user_id, "subject_id": subject_id, "subject_version": subject_version,
+            "id": request_id, "requester": actor.user_id, "subject_type": subject_type,
+            "subject_id": subject_id, "subject_version": subject_version,
             "request_type": request_type, "title": title, "context": context,
         })
         return ApprovalState(id=request_id, status="in_progress")

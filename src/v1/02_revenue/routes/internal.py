@@ -186,3 +186,96 @@ async def list_report_rows(
         limit=limit,
     )
     return ReportRowsResponse(rows=rows, next_after=next_after)
+
+
+class RecordOwnerResponse(BaseModel):
+    owner_user_id: Optional[uuid.UUID] = None
+
+
+@router.get(
+    "/record-owner",
+    response_model=RecordOwnerResponse,
+    summary="Who owns a sales/client record (internal)",
+)
+async def get_record_owner(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    subject_type: str = Query(..., max_length=50),
+    subject_id: uuid.UUID = Query(...),
+) -> RecordOwnerResponse:
+    """Delivery asks Revenue who owns a lead, opportunity, client, quotation, contract or deal."""
+    from models.collection import CollectionCase
+    from models.contract import Contract
+    from models.deal import Deal
+    from models.campaign import AdCampaign
+    from models.lead import Lead
+    from models.opportunity import Opportunity
+    from models.quotation import Quotation
+    from models.renewal import Renewal
+    from models.tender import Tender
+
+    kind = subject_type.strip().lower().removeprefix("revenue.")
+    owner_id: Optional[uuid.UUID] = None
+    if kind == "lead":
+        owner_id = await session.scalar(
+            select(Lead.owner_user_id).where(Lead.id == subject_id, Lead.organization_id == organization_id)
+        )
+    elif kind in ("client", "customer"):
+        owner_id = await session.scalar(
+            select(Client.owner_user_id).where(Client.id == subject_id, Client.organization_id == organization_id)
+        )
+    elif kind == "opportunity":
+        owner_id = await session.scalar(
+            select(Opportunity.owner_user_id).where(
+                Opportunity.id == subject_id, Opportunity.organization_id == organization_id
+            )
+        )
+    elif kind == "deal":
+        owner_id = await session.scalar(
+            select(Deal.owner_user_id).where(Deal.id == subject_id, Deal.organization_id == organization_id)
+        )
+    elif kind == "collection":
+        owner_id = await session.scalar(
+            select(CollectionCase.owner_user_id).where(
+                CollectionCase.id == subject_id, CollectionCase.organization_id == organization_id
+            )
+        )
+    elif kind == "renewal":
+        owner_id = await session.scalar(
+            select(Renewal.owner_user_id).where(Renewal.id == subject_id, Renewal.organization_id == organization_id)
+        )
+    elif kind == "tender":
+        owner_id = await session.scalar(
+            select(Tender.owner_user_id).where(Tender.id == subject_id, Tender.organization_id == organization_id)
+        )
+    elif kind in ("campaign", "ad_campaign"):
+        owner_id = await session.scalar(
+            select(AdCampaign.owner_user_id).where(
+                AdCampaign.id == subject_id, AdCampaign.organization_id == organization_id
+            )
+        )
+    elif kind == "quotation":
+        row = (
+            await session.execute(
+                select(Opportunity.owner_user_id, Client.owner_user_id)
+                .select_from(Quotation)
+                .join(Client, Client.id == Quotation.client_id)
+                .outerjoin(Opportunity, Opportunity.id == Quotation.opportunity_id)
+                .where(Quotation.id == subject_id, Client.organization_id == organization_id)
+            )
+        ).first()
+        if row is not None:
+            owner_id = row[0] or row[1]
+    elif kind == "contract":
+        row = (
+            await session.execute(
+                select(Opportunity.owner_user_id, Client.owner_user_id)
+                .select_from(Contract)
+                .join(Client, Client.id == Contract.client_id)
+                .outerjoin(Opportunity, Opportunity.id == Contract.opportunity_id)
+                .where(Contract.id == subject_id, Contract.organization_id == organization_id)
+            )
+        ).first()
+        if row is not None:
+            owner_id = row[0] or row[1]
+    return RecordOwnerResponse(owner_user_id=owner_id)

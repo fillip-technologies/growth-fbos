@@ -18,7 +18,7 @@ from schemas.summary import AttendanceToday, CountBucket, LeaveOverview, MonthMo
 from services.access_scope import WorkerScope
 
 STATUS_ORDER = ("active", "probation", "on_leave", "noticed", "exited")
-ATTENDANCE_ORDER = ("present", "half_day", "regularized", "on_leave", "absent", "holiday")
+ATTENDANCE_ORDER = ("present", "half_day", "regularized", "on_leave", "weekly_off", "absent", "holiday")
 
 
 def _month_keys(months: int, today: date) -> list[str]:

@@ -2,6 +2,7 @@ from database.base import Base
 from models.accounting import AccountingExport
 from models.activity import Activity
 from models.billing import BillingSchedule, BillingScheduleLine
+from models.campaign import AdCampaign, AdCampaignDaily, AdCampaignImport, AdCampaignImportRow
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
 from models.client_tax_profile import ClientTaxProfile
@@ -17,6 +18,7 @@ from models.lead import Lead, LeadEvent
 from models.lead_import import LeadImport, LeadImportRow
 from models.offering import Offering
 from models.opportunity import Opportunity
+from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
@@ -37,12 +39,17 @@ __all__ = [
     "ServiceCategory",
     "ServiceProvider",
     "ClientServiceRecord",
+    "AdCampaign",
+    "AdCampaignDaily",
+    "AdCampaignImport",
+    "AdCampaignImportRow",
     "Lead",
     "LeadEvent",
     "LeadImport",
     "LeadImportRow",
     "Deal",
     "Opportunity",
+    "Outbox",
     "Offering",
     "Proposal",
     "ProposalItem",

@@ -866,6 +866,75 @@ class LeadImportFailedError(RevenueServiceError):
         )
 
 
+class CampaignImportNotFoundError(RevenueServiceError):
+    """404: No such campaign daily results import in the organization."""
+
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND, "CAMPAIGN_IMPORT_NOT_FOUND", f"Campaign import '{import_id}' not found"
+        )
+
+
+class CampaignImportClosedError(RevenueServiceError):
+    """409: The import already ran or failed."""
+
+    def __init__(self, import_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CAMPAIGN_IMPORT_CLOSED",
+            f"This import is already {import_status}. Start a new import to bring the file in again.",
+            meta={"status": import_status},
+        )
+
+
+class CampaignImportTooManyRowsError(RevenueServiceError):
+    """422: More rows sent than the import was started for."""
+
+    def __init__(self, total_rows: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CAMPAIGN_IMPORT_TOO_MANY_ROWS",
+            f"This import was started for {total_rows} rows, and more were sent.",
+            meta={"total_rows": total_rows},
+        )
+
+
+class CampaignImportNotCheckedError(RevenueServiceError):
+    """409: Some rows are still unchecked."""
+
+    def __init__(self, checked: int, total: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CAMPAIGN_IMPORT_NOT_CHECKED",
+            f"Only {checked} of {total} rows are checked. Check the whole file before importing it.",
+            meta={"checked": checked, "total": total},
+        )
+
+
+class CampaignImportHasErrorsError(RevenueServiceError):
+    """409: Rows have errors and skip_errors was not chosen."""
+
+    def __init__(self, error_rows: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CAMPAIGN_IMPORT_HAS_ERRORS",
+            f"{error_rows} row(s) have errors. Fix them or choose to skip rows with errors.",
+            meta={"error_rows": error_rows},
+        )
+
+
+class CampaignImportFailedError(RevenueServiceError):
+    """500: Writing daily campaign results failed; nothing was imported."""
+
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "CAMPAIGN_IMPORT_FAILED",
+            "The campaign results import failed and nothing was saved.",
+            meta={"import_id": str(import_id)},
+        )
+
+
 class ClientImportNotFoundError(RevenueServiceError):
     """404: No such customer import in the organization."""
 
@@ -943,3 +1012,9 @@ class TenderDocumentNotFoundError(RevenueServiceError):
     def __init__(self, doc_item_id: Optional[str] = None) -> None:
         msg = f"Tender document item '{doc_item_id}' not found" if doc_item_id else "Tender document item not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "TENDER_DOCUMENT_NOT_FOUND", msg)
+
+
+class CampaignNotFoundError(RevenueServiceError):
+    def __init__(self, campaign_id: Optional[str] = None) -> None:
+        msg = f"Campaign '{campaign_id}' not found" if campaign_id else "Campaign not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "CAMPAIGN_NOT_FOUND", msg)

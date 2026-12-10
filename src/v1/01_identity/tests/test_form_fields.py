@@ -9,7 +9,11 @@ import uuid
 import httpx
 import pytest
 
+from config import settings
+from models.org_unit import OrgUnit
+from models.organization import Organization
 from models.vertical import FieldDefinition
+from services.form_fields import effective_categories
 from tests.conftest import TEST_ORG_ID
 from tests.test_user_access import act_as, make_user
 from tests.test_vertical_packs import make_published_pack, make_vertical, section
@@ -34,6 +38,7 @@ def as_answered(field: dict) -> dict:
         "required": False,
         "options": [],
         "help": None,
+        "category": None,
         "vertical_ids": [],
         "show_when": None,
         "fields": [],
@@ -56,7 +61,7 @@ async def stored(client: httpx.AsyncClient, object_type: str, status: str = "pub
 async def test_a_form_starts_with_no_fields(async_client):
     res = await async_client.get(LEAD_FORM)
     assert res.status_code == 200
-    assert res.json() == {"object_type": "revenue.lead", "revision": 0, "fields": [], "notes": []}
+    assert res.json() == {"object_type": "revenue.lead", "revision": 0, "categories": [], "fields": [], "notes": []}
     assert res.headers["etag"] == '"0"'
 
 
@@ -358,3 +363,144 @@ async def test_reading_needs_read_and_saving_needs_publish(async_client, db_sess
     act_as(nobody.id)
     assert (await async_client.get(LEAD_FORM)).status_code == 403
     assert (await save(async_client, LEAD_FORM, [TIER], 1)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_form_categories_round_trip_validation_and_more_details_fallback(async_client, db_session, monkeypatch):
+    from tests.conftest import TEST_CLIENT_ID
+
+    seo_unit = OrgUnit(
+        id=uuid.uuid4(),
+        organization_id=TEST_ORG_ID,
+        name="SEO Team",
+        code="SEO",
+        unit_type="team",
+        path="/seo",
+    )
+    other_org = Organization(
+        id=uuid.uuid4(),
+        client_id=TEST_CLIENT_ID,
+        name="Other Co",
+        code="OTHERPD1",
+        email="other@example.com",
+        base_currency="INR",
+        fiscal_year_start="01-04",
+        timezone="Asia/Kolkata",
+        status="active",
+    )
+    other_unit = OrgUnit(
+        id=uuid.uuid4(),
+        organization_id=other_org.id,
+        name="Other SEO Team",
+        code="OSEO",
+        unit_type="team",
+        path="/oseo",
+    )
+    db_session.add_all([seo_unit, other_org, other_unit])
+    await db_session.commit()
+
+    # Forms without categories behave as one "More details" category.
+    r_uncat = await save(async_client, PROJECT_FORM, [{"key": "notes_extra", "label": "Extra notes"}], 0)
+    assert r_uncat.status_code == 200, r_uncat.text
+    assert r_uncat.json()["categories"] == []
+    fallback = effective_categories([], [])
+    assert [(c.key, c.label) for c in fallback] == [("more_details", "More details")]
+
+    categories = [
+        {
+            "key": "seo_access",
+            "label": "SEO access & analytics",
+            "description": "Search Console & Analytics credentials owner contact.",
+            "show_for_kinds": ["seo_retainer", "full_service"],
+            "team_unit_id": str(seo_unit.id),
+        },
+        {
+            "key": "brand_kit",
+            "label": "Brand & creative",
+        },
+    ]
+    fields = [
+        {"key": "ga4_property", "label": "GA4 Property ID", "category": "seo_access", "required": True},
+        {"key": "brand_colors", "label": "Brand colors", "category": "brand_kit"},
+        {"key": "kickoff_note", "label": "Kickoff note"},
+    ]
+    saved = await async_client.put(
+        PROJECT_FORM,
+        json={"categories": categories, "fields": fields},
+        headers={"If-Match": '"1"'},
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert len(body["categories"]) == 2
+    assert body["categories"][0]["team_unit_id"] == str(seo_unit.id)
+    assert body["categories"][0]["show_for_kinds"] == ["seo_retainer", "full_service"]
+    assert [f["category"] for f in body["fields"]] == ["seo_access", "brand_kit", None]
+
+    [stored_def] = await stored(async_client, "work.work_unit")
+    assert stored_def["ui_schema"]["ui:categories"][0]["key"] == "seo_access"
+    assert stored_def["ui_schema"]["ui:categories"][0]["team_unit_id"] == str(seo_unit.id)
+    assert stored_def["ui_schema"]["ga4_property"]["ui:category"] == "seo_access"
+
+    # Uncategorized fields alongside configured categories append "More details".
+    from schemas.vertical import FormCategory, FormField
+
+    mixed_cats = effective_categories(
+        [FormCategory(**c) for c in body["categories"]],
+        [FormField(**f) for f in body["fields"]],
+    )
+    assert [c.key for c in mixed_cats] == ["seo_access", "brand_kit", "more_details"]
+
+    # Internal endpoint used by Delivery
+    monkeypatch.setattr(settings, "internal_service_token", "pd1-internal-tok")
+    assert (
+        await async_client.get(f"{API}/internal/forms/work.work_unit", params={"organization_id": str(TEST_ORG_ID)})
+    ).status_code == 403
+    internal_res = await async_client.get(
+        f"{API}/internal/forms/work.work_unit",
+        params={"organization_id": str(TEST_ORG_ID)},
+        headers={"X-FBOS-Internal-Token": "pd1-internal-tok"},
+    )
+    assert internal_res.status_code == 200
+    assert [c["key"] for c in internal_res.json()["categories"]] == ["seo_access", "brand_kit"]
+
+    other_internal = await async_client.get(
+        f"{API}/internal/forms/work.work_unit",
+        params={"organization_id": str(other_org.id)},
+        headers={"X-FBOS-Internal-Token": "pd1-internal-tok"},
+    )
+    assert other_internal.status_code == 200
+    assert other_internal.json()["categories"] == []
+    assert other_internal.json()["fields"] == []
+
+    # Invalid inputs refused: unknown category ref, duplicate keys, secret type, cross-org unit
+    bad_payloads = [
+        {
+            "categories": [{"key": "a", "label": "A"}],
+            "fields": [{"key": "f1", "label": "F1", "category": "missing"}],
+        },
+        {
+            "categories": [{"key": "dup", "label": "A"}, {"key": "dup", "label": "B"}],
+            "fields": [],
+        },
+        {
+            "categories": [],
+            "fields": [{"key": "api_secret", "label": "Secret", "type": "secret"}],
+        },
+        {
+            "categories": [{"key": "bad_unit", "label": "Bad unit", "team_unit_id": str(other_unit.id)}],
+            "fields": [],
+        },
+    ]
+    for bad in bad_payloads:
+        err = await async_client.put(PROJECT_FORM, json=bad, headers={"If-Match": '"2"'})
+        assert err.status_code == 422, bad
+
+    # Manual FieldDefinition POST also rejects secret/password types
+    raw_secret = await async_client.post(
+        f"{API}/field-definitions",
+        json={
+            "object_type": "work.work_unit",
+            "json_schema": {"type": "object", "properties": {"pw": {"type": "string", "format": "password"}}},
+        },
+    )
+    assert raw_secret.status_code == 422

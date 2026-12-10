@@ -9,6 +9,13 @@ from schemas.common import Consent, Money, PastDate
 from schemas.opportunity import OpportunityDetailResponse, UserRef, VerticalRef
 
 
+class CampaignRef(BaseModel):
+    id: uuid.UUID
+    campaign_no: str
+    name: str
+    platform: Optional[str] = None
+
+
 class LeadCreate(BaseModel):
     # The business line (vertical): optional, a tag for reports (C1.1).
     vertical_id: Optional[uuid.UUID] = None
@@ -18,6 +25,7 @@ class LeadCreate(BaseModel):
     contact_phone: Optional[str] = Field(None, max_length=50)
     company_name: Optional[str] = Field(None, max_length=255)
     campaign_ref: Optional[str] = None
+    campaign_id: Optional[uuid.UUID] = None
     owner_user_id: Optional[uuid.UUID] = None
     consent: Consent
     attributes: Optional[dict] = None
@@ -34,6 +42,7 @@ class LeadUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     score: Optional[int] = Field(None, ge=0, le=100)
+    campaign_id: Optional[uuid.UUID] = None
     attributes: Optional[dict] = None
 
 
@@ -92,6 +101,8 @@ class LeadResponse(BaseModel):
     status: str
     source: Optional[str] = None
     campaign_ref: Optional[str] = None
+    campaign_id: Optional[uuid.UUID] = None
+    campaign: Optional[CampaignRef] = None
     contact_name: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None

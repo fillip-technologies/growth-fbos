@@ -9,7 +9,10 @@ from typing import Any, Optional
 import uuid
 
 from models.vertical import FieldDefinition
-from schemas.vertical import FormEntryField, FormField, ShowWhen
+from schemas.vertical import FormCategory, FormEntryField, FormField, ShowWhen
+
+DEFAULT_CATEGORY_KEY = "more_details"
+DEFAULT_CATEGORY_LABEL = "More details"
 
 # Keys a service already keeps in a record's `attributes`; a custom field can't take them.
 RESERVED_KEYS: dict[str, frozenset[str]] = {
@@ -45,21 +48,42 @@ def form_revision(live_definitions: list[FieldDefinition]) -> int:
 # One list -> the lists to store
 # ---------------------------------------------------------------------------
 
-def stored_lists(fields: list[FormField]) -> dict[Optional[uuid.UUID], tuple[dict[str, Any], dict[str, Any]]]:
+def stored_lists(
+    fields: list[FormField],
+    categories: Optional[list[FormCategory]] = None,
+) -> dict[Optional[uuid.UUID], tuple[dict[str, Any], dict[str, Any]]]:
     """
     `field_definitions` is keyed by `object_type` alone (C1.5), so every save produces one live
-    list under key `None` carrying the whole form's order.
+    list under key `None` carrying the whole form's order and categories.
     """
     form_order = [f.key for f in fields]
-    return {None: _schemas(fields, form_order)}
+    return {None: _schemas(fields, form_order, categories=categories or [])}
 
 
-def _schemas(fields: list[FormField], form_order: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _serialize_category(category: FormCategory) -> dict[str, Any]:
+    out: dict[str, Any] = {"key": category.key, "label": category.label}
+    if category.description:
+        out["description"] = category.description
+    if category.show_for_kinds:
+        out["show_for_kinds"] = list(category.show_for_kinds)
+    if category.team_unit_id is not None:
+        out["team_unit_id"] = str(category.team_unit_id)
+    return out
+
+
+def _schemas(
+    fields: list[FormField],
+    form_order: list[str],
+    *,
+    categories: Optional[list[FormCategory]] = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     json_schema: dict[str, Any] = {"type": "object", "properties": {f.key: _property(f) for f in fields}}
     required = [f.key for f in fields if f.required]
     if required:
         json_schema["required"] = required
     ui_schema: dict[str, Any] = {"ui:order": form_order}
+    if categories:
+        ui_schema["ui:categories"] = [_serialize_category(c) for c in categories]
     for field in fields:
         if ui_options := _ui_options(field):
             ui_schema[field.key] = ui_options
@@ -116,11 +140,16 @@ def _ui_options(field: FormField) -> dict[str, Any]:
             ui_options["ui:allow_custom_fields"] = True
         if field.show_when:
             ui_options["ui:show_when"] = field.show_when.model_dump()
+        if field.category:
+            ui_options["ui:category"] = field.category
         items_ui = {sf.key: opts for sf in field.fields if (opts := _scalar_ui_options(sf.type, sf.show_when))}
         if items_ui:
             ui_options["items"] = items_ui
         return ui_options
-    return _scalar_ui_options(field.type, field.show_when)
+    ui_options = _scalar_ui_options(field.type, field.show_when)
+    if field.category:
+        ui_options["ui:category"] = field.category
+    return ui_options
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +183,92 @@ def merge_lists(
             elif not _alike(kept, field):
                 notes.append(_left_out_note(field, definition.vertical_id, vertical_names))
     return _in_form_order(list(merged.values()), ordered), notes
+
+
+def merge_categories(definitions: list[FieldDefinition]) -> list[FormCategory]:
+    """Extract ordered categories from live `ui_schema['ui:categories']` entries."""
+    ordered = sorted(
+        definitions,
+        key=lambda d: (d.vertical_id is not None, -d.version_no, str(d.id)),
+    )
+    categories: list[FormCategory] = []
+    seen: set[str] = set()
+    for definition in ordered:
+        raw = (definition.ui_schema or {}).get("ui:categories")
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            label = str(item.get("label") or "").strip()
+            if not key or not label or key in seen:
+                continue
+            seen.add(key)
+            raw_unit = item.get("team_unit_id")
+            team_unit_id: Optional[uuid.UUID] = None
+            if raw_unit:
+                try:
+                    team_unit_id = uuid.UUID(str(raw_unit))
+                except ValueError:
+                    team_unit_id = None
+            raw_kinds = item.get("show_for_kinds")
+            kinds = [str(k).strip() for k in raw_kinds if str(k).strip()] if isinstance(raw_kinds, list) else []
+            desc = item.get("description")
+            categories.append(
+                FormCategory(
+                    key=key,
+                    label=label,
+                    description=str(desc).strip() if desc else None,
+                    show_for_kinds=kinds,
+                    team_unit_id=team_unit_id,
+                )
+            )
+    return categories
+
+
+def effective_categories(categories: list[FormCategory], fields: list[FormField]) -> list[FormCategory]:
+    """Forms without categories behave as one 'More details' category; uncategorized fields also fall into it."""
+    if not categories:
+        return [FormCategory(key=DEFAULT_CATEGORY_KEY, label=DEFAULT_CATEGORY_LABEL)]
+    known = {c.key for c in categories}
+    has_uncategorized = any(not f.category or f.category not in known for f in fields)
+    if has_uncategorized and DEFAULT_CATEGORY_KEY not in known:
+        return [*categories, FormCategory(key=DEFAULT_CATEGORY_KEY, label=DEFAULT_CATEGORY_LABEL)]
+    return list(categories)
+
+
+def validate_raw_field_definition(json_schema: dict[str, Any], ui_schema: Optional[dict[str, Any]]) -> None:
+    """Validate raw schema/ui_schema on manual FieldDefinition POST: reject secrets and invalid categories."""
+    properties = json_schema.get("properties")
+    if isinstance(properties, dict):
+        for prop_key, raw_prop in properties.items():
+            prop = _as_dict(raw_prop)
+            ptype = str(prop.get("type") or "").strip().lower()
+            pformat = str(prop.get("format") or "").strip().lower()
+            if ptype in ("secret", "password") or pformat in ("secret", "password"):
+                raise ValueError(f"Field '{prop_key}': secret/password field types are not supported")
+
+    ui = ui_schema if isinstance(ui_schema, dict) else {}
+    raw_cats = ui.get("ui:categories")
+    if raw_cats is not None:
+        if not isinstance(raw_cats, list):
+            raise ValueError("'ui:categories' must be an ordered list of category objects")
+        cat_keys: list[str] = []
+        for idx, item in enumerate(raw_cats):
+            if not isinstance(item, dict) or not str(item.get("key") or "").strip() or not str(item.get("label") or "").strip():
+                raise ValueError(f"'ui:categories[{idx}]' must define non-empty 'key' and 'label'")
+            key = str(item["key"]).strip()
+            if key in cat_keys:
+                raise ValueError(f"Duplicate category key '{key}' in 'ui:categories'")
+            cat_keys.append(key)
+        valid_cat_keys = set(cat_keys)
+        if isinstance(properties, dict):
+            for prop_key in properties:
+                field_ui = _as_dict(ui.get(prop_key))
+                cat_ref = field_ui.get("ui:category")
+                if cat_ref is not None and str(cat_ref) not in valid_cat_keys:
+                    raise ValueError(f"Field '{prop_key}': unknown category '{cat_ref}'")
 
 
 def _fields_of(definition: FieldDefinition) -> list[FormField]:
@@ -207,6 +322,7 @@ def _field(key: str, prop: dict[str, Any], ui_options: dict[str, Any], required:
         required=required,
         options=_options(prop, field_type),
         help=prop.get("description"),
+        category=ui_options.get("ui:category") or None,
         vertical_ids=[],
         show_when=_show_when(ui_options.get("ui:show_when")),
         fields=_entry_fields(prop, ui_options) if field_type == "entries" else [],

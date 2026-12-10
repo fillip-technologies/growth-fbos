@@ -9,9 +9,21 @@ import services.performance as performance
 import services.task_activity as task_activity
 import services.stats as stats
 import services.tasks as service
+from services.project_categories import prefetch_category_context
 from services.stage_board import stage_board
 from services.views import task_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_any_permission, require_permission
+from dependencies import (
+    CurrentActor,
+    DatabaseSession,
+    NameUsers,
+    OrgId,
+    People,
+    PeopleHr,
+    Revenue,
+    UserId,
+    require_any_permission,
+    require_permission,
+)
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
 from schemas.performance import TaskPerformance, TeamAverage
@@ -36,6 +48,8 @@ from schemas.tasks import (
     HandoverVerify,
     QueueResponse,
     RecurringRuleCreate,
+    RecurringRulePreviewRequest,
+    RecurringRulePreviewResponse,
     RecurringRuleResponse,
     RecurringRuleUpdate,
     ReviewCreate,
@@ -71,12 +85,14 @@ CAN_WRITE_HANDOVERS = Depends(require_permission(permissions.HANDOVER_WRITE))
 CAN_MANAGE_TEMPLATES = Depends(require_permission(permissions.TEMPLATE_MANAGE))
 
 
-async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, request: Request) -> None:
+async def _task_in_view(
+    task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, people: People, request: Request
+) -> None:
     """
     A task outside what someone may see (services/views.py) is "not found" for them. Work that
     only came from their team (it is with another team now) is theirs to read, not to change.
     """
-    view = await task_view(session, actor)
+    view = await task_view(session, actor, people=people)
     if view is None:
         return
     if request.method not in ("GET", "HEAD"):
@@ -94,10 +110,13 @@ IN_VIEW = Depends(_task_in_view)
 async def task_filters(
     actor: CurrentActor,
     session: DatabaseSession,
+    people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id"),
     unassigned: bool = Query(False, description="Only tasks nobody has taken yet (a team's queue)"),
+    my_team: bool = Query(False, description="Only non-private tasks of everyone reporting to the caller (any depth)"),
     my_teams: bool = Query(False, description="Only tasks of the teams the caller belongs to (with unassigned: their teams' queue)"),
     owning_unit_id: Optional[uuid.UUID] = Query(None),
+    include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
     personal: bool = Query(False, description="Only personal tasks: no team, kept by the person who created them"),
     status_: Optional[list[str]] = Query(None, alias="status"),
     priority: Optional[str] = Query(None),
@@ -128,11 +147,25 @@ async def task_filters(
     if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
         raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
     resolved_project_id = project_id if project_id is not None else work_unit_id
+    owning_unit_scope_path = (
+        await service.resolve_scope_path(people, actor.organization_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
+    reporting_ids = (
+        await service.reporting_line_user_ids(people, actor.organization_id, actor.user_id)
+        if my_team
+        else None
+    )
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
+        my_team=my_team,
+        reporting_user_ids=reporting_ids,
         owning_unit_ids=actor.member_unit_ids if my_teams else None,
         owning_unit_id=owning_unit_id,
+        include_sub_units=include_sub_units,
+        owning_unit_scope_path=owning_unit_scope_path,
         personal=personal,
         statuses=status_,
         priority=priority,
@@ -153,7 +186,7 @@ async def task_filters(
         template_code=template_code,
         origin_unit_id=origin_unit_id,
         owning_unit_not=owning_unit_not,
-        view=await task_view(session, actor),
+        view=await task_view(session, actor, people=people, reporting_ids=reporting_ids),
     )
 
 
@@ -223,12 +256,14 @@ async def create_task(
     org_id: OrgId,
     actor: CurrentActor,
     people: People,
+    revenue: Revenue,
+    people_hr: PeopleHr,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> TaskResponse:
     """Create a task. With no `owning_unit_id` it is a personal task: the creator's own, assigned to them."""
     payload = await service.personal_task_rules(actor, payload, people)
-    task = await service.create_task(session, org_id, actor.user_id, payload, people)
+    task = await service.create_task(session, org_id, actor.user_id, payload, people, revenue=revenue, people_hr=people_hr)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)
@@ -239,10 +274,24 @@ async def get_tasks_summary(
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
+    people: People,
     owning_unit_id: Optional[uuid.UUID] = Query(None, description="Only the tasks this team owns"),
+    include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
 ) -> dict:
     """The caller's own counts: open, due today, overdue, waiting for their review, and given by them still in progress."""
-    return await service.get_tasks_summary(session, org_id, caller_user_id, owning_unit_id)
+    scope_path = (
+        await service.resolve_scope_path(people, org_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
+    return await service.get_tasks_summary(
+        session,
+        org_id,
+        caller_user_id,
+        owning_unit_id,
+        include_sub_units=include_sub_units,
+        owning_unit_scope_path=scope_path,
+    )
 
 
 @router.get("/tasks/stats", response_model=TaskStats, dependencies=[CAN_READ])
@@ -306,6 +355,7 @@ async def get_task_activity(
     names: NameUsers,
     session: DatabaseSession,
     actor: CurrentActor,
+    people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id: events on the tasks credited to that person"),
     owning_unit_id: Optional[uuid.UUID] = Query(None, description="Events on this team's tasks"),
     actor_user_id: Optional[uuid.UUID] = Query(None, description="Only what this person did"),
@@ -317,7 +367,7 @@ async def get_task_activity(
     submitted, completed, sent back, cancelled, other status changes and comments. Someone
     else's or a team's activity also needs delivery.performance.read.
     """
-    filters = TaskFilters(view=await task_view(session, actor))
+    filters = TaskFilters(view=await task_view(session, actor, people=people))
     return await names(await task_activity.activity(
         session, actor, filters, assignee, owning_unit_id, actor_user_id, limit, cursor
     ))
@@ -365,11 +415,15 @@ async def assign_task(
     org_id: OrgId,
     user_id: UserId,
     people: People,
+    revenue: Revenue,
+    people_hr: PeopleHr,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> TaskResponse:
     """Assign or reassign a task."""
-    task = await service.assign_task(session, org_id, user_id, task_id, payload, if_match, people)
+    task = await service.assign_task(
+        session, org_id, user_id, task_id, payload, if_match, people, revenue=revenue, people_hr=people_hr
+    )
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)
@@ -503,10 +557,11 @@ async def review_task(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ReviewResponse:
     """Review a submitted task (its named reviewer, or anyone allowed to review tasks)."""
-    review = await service.review_task(session, org_id, actor, task_id, payload)
+    review = await service.review_task(session, org_id, actor, task_id, payload, people=people)
     await session.commit()
     return await names(review)
 
@@ -828,7 +883,10 @@ async def accept_handover(
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> HandoverResponse:
     """Accept a handover."""
-    handover = await service.accept_handover(session, org_id, user_id, handover_id, payload, if_match, people)
+    category_ctx = await prefetch_category_context(people, org_id)
+    handover = await service.accept_handover(
+        session, org_id, user_id, handover_id, payload, if_match, people, category_ctx=category_ctx
+    )
     await session.commit()
     return await names(handover)
 
@@ -905,39 +963,75 @@ async def list_recurring_rules(
     names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     subject_id: Optional[uuid.UUID] = Query(None),
+    mine: bool = Query(False, description="Only rules the caller created, is assigned to, or whose team they belong to."),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[RecurringRuleResponse]:
     """List recurring task rules."""
-    return await names(await service.list_recurring_rules(session, org_id, subject_id, limit, cursor))
+    return await names(
+        await service.list_recurring_rules(
+            session,
+            org_id,
+            subject_id,
+            limit,
+            cursor,
+            mine=mine,
+            caller_user_id=actor.user_id,
+            caller_unit_ids=actor.member_unit_ids,
+        )
+    )
 
 
 @router.post(
-    "/recurring-task-rules", response_model=RecurringRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE]
+    "/recurring-task-rules", response_model=RecurringRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE_OR_PERSONAL]
 )
 async def create_recurring_rule(
     names: NameUsers,
     payload: RecurringRuleCreate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> RecurringRuleResponse:
     """Create a recurring task rule, optionally naming who does and who checks each task, when it is due and its labels."""
-    rule = await service.create_recurring_rule(session, people, org_id, payload)
+    rule = await service.create_recurring_rule(session, people, org_id, payload, created_by=actor.user_id, actor=actor)
     await session.commit()
     return await names(rule)
 
 
-@router.patch("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_WRITE])
+@router.post("/recurring-task-rules/preview", response_model=RecurringRulePreviewResponse, dependencies=[CAN_READ])
+async def preview_recurring_rule(
+    payload: RecurringRulePreviewRequest,
+    org_id: OrgId,
+) -> RecurringRulePreviewResponse:
+    """Preview the next occurrences and plain-English summary of a repeating rule against working calendars."""
+    return await service.preview_recurring_rule(org_id, payload)
+
+
+@router.get("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_READ])
+async def get_recurring_rule(
+    names: NameUsers,
+    rule_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+) -> RecurringRuleResponse:
+    """One recurring rule by id within the caller's organisation."""
+    return await names(await service.get_recurring_rule(session, org_id, rule_id, actor=actor))
+
+
+@router.patch("/recurring-task-rules/{rule_id}", response_model=RecurringRuleResponse, dependencies=[CAN_WRITE_OR_PERSONAL])
 async def update_recurring_rule(
     names: NameUsers,
     rule_id: uuid.UUID,
     payload: RecurringRuleUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     people: People,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> RecurringRuleResponse:
@@ -945,7 +1039,7 @@ async def update_recurring_rule(
     Pause (`status: paused`), resume (`active`) or end (`ended`, for good) a rule, or change its
     schedule, end date, team, assignee, reviewer, due date or labels. Send its version as If-Match.
     """
-    rule = await service.update_recurring_rule(session, people, org_id, rule_id, payload, if_match)
+    rule = await service.update_recurring_rule(session, people, org_id, rule_id, payload, if_match, actor=actor)
     await session.commit()
     return await names(rule)
 

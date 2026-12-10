@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, field_validator, model_validator
 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
@@ -12,7 +12,7 @@ TaskStatus = Literal[
 TaskPriority = Literal["p1", "p2", "p3", "p4"]
 DependencyType = Literal["finish_to_start", "start_to_start", "finish_to_finish"]
 TaskSource = Literal[
-    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity", "template"
+    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity", "template", "automatic"
 ]
 
 
@@ -68,6 +68,31 @@ class TaskSla(BaseModel):
 # --- Tasks ---------------------------------------------------------------
 
 
+def _validate_assignee_rule(raw: Optional[dict]) -> Optional[dict]:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("assignee_rule must be an object")
+    rule = dict(raw)
+    rule_type = rule.get("type") or rule.get("kind")
+    if rule_type not in ("unit_head", "manager_of", "record_owner", "position"):
+        raise ValueError("assignee_rule.type must be unit_head, manager_of, record_owner, or position")
+    if rule_type == "unit_head":
+        if not rule.get("unit_id"):
+            raise ValueError("unit_head assignee_rule requires unit_id")
+        rule["unit_id"] = str(uuid.UUID(str(rule["unit_id"])))
+    elif rule_type == "manager_of":
+        who = rule.get("user") or "creator"
+        if who not in ("creator", "assignee"):
+            raise ValueError("manager_of assignee_rule user must be 'creator' or 'assignee'")
+        rule["user"] = who
+    elif rule_type == "position":
+        if not rule.get("position_id"):
+            raise ValueError("position assignee_rule requires position_id")
+        rule["position_id"] = str(uuid.UUID(str(rule["position_id"])))
+    return rule
+
+
 class TaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -81,6 +106,7 @@ class TaskCreate(BaseModel):
         None, description="Team that owns the task. None for a personal task: it is the creator's own, assigned to them."
     )
     assignee_user_id: Optional[uuid.UUID] = Field(None, description="Must be an active member of the owning unit.")
+    assignee_rule: Optional[dict] = None
     reviewer_user_id: Optional[uuid.UUID] = None
     priority: Optional[TaskPriority] = "p3"
     start_at: Optional[datetime] = None
@@ -92,6 +118,19 @@ class TaskCreate(BaseModel):
     attributes: Optional[dict] = Field(None, description="Values for the task type's fields, and the organization's custom fields.")
     # Back-dating support: when omitted, the task is dated today.
     created_on: Optional[PastDate] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_assignee_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+
+    @model_validator(mode="after")
+    def _check_assignee_choice(self) -> "TaskCreate":
+        if self.assignee_rule is not None and self.assignee_user_id is not None:
+            rt = self.assignee_rule.get("type") or self.assignee_rule.get("kind")
+            if not (rt == "manager_of" and self.assignee_rule.get("user") == "assignee"):
+                raise ValueError("Choose either assignee_user_id or assignee_rule, not both.")
+        return self
 
 
 class TaskUpdate(BaseModel):
@@ -110,9 +149,25 @@ class TaskUpdate(BaseModel):
 class TaskAssign(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    assignee_user_id: uuid.UUID
+    assignee_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
     reviewer_user_id: Optional[uuid.UUID] = None
     note: Optional[str] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_assign_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+
+    @model_validator(mode="after")
+    def _check_assign_target(self) -> "TaskAssign":
+        if self.assignee_user_id is None and self.assignee_rule is None:
+            raise ValueError("Give assignee_user_id or assignee_rule.")
+        if self.assignee_user_id is not None and self.assignee_rule is not None:
+            rt = self.assignee_rule.get("type") or self.assignee_rule.get("kind")
+            if not (rt == "manager_of" and self.assignee_rule.get("user") == "assignee"):
+                raise ValueError("Give either assignee_user_id or assignee_rule, not both.")
+        return self
 
 
 class TaskBlock(BaseModel):
@@ -282,9 +337,13 @@ class TaskResponse(BaseModel):
     current_performer: Optional[UserRef] = None
     current_checker: Optional[UserRef] = None
     assignee: Optional[UserRef] = None
+    assignee_rule: Optional[dict] = None
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None
     source: TaskSource
+    link_key: Optional[str] = None
+    recurring_rule_id: Optional[uuid.UUID] = None
+    recurring_summary: Optional[str] = None
     start_at: Optional[datetime] = None
     due_at: Optional[datetime] = None
     # The first due date the task was given (null for tasks given one before it was kept).
@@ -558,19 +617,57 @@ class HandoverResultReject(BaseModel):
 # --- Recurring task rules ----------------------------------------------
 
 
+RecurringNonWorkingDayPolicy = Literal["move_next", "move_previous", "keep"]
+RecurringMode = Literal["schedule", "after_done"]
+
+
+class RecurringBlueprint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    task_type_code: str = Field(..., min_length=1, max_length=100)
+    priority: TaskPriority = "p3"
+    estimate_minutes: Optional[int] = Field(None, ge=1)
+    checklist: list[ChecklistItemInput] = Field(default_factory=list)
+    attributes: dict = Field(default_factory=dict)
+    labels: list[str] = Field(default_factory=list, max_length=20)
+    owning_unit_id: Optional[uuid.UUID] = None
+    assignee_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    subject: Optional[SubjectRefInput] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_bp_assignee_rule(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+
+
 class RecurringRuleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    template_code: str
-    subject: SubjectRefInput
-    owning_unit_id: uuid.UUID
-    rrule: str = Field(..., description="RFC 5545 recurrence rule.")
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
+    subject: Optional[SubjectRefInput] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500, description="RFC 5545 recurrence rule.")
+    rdates: list[datetime] = Field(default_factory=list, max_length=200)
     timezone: Optional[str] = "UTC"
     starts_at: datetime
     ends_at: Optional[datetime] = None
     # For each task the rule makes (all optional; without them the team's policy gives it out).
     assignee_user_id: Optional[uuid.UUID] = None
     reviewer_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_create_rule_assignee(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+    mode: RecurringMode = "schedule"
+    skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
     labels: list[str] = Field(default_factory=list, max_length=20)
 
@@ -579,30 +676,75 @@ class RecurringRuleUpdate(BaseModel):
     """
     A change to a rule (send its `version` as If-Match). Only the fields sent change; send null
     to clear an optional one. `status`: pause or resume it, or end it for good (`ended`).
-    A new `rrule` or `timezone` starts the series again from now.
+    A new `rrule`, `rdates`, or `timezone` starts the series again from now.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
+    subject: Optional[SubjectRefInput] = None
     status: Optional[Literal["active", "paused", "ended"]] = None
-    rrule: Optional[str] = Field(None, min_length=1, max_length=255)
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500)
+    rdates: Optional[list[datetime]] = Field(None, max_length=200)
     timezone: Optional[str] = None
     ends_at: Optional[datetime] = None
     owning_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
     reviewer_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: Optional[RecurringNonWorkingDayPolicy] = None
+
+    @field_validator("assignee_rule")
+    @classmethod
+    def _check_upd_rule_assignee(cls, v: Optional[dict]) -> Optional[dict]:
+        return _validate_assignee_rule(v)
+    mode: Optional[RecurringMode] = None
+    skip_short_months: bool = False
     due_in_days: Optional[int] = Field(None, ge=0, le=366)
     labels: Optional[list[str]] = Field(None, max_length=20)
+
+
+class RecurringRulePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500)
+    rdates: Optional[list[datetime]] = Field(None, max_length=200)
+    timezone: str = "UTC"
+    starts_at: datetime
+    ends_at: Optional[datetime] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+    mode: RecurringMode = "schedule"
+    skip_short_months: bool = False
+    limit: int = Field(6, ge=1, le=20)
+
+
+class RecurringPreviewOccurrence(BaseModel):
+    scheduled_at: datetime
+    original_at: datetime
+    local_date: date
+    moved_from: Optional[date] = None
+    non_working_reason: Optional[Literal["holiday", "weekly_off"]] = None
+    was_kept: bool = False
+
+
+class RecurringRulePreviewResponse(BaseModel):
+    summary: str
+    dates: list[RecurringPreviewOccurrence] = Field(default_factory=list)
+    timezone: str
 
 
 class RecurringRuleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    template_code: str
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
     subject: Optional[SubjectRef] = None
-    owning_unit: UnitRef
-    rrule: str
+    owning_unit: Optional[UnitRef] = None
+    rrule: Optional[str] = None
+    rdates: list[datetime] = Field(default_factory=list)
     timezone: str
     next_run_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
@@ -611,6 +753,11 @@ class RecurringRuleResponse(BaseModel):
     last_run_at: Optional[datetime] = None
     assignee: Optional[UserRef] = None
     reviewer: Optional[UserRef] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+    mode: RecurringMode = "schedule"
     due_in_days: Optional[int] = None
     labels: list[str] = Field(default_factory=list)
+    summary: Optional[str] = None
+    created_by: Optional[UserRef] = None
     version: int = 1

@@ -22,7 +22,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import PeopleServiceError
+from exceptions import PeopleServiceError, ValidationFailedError
 from models.absence import LeaveAccrualLedger, LeavePlan
 from models.payroll import SalaryStructure
 from models.worker import SensitiveAccessLog, Worker, WorkerBankAccount, WorkerTimelineEvent
@@ -94,11 +94,12 @@ class WorkerImportNotCheckedError(PeopleServiceError):
 
 
 class WorkerImportHasErrorsError(PeopleServiceError):
-    def __init__(self, error_rows: int) -> None:
+    def __init__(self, error_rows: int, detail_note: Optional[str] = None) -> None:
+        base = f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true."
         super().__init__(
             status.HTTP_409_CONFLICT,
             "WORKER_IMPORT_HAS_ERRORS",
-            f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true.",
+            f"{base} {detail_note}" if detail_note else base,
         )
 
 
@@ -302,6 +303,26 @@ BANK_FORMAT = WorkerImportFormat(
 )
 
 
+ATTENDANCE_FORMAT = WorkerImportFormat(
+    kind="attendance",
+    columns=[
+        ColumnFormat(key="emp_code", label="Emp Code", required="yes", example="1",
+                     description="Machine attendance code stored on the employee record."),
+        ColumnFormat(key="emp_name", label="Emp Name", required="no", example="Asha Rao",
+                     description="Optional name cross-check (mismatch shows a warning only)."),
+    ],
+    date_formats=[],
+    max_rows=500,
+    max_batch_rows=500,
+    rules=[
+        "Monthly grid export (.xls, .xlsx, or .csv) parsed on the server from the 'Emp Code' header row and day columns 1–31.",
+        "Up to 500 employees, 31 day columns, and 2 MB upload size.",
+        "Approved leave and app clock-in days are protected; earlier imported days are replaced only when chosen.",
+    ],
+    template_csv="",
+)
+
+
 def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
     if kind == "people":
         return PEOPLE_FORMAT
@@ -311,6 +332,8 @@ def format_for(kind: WorkerImportKind) -> WorkerImportFormat:
         return SALARY_FORMAT
     if kind == "bank_details":
         return BANK_FORMAT
+    if kind == "attendance":
+        return ATTENDANCE_FORMAT
     raise WorkerImportNotFoundError(uuid.UUID(int=0))
 
 
@@ -541,6 +564,7 @@ async def to_response(
         started_at=job.started_at,
         finished_at=job.finished_at,
         version=job.version,
+        options=job.options,
     )
 
 
@@ -585,11 +609,17 @@ async def get(session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID) ->
 
 
 async def list_imports(
-    session: AsyncSession, org_id: uuid.UUID, kind: Optional[WorkerImportKind], limit: int
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    kind: Optional[WorkerImportKind],
+    limit: int,
+    allowed_kinds: Optional[set[str]] = None,
 ) -> list[WorkerImport]:
     query = select(WorkerImport).where(WorkerImport.organization_id == org_id)
     if kind:
         query = query.where(WorkerImport.kind == kind)
+    elif allowed_kinds is not None:
+        query = query.where(WorkerImport.kind.in_(allowed_kinds))
     query = query.order_by(WorkerImport.started_at.desc()).limit(limit)
     return list((await session.execute(query)).scalars())
 
@@ -675,6 +705,11 @@ async def check_rows(
         kept = await _check_salary_rows(session, actor.organization_id, job, by_row_no, row_nos)
     elif job.kind == "bank_details":
         kept = await _check_bank_rows(session, actor.organization_id, job, by_row_no, row_nos)
+    elif job.kind == "attendance":
+        raise ValidationFailedError(
+            "kind",
+            "Use POST /worker-imports/attendance/check with the sheet grid for attendance imports.",
+        )
     else:
         raise WorkerImportNotFoundError(import_id)
 
@@ -839,21 +874,34 @@ async def _check_people_rows(
 
 
 async def run(
-    session: AsyncSession, identity: IdentityClient, actor: Actor, import_id: uuid.UUID, skip_errors: bool
+    session: AsyncSession,
+    identity: IdentityClient,
+    actor: Actor,
+    import_id: uuid.UUID,
+    skip_errors: bool,
+    code_map: Optional[dict[str, uuid.UUID]] = None,
 ) -> WorkerImport:
     job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
     if job.status != "checking":
         raise WorkerImportClosedError(job.status)
+    code_map_error: Optional[str] = None
+    if job.kind == "attendance" and code_map:
+        from services import attendance_import
+
+        code_map_error = await attendance_import.prepare_run_code_map(session, identity, actor, job, code_map)
+    elif code_map:
+        raise ValidationFailedError("code_map", "code_map is only supported for attendance imports.")
     summary = await to_response(session, job)
     if summary.checked_rows < job.total_rows:
         raise WorkerImportNotCheckedError(summary.checked_rows, job.total_rows)
     if summary.error_rows and not skip_errors:
-        raise WorkerImportHasErrorsError(summary.error_rows)
+        raise WorkerImportHasErrorsError(summary.error_rows, code_map_error)
 
     try:
         async with session.begin_nested():
             created, updated, skipped = await _write_rows(session, identity, actor, job)
     except (SQLAlchemyError, PeopleServiceError, ValueError) as exc:
+        await session.refresh(job)
         job.status = "failed"
         job.failure = f"Import failed cleanly and nothing was imported ({type(exc).__name__})."
         job.finished_at = _now()
@@ -880,6 +928,10 @@ async def _write_rows(
         return await _write_salary_structures(session, actor, job)
     if job.kind == "bank_details":
         return await _write_bank_details(session, actor, job)
+    if job.kind == "attendance":
+        from services import attendance_import
+
+        return await attendance_import.write_attendance_rows(session, actor, job)
     raise WorkerImportNotFoundError(job.id)
 
 

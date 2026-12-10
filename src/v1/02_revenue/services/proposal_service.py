@@ -44,6 +44,7 @@ from schemas.proposal import (
     ProposalResponse,
     ProposalUpdate,
 )
+from services.outbox_tasks import queue_linked_task_close
 from services import opportunity_stage
 from services.opportunity_stage import OPEN_STAGES
 
@@ -338,6 +339,16 @@ async def mark_sent(
     proposal.sent_at = moment
     proposal.version += 1
     await opportunity_stage.advance(session, proposal.opportunity_id, "proposal")
+    if proposal.opportunity_id:
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="opportunity",
+            aggregate_id=proposal.opportunity_id,
+            link_key=f"revenue.opportunity:{proposal.opportunity_id}:proposal",
+            outcome="proposal_sent",
+            actor_user_id=actor_user_id,
+        )
     await _sync_expected_value(session, proposal)
     await record(session, org_id, proposal, "sent", actor_user_id, occurred_at=moment, timeline=timeline)
 

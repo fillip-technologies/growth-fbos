@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 import re
 import uuid
 from typing import Literal, Optional
@@ -43,6 +43,20 @@ def _clean_optional(value: Optional[str]) -> Optional[str]:
         return None
     value = value.strip()
     return value or None
+
+
+def _validate_phone(value: Optional[str]) -> Optional[str]:
+    value = _clean_optional(value)
+    if value is not None and not _PHONE.match(value):
+        raise ValueError("must be a phone number such as +91 98350 12345")
+    return value
+
+
+def _validate_employee_code(value: Optional[str]) -> Optional[str]:
+    value = _clean_optional(value)
+    if value is not None and not _EMPLOYEE_CODE.match(value):
+        raise ValueError("may only contain letters, digits, '-', '_', '/' and '.'")
+    return value
 
 
 class PermissionGrantInput(BaseModel):
@@ -90,6 +104,7 @@ class UserInviteRequest(BaseModel):
     phone: Optional[str] = Field(None, max_length=50)
     employee_code: Optional[str] = Field(None, max_length=100)
     user_type: InvitableUserType = "employee"
+    date_of_joining: Optional[date] = None
     # Optional: an org without units can still invite. Users scoped to a unit must place
     # the invitee inside their scope (enforced by the service).
     home_unit_id: Optional[uuid.UUID] = None
@@ -107,41 +122,38 @@ class UserInviteRequest(BaseModel):
     @field_validator("phone")
     @classmethod
     def _valid_phone(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _PHONE.match(value):
-            raise ValueError("must be a phone number such as +91 98350 12345")
-        return value
+        return _validate_phone(value)
 
     @field_validator("employee_code")
     @classmethod
     def _valid_employee_code(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _EMPLOYEE_CODE.match(value):
-            raise ValueError("may only contain letters, digits, '-', '_', '/' and '.'")
-        return value
+        return _validate_employee_code(value)
 
 
 class UserUpdateRequest(BaseModel):
     """
-    Fields left out are unchanged; `phone`, `manager_user_id` and `home_unit_id` may be set to
-    null to clear them. Clearing `home_unit_id` needs company-wide rights, since a person with no
-    place is outside every unit-scoped manager's reach.
+    Fields left out are unchanged; `phone`, `employee_code`, `manager_user_id` and `home_unit_id`
+    may be set to null to clear them. Clearing `home_unit_id` needs company-wide rights, since a
+    person with no place is outside every unit-scoped manager's reach.
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     phone: Optional[str] = Field(None, max_length=50)
+    employee_code: Optional[str] = Field(None, max_length=100)
     home_unit_id: Optional[uuid.UUID] = None
     manager_user_id: Optional[uuid.UUID] = None
 
     @field_validator("phone")
     @classmethod
     def _valid_phone(cls, value: Optional[str]) -> Optional[str]:
-        value = _clean_optional(value)
-        if value is not None and not _PHONE.match(value):
-            raise ValueError("must be a phone number such as +91 98350 12345")
-        return value
+        return _validate_phone(value)
+
+    @field_validator("employee_code")
+    @classmethod
+    def _valid_employee_code(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_employee_code(value)
 
 
 class UserDeactivateRequest(BaseModel):
@@ -169,6 +181,7 @@ class UserResponse(BaseModel):
     # Their roles come from their posts in People; access given here is extra access, with an end date.
     managed_by_people: bool = False
     last_login_at: Optional[str] = None
+    date_of_joining: Optional[date] = None
     version: int = 0
     created_at: Optional[str] = None
     # Only set while the user is `invited`.

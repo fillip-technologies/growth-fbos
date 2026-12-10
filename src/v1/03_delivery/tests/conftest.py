@@ -48,9 +48,24 @@ class FakePeopleDirectory:
         self.units_unavailable = False
         self.people_with_email: dict[str, Person] = {}
         self.units_by_code: dict[str, OrgUnit] = {}
+        self.forms: dict[tuple[uuid.UUID, str], dict] = {}
+        self.default_forms: dict[str, dict] = {}
 
-    def add(self, name: str, *unit_ids: uuid.UUID, person_id: Optional[uuid.UUID] = None) -> Person:
-        person = Person(id=person_id or uuid.uuid4(), name=name)
+    def add(
+        self,
+        name: str,
+        *unit_ids: uuid.UUID,
+        person_id: Optional[uuid.UUID] = None,
+        home_unit_id: Optional[uuid.UUID] = None,
+        manager_user_id: Optional[uuid.UUID] = None,
+    ) -> Person:
+        resolved_home = home_unit_id or (unit_ids[0] if unit_ids else None)
+        person = Person(
+            id=person_id or uuid.uuid4(),
+            name=name,
+            home_unit_id=resolved_home,
+            manager_user_id=manager_user_id,
+        )
         self.everyone.append(person)
         for unit_id in unit_ids:
             self.members.setdefault(unit_id, []).append(person)
@@ -79,10 +94,19 @@ class FakePeopleDirectory:
         return {p.id: p.name for p in [*self.everyone, *self.former] if p.id in wanted}
 
     def add_unit(
-        self, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None, code: Optional[str] = None
+        self,
+        name: str,
+        status: str = "active",
+        unit_id: Optional[uuid.UUID] = None,
+        code: Optional[str] = None,
+        parent_id: Optional[uuid.UUID] = None,
+        path: Optional[str] = None,
     ) -> uuid.UUID:
         resolved_code = code or name.upper().replace(" ", "-")
-        unit = OrgUnit(id=unit_id or uuid.uuid4(), name=name, status=status, code=resolved_code)
+        resolved_id = unit_id or uuid.uuid4()
+        parent = self.units.get(parent_id) if parent_id else None
+        resolved_path = path or (f"{parent.path}{resolved_id}/" if parent and parent.path else f"/{resolved_id}/")
+        unit = OrgUnit(id=resolved_id, name=name, status=status, code=resolved_code, path=resolved_path)
         self.units[unit.id] = unit
         self.units_by_code[resolved_code.lower()] = unit
         return unit.id
@@ -111,6 +135,33 @@ class FakePeopleDirectory:
             raise TeamMembersUnavailableError()
         return self.heads.get(unit_id, [])
 
+    def set_form(
+        self,
+        object_type: str,
+        categories: list[dict],
+        fields: list[dict],
+        *,
+        organization_id: Optional[uuid.UUID] = None,
+    ) -> None:
+        payload = {
+            "object_type": object_type,
+            "revision": 1,
+            "categories": categories,
+            "fields": fields,
+            "notes": [],
+        }
+        if organization_id is None:
+            self.default_forms[object_type] = payload
+        else:
+            self.forms[(organization_id, object_type)] = payload
+
+    async def form_fields(self, organization_id: uuid.UUID, object_type: str = "work.work_unit") -> dict:
+        if (organization_id, object_type) in self.forms:
+            return self.forms[(organization_id, object_type)]
+        if object_type in self.default_forms:
+            return self.default_forms[object_type]
+        return {"object_type": object_type, "revision": 0, "categories": [], "fields": [], "notes": []}
+
 
 @pytest.fixture(autouse=True)
 def people() -> Iterator[FakePeopleDirectory]:
@@ -124,10 +175,11 @@ def people() -> Iterator[FakePeopleDirectory]:
 
 
 class FakeRevenueDirectory:
-    """Stands in for revenue's /internal/clients/by-code during delivery tests."""
+    """Stands in for revenue's /internal/clients/by-code and /internal/record-owner during delivery tests."""
 
     def __init__(self) -> None:
         self.customers: dict[str, CustomerRef] = {}
+        self.owners: dict[tuple[str, uuid.UUID], uuid.UUID] = {}
         self.unavailable = False
 
     def add_customer(
@@ -143,6 +195,14 @@ class FakeRevenueDirectory:
         wanted = {c.strip().lower() for c in codes}
         return {k: v for k, v in self.customers.items() if k in wanted}
 
+    async def record_owner(
+        self, organization_id: uuid.UUID, subject_type: str, subject_id: uuid.UUID
+    ) -> Optional[uuid.UUID]:
+        if self.unavailable:
+            return None
+        key = subject_type.strip().lower().removeprefix("revenue.")
+        return self.owners.get((key, subject_id))
+
 
 @pytest.fixture(autouse=True)
 def fake_revenue() -> Iterator[FakeRevenueDirectory]:
@@ -150,6 +210,24 @@ def fake_revenue() -> Iterator[FakeRevenueDirectory]:
     app.state.revenue_client = directory
     yield directory
     del app.state.revenue_client
+
+
+class FakePeopleHrDirectory:
+    """Stands in for people's /internal/positions/{id}/holders during delivery tests."""
+
+    def __init__(self) -> None:
+        self.holders: dict[uuid.UUID, list[uuid.UUID]] = {}
+
+    async def position_holders(self, organization_id: uuid.UUID, position_id: uuid.UUID) -> list[uuid.UUID]:
+        return list(self.holders.get(position_id, []))
+
+
+@pytest.fixture(autouse=True)
+def fake_people_hr() -> Iterator[FakePeopleHrDirectory]:
+    directory = FakePeopleHrDirectory()
+    app.state.people_hr_client = directory
+    yield directory
+    del app.state.people_hr_client
 
 
 @pytest_asyncio.fixture(scope="function")

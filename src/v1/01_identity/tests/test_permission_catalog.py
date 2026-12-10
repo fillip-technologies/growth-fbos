@@ -139,3 +139,12 @@ def test_inventory_reads_that_show_costs_or_every_customer_stay_out_of_the_membe
         assert code in catalog_codes
         assert code not in member_codes
     assert "inventory.device.read" in member_codes
+
+
+def test_ad_campaign_read_joins_member_and_manage_stays_out():
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    member_codes = set(permission_catalog.member_permission_codes(catalog_codes))
+    assert "revenue.campaign.read" in catalog_codes
+    assert "revenue.campaign.manage" in catalog_codes
+    assert "revenue.campaign.read" in member_codes
+    assert "revenue.campaign.manage" not in member_codes

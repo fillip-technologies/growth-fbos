@@ -155,6 +155,43 @@ class FormEntryFieldInput(_BaseFormFieldInput, FormEntryField):
         return self
 
 
+class FormCategory(BaseModel):
+    """One collapsible / assignable card on a form, stored in `ui_schema['ui:categories']`."""
+
+    key: str
+    label: str
+    description: Optional[str] = None
+    show_for_kinds: list[str] = Field(default_factory=list)
+    team_unit_id: Optional[uuid.UUID] = None
+
+
+class FormCategoryInput(FormCategory):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(..., min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    label: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = Field(None, max_length=500)
+    show_for_kinds: list[str] = Field(default_factory=list, max_length=50)
+    team_unit_id: Optional[uuid.UUID] = None
+
+    @field_validator("label")
+    @classmethod
+    def strip_category_label(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a category label")
+        return value.strip()
+
+    @field_validator("description")
+    @classmethod
+    def strip_category_description(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() or None if value else None
+
+    @field_validator("show_for_kinds")
+    @classmethod
+    def clean_kinds(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(v.strip() for v in values if v and v.strip()))
+
+
 class FormField(BaseModel):
     """One custom field of a form."""
 
@@ -164,6 +201,7 @@ class FormField(BaseModel):
     required: bool = False
     options: list[str] = Field(default_factory=list, description="The choices, for choice and multi_choice only")
     help: Optional[str] = None
+    category: Optional[str] = None
     vertical_ids: list[uuid.UUID] = Field(
         default_factory=list,
         description="Deprecated (C1.5): fields are keyed by object_type alone; ignored on save and always empty on read.",
@@ -174,6 +212,7 @@ class FormField(BaseModel):
 
 
 class FormFieldInput(_BaseFormFieldInput, FormField):
+    category: Optional[str] = Field(None, min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     fields: list[FormEntryFieldInput] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
@@ -196,20 +235,29 @@ class FormFieldInput(_BaseFormFieldInput, FormField):
 
 
 class FormFieldsUpdate(BaseModel):
-    """The form's whole list of custom fields, in order; it replaces the live one."""
+    """The form's whole list of custom fields and optional categories, in order; it replaces the live one."""
 
     model_config = ConfigDict(extra="forbid")
 
+    categories: list[FormCategoryInput] = Field(default_factory=list, max_length=50)
     fields: list[FormFieldInput] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode="after")
     def unique_keys(self) -> "FormFieldsUpdate":
+        cat_keys = [c.key for c in self.categories]
+        cat_duplicates = sorted({k for k in cat_keys if cat_keys.count(k) > 1})
+        if cat_duplicates:
+            raise ValueError(f"Category keys used twice: {', '.join(cat_duplicates)}")
+        valid_categories = set(cat_keys)
+
         keys = [f.key for f in self.fields]
         duplicates = sorted({k for k in keys if keys.count(k) > 1})
         if duplicates:
             raise ValueError(f"Field keys used twice: {', '.join(duplicates)}")
         entries_keys = {f.key for f in self.fields if f.type == "entries"}
         for field in self.fields:
+            if field.category is not None and field.category not in valid_categories:
+                raise ValueError(f"'{field.key}': unknown category '{field.category}'")
             if field.show_when and field.show_when.input in entries_keys:
                 raise ValueError(f"'{field.key}': a field cannot depend on entries field '{field.show_when.input}'")
         return self
@@ -218,6 +266,7 @@ class FormFieldsUpdate(BaseModel):
 class FormFieldsResponse(BaseModel):
     object_type: str
     revision: int = Field(..., description="Send it back in If-Match when saving; 0 before the first save")
+    categories: list[FormCategory] = Field(default_factory=list)
     fields: list[FormField]
     notes: list[str] = Field(
         default_factory=list,

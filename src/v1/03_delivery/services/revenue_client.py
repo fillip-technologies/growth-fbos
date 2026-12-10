@@ -10,6 +10,7 @@ import httpx
 from exceptions import DeliveryServiceError
 
 CLIENTS_BY_CODE_PATH = "/api/revenue/v1/internal/clients/by-code"
+RECORD_OWNER_PATH = "/api/revenue/v1/internal/record-owner"
 
 
 class RevenueUnavailableError(DeliveryServiceError):
@@ -66,3 +67,30 @@ class RevenueClient:
             return result
         except (ValueError, KeyError, TypeError) as exc:
             raise RevenueUnavailableError() from exc
+
+    async def record_owner(
+        self, organization_id: uuid.UUID, subject_type: str, subject_id: uuid.UUID
+    ) -> Optional[uuid.UUID]:
+        """Owner user id for a revenue record (`lead`, `opportunity`, `client`, `quotation`, `contract`, `deal`)."""
+        if self._http is None:
+            return None
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                RECORD_OWNER_PATH,
+                params={
+                    "organization_id": str(organization_id),
+                    "subject_type": subject_type,
+                    "subject_id": str(subject_id),
+                },
+                headers=headers,
+            )
+        except httpx.HTTPError:
+            return None
+        if response.status_code >= 400:
+            return None
+        try:
+            raw = response.json().get("owner_user_id")
+            return uuid.UUID(raw) if raw else None
+        except (ValueError, KeyError, TypeError):
+            return None

@@ -57,7 +57,9 @@ async def active_people(
     `user_id` and to those who hold `permission` when given. A unit outside the organization
     is not found.
     """
-    query = select(User.id, User.name, User.home_unit_id).where(User.organization_id == organization_id, User.status == "active")
+    query = select(User.id, User.name, User.home_unit_id, User.manager_user_id).where(
+        User.organization_id == organization_id, User.status == "active"
+    )
     if unit_id is not None:
         unit = await session.get(OrgUnit, unit_id)
         if unit is None or unit.organization_id != organization_id:
@@ -69,7 +71,10 @@ async def active_people(
         query = query.where(holds(permission))
 
     rows = (await session.execute(query.order_by(User.name, User.id).limit(limit + 1))).all()
-    people = [ActivePerson(id=row.id, name=row.name, home_unit_id=row.home_unit_id) for row in rows[:limit]]
+    people = [
+        ActivePerson(id=row.id, name=row.name, home_unit_id=row.home_unit_id, manager_user_id=row.manager_user_id)
+        for row in rows[:limit]
+    ]
     return ActivePeopleResponse(data=people, has_more=len(rows) > limit)
 
 
@@ -88,7 +93,10 @@ async def org_units(session: AsyncSession, organization_id: uuid.UUID, unit_ids:
         )
     ).scalars().all()
     return UnitsResponse(
-        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+        data=[
+            UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status, path=u.path)
+            for u in rows
+        ]
     )
 
 
@@ -105,7 +113,10 @@ async def org_units_by_code(session: AsyncSession, organization_id: uuid.UUID, c
         )
     ).scalars().all()
     return UnitsResponse(
-        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+        data=[
+            UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status, path=u.path)
+            for u in rows
+        ]
     )
 
 

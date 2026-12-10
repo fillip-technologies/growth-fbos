@@ -220,6 +220,8 @@ async def run_worker(
     people: PeopleDirectory,
     interval_seconds: int,
     revenue: Optional[httpx.AsyncClient] = None,
+    revenue_lookup=None,
+    people_hr=None,
 ) -> None:
     logger.info(
         "Delivery worker on: recurring tasks and notifications every %d s, time limits every %d s",
@@ -231,7 +233,7 @@ async def run_worker(
             if last_check is None or time.monotonic() - last_check >= TIME_LIMIT_CHECK_SECONDS:
                 last_check = time.monotonic()
                 await check_time_limits(session_factory)
-            await run_due_rules(session_factory, people)
+            await run_due_rules(session_factory, people, revenue=revenue_lookup, people_hr=people_hr)
             await send_pending(session_factory, http, internal_token, heads, revenue=revenue)
         except SQLAlchemyError as exc:
             # The database was unreachable this time: the work waits for the next run.
@@ -252,9 +254,21 @@ def start_worker(
     people: PeopleDirectory,
     interval_seconds: int,
     revenue: Optional[httpx.AsyncClient] = None,
+    revenue_lookup=None,
+    people_hr=None,
 ) -> asyncio.Task:
     task = asyncio.get_running_loop().create_task(
-        run_worker(session_factory, http, internal_token, heads, people, interval_seconds, revenue)
+        run_worker(
+            session_factory,
+            http,
+            internal_token,
+            heads,
+            people,
+            interval_seconds,
+            revenue,
+            revenue_lookup=revenue_lookup,
+            people_hr=people_hr,
+        )
     )
     task.add_done_callback(_report_stopped)
     return task

@@ -14,6 +14,7 @@ from models.worker import Worker
 from schemas.recruitment import InterviewCreate, InterviewFeedback, InterviewUpdate
 from services.identity_client import Actor
 from services.notification_client import notification_client
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 
 SCHEDULED, COMPLETED, CANCELLED = "scheduled", "completed", "cancelled"
 CLOSED_APPLICATIONS = ("rejected", "hired")
@@ -98,6 +99,23 @@ async def schedule_interview(
     )
     session.add(interview)
     await session.flush()
+    cand_name = await candidate_name_for(session, application_id)
+    queue_linked_task(
+        session,
+        org,
+        aggregate_type="interview",
+        aggregate_id=interview.id,
+        link_key=f"people.interview:{interview.id}:conduct",
+        event_key="people.interview.scheduled",
+        title=f"Interview {cand_name} ({interview.round_name})",
+        subject_type="people.interview",
+        subject_id=interview.id,
+        task_type_code="task",
+        assignee_user_id=interview.interviewer_user_id,
+        due_at=interview.scheduled_at,
+        created_by=actor.user_id,
+    )
+    await session.flush()
     await session.refresh(interview)
     return interview
 
@@ -111,6 +129,16 @@ async def update_interview(
     changes = data.model_dump(exclude_unset=True)
     for field, value in changes.items():
         setattr(interview, field, value)
+    if interview.status in (CANCELLED, COMPLETED):
+        queue_linked_task_close(
+            session,
+            actor.organization_id,
+            aggregate_type="interview",
+            aggregate_id=interview.id,
+            link_key=f"people.interview:{interview.id}:conduct",
+            outcome=interview.status,
+            actor_user_id=actor.user_id,
+        )
     await session.flush()
     await session.refresh(interview)
     return interview
@@ -166,6 +194,15 @@ async def submit_feedback(
     await session.flush()
     interview.status = COMPLETED
     interview.scorecard_id = scorecard.id
+    queue_linked_task_close(
+        session,
+        actor.organization_id,
+        aggregate_type="interview",
+        aggregate_id=interview.id,
+        link_key=f"people.interview:{interview.id}:conduct",
+        outcome="scorecard_submitted",
+        actor_user_id=actor.user_id,
+    )
     await session.flush()
     await session.refresh(scorecard)
     return scorecard

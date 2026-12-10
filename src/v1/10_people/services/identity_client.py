@@ -9,6 +9,7 @@ which organization they act in and the permissions they hold.
 """
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Optional
 import uuid
 
@@ -28,6 +29,7 @@ PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 ROLES_PATH = "/api/identity/v1/internal/people/roles"
 ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
+WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
 
 
 ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
@@ -98,6 +100,9 @@ class IdentityEmployee:
     employee_code: Optional[str] = None
     manager_user_id: Optional[uuid.UUID] = None
     home_unit_id: Optional[uuid.UUID] = None
+    date_of_joining: Optional[date] = None
+    invitation_accepted_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
     roles: tuple[EmployeeRole, ...] = ()  # earliest first: the first is the main role
 
 
@@ -352,6 +357,13 @@ class IdentityClient:
                     employee_code=row.get("employee_code"),
                     manager_user_id=uuid.UUID(row["manager_user_id"]) if row.get("manager_user_id") else None,
                     home_unit_id=uuid.UUID(row["home_unit_id"]) if row.get("home_unit_id") else None,
+                    date_of_joining=date.fromisoformat(row["date_of_joining"]) if row.get("date_of_joining") else None,
+                    invitation_accepted_at=(
+                        datetime.fromisoformat(row["invitation_accepted_at"])
+                        if row.get("invitation_accepted_at")
+                        else None
+                    ),
+                    created_at=datetime.fromisoformat(row["created_at"]) if row.get("created_at") else None,
                     roles=tuple(EmployeeRole(code=role["code"], name=role["name"]) for role in row.get("roles", [])),
                 )
                 for row in body["data"]
@@ -459,6 +471,12 @@ class IdentityClient:
         body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
         return {uuid.UUID(row["id"]): row["timezone"] for row in body["data"] if row.get("timezone")}
 
+    async def active_organizations(self) -> list[tuple[uuid.UUID, Optional[str]]]:
+        """Every active organization id and its IANA timezone from identity's /internal/organizations."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
+        return [(uuid.UUID(row["id"]), row.get("timezone")) for row in body.get("data", [])]
+
     async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
         if not codes:
             return {}
@@ -517,6 +535,24 @@ class IdentityClient:
             },
         )
         return ProvisionedUser(user_id=uuid.UUID(body["user_id"]), email=body["email"], status=body["status"])
+
+    async def work_calendars(self, organization_id: uuid.UUID) -> dict[str, Any]:
+        """Working calendars configured for the organization (/internal/work-calendars)."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                WORK_CALENDARS_PATH, params={"organization_id": str(organization_id)}, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise AuthServiceUnavailableError() from exc
+        if response.status_code == 404:
+            problem = response.json() if response.content else {}
+            code = problem.get("code") if isinstance(problem, dict) else None
+            if code == "ORGANIZATION_NOT_FOUND":
+                return {}
+        if response.status_code >= 400:
+            raise _relayed_error(response) or AuthServiceUnavailableError()
+        return response.json()
 
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None,

@@ -32,6 +32,7 @@ ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
 ORG_UNITS_BY_CODE_PATH = "/api/identity/v1/internal/org-units/by-code"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
+FORMS_PATH = "/api/identity/v1/internal/forms"
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,8 @@ class Person:
 
     id: uuid.UUID
     name: str
+    home_unit_id: Optional[uuid.UUID] = None
+    manager_user_id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class OrgUnit:
     name: str
     status: str
     code: str = ""
+    path: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -230,7 +234,15 @@ class IdentityClient:
         # identity couldn't answer: never read it as "nobody belongs to the team".
         if response.status_code >= 400:
             raise TeamMembersUnavailableError()
-        return [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in response.json()["data"]]
+        return [
+            Person(
+                id=uuid.UUID(p["id"]),
+                name=p["name"],
+                home_unit_id=uuid.UUID(p["home_unit_id"]) if p.get("home_unit_id") else None,
+                manager_user_id=uuid.UUID(p["manager_user_id"]) if p.get("manager_user_id") else None,
+            )
+            for p in response.json()["data"]
+        ]
 
 
     async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
@@ -270,7 +282,13 @@ class IdentityClient:
             raise OrgUnitsUnavailableError()
         try:
             return {
-                uuid.UUID(u["id"]): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u.get("code", ""))
+                uuid.UUID(u["id"]): OrgUnit(
+                    id=uuid.UUID(u["id"]),
+                    name=u["name"],
+                    status=u["status"],
+                    code=u.get("code", ""),
+                    path=u.get("path"),
+                )
                 for u in response.json()["data"]
             }
         except (ValueError, KeyError, TypeError) as exc:
@@ -316,7 +334,13 @@ class IdentityClient:
             raise OrgUnitsUnavailableError()
         try:
             return {
-                u["code"].lower(): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u["code"])
+                u["code"].lower(): OrgUnit(
+                    id=uuid.UUID(u["id"]),
+                    name=u["name"],
+                    status=u["status"],
+                    code=u["code"],
+                    path=u.get("path"),
+                )
                 for u in response.json()["data"]
             }
         except (ValueError, KeyError, TypeError) as exc:
@@ -358,6 +382,25 @@ class IdentityClient:
             return {}
         if response.status_code >= 400:
             raise WorkingCalendarsUnavailableError()
+        return response.json()
+
+    async def form_fields(
+        self, organization_id: uuid.UUID, object_type: str = "work.work_unit"
+    ) -> dict[str, Any]:
+        """Read the organization's live form categories & fields from Identity."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                f"{FORMS_PATH}/{object_type}",
+                params={"organization_id": str(organization_id)},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceError(503, "FORMS_UNAVAILABLE", "Custom field setup is temporarily unavailable") from exc
+        if response.status_code == 404:
+            return {"object_type": object_type, "revision": 0, "categories": [], "fields": [], "notes": []}
+        if response.status_code >= 400:
+            raise DeliveryServiceError(503, "FORMS_UNAVAILABLE", "Custom field setup is temporarily unavailable")
         return response.json()
 
 

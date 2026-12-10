@@ -34,6 +34,7 @@ from models.offering import Offering
 from models.opportunity import Opportunity
 from models.proposal import Proposal, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationItem
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.opportunity import ClientRef
 from schemas.quotation import (
@@ -672,6 +673,36 @@ class QuotationService:
         quote.sent_at = quote.sent_at or moment
         quote.version += 1
         await _advance_stage(session, quote, "proposal")
+        if quote.opportunity_id:
+            queue_linked_task_close(
+                session,
+                org_id,
+                aggregate_type="opportunity",
+                aggregate_id=quote.opportunity_id,
+                link_key=f"revenue.opportunity:{quote.opportunity_id}:proposal",
+                outcome="quotation_sent",
+                actor_user_id=actor_user_id,
+            )
+        opp_owner = None
+        if quote.opportunity_id:
+            opp_row = await session.get(Opportunity, quote.opportunity_id)
+            opp_owner = opp_row.owner_user_id if opp_row else None
+        queue_linked_task(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:follow_up",
+            event_key="revenue.quotation.sent",
+            title=f"Follow up quotation {label(quote)}",
+            subject_type="revenue.quotation",
+            subject_id=quote.id,
+            task_type_code="follow_up",
+            assignee_user_id=opp_owner,
+            assignee_rule={"type": "record_owner"},
+            due_in_days=3,
+            created_by=actor_user_id,
+        )
         if not via_email:
             await quotation_events.record(
                 session, org_id, quote, "sent", actor_user_id, occurred_at=moment,
@@ -700,6 +731,15 @@ class QuotationService:
 
         curr_quote.status = "superseded"
         curr_quote.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=curr_quote.id,
+            link_key=f"revenue.quotation:{curr_quote.id}:follow_up",
+            outcome="revised",
+            actor_user_id=actor_user_id,
+        )
         # The new revision takes over the option's name and whether it is the main one.
         was_main, curr_quote.is_main = curr_quote.is_main, False
         await session.flush()
@@ -876,6 +916,15 @@ class QuotationService:
                     continue
                 other.status = "not_chosen"
                 other.version += 1
+                queue_linked_task_close(
+                    session,
+                    org_id,
+                    aggregate_type="quotation",
+                    aggregate_id=other.id,
+                    link_key=f"revenue.quotation:{other.id}:follow_up",
+                    outcome="not_chosen",
+                    actor_user_id=actor_user_id,
+                )
                 not_chosen.append(other)
                 await quotation_events.record(
                     session, org_id, other, "not_chosen", actor_user_id,
@@ -896,6 +945,47 @@ class QuotationService:
         if client and client.status == "prospect":
             client.status = "active"
             client.version += 1
+
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:follow_up",
+            outcome="accepted",
+            actor_user_id=actor_user_id,
+        )
+        if quote.opportunity_id:
+            queue_linked_task_close(
+                session,
+                org_id,
+                aggregate_type="opportunity",
+                aggregate_id=quote.opportunity_id,
+                link_key=f"revenue.opportunity:{quote.opportunity_id}:proposal",
+                outcome="accepted",
+                actor_user_id=actor_user_id,
+            )
+        opp_owner_acc = None
+        if quote.opportunity_id:
+            opp_row = await session.get(Opportunity, quote.opportunity_id)
+            opp_owner_acc = opp_row.owner_user_id if opp_row else None
+        client_name = client.name if client else label(quote)
+        queue_linked_task(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:prepare_contract",
+            event_key="revenue.quotation.accepted",
+            title=f"Prepare contract for {client_name}",
+            subject_type="revenue.quotation",
+            subject_id=quote.id,
+            task_type_code="task",
+            assignee_user_id=opp_owner_acc,
+            assignee_rule={"type": "record_owner"},
+            due_in_days=2,
+            created_by=actor_user_id,
+        )
 
         await quotation_events.record(
             session, org_id, quote, "accepted", actor_user_id,
@@ -927,6 +1017,15 @@ class QuotationService:
         quote.status_note = payload.reason
         quote.status_reason = None
         quote.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:follow_up",
+            outcome="rejected",
+            actor_user_id=actor_user_id,
+        )
 
         session.add(NegotiationNote(
             quotation_id=quote.id,
@@ -963,6 +1062,15 @@ class QuotationService:
         quote.status_note = note
         quote.status_reason = None
         quote.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:follow_up",
+            outcome="changes_requested",
+            actor_user_id=actor_user_id,
+        )
 
         session.add(NegotiationNote(
             quotation_id=quote.id,
@@ -998,6 +1106,15 @@ class QuotationService:
         quote.status_reason = payload.reason
         quote.status_note = note
         quote.version += 1
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="quotation",
+            aggregate_id=quote.id,
+            link_key=f"revenue.quotation:{quote.id}:follow_up",
+            outcome="withdrawn",
+            actor_user_id=actor_user_id,
+        )
 
         summary = f"Withdrew quotation {label(quote)} ({WITHDRAWAL_REASONS[payload.reason]})"
         await quotation_events.record(

@@ -10,7 +10,7 @@ can't run a clock, so it isn't used: time then runs around the clock.
 """
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -57,6 +57,16 @@ class WorkCalendar:
     weekly: tuple[Ranges, ...]  # Monday first
     holidays: dict[date, bool]  # day -> whether it is only a half day off
     working_days: dict[date, Ranges] = field(default_factory=dict)  # day -> its own working ranges
+
+    def day_kind(self, day: date) -> Literal["working", "weekly_off", "holiday"]:
+        """Whether `day` is a working day, company holiday, or weekly off on this calendar."""
+        if day in self.working_days:
+            return "working" if self.working_days[day] else "weekly_off"
+        if self.holidays.get(day) is False:
+            return "holiday"
+        if not self.weekly[day.weekday()]:
+            return "weekly_off"
+        return "working"
 
     def _ranges(self, day: date) -> Ranges:
         if day in self.working_days:
@@ -129,3 +139,52 @@ def calendar_from(data: dict) -> Optional[WorkCalendar]:
         except (KeyError, ValueError):
             continue
     return WorkCalendar(zone=zone, weekly=weekly, holidays=holidays, working_days=working_days)
+
+
+@dataclass(frozen=True)
+class AdjustedOccurrence:
+    scheduled_at: datetime
+    original_at: datetime
+    moved_from: Optional[date] = None
+    non_working_reason: Optional[str] = None
+    was_kept: bool = False
+
+
+def adjust_occurrence(
+    moment_utc: datetime,
+    tz_name: str,
+    policy: str,
+    cal: Optional[WorkCalendar],
+) -> AdjustedOccurrence:
+    """Shift an occurrence off a holiday or weekly off when `policy` asks (`move_next` / `move_previous` / `keep`)."""
+    utc = moment_utc.replace(tzinfo=timezone.utc) if moment_utc.tzinfo is None else moment_utc.astimezone(timezone.utc)
+    if cal is None:
+        return AdjustedOccurrence(scheduled_at=utc, original_at=utc)
+    try:
+        zone = ZoneInfo(tz_name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = cal.zone
+    local_dt = utc.astimezone(zone)
+    orig_day = local_dt.date()
+    kind = cal.day_kind(orig_day)
+    if kind == "working":
+        return AdjustedOccurrence(scheduled_at=utc, original_at=utc)
+    if policy == "keep":
+        return AdjustedOccurrence(
+            scheduled_at=utc,
+            original_at=utc,
+            non_working_reason=kind,
+            was_kept=True,
+        )
+    step_dir = -1 if policy == "move_previous" else 1
+    for step in range(1, 61):
+        candidate_day = orig_day + timedelta(days=step * step_dir)
+        if cal.day_kind(candidate_day) == "working":
+            shifted = datetime.combine(candidate_day, local_dt.time(), tzinfo=zone).astimezone(timezone.utc)
+            return AdjustedOccurrence(
+                scheduled_at=shifted,
+                original_at=utc,
+                moved_from=orig_day,
+                non_working_reason=kind,
+            )
+    return AdjustedOccurrence(scheduled_at=utc, original_at=utc, non_working_reason=kind, was_kept=True)

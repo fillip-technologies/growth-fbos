@@ -8,7 +8,9 @@ import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.client import Client
 from models.opportunity import Opportunity
+from services.outbox_tasks import queue_linked_task
 
 # The open stages, in the order a deal moves through them.
 OPEN_STAGES = ("open", "qualification", "proposal", "negotiation")
@@ -23,3 +25,21 @@ async def advance(session: AsyncSession, opportunity_id: Optional[uuid.UUID], st
         return
     opp.status = stage
     opp.version += 1
+    if stage == "proposal":
+        client = await session.get(Client, opp.client_id)
+        client_name = client.name if client else opp.name
+        queue_linked_task(
+            session,
+            opp.organization_id,
+            aggregate_type="opportunity",
+            aggregate_id=opp.id,
+            link_key=f"revenue.opportunity:{opp.id}:proposal",
+            event_key="revenue.opportunity.proposal",
+            title=f"Prepare proposal for {client_name}",
+            subject_type="revenue.opportunity",
+            subject_id=opp.id,
+            task_type_code="task",
+            assignee_user_id=opp.owner_user_id,
+            assignee_rule={"type": "record_owner"},
+            due_in_days=2,
+        )

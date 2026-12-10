@@ -169,6 +169,7 @@ async def clock_in(
             is_late=is_late,
             late_minutes=late_minutes,
             status="present",
+            source="app",
             work_location=data.work_location,
         )
         try:
@@ -282,6 +283,8 @@ async def create_attendance_record(
     organization_id: uuid.UUID,
     data: AttendanceRecordCreate,
     zone: Optional[ZoneInfo] = None,
+    *,
+    source: str = "manual",
 ) -> DailyAttendance:
     """
     Direct attendance creation enabling back-dating and historical imports. Times without a zone are
@@ -318,6 +321,7 @@ async def create_attendance_record(
         clock_out_time=clock_out_utc,
         working_minutes=working_minutes,
         status=data.status,
+        source=source,
         work_location=data.work_location,
         notes=data.notes,
     )
@@ -521,6 +525,7 @@ async def approve_regularization(
                 clock_out_time=reg.requested_clock_out,
                 working_minutes=working_minutes,
                 status="regularized",
+                source="manual",
             )
             session.add(att)
 

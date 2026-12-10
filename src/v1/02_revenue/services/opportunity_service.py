@@ -25,6 +25,7 @@ from schemas.opportunity import (
     UserRef,
 )
 from services.list_search import contains, customer_matches, search_term
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 
 
 def format_opportunity_detail(opp: Opportunity, client_name: str) -> OpportunityDetailResponse:
@@ -190,7 +191,24 @@ class OpportunityService:
             raise InvalidStateTransitionError(opp.status, "update")
 
         if payload.stage is not None:
+            prev_stage = opp.status
             opp.status = payload.stage
+            if payload.stage == "proposal" and prev_stage != "proposal":
+                queue_linked_task(
+                    session,
+                    org_id,
+                    aggregate_type="opportunity",
+                    aggregate_id=opp.id,
+                    link_key=f"revenue.opportunity:{opp.id}:proposal",
+                    event_key="revenue.opportunity.proposal",
+                    title=f"Prepare proposal for {client_name}",
+                    subject_type="revenue.opportunity",
+                    subject_id=opp.id,
+                    task_type_code="task",
+                    assignee_user_id=opp.owner_user_id,
+                    assignee_rule={"type": "record_owner"},
+                    due_in_days=2,
+                )
 
         if payload.probability is not None:
             opp.probability = payload.probability
@@ -242,7 +260,14 @@ class OpportunityService:
         if payload.note:
             loss_details.append(f"Note: {payload.note}")
         opp.loss_reason = " | ".join(loss_details)
-
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="opportunity",
+            aggregate_id=opp.id,
+            link_key=f"revenue.opportunity:{opp.id}:proposal",
+            outcome="lost",
+        )
         opp.version += 1
         await session.flush()
         return format_opportunity_detail(opp, client_name)

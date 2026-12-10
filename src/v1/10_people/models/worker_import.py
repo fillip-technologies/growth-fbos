@@ -14,18 +14,19 @@ def _now() -> datetime:
 
 
 class WorkerImport(Base):
-    """CSV import job for workers, leave balances, salary structures, and bank details (I1/I6-I9)."""
+    """Import job for workers, leave balances, salary structures, bank details, and attendance (I1/I6-I9/W1)."""
 
     __tablename__ = "worker_imports"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
-    # people | leave_balances | salary_structures | bank_details
+    # people | leave_balances | salary_structures | bank_details | attendance
     kind: Mapped[str] = mapped_column(String(30), nullable=False, default="people", index=True)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="checking", index=True)
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     update_existing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    options: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     created: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
