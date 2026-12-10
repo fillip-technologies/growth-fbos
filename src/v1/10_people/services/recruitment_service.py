@@ -161,7 +161,7 @@ async def create_candidate(
     candidate = Candidate(
         organization_id=organization_id,
         first_name=data.first_name,
-        last_name=data.last_name,
+        last_name=(data.last_name or "").strip(),
         email=data.email,
         phone=data.phone,
         resume_doc_id=data.resume_doc_id,
