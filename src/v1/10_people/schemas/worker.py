@@ -48,6 +48,7 @@ class WorkerBase(BaseModel):
 class WorkerCreate(WorkerBase):
     user_id: Optional[uuid.UUID] = None  # Link to existing user in 01_identity if already created
     custom_worker_code: Optional[str] = None  # Optional existing employee ID (e.g. EMP-101)
+    attendance_code: Optional[str] = Field(None, max_length=50, description="Biometric / attendance machine user code")
 
 
 class WorkerUpdate(BaseModel):
@@ -66,6 +67,7 @@ class WorkerUpdate(BaseModel):
     emergency_contact_phone: Optional[str] = None
 
     worker_code: Optional[str] = Field(None, max_length=50, description="Employee code; blank clears it")
+    attendance_code: Optional[str] = Field(None, max_length=50, description="Machine attendance code; blank clears it")
     unit_id: Optional[uuid.UUID] = None
     designation: Optional[str] = None
     job_title: Optional[str] = None
@@ -116,6 +118,7 @@ class WorkerResponse(WorkerBase):
     id: uuid.UUID
     organization_id: uuid.UUID
     worker_code: Optional[str] = None
+    attendance_code: Optional[str] = None
     user_id: Optional[uuid.UUID] = None
     name: str = ""
     # Posts held besides the primary one ("+1 more" in lists).

@@ -30,6 +30,7 @@ class Worker(Base):
     __tablename__ = "workers"
     __table_args__ = (
         UniqueConstraint("organization_id", "worker_code", name="uq_workers_org_code"),
+        UniqueConstraint("organization_id", "attendance_code", name="uq_workers_org_attendance_code"),
         UniqueConstraint("organization_id", "external_ref", name="uq_workers_org_external_ref"),
         # One worker per identity user. Workers without a login (user_id NULL) are not constrained.
         Index("uq_workers_org_user", "organization_id", "user_id", unique=True),
@@ -39,6 +40,8 @@ class Worker(Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     # EMP-YYYY-XXXX; may be left empty and filled in later (NULLs do not collide in the unique constraint).
     worker_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
+    # Biometric / attendance machine user code (e.g. "1", "12"), unique per company when set.
+    attendance_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
     external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
 

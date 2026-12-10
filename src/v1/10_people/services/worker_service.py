@@ -35,6 +35,7 @@ def _worker_to_response(w: Worker, identity_sync_status: Optional[str] = None) -
         "id": w.id,
         "organization_id": w.organization_id,
         "worker_code": w.worker_code,
+        "attendance_code": w.attendance_code,
         "user_id": w.user_id,
         "name": f"{w.first_name} {w.last_name}".strip(),
         "first_name": w.first_name,
@@ -116,6 +117,10 @@ async def create_worker(
     else:
         worker_code = await next_worker_code(session, organization_id)
 
+    attendance_code = (data.attendance_code or "").strip() or None
+    if attendance_code and await _code_taken(session, organization_id, Worker.attendance_code, attendance_code):
+        raise ConflictError(f"Attendance code '{attendance_code}' is already assigned")
+
     if data.user_id and await _linked_user_ids(session, organization_id, [data.user_id]):
         raise ConflictError("This user already has an employee record", code="USER_ALREADY_LINKED")
     if data.user_id and identity is not None:
@@ -140,6 +145,7 @@ async def create_worker(
     worker = Worker(
         organization_id=organization_id,
         worker_code=worker_code,
+        attendance_code=attendance_code,
         user_id=data.user_id,
         first_name=data.first_name.strip(),
         last_name=(data.last_name or "").strip(),
@@ -219,6 +225,14 @@ async def update_worker(
             session, organization_id, new_code, exclude_worker_id=worker.id
         ):
             raise ConflictError(f"Worker code '{new_code}' is already assigned")
+
+    if "attendance_code" in update_dict:
+        update_dict["attendance_code"] = (update_dict["attendance_code"] or "").strip() or None
+        new_att_code = update_dict["attendance_code"]
+        if new_att_code and await _code_taken(
+            session, organization_id, Worker.attendance_code, new_att_code, exclude_worker_id=worker.id
+        ):
+            raise ConflictError(f"Attendance code '{new_att_code}' is already assigned")
 
     # Validate work email uniqueness if updated
     if "work_email" in update_dict and update_dict["work_email"] != worker.work_email:
@@ -334,6 +348,7 @@ async def list_workers(
                 Worker.first_name.ilike(s),
                 Worker.last_name.ilike(s),
                 Worker.worker_code.ilike(s),
+                Worker.attendance_code.ilike(s),
                 Worker.work_email.ilike(s),
                 Worker.designation.ilike(s),
             )
@@ -464,6 +479,24 @@ SKIP_CODE_TAKEN = "worker_code_taken"
 SKIP_NO_ROLE = "no_role"
 
 
+async def _code_taken(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    column,
+    code: str,
+    *,
+    exclude_worker_id: Optional[uuid.UUID] = None,
+) -> bool:
+    stmt = select(Worker.id).where(
+        Worker.organization_id == organization_id,
+        func.lower(column) == code.lower(),
+    )
+    if exclude_worker_id is not None:
+        stmt = stmt.where(Worker.id != exclude_worker_id)
+    found = await session.execute(stmt)
+    return found.first() is not None
+
+
 async def _worker_code_taken(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -471,14 +504,9 @@ async def _worker_code_taken(
     *,
     exclude_worker_id: Optional[uuid.UUID] = None,
 ) -> bool:
-    stmt = select(Worker.id).where(
-        Worker.organization_id == organization_id,
-        func.lower(Worker.worker_code) == code.lower(),
+    return await _code_taken(
+        session, organization_id, Worker.worker_code, code, exclude_worker_id=exclude_worker_id
     )
-    if exclude_worker_id is not None:
-        stmt = stmt.where(Worker.id != exclude_worker_id)
-    found = await session.execute(stmt)
-    return found.first() is not None
 
 
 async def _linked_user_ids(session: AsyncSession, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> set[uuid.UUID]:

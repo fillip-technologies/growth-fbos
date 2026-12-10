@@ -26,7 +26,7 @@ class AttendanceToday(BaseModel):
     """Today's attendance of the employees on the payroll (not exited) the caller may see."""
 
     expected: int
-    by_status: list[CountBucket]  # present, half_day, absent, on_leave, holiday, regularized
+    by_status: list[CountBucket]  # present, half_day, absent, on_leave, holiday, weekly_off, regularized
     late: int
     not_marked: int
 

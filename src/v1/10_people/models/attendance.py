@@ -58,7 +58,11 @@ class DailyAttendance(Base):
     working_minutes = Column(Integer, nullable=False, default=0)
     is_late = Column(Boolean, nullable=False, default=False)
     late_minutes = Column(Integer, nullable=False, default=0)
-    status = Column(String(32), nullable=False, default="present", index=True)  # present, half_day, absent, holiday, on_leave, regularized
+    status = Column(
+        String(32), nullable=False, default="present", index=True
+    )  # present, half_day, absent, holiday, weekly_off, on_leave, regularized
+    # Where the row came from: app (clock-in/out), manual (POST /attendance/record or regularization), import.
+    source = Column(String(20), nullable=False, default="app", server_default="app")
     # Where the day was worked: office, field (at a customer's site) or remote. Empty when not said.
     work_location = Column(String(20), nullable=True)
     notes = Column(Text, nullable=True)
