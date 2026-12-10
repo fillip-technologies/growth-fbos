@@ -9,6 +9,7 @@ import services.performance as performance
 import services.task_activity as task_activity
 import services.stats as stats
 import services.tasks as service
+from services.project_categories import prefetch_category_context
 from services.stage_board import stage_board
 from services.views import task_view
 from dependencies import (
@@ -882,7 +883,10 @@ async def accept_handover(
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> HandoverResponse:
     """Accept a handover."""
-    handover = await service.accept_handover(session, org_id, user_id, handover_id, payload, if_match, people)
+    category_ctx = await prefetch_category_context(people, org_id)
+    handover = await service.accept_handover(
+        session, org_id, user_id, handover_id, payload, if_match, people, category_ctx=category_ctx
+    )
     await session.commit()
     return await names(handover)
 

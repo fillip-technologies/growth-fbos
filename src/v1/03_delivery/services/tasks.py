@@ -80,9 +80,15 @@ from models.task_template import RecurringTaskRule, TaskTemplate, TaskType
 from models.task_tracking import TaskComment, TaskReview, TaskStatusHistory, TimeEntry
 from models.task_type_profile import TaskTypeProfile
 from models.work_unit import WorkUnit
+from models.work_unit_template import WorkUnitType
 from models.workflow_definition import WorkflowDefinition, WorkflowVersion
 from models.workflow_instance import StageRun, WorkflowInstance
 from models.workflow_stage import Stage
+from services.project_categories import (
+    PrefetchedCategoryContext,
+    prefetch_category_context,
+    sync_project_category_tasks,
+)
 from schemas.common import PageResponse
 from schemas.task_types import TaskField
 from schemas.tasks import (
@@ -2841,7 +2847,10 @@ async def accept_handover(
     data: HandoverAccept,
     if_match: Optional[str],
     people: PeopleDirectory,
+    *,
+    category_ctx: Optional[PrefetchedCategoryContext] = None,
 ) -> HandoverResponse:
+    ctx = category_ctx if category_ctx is not None else await prefetch_category_context(people, org_id)
     handover = await _get_handover(session, org_id, handover_id)
     if if_match is None:
         raise PreconditionRequiredError()
@@ -2863,6 +2872,19 @@ async def accept_handover(
         if task is not None:
             # Back in a queue (not waiting for review): the receiving team's policy may give it out.
             await _give_out_by_team_policy(session, people, org_id, task)
+        elif handover.subject_type == WORK_UNIT_SUBJECT and ctx is not None:
+            handed_project = await session.get(WorkUnit, handover.subject_id)
+            if handed_project is not None:
+                unit_type = await session.get(WorkUnitType, handed_project.work_unit_type_id)
+                await sync_project_category_tasks(
+                    session,
+                    org_id,
+                    handed_project,
+                    unit_type.code if unit_type else None,
+                    ctx,
+                    actor_user_id=user_id,
+                    create_missing=True,
+                )
     if data.note:
         handover.notes = f"{handover.notes}\n{data.note}" if handover.notes else data.note
 

@@ -58,6 +58,11 @@ from models.delivery import Deliverable, Milestone, Phase, WorkPackage
 from models.financial import WorkBudget
 from models.task import Task
 from models.work_unit import WorkUnit, WorkUnitMember
+from services.project_categories import (
+    PrefetchedCategoryContext,
+    prefetch_category_context,
+    sync_project_category_tasks,
+)
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import ProgressSnapshot, StatusHistory
 from schemas.common import Money, PageResponse
@@ -606,7 +611,12 @@ async def _type_and_template_version(
 
 
 async def create_work_unit(
-    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: WorkUnitCreate
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: WorkUnitCreate,
+    *,
+    category_ctx: Optional[PrefetchedCategoryContext] = None,
 ) -> WorkUnitResponse:
     """A project, with its workstreams if given; or, with `parent_work_unit_id`, a workstream of a project."""
     parent = None
@@ -616,8 +626,18 @@ async def create_work_unit(
             raise ValidationFailedError("parent_work_unit_id", "Workstreams belong to a project, one level deep")
 
     work_unit = await _new_work_unit(session, org_id, user_id, data, parent)
+    project_type = (await session.get(WorkUnitType, work_unit.work_unit_type_id)).code
+    if category_ctx is not None and parent is None:
+        await sync_project_category_tasks(
+            session,
+            org_id,
+            work_unit,
+            project_type,
+            category_ctx,
+            actor_user_id=user_id,
+            create_missing=True,
+        )
     if data.workstreams:
-        project_type = (await session.get(WorkUnitType, work_unit.work_unit_type_id)).code
         for stream in data.workstreams:
             await _new_work_unit(session, org_id, user_id, _workstream_create(data, stream, project_type), work_unit)
     return await _work_unit_response(session, work_unit)
@@ -887,6 +907,9 @@ async def update_work_unit(
     work_unit_id: uuid.UUID,
     data: WorkUnitUpdate,
     if_match: Optional[str],
+    *,
+    actor_user_id: Optional[uuid.UUID] = None,
+    category_ctx: Optional[PrefetchedCategoryContext] = None,
 ) -> WorkUnitResponse:
     work_unit = await _get_work_unit(session, org_id, work_unit_id)
     _check_if_match(if_match, work_unit.version)
@@ -914,6 +937,17 @@ async def update_work_unit(
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
+    if data.attributes is not None and category_ctx is not None:
+        unit_type = await session.get(WorkUnitType, work_unit.work_unit_type_id)
+        await sync_project_category_tasks(
+            session,
+            org_id,
+            work_unit,
+            unit_type.code if unit_type else None,
+            category_ctx,
+            actor_user_id=actor_user_id,
+            create_missing=False,
+        )
     return await _work_unit_response(session, work_unit)
 
 
@@ -925,15 +959,20 @@ async def update_work_unit_category_attributes(
     data: WorkUnitCategoryAttributesUpdate,
     if_match: Optional[str],
     people: object,
+    *,
+    actor_user_id: Optional[uuid.UUID] = None,
+    category_ctx: Optional[PrefetchedCategoryContext] = None,
 ) -> WorkUnitResponse:
     """
-    Partially update `work_unit.attributes` for one declared form category only (PD-2).
-    Never modifies attribute keys belonging to other categories.
+    Partially update `work_unit.attributes` for one declared form category only (PD-2)
+    and close that category's fill task when its required fields are complete (PD-4).
     """
+    ctx = category_ctx if category_ctx is not None else await prefetch_category_context(people, org_id)
+    form = ctx.form if ctx is not None else await people.form_fields(org_id, "work.work_unit")
+
     work_unit = await _get_work_unit(session, org_id, work_unit_id)
     _check_if_match(if_match, work_unit.version)
 
-    form = await people.form_fields(org_id, "work.work_unit")
     categories = [c for c in (form.get("categories") or []) if isinstance(c, dict) and c.get("key")]
     fields = [f for f in (form.get("fields") or []) if isinstance(f, dict) and f.get("key")]
     declared_cat_keys = {str(c["key"]) for c in categories}
@@ -971,6 +1010,18 @@ async def update_work_unit_category_attributes(
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
+
+    unit_type = await session.get(WorkUnitType, work_unit.work_unit_type_id)
+    await sync_project_category_tasks(
+        session,
+        org_id,
+        work_unit,
+        unit_type.code if unit_type else None,
+        ctx,
+        actor_user_id=actor_user_id,
+        only_category_key=category_key,
+        create_missing=False,
+    )
     return await _work_unit_response(session, work_unit)
 
 

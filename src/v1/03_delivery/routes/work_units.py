@@ -7,6 +7,7 @@ import permissions
 import services.stats as stats
 import services.template_installs as installs
 import services.work_units as service
+from services.project_categories import prefetch_category_context
 from services.views import project_view
 from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
 from exceptions import WorkBudgetsMovedError
@@ -171,6 +172,7 @@ async def create_work_unit(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    people: People,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> WorkUnitResponse:
@@ -178,7 +180,10 @@ async def create_work_unit(
     Create a work unit, from a template or of a given type: a project, with `workstreams` (one per
     department or team, each with its own manager), or a workstream of a project (`parent_work_unit_id`).
     """
-    work_unit = await service.create_work_unit(session, org_id, actor.user_id, payload)
+    category_ctx = await prefetch_category_context(people, org_id) if payload.parent_work_unit_id is None else None
+    work_unit = await service.create_work_unit(
+        session, org_id, actor.user_id, payload, category_ctx=category_ctx
+    )
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
     return await names(work_unit)
@@ -211,11 +216,22 @@ async def update_work_unit(
     payload: WorkUnitUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
+    people: People,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> WorkUnitResponse:
     """Update a work unit."""
-    work_unit = await service.update_work_unit(session, org_id, work_unit_id, payload, if_match)
+    category_ctx = await prefetch_category_context(people, org_id) if payload.attributes is not None else None
+    work_unit = await service.update_work_unit(
+        session,
+        org_id,
+        work_unit_id,
+        payload,
+        if_match,
+        actor_user_id=actor.user_id,
+        category_ctx=category_ctx,
+    )
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
     return await names(work_unit)
@@ -233,13 +249,23 @@ async def update_work_unit_category_attributes(
     payload: WorkUnitCategoryAttributesUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     people: People,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> WorkUnitResponse:
     """Save one detail category card's fields on a project without touching other categories (PD-2)."""
+    category_ctx = await prefetch_category_context(people, org_id)
     work_unit = await service.update_work_unit_category_attributes(
-        session, org_id, work_unit_id, category_key, payload, if_match, people
+        session,
+        org_id,
+        work_unit_id,
+        category_key,
+        payload,
+        if_match,
+        people,
+        actor_user_id=actor.user_id,
+        category_ctx=category_ctx,
     )
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
