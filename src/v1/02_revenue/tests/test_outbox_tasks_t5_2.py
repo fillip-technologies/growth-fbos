@@ -200,3 +200,71 @@ async def test_outbox_retries_when_delivery_is_down_and_enqueues_renewals(test_e
     assert delivered_calls[0][0] == "/api/delivery/v1/internal/linked-tasks"
     assert delivered_calls[0][1]["event_key"] == "revenue.contract.renewal"
     assert delivered_calls[0][1]["link_key"] == f"revenue.contract:{contract.id}:renewal:2026-12-20"
+
+
+async def test_lead_disqualify_and_quotation_withdraw_revise_enqueue_close_events(
+    async_client, db_session, outbox, fake_documents,  # noqa: F811
+):
+    lead_res = await async_client.post(
+        f"{BASE}/leads",
+        json={
+            "vertical_id": str(uuid.uuid4()),
+            "contact_name": "Disqualified Prospect",
+            "consent": CONSENT,
+            "owner_user_id": str(TEST_USER_ID),
+        },
+    )
+    assert lead_res.status_code == 201
+    lead = lead_res.json()
+    disq = await async_client.post(
+        f"{BASE}/leads/{lead['id']}/disqualify",
+        json={"reason": "no_budget", "note": "Budget frozen"},
+        headers={"If-Match": f'"{lead["version"]}"'},
+    )
+    assert disq.status_code == 200
+
+    # Separate opportunity + quotation sent -> revised -> closes original quote follow-up
+    lead2 = (
+        await async_client.post(
+            f"{BASE}/leads",
+            json={
+                "vertical_id": str(uuid.uuid4()),
+                "contact_name": "Revise Prospect",
+                "consent": CONSENT,
+                "owner_user_id": str(TEST_USER_ID),
+            },
+        )
+    ).json()
+    call2 = await async_client.post(
+        f"{BASE}/leads/{lead2['id']}/calls",
+        json={"summary": "Intro call"},
+    )
+    assert call2.status_code == 201
+    qual_resp = await async_client.post(
+        f"{BASE}/leads/{lead2['id']}/qualify",
+        json={
+            "new_client": {
+                "name": "Revise Client",
+                "legal_name": "Revise Client Ltd",
+                "billing_address": ADDRESS,
+                "owner_user_id": str(TEST_USER_ID),
+            },
+            "opportunity": {
+                "name": "Revise Opp",
+                "expected_value": {"amount": 25000.0, "currency": "INR"},
+                "expected_close_date": "2026-12-31",
+            },
+        },
+        headers={"If-Match": call2.headers["ETag"]},
+    )
+    assert qual_resp.status_code == 200, qual_resp.text
+    qual = qual_resp.json()
+    q_sent = await _sent_quotation(async_client, qual["opportunity"]["id"])
+    rev_res = await async_client.post(f"{BASE}/quotations/{q_sent['id']}/revise")
+    assert rev_res.status_code == 201, rev_res.text
+
+    rows = (await db_session.execute(select(Outbox).order_by(Outbox.created_at, Outbox.id))).scalars().all()
+    closes = [r.payload for r in rows if r.event_type == CLOSE_EVENT]
+    assert any(p["link_key"] == f"revenue.lead:{lead['id']}:call" and p["outcome"] == "disqualified" for p in closes)
+    assert any(p["link_key"] == f"revenue.quotation:{q_sent['id']}:follow_up" and p["outcome"] == "revised" for p in closes)
+
