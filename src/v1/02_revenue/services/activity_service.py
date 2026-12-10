@@ -36,6 +36,7 @@ from services.activity_tasks import (
     summary_line,
     tasks_for_activity,
 )
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 
 
 def format_activity_response(act: Activity) -> ActivityResponse:
@@ -149,6 +150,46 @@ class ActivityService:
         if payload.follow_up:
             activity.next_action = payload.follow_up.title
             activity.follow_up_on = _naive_utc(payload.follow_up.due_at).date()
+        if payload.subject.type in ("revenue.lead", "lead"):
+            lead = await session.get(Lead, payload.subject.id)
+            queue_linked_task_close(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=payload.subject.id,
+                link_key=f"revenue.lead:{payload.subject.id}:call",
+                outcome="activity_logged",
+                actor_user_id=user_id,
+            )
+            if lead is not None and lead.next_follow_up_on is not None:
+                queue_linked_task_close(
+                    session,
+                    org_id,
+                    aggregate_type="lead",
+                    aggregate_id=lead.id,
+                    link_key=f"revenue.lead:{lead.id}:follow_up:{lead.next_follow_up_on.isoformat()}",
+                    outcome="activity_logged",
+                    actor_user_id=user_id,
+                )
+            if payload.follow_up and lead is not None:
+                who = lead.contact_name or lead.company_name or lead.name
+                fdate = _naive_utc(payload.follow_up.due_at).date()
+                queue_linked_task(
+                    session,
+                    org_id,
+                    aggregate_type="lead",
+                    aggregate_id=lead.id,
+                    link_key=f"revenue.lead:{lead.id}:follow_up:{fdate.isoformat()}",
+                    event_key="revenue.lead.follow_up",
+                    title=f"Follow up {who}",
+                    subject_type="revenue.lead",
+                    subject_id=lead.id,
+                    task_type_code="follow_up",
+                    assignee_user_id=lead.owner_user_id,
+                    assignee_rule={"type": "record_owner"},
+                    due_at=payload.follow_up.due_at,
+                    created_by=user_id,
+                )
         await session.flush()
         return ActivityLogged(
             **format_activity_response(activity).model_dump(), task=tasks.task, follow_up_task=tasks.follow_up_task,

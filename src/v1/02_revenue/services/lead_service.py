@@ -1,6 +1,6 @@
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Optional
 
 from sqlalchemy import select, update
@@ -43,6 +43,7 @@ from schemas.lead import (
 from schemas.opportunity import UserRef, VerticalRef
 from services.activity_service import format_activity_response
 from services.activity_tasks import ActivityForTask, DeliveryCaller, activity_row, due_at, tasks_for_activity
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from services.client_service import ClientService
 from services.identity_client import Actor, IdentityClient
 from services.list_search import contains, search_term
@@ -353,6 +354,24 @@ class LeadService:
         session.add(lead)
         await session.flush()
         record_event(session, lead, "created", actor.user_id, to_user_id=owner_id, to_status="new")
+        if owner_id is not None:
+            who = lead.contact_name or lead.company_name or lead.name
+            queue_linked_task(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:call",
+                event_key="revenue.lead.assigned",
+                title=f"Call {who}",
+                subject_type=LEAD_SUBJECT,
+                subject_id=lead.id,
+                task_type_code="call",
+                assignee_user_id=owner_id,
+                assignee_rule={"type": "record_owner"},
+                due_in_days=0,
+                created_by=actor.user_id,
+            )
         await session.flush()
         return format_lead_response(lead)
 
@@ -424,6 +443,23 @@ class LeadService:
             raise LeadNotFoundError(str(lead_id))
         if claimed.rowcount == 1:
             record_event(session, lead, "claimed", actor.user_id, to_user_id=actor.user_id)
+            who = lead.contact_name or lead.company_name or lead.name
+            queue_linked_task(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:call",
+                event_key="revenue.lead.assigned",
+                title=f"Call {who}",
+                subject_type=LEAD_SUBJECT,
+                subject_id=lead.id,
+                task_type_code="call",
+                assignee_user_id=actor.user_id,
+                assignee_rule={"type": "record_owner"},
+                due_in_days=0,
+                created_by=actor.user_id,
+            )
             await session.flush()
             return format_lead_response(lead)
         if lead.owner_user_id == actor.user_id:
@@ -466,6 +502,24 @@ class LeadService:
             session, lead, "transferred" if payload.to_user_id else "released", actor.user_id,
             from_user_id=previous, to_user_id=payload.to_user_id, note=payload.reason.strip(),
         )
+        if payload.to_user_id is not None:
+            who = lead.contact_name or lead.company_name or lead.name
+            queue_linked_task(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:call",
+                event_key="revenue.lead.assigned",
+                title=f"Call {who}",
+                subject_type=LEAD_SUBJECT,
+                subject_id=lead.id,
+                task_type_code="call",
+                assignee_user_id=payload.to_user_id,
+                assignee_rule={"type": "record_owner"},
+                due_in_days=0,
+                created_by=actor.user_id,
+            )
         await session.flush()
         return format_lead_response(lead)
 
@@ -512,10 +566,47 @@ class LeadService:
         activity.expectations = _clean(payload.expectations)
         activity.next_action = _clean(payload.next_action)
         activity.follow_up_on = payload.follow_up_on
+        prev_follow_up = lead.next_follow_up_on
         lead.next_follow_up_on = payload.follow_up_on
         if lead.status == "new":
             lead.status = "contacted"
             record_event(session, lead, "contacted", actor.user_id, from_status="new", to_status="contacted")
+        queue_linked_task_close(
+            session,
+            org_id,
+            aggregate_type="lead",
+            aggregate_id=lead.id,
+            link_key=f"revenue.lead:{lead.id}:call",
+            outcome="activity_logged",
+            actor_user_id=actor.user_id,
+        )
+        if prev_follow_up is not None:
+            queue_linked_task_close(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:follow_up:{prev_follow_up.isoformat()}",
+                outcome="activity_logged",
+                actor_user_id=actor.user_id,
+            )
+        if payload.follow_up_on is not None:
+            queue_linked_task(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:follow_up:{payload.follow_up_on.isoformat()}",
+                event_key="revenue.lead.follow_up",
+                title=f"Follow up {who}",
+                subject_type=LEAD_SUBJECT,
+                subject_id=lead.id,
+                task_type_code="follow_up",
+                assignee_user_id=lead.owner_user_id,
+                assignee_rule={"type": "record_owner"},
+                due_at=datetime.combine(payload.follow_up_on, time(17, 0), tzinfo=timezone.utc),
+                created_by=actor.user_id,
+            )
         lead.version += 1
         await session.flush()
         return LeadCallResult(
@@ -639,10 +730,21 @@ class LeadService:
 
         reason = f"{payload.reason}: {payload.note}" if payload.note else payload.reason
         previous_status = lead.status
+        prev_follow_up = lead.next_follow_up_on
         lead.status = "disqualified"
         lead.loss_reason = reason
         lead.next_follow_up_on = None
         lead.version += 1
+        queue_linked_task_close(
+            session, org_id, aggregate_type="lead", aggregate_id=lead.id,
+            link_key=f"revenue.lead:{lead.id}:call", outcome="disqualified", actor_user_id=actor.user_id,
+        )
+        if prev_follow_up is not None:
+            queue_linked_task_close(
+                session, org_id, aggregate_type="lead", aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:follow_up:{prev_follow_up.isoformat()}",
+                outcome="disqualified", actor_user_id=actor.user_id,
+            )
 
         opportunities = (
             await session.execute(
@@ -742,11 +844,22 @@ async def convert_on_acceptance(
     if lead is None or lead.status not in OPEN_STATUSES:
         return None
     previous_status = lead.status
+    prev_follow_up = lead.next_follow_up_on
     lead.status = "converted"
     lead.converted_at = now_utc()
     lead.converted_by_user_id = lead.owner_user_id
     lead.next_follow_up_on = None
     lead.version += 1
+    queue_linked_task_close(
+        session, org_id, aggregate_type="lead", aggregate_id=lead.id,
+        link_key=f"revenue.lead:{lead.id}:call", outcome="converted", actor_user_id=actor_user_id,
+    )
+    if prev_follow_up is not None:
+        queue_linked_task_close(
+            session, org_id, aggregate_type="lead", aggregate_id=lead.id,
+            link_key=f"revenue.lead:{lead.id}:follow_up:{prev_follow_up.isoformat()}",
+            outcome="converted", actor_user_id=actor_user_id,
+        )
     record_event(session, lead, "converted", actor_user_id, from_status=previous_status, to_status="converted")
     await session.flush()
     return format_lead_response(lead)

@@ -17,6 +17,7 @@ from models.lead import Lead, LeadEvent
 from models.lead_import import LeadImport, LeadImportRow
 from models.offering import Offering
 from models.opportunity import Opportunity
+from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
@@ -43,6 +44,7 @@ __all__ = [
     "LeadImportRow",
     "Deal",
     "Opportunity",
+    "Outbox",
     "Offering",
     "Proposal",
     "ProposalItem",

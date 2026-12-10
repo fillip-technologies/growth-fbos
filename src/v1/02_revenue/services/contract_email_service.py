@@ -16,6 +16,7 @@ from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft
 from services import customer_email
 from services.contract_service import ContractService, get_contract_in_org, log_on_timeline
 from services.documents_client import DocumentsClient, SubjectRef
+from services.outbox_tasks import queue_linked_task
 from services.identity_client import Actor
 
 EMAILABLE = ("draft", "pending_signature", "active", "completed")
@@ -67,6 +68,21 @@ async def send(
         documents, authorization, org_id, SubjectRef("revenue.contract", contract_id), data.document_ids
     )
     sent = await customer_email.deliver(data, attached)
+    queue_linked_task(
+        session,
+        org_id,
+        aggregate_type="contract",
+        aggregate_id=contract.id,
+        link_key=f"revenue.contract:{contract.id}:sign",
+        event_key="revenue.contract.sent",
+        title=f"Get contract {contract.contract_no} signed",
+        subject_type="revenue.contract",
+        subject_id=contract.id,
+        task_type_code="task",
+        assignee_rule={"type": "record_owner"},
+        due_in_days=5,
+        created_by=actor.user_id,
+    )
     await log_on_timeline(
         session, contract, actor.user_id,
         customer_email.summary(f"contract {contract.contract_no}", data, files), "emailed", activity_type="email",

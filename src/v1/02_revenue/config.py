@@ -46,9 +46,11 @@ class Settings(BaseSettings):
     documents_service_url: str = "http://localhost:8005"
     documents_timeout_seconds: float = 10.0
 
-    # Delivery keeps the tasks behind logged calls (/internal/tasks).
+    # Delivery keeps the tasks behind logged calls (/internal/tasks) and automatic tasks.
     delivery_service_url: str = "http://localhost:8003"
     delivery_timeout_seconds: float = 10.0
+    task_outbox_worker_enabled: bool = True
+    task_outbox_interval_seconds: float = 5.0
 
     # Quotation discounts are approved through the control service (gap plan C4.4): its
     # /internal/approvals routes, with the internal token.
