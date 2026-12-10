@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Integer
+from sqlalchemy import JSON, Boolean, DateTime, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -51,6 +51,9 @@ class DeliverySettings(Base):
     # still active and may be given the stage team's work; else the team's policy as before
     # (services/tasks.py `enter_task_stage`, B7). Added by the migration `b6d8f0a2c4e5`.
     rework_to_previous: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # Per-event automatic task settings (T5-1 / W-T2): JSON mapping event_key -> {enabled, due_in_days?, assignee_rule?}.
+    # Null/missing means every canonical event uses its default (all on by default).
+    automatic_tasks: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

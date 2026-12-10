@@ -18,6 +18,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         UniqueConstraint("organization_id", "code", name="uq_tasks_org_code"),
+        UniqueConstraint("organization_id", "link_key", name="uq_tasks_org_link_key"),
         # The list, board and queue: someone's own tasks, a team's queue, and work by due date.
         Index("ix_tasks_org_assignee_status", "organization_id", "assignee_user_id", "status"),
         Index("ix_tasks_org_unit_status", "organization_id", "owning_unit_id", "status"),
@@ -56,6 +57,8 @@ class Task(Base):
     )
     board_rank: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
+    # Cross-service linkage & idempotency key for event-created tasks (T5-1)
+    link_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     source: Mapped[str] = mapped_column(String(50), nullable=False, default="manual")
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

@@ -614,6 +614,7 @@ def _task_response(
         reviewer=user_ref(task.reviewer_user_id),
         parent_task_id=task.parent_task_id,
         source=task.source,
+        link_key=task.link_key,
         recurring_rule_id=task.recurring_rule_id,
         recurring_summary=recurring_summary,
         start_at=task.start_at,

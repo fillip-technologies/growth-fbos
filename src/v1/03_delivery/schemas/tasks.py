@@ -12,7 +12,7 @@ TaskStatus = Literal[
 TaskPriority = Literal["p1", "p2", "p3", "p4"]
 DependencyType = Literal["finish_to_start", "start_to_start", "finish_to_finish"]
 TaskSource = Literal[
-    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity", "template"
+    "manual", "workflow", "sla_escalation", "corrective_action", "asset_renewal", "recurring", "followup", "handover", "request", "activity", "template", "automatic"
 ]
 
 
@@ -341,6 +341,7 @@ class TaskResponse(BaseModel):
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None
     source: TaskSource
+    link_key: Optional[str] = None
     recurring_rule_id: Optional[uuid.UUID] = None
     recurring_summary: Optional[str] = None
     start_at: Optional[datetime] = None

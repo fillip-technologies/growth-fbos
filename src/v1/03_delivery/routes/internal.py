@@ -14,10 +14,17 @@ from models.work_unit import WorkUnit
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
 from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
+from schemas.linked_tasks import (
+    LinkedTaskCloseRequest,
+    LinkedTaskCloseResult,
+    LinkedTaskResult,
+    LinkedTaskUpsertRequest,
+)
 from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
 from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
 from services.assignee_rules import reassign_tasks_for_holder_change
+from services.linked_tasks import close_linked_task, upsert_linked_task
 from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
@@ -290,3 +297,40 @@ async def handle_place_holder_changed(
     )
     await session.commit()
     return PlaceHolderChangedResponse(**result)
+
+
+@router.post(
+    "/linked-tasks",
+    response_model=LinkedTaskResult,
+    summary="Idempotently create a linked task from an automatic domain event (internal, T5-1)",
+)
+async def create_or_get_linked_task(
+    payload: LinkedTaskUpsertRequest,
+    session: DatabaseSession,
+    people: People,
+    people_hr: PeopleHr,
+    revenue: Revenue,
+) -> LinkedTaskResult:
+    result = await upsert_linked_task(
+        session,
+        payload,
+        people=people,
+        revenue=revenue,
+        people_hr=people_hr,
+    )
+    await session.commit()
+    return result
+
+
+@router.post(
+    "/linked-tasks/close",
+    response_model=LinkedTaskCloseResult,
+    summary="Idempotently close an open linked task when its trigger completes (internal, T5-1)",
+)
+async def close_linked_task_endpoint(
+    payload: LinkedTaskCloseRequest,
+    session: DatabaseSession,
+) -> LinkedTaskCloseResult:
+    result = await close_linked_task(session, payload)
+    await session.commit()
+    return result
