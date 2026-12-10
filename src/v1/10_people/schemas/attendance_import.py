@@ -42,6 +42,19 @@ WEEKDAY_CODE_MAP = {
 CANONICAL_WEEKDAY_CODES = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 
+class AttendanceHolidayItem(BaseModel):
+    date: date
+    is_half_day: bool = False
+
+
+class AttendanceImportDefaultsResponse(BaseModel):
+    month: int
+    year: int
+    weekly_off_days: list[int]
+    holidays: list[AttendanceHolidayItem] = Field(default_factory=list)
+    calendar_found: bool = False
+
+
 class AttendanceImportCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -49,14 +62,17 @@ class AttendanceImportCheckRequest(BaseModel):
     file_name: str = Field(..., min_length=1, max_length=255)
     month: Optional[int] = Field(default=None, ge=1, le=12)
     year: Optional[int] = Field(default=None, ge=2000, le=2100)
-    weekly_off_days: list[int] = Field(default_factory=list)
+    weekly_off_days: Optional[list[int]] = None
     weekly_off_pattern: dict[str, list[int]] = Field(default_factory=dict)
+    holidays: Optional[list[date]] = None
     replace_imported: bool = False
     grid: list[list[Any]] = Field(..., min_length=1)
 
     @field_validator("weekly_off_days")
     @classmethod
-    def _validate_weekdays(cls, v: list[int]) -> list[int]:
+    def _validate_weekdays(cls, v: Optional[list[int]]) -> Optional[list[int]]:
+        if v is None:
+            return None
         seen: list[int] = []
         for day in v:
             if day < 0 or day > 6:
@@ -91,6 +107,7 @@ class AttendanceDayPreview(BaseModel):
     raw: str
     status: Optional[str] = None
     write_action: Literal["create", "update", "skip", "error"]
+    shift_id: Optional[uuid.UUID] = None
     clock_in_time: Optional[datetime] = None
     clock_out_time: Optional[datetime] = None
     working_minutes: Optional[int] = None

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from difflib import SequenceMatcher
+import logging
 import re
 from typing import Any, Optional
 import uuid
@@ -13,9 +15,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import ValidationFailedError
+from exceptions import PeopleServiceError, ValidationFailedError
 from models.absence import LeaveRequest
-from models.attendance import DailyAttendance
+from models.attendance import DailyAttendance, WorkShift
 from models.worker import Worker
 from models.worker_import import WorkerImport, WorkerImportRow
 from permissions import ATTENDANCE_MANAGE
@@ -24,13 +26,19 @@ from schemas.attendance_import import (
     AttendanceCounts,
     AttendanceDayPreview,
     AttendanceEmployeePreview,
+    AttendanceHolidayItem,
     AttendanceImportCheckRequest,
     AttendanceImportCheckResponse,
+    AttendanceImportDefaultsResponse,
 )
 from schemas.worker_import import RowProblem
 from services.access_scope import worker_in_scope, worker_scope
+from services.attendance_service import get_default_shift
 from services.identity_client import Actor, IdentityClient
-from services.local_time import organization_zone, to_utc
+from services.local_time import local_wall_time, organization_zone, to_utc
+
+logger = logging.getLogger("people.attendance_import")
+_CALENDAR_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 MAX_ATTENDANCE_EMPLOYEES = 500
 MAX_ATTENDANCE_DAYS = 31
@@ -380,6 +388,127 @@ async def _load_approved_leave_days(
     return covered
 
 
+async def _calendar_month_rules(
+    identity: IdentityClient,
+    org_id: uuid.UUID,
+    year: int,
+    month: int,
+) -> tuple[list[int], set[date], list[AttendanceHolidayItem], bool]:
+    """
+    Read weekly offs and month holidays from Identity's company work calendar.
+    Falls back to Sunday ([6]) when no company calendar is set or Identity cannot answer.
+    """
+    try:
+        raw = await identity.work_calendars(org_id)
+    except PeopleServiceError as exc:
+        logger.warning("Work calendar lookup failed for %s (%s); defaulting to Sunday.", org_id, exc)
+        return [6], set(), [], False
+
+    calendars = {str(c.get("id")): c for c in (raw.get("calendars") or []) if c.get("id")}
+    comp_id = raw.get("company_calendar_id")
+    cal = calendars.get(str(comp_id)) if comp_id else None
+    if cal is None:
+        return [6], set(), [], False
+
+    weekly_hours = cal.get("weekly_hours") or {}
+    has_any_hours = any(bool(weekly_hours.get(k)) for k in _CALENDAR_DAY_KEYS)
+    weekly_off_days = (
+        [idx for idx, key in enumerate(_CALENDAR_DAY_KEYS) if not weekly_hours.get(key)]
+        if has_any_hours
+        else [6]
+    )
+
+    extra_working_dates: set[date] = set()
+    for wd in cal.get("working_days") or []:
+        if not wd.get("hours"):
+            continue
+        try:
+            extra_working_dates.add(date.fromisoformat(str(wd["date"])))
+        except (KeyError, ValueError):
+            continue
+
+    holiday_items: list[AttendanceHolidayItem] = []
+    seen_holiday_dates: set[date] = set()
+    for hol in cal.get("holidays") or []:
+        try:
+            h_date = date.fromisoformat(str(hol["date"]))
+        except (KeyError, ValueError):
+            continue
+        if h_date.year != year or h_date.month != month or h_date in extra_working_dates or h_date in seen_holiday_dates:
+            continue
+        seen_holiday_dates.add(h_date)
+        holiday_items.append(AttendanceHolidayItem(date=h_date, is_half_day=bool(hol.get("is_half_day"))))
+
+    holiday_items.sort(key=lambda item: item.date)
+    full_holiday_dates = {item.date for item in holiday_items if not item.is_half_day}
+    return weekly_off_days, full_holiday_dates, holiday_items, True
+
+
+async def get_month_defaults(
+    identity: IdentityClient,
+    organization_id: uuid.UUID,
+    month: Optional[int],
+    year: Optional[int],
+) -> AttendanceImportDefaultsResponse:
+    if month is None or year is None:
+        tz = await organization_zone(identity, organization_id)
+        today_local = local_wall_time(datetime.now(timezone.utc), tz).date()
+        month = month or today_local.month
+        year = year or today_local.year
+    weekly_off_days, _, holiday_items, calendar_found = await _calendar_month_rules(identity, organization_id, year, month)
+    return AttendanceImportDefaultsResponse(
+        month=month,
+        year=year,
+        weekly_off_days=weekly_off_days,
+        holidays=holiday_items,
+        calendar_found=calendar_found,
+    )
+
+
+async def _resolve_worker_shifts(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    worker_ids: list[uuid.UUID],
+) -> tuple[Optional[WorkShift], dict[uuid.UUID, Optional[WorkShift]]]:
+    default_shift = await get_default_shift(session, org_id)
+    if not worker_ids:
+        return default_shift, {}
+    all_shifts = {
+        s.id: s
+        for s in (
+            await session.execute(select(WorkShift).where(WorkShift.organization_id == org_id))
+        ).scalars()
+    }
+    if not all_shifts:
+        return default_shift, {}
+    latest_rows = (
+        await session.execute(
+            select(DailyAttendance.worker_id, DailyAttendance.shift_id)
+            .where(
+                DailyAttendance.organization_id == org_id,
+                DailyAttendance.worker_id.in_(worker_ids),
+                DailyAttendance.shift_id.is_not(None),
+            )
+            .order_by(DailyAttendance.work_date.desc(), DailyAttendance.created_at.desc())
+        )
+    ).all()
+    by_worker: dict[uuid.UUID, Optional[WorkShift]] = {}
+    for wid, sid in latest_rows:
+        if wid not in by_worker and sid in all_shifts:
+            by_worker[wid] = all_shifts[sid]
+    return default_shift, by_worker
+
+
+def _evaluate_lateness(work_date: date, local_in: time, shift: Optional[WorkShift]) -> tuple[bool, int]:
+    if shift is None:
+        return False, 0
+    shift_start = datetime.combine(work_date, shift.start_time)
+    diff_minutes = int((datetime.combine(work_date, local_in) - shift_start).total_seconds() / 60)
+    if diff_minutes > (shift.grace_period_minutes or 0):
+        return True, diff_minutes
+    return False, 0
+
+
 async def check_attendance_grid(
     session: AsyncSession,
     identity: IdentityClient,
@@ -449,8 +578,16 @@ async def check_attendance_grid(
     approved_leave_days = await _load_approved_leave_days(
         session, actor.organization_id, matched_ids, month_start, month_end
     )
+    cal_weekly_off_days, cal_holiday_dates, _, _ = await _calendar_month_rules(
+        identity, actor.organization_id, year, month
+    )
+    effective_weekly_off_days = (
+        list(payload.weekly_off_days) if payload.weekly_off_days is not None else cal_weekly_off_days
+    )
+    effective_holiday_dates = set(payload.holidays) if payload.holidays is not None else cal_holiday_dates
+    default_shift, worker_shifts = await _resolve_worker_shifts(session, actor.organization_id, matched_ids)
 
-    weekly_off_set = set(payload.weekly_off_days)
+    weekly_off_set = set(effective_weekly_off_days)
     weekly_off_pattern = payload.weekly_off_pattern
     seen_codes: set[str] = set()
     kept_db_rows: list[WorkerImportRow] = []
@@ -463,6 +600,7 @@ async def check_attendance_grid(
         worker: Optional[Worker] = None
         worker_display_name: Optional[str] = None
         worker_code: Optional[str] = None
+        emp_shift: Optional[WorkShift] = None
 
         if not emp_code:
             errors.append(RowProblem(column="emp_code", message=f"Row {sheet_row_no}: Emp Code is empty."))
@@ -492,6 +630,7 @@ async def check_attendance_grid(
         if worker is not None:
             worker_display_name = f"{worker.first_name} {worker.last_name}".strip()
             worker_code = worker.worker_code
+            emp_shift = worker_shifts.get(worker.id, default_shift)
             if emp_name and _names_look_different(emp_name, worker_display_name):
                 warnings.append(
                     RowProblem(
@@ -504,6 +643,7 @@ async def check_attendance_grid(
             work_date = date(year, month, day_num)
             raw = cells[col_idx].strip() if col_idx < len(cells) else ""
             is_wo_day = _is_weekly_off(work_date, weekly_off_set, weekly_off_pattern)
+            is_holiday_day = work_date in effective_holiday_dates
             col_key = f"day_{day_num}"
             kind, t_in, t_out = _parse_day_cell(raw)
 
@@ -513,6 +653,8 @@ async def check_attendance_grid(
             clock_in_utc: Optional[datetime] = None
             clock_out_utc: Optional[datetime] = None
             working_minutes: Optional[int] = None
+            is_late = False
+            late_minutes = 0
             worked_on_wo = False
             missing_out = False
             write_action: str = "create"
@@ -527,7 +669,12 @@ async def check_attendance_grid(
                 day_warnings.append(w_msg)
                 warnings.append(RowProblem(column=col_key, message=w_msg))
             elif kind == "absent_code":
-                status_val = "weekly_off" if is_wo_day else "absent"
+                if is_holiday_day:
+                    status_val = "holiday"
+                elif is_wo_day:
+                    status_val = "weekly_off"
+                else:
+                    status_val = "absent"
             elif kind == "weekly_off_code":
                 status_val = "weekly_off"
             elif kind == "holiday_code":
@@ -537,10 +684,16 @@ async def check_attendance_grid(
                 clock_in_utc = to_utc(datetime.combine(work_date, t_in), tz)
                 status_val = "present"
                 missing_out = True
+                if not is_wo_day and not is_holiday_day:
+                    is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
                 w_msg = f"Day {day_num}: missing out punch (only {t_in.strftime('%H:%M')} recorded)."
                 day_warnings.append(w_msg)
                 warnings.append(RowProblem(column=col_key, message=w_msg))
-                if is_wo_day:
+                if is_holiday_day:
+                    hol_msg = f"Day {day_num}: punched on company holiday."
+                    day_warnings.append(hol_msg)
+                    warnings.append(RowProblem(column=col_key, message=hol_msg))
+                elif is_wo_day:
                     worked_on_wo = True
                     wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
                     day_warnings.append(wo_msg)
@@ -556,7 +709,24 @@ async def check_attendance_grid(
                 else:
                     working_minutes = int((clock_out_utc - clock_in_utc).total_seconds() // 60)
                     status_val = "present"
-                    if is_wo_day:
+                    if not is_wo_day and not is_holiday_day and emp_shift is not None:
+                        is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
+                        full_day_mins = int(Decimal(str(emp_shift.full_day_hours)) * 60)
+                        half_day_mins = int(Decimal(str(emp_shift.half_day_hours)) * 60)
+                        if working_minutes < full_day_mins:
+                            status_val = "half_day"
+                            if working_minutes < half_day_mins:
+                                hd_warn = (
+                                    f"Day {day_num}: worked {working_minutes} mins "
+                                    f"(below half-day {emp_shift.half_day_hours}h); marked half_day."
+                                )
+                                day_warnings.append(hd_warn)
+                                warnings.append(RowProblem(column=col_key, message=hd_warn))
+                    if is_holiday_day:
+                        hol_msg = f"Day {day_num}: punched on company holiday."
+                        day_warnings.append(hol_msg)
+                        warnings.append(RowProblem(column=col_key, message=hol_msg))
+                    elif is_wo_day:
                         worked_on_wo = True
                         wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
                         day_warnings.append(wo_msg)
@@ -574,6 +744,7 @@ async def check_attendance_grid(
             elif worker is None and write_action != "error":
                 write_action = "skip"
 
+            day_shift_id = emp_shift.id if (emp_shift is not None and status_val in ("present", "half_day")) else None
             day_previews.append(
                 AttendanceDayPreview(
                     day=day_num,
@@ -581,11 +752,12 @@ async def check_attendance_grid(
                     raw=raw,
                     status=status_val,
                     write_action=write_action,  # type: ignore[arg-type]
+                    shift_id=day_shift_id,
                     clock_in_time=clock_in_utc,
                     clock_out_time=clock_out_utc,
                     working_minutes=working_minutes,
-                    is_late=False,
-                    late_minutes=0,
+                    is_late=is_late,
+                    late_minutes=late_minutes,
                     is_weekly_off_day=is_wo_day,
                     worked_on_weekly_off=worked_on_wo,
                     missing_out_punch=missing_out,
@@ -610,6 +782,7 @@ async def check_attendance_grid(
                 "work_date": d.work_date.isoformat(),
                 "status": d.status,
                 "write_action": d.write_action,
+                "shift_id": str(d.shift_id) if d.shift_id else None,
                 "clock_in_time": d.clock_in_time.isoformat() if d.clock_in_time else None,
                 "clock_out_time": d.clock_out_time.isoformat() if d.clock_out_time else None,
                 "working_minutes": d.working_minutes,
@@ -664,6 +837,7 @@ async def check_attendance_grid(
     totals = _sum_counts(previews)
     day_numbers = [d for _, d in day_cols]
 
+    sorted_holidays = sorted(effective_holiday_dates)
     job.file_name = payload.file_name
     job.total_rows = len(kept_db_rows)
     job.update_existing = payload.replace_imported
@@ -673,8 +847,9 @@ async def check_attendance_grid(
         "detected_month": detected_month,
         "detected_year": detected_year,
         "day_numbers": day_numbers,
-        "weekly_off_days": payload.weekly_off_days,
+        "weekly_off_days": effective_weekly_off_days,
         "weekly_off_pattern": payload.weekly_off_pattern,
+        "holidays": [h.isoformat() for h in sorted_holidays],
         "replace_imported": payload.replace_imported,
         "totals": totals.model_dump(),
     }
@@ -699,10 +874,10 @@ async def check_attendance_grid(
         detected_month=detected_month,
         detected_year=detected_year,
         day_numbers=day_numbers,
-        weekly_off_days=payload.weekly_off_days,
+        weekly_off_days=effective_weekly_off_days,
         weekly_off_pattern=payload.weekly_off_pattern,
         replace_imported=payload.replace_imported,
-        holidays=[],
+        holidays=sorted_holidays,
         employees=previews,
         totals=totals,
     )
@@ -795,6 +970,8 @@ async def write_attendance_rows(
 
             clock_in_dt = _parse_iso_dt(day.get("clock_in_time"))
             clock_out_dt = _parse_iso_dt(day.get("clock_out_time"))
+            shift_id_raw = day.get("shift_id")
+            shift_uuid = uuid.UUID(shift_id_raw) if shift_id_raw else None
             working_minutes = int(day.get("working_minutes") or 0)
             is_late = bool(day.get("is_late", False))
             late_minutes = int(day.get("late_minutes", 0) or 0)
@@ -802,6 +979,7 @@ async def write_attendance_rows(
             status_val = day["status"]
 
             if existing is not None and override == "update":
+                existing.shift_id = shift_uuid
                 existing.status = status_val
                 existing.clock_in_time = clock_in_dt
                 existing.clock_out_time = clock_out_dt
@@ -817,6 +995,7 @@ async def write_attendance_rows(
                     organization_id=actor.organization_id,
                     worker_id=row.worker_id,
                     work_date=work_date,
+                    shift_id=shift_uuid,
                     clock_in_time=clock_in_dt,
                     clock_out_time=clock_out_dt,
                     working_minutes=working_minutes,

@@ -6,7 +6,11 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from dependencies import CurrentActor, DatabaseSession, get_identity_client, require_any_permission, require_permission
 from exceptions import PermissionDeniedError, ValidationFailedError
 from permissions import ATTENDANCE_MANAGE, WORKER_IMPORT
-from schemas.attendance_import import AttendanceImportCheckRequest, AttendanceImportCheckResponse
+from schemas.attendance_import import (
+    AttendanceImportCheckRequest,
+    AttendanceImportCheckResponse,
+    AttendanceImportDefaultsResponse,
+)
 from schemas.worker_import import (
     WorkerImportCheckResponse,
     WorkerImportCreate,
@@ -81,6 +85,20 @@ async def list_worker_imports(
             allowed_kinds.add("attendance")
     jobs = await worker_import.list_imports(session, actor.organization_id, kind, limit, allowed_kinds)
     return [await worker_import.to_response(session, job, _started_by_name(actor, job.started_by)) for job in jobs]
+
+
+@router.get(
+    "/attendance/defaults",
+    response_model=AttendanceImportDefaultsResponse,
+    dependencies=[Depends(require_permission(ATTENDANCE_MANAGE))],
+)
+async def get_attendance_import_defaults(
+    actor: CurrentActor,
+    month: Optional[int] = Query(None, ge=1, le=12),
+    year: Optional[int] = Query(None, ge=2000, le=2100),
+    identity: IdentityClient = Depends(get_identity_client),
+) -> AttendanceImportDefaultsResponse:
+    return await attendance_import.get_month_defaults(identity, actor.organization_id, month, year)
 
 
 @router.post(

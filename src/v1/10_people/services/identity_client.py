@@ -29,6 +29,7 @@ PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 ROLES_PATH = "/api/identity/v1/internal/people/roles"
 ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
+WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
 
 
 ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
@@ -534,6 +535,24 @@ class IdentityClient:
             },
         )
         return ProvisionedUser(user_id=uuid.UUID(body["user_id"]), email=body["email"], status=body["status"])
+
+    async def work_calendars(self, organization_id: uuid.UUID) -> dict[str, Any]:
+        """Working calendars configured for the organization (/internal/work-calendars)."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                WORK_CALENDARS_PATH, params={"organization_id": str(organization_id)}, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise AuthServiceUnavailableError() from exc
+        if response.status_code == 404:
+            problem = response.json() if response.content else {}
+            code = problem.get("code") if isinstance(problem, dict) else None
+            if code == "ORGANIZATION_NOT_FOUND":
+                return {}
+        if response.status_code >= 400:
+            raise _relayed_error(response) or AuthServiceUnavailableError()
+        return response.json()
 
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None,
