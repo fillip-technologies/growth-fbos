@@ -84,12 +84,14 @@ CAN_WRITE_HANDOVERS = Depends(require_permission(permissions.HANDOVER_WRITE))
 CAN_MANAGE_TEMPLATES = Depends(require_permission(permissions.TEMPLATE_MANAGE))
 
 
-async def _task_in_view(task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, request: Request) -> None:
+async def _task_in_view(
+    task_id: uuid.UUID, actor: CurrentActor, session: DatabaseSession, people: People, request: Request
+) -> None:
     """
     A task outside what someone may see (services/views.py) is "not found" for them. Work that
     only came from their team (it is with another team now) is theirs to read, not to change.
     """
-    view = await task_view(session, actor)
+    view = await task_view(session, actor, people=people)
     if view is None:
         return
     if request.method not in ("GET", "HEAD"):
@@ -110,6 +112,7 @@ async def task_filters(
     people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id"),
     unassigned: bool = Query(False, description="Only tasks nobody has taken yet (a team's queue)"),
+    my_team: bool = Query(False, description="Only non-private tasks of everyone reporting to the caller (any depth)"),
     my_teams: bool = Query(False, description="Only tasks of the teams the caller belongs to (with unassigned: their teams' queue)"),
     owning_unit_id: Optional[uuid.UUID] = Query(None),
     include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
@@ -148,9 +151,16 @@ async def task_filters(
         if include_sub_units and owning_unit_id is not None
         else None
     )
+    reporting_ids = (
+        await service.reporting_line_user_ids(people, actor.organization_id, actor.user_id)
+        if my_team
+        else None
+    )
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
+        my_team=my_team,
+        reporting_user_ids=reporting_ids,
         owning_unit_ids=actor.member_unit_ids if my_teams else None,
         owning_unit_id=owning_unit_id,
         include_sub_units=include_sub_units,
@@ -175,7 +185,7 @@ async def task_filters(
         template_code=template_code,
         origin_unit_id=origin_unit_id,
         owning_unit_not=owning_unit_not,
-        view=await task_view(session, actor),
+        view=await task_view(session, actor, people=people, reporting_ids=reporting_ids),
     )
 
 
@@ -344,6 +354,7 @@ async def get_task_activity(
     names: NameUsers,
     session: DatabaseSession,
     actor: CurrentActor,
+    people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id: events on the tasks credited to that person"),
     owning_unit_id: Optional[uuid.UUID] = Query(None, description="Events on this team's tasks"),
     actor_user_id: Optional[uuid.UUID] = Query(None, description="Only what this person did"),
@@ -355,7 +366,7 @@ async def get_task_activity(
     submitted, completed, sent back, cancelled, other status changes and comments. Someone
     else's or a team's activity also needs delivery.performance.read.
     """
-    filters = TaskFilters(view=await task_view(session, actor))
+    filters = TaskFilters(view=await task_view(session, actor, people=people))
     return await names(await task_activity.activity(
         session, actor, filters, assignee, owning_unit_id, actor_user_id, limit, cursor
     ))

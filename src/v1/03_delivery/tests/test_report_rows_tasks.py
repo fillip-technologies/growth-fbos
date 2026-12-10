@@ -14,7 +14,7 @@ from models.task import Task
 from models.task_template import TaskType
 from models.work_unit import WorkUnit
 from models.work_unit_template import WorkUnitType
-from services.identity_client import GRANTS_PATH, ORG_UNITS_PATH, PEOPLE_NAMES_PATH, IdentityClient
+from services.identity_client import GRANTS_PATH, ORG_UNITS_PATH, PEOPLE_NAMES_PATH, PEOPLE_PATH, IdentityClient
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -248,6 +248,8 @@ async def test_task_rows_visibility_rules_readable_names_filters_and_paging(db_s
                 200,
                 json={"data": [units[uid] for uid in request.url.params.get_list("unit_id") if uid in units]},
             )
+        if request.url.path == PEOPLE_PATH:
+            return httpx.Response(200, json={"data": []})
         if request.url.path == PEOPLE_NAMES_PATH:
             people_map = {
                 str(alice): "Alice Dev",

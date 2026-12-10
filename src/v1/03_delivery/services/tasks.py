@@ -235,11 +235,58 @@ def is_personal(task: Task) -> bool:
     return task.owning_unit_id is None and task.created_by is not None and task.created_by == task.assignee_user_id
 
 
+async def _home_unit_for(people: Optional[PeopleDirectory], org_id: uuid.UUID, user_id: Optional[uuid.UUID]) -> Optional[uuid.UUID]:
+    """The employee's home unit from Identity; None when unset or unavailable."""
+    if people is None or user_id is None:
+        return None
+    try:
+        matches = await people.people(org_id, user_id=user_id)
+    except TeamMembersUnavailableError:
+        return None
+    return getattr(matches[0], "home_unit_id", None) if matches else None
+
+
+async def reporting_line_user_ids(
+    people: Optional[PeopleDirectory], org_id: uuid.UUID, manager_user_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """Every active user reporting directly or indirectly to `manager_user_id` at any depth."""
+    if people is None:
+        return frozenset()
+    everyone = await people.people(org_id)
+    children: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for person in everyone:
+        mgr = getattr(person, "manager_user_id", None)
+        if mgr is not None and person.id != mgr:
+            children.setdefault(mgr, []).append(person.id)
+    subordinates: set[uuid.UUID] = set()
+    queue = [manager_user_id]
+    visited = {manager_user_id}
+    while queue:
+        cur = queue.pop(0)
+        for child_id in children.get(cur, ()):
+            if child_id not in visited:
+                visited.add(child_id)
+                subordinates.add(child_id)
+                queue.append(child_id)
+    return frozenset(subordinates)
+
+
+def _non_private_personal_cond() -> ColumnElement[bool]:
+    """Exclude private self-made personal tasks (no team, created by and assigned to the same person)."""
+    return or_(
+        Task.owning_unit_id.is_not(None),
+        Task.created_by.is_(None),
+        Task.assignee_user_id.is_(None),
+        Task.created_by != Task.assignee_user_id,
+    )
+
+
 async def personal_task_rules(actor: Actor, data: TaskCreate, people: PeopleDirectory) -> TaskCreate:
     """
-    A task with no team is its creator's own: assigned to them, optionally with someone else
-    to review it. Without TASK_WRITE (only TASK_PERSONAL) that is the only task someone may
-    create, and not under another task or by role/place.
+    A task with no team:
+    - Without TASK_WRITE (only TASK_PERSONAL), only for themselves, and not under a task or role rule.
+    - When given by someone else (`TASK_WRITE`), counted under the assignee's home team (`W-S1`);
+      if the assignee has no home team (or is unknown), refused as PERSONAL_TASK_OWN_ONLY.
     """
     if not actor.has(permissions.TASK_WRITE) and (
         data.owning_unit_id is not None or data.parent_task_id is not None or data.assignee_rule is not None
@@ -247,6 +294,10 @@ async def personal_task_rules(actor: Actor, data: TaskCreate, people: PeopleDire
         raise PermissionDeniedError(permissions.TASK_WRITE)
     if data.owning_unit_id is None and data.assignee_rule is None:
         if data.assignee_user_id not in (None, actor.user_id):
+            if actor.has(permissions.TASK_WRITE):
+                home_unit = await _home_unit_for(people, actor.organization_id, data.assignee_user_id)
+                if home_unit is not None:
+                    return data.model_copy(update={"owning_unit_id": home_unit})
             raise PersonalTaskOwnOnlyError()
         if data.reviewer_user_id is not None:
             await ensure_reviewer(people, actor.organization_id, actor.user_id, data.reviewer_user_id)
@@ -281,6 +332,9 @@ class TaskFilters:
 
     assignee: Optional[str] = None  # 'me' or a user id
     unassigned: bool = False
+    # My reporting line (everyone under caller, any depth): excludes private self-tasks.
+    my_team: bool = False
+    reporting_user_ids: Optional[frozenset[uuid.UUID]] = None
     # Only tasks these units own (`my_teams`: the units the caller belongs to; empty: none).
     owning_unit_ids: Optional[frozenset[uuid.UUID]] = None
     owning_unit_id: Optional[uuid.UUID] = None
@@ -609,20 +663,29 @@ class TaskView:
     # Tasks that came from these units, wherever they are now (B8): to read only. Writes and
     # workload counts drop them (`for_writing`).
     origin_unit_ids: frozenset[uuid.UUID] = frozenset()
+    # Tasks of people reporting to the caller by manager line (S6-4), excluding private self-tasks.
+    reporting_user_ids: frozenset[uuid.UUID] = frozenset()
+    # Non-superuser company-wide reader: sees all work except other people's private self-tasks.
+    company_wide: bool = False
 
     def for_writing(self) -> "TaskView":
-        return replace(self, origin_unit_ids=frozenset())
+        return replace(self, origin_unit_ids=frozenset(), reporting_user_ids=frozenset())
 
 
 def visible_tasks(view: TaskView) -> ColumnElement[bool]:
-    """Their own tasks, the tasks of the units their read covers, and their teams' queues."""
+    """Their own tasks, the tasks of the units their read covers, their reporting team, and queues."""
     conditions = [own_tasks(view.user_id)]
+    if view.company_wide:
+        conditions.append(_non_private_personal_cond())
+        return or_(*conditions)
     if view.unit_ids:
         conditions.append(Task.owning_unit_id.in_(view.unit_ids))
     if view.queue_unit_ids:
         conditions.append(and_(Task.assignee_user_id.is_(None), Task.owning_unit_id.in_(view.queue_unit_ids)))
     if view.origin_unit_ids:
         conditions.append(Task.origin_unit_id.in_(view.origin_unit_ids))
+    if view.reporting_user_ids:
+        conditions.append(and_(Task.assignee_user_id.in_(view.reporting_user_ids), _non_private_personal_cond()))
     return or_(*conditions)
 
 
@@ -786,6 +849,11 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.assignee_user_id == caller_user_id)
     elif filters.assignee:
         query = query.where(Task.assignee_user_id == _user_id_filter("assignee", filters.assignee))
+    if filters.my_team:
+        if filters.reporting_user_ids:
+            query = query.where(Task.assignee_user_id.in_(filters.reporting_user_ids), _non_private_personal_cond())
+        else:
+            query = query.where(Task.id.is_(None))
     if filters.unassigned:
         query = query.where(Task.assignee_user_id.is_(None))
     if filters.created_by is not None:
@@ -1038,6 +1106,7 @@ async def create_task(
     parent_task = await _get_task(session, org_id, data.parent_task_id) if data.parent_task_id is not None else None
     resolved_work_unit_id = work_unit.id if work_unit else (parent_task.work_unit_id if parent_task and data.subject is None else None)
 
+    effective_owning_unit_id = data.owning_unit_id
     if data.assignee_rule is not None:
         assignee_rule_to_store = data.assignee_rule
         assignee_id = await resolve_assignee_rule(
@@ -1045,7 +1114,7 @@ async def create_task(
             people,
             org_id,
             data.assignee_rule,
-            owning_unit_id=data.owning_unit_id,
+            owning_unit_id=effective_owning_unit_id,
             creator_id=user_id,
             reference_user_id=data.assignee_user_id,
             subject_type=data.subject.type if data.subject else None,
@@ -1054,11 +1123,19 @@ async def create_task(
             revenue=revenue,
             people_hr=people_hr,
         )
+        if effective_owning_unit_id is None and assignee_id is not None and assignee_id != user_id:
+            home_unit = await _home_unit_for(people, org_id, assignee_id)
+            if home_unit is not None:
+                effective_owning_unit_id = home_unit
     else:
         assignee_rule_to_store = None
         assignee_id = data.assignee_user_id
+        if effective_owning_unit_id is None and assignee_id is not None and assignee_id != user_id:
+            home_unit = await _home_unit_for(people, org_id, assignee_id)
+            if home_unit is not None:
+                effective_owning_unit_id = home_unit
         if assignee_id is not None:
-            await ensure_assignable(session, people, org_id, data.owning_unit_id, assignee_id)
+            await ensure_assignable(session, people, org_id, effective_owning_unit_id, assignee_id)
     await _refuse_self_review(session, org_id, assignee_id, data.reviewer_user_id)
 
     task = await _insert_task(
@@ -1072,7 +1149,7 @@ async def create_task(
         work_unit_id=resolved_work_unit_id,
         title=data.title,
         description=data.description,
-        owning_unit_id=data.owning_unit_id,
+        owning_unit_id=effective_owning_unit_id,
         assignee_user_id=assignee_id,
         assignee_rule=assignee_rule_to_store,
         reviewer_user_id=data.reviewer_user_id,
@@ -3724,6 +3801,15 @@ async def create_recurring_task(
             assignee_id = await keep_if_assignable(session, people, rule.organization_id, rule.owning_unit_id, target_assignee)
         else:
             assignee_id = target_assignee
+    effective_owning_unit_id = rule.owning_unit_id
+    if (
+        effective_owning_unit_id is None
+        and assignee_id is not None
+        and (rule.created_by is None or assignee_id != rule.created_by)
+    ):
+        home_unit = await _home_unit_for(people, rule.organization_id, assignee_id)
+        if home_unit is not None:
+            effective_owning_unit_id = home_unit
     reviewer_id = await _still_a_reviewer(people, rule.organization_id, rule.reviewer_user_id, assignee_id)
     task = await _insert_task(
         session,
@@ -3736,7 +3822,7 @@ async def create_recurring_task(
         work_unit_id=rule.subject_id if rule.subject_type == WORK_UNIT_SUBJECT else None,
         title=title[:255],
         description=description,
-        owning_unit_id=rule.owning_unit_id,
+        owning_unit_id=effective_owning_unit_id,
         assignee_user_id=assignee_id,
         assignee_rule=effective_rule,
         reviewer_user_id=reviewer_id,
