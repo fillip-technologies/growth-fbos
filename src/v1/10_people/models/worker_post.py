@@ -44,6 +44,10 @@ class WorkerPost(Base):
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)  # scheduled, active, ended
     role_change_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # The designation (job profile) the post is, and the version of its job description in force when the
+    # post was given it. Empty on posts that were never linked to a designation.
+    job_profile_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    job_description_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # The Identity roles this post gives, as [{"role_code": "...", "scope": "organization" | "department"}].
     # A department scope uses the post's department. Access follows the post: it comes and goes with it.
     role_codes: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
