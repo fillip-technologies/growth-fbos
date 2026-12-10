@@ -356,7 +356,13 @@ async def test_units_are_given_with_their_status_and_never_across_organizations(
     res = await async_client.get(UNITS, params={"organization_id": str(TEST_ORG_ID), "unit_id": [team, str(uuid.uuid4())]})
     assert res.status_code == 200, res.text
     [found] = res.json()["data"]
-    assert (found["id"], found["code"], found["unit_type"], found["status"]) == (team, "SEO", "team", "active")
+    assert (found["id"], found["code"], found["unit_type"], found["status"], found["path"]) == (
+        team,
+        "SEO",
+        "team",
+        "active",
+        f"/{branch}/{department}/{team}/",
+    )
 
 
 @pytest.mark.asyncio
@@ -388,5 +394,12 @@ async def test_units_can_be_looked_up_by_code_case_insensitively(async_client):
     )
     assert res.status_code == 200, res.text
     assert res.json()["data"] == [
-        {"id": dept, "code": "DEL-WEB", "name": "DEL-WEB", "unit_type": "department", "status": "active"}
+        {
+            "id": dept,
+            "code": "DEL-WEB",
+            "name": "DEL-WEB",
+            "unit_type": "department",
+            "status": "active",
+            "path": f"/{branch}/{dept}/",
+        }
     ]

@@ -166,6 +166,7 @@ class UnitRefInternal(BaseModel):
     name: str
     unit_type: Optional[str] = None
     status: str
+    path: Optional[str] = None
 
 
 class UnitsResponse(BaseModel):

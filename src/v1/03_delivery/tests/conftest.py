@@ -79,10 +79,19 @@ class FakePeopleDirectory:
         return {p.id: p.name for p in [*self.everyone, *self.former] if p.id in wanted}
 
     def add_unit(
-        self, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None, code: Optional[str] = None
+        self,
+        name: str,
+        status: str = "active",
+        unit_id: Optional[uuid.UUID] = None,
+        code: Optional[str] = None,
+        parent_id: Optional[uuid.UUID] = None,
+        path: Optional[str] = None,
     ) -> uuid.UUID:
         resolved_code = code or name.upper().replace(" ", "-")
-        unit = OrgUnit(id=unit_id or uuid.uuid4(), name=name, status=status, code=resolved_code)
+        resolved_id = unit_id or uuid.uuid4()
+        parent = self.units.get(parent_id) if parent_id else None
+        resolved_path = path or (f"{parent.path}{resolved_id}/" if parent and parent.path else f"/{resolved_id}/")
+        unit = OrgUnit(id=resolved_id, name=name, status=status, code=resolved_code, path=resolved_path)
         self.units[unit.id] = unit
         self.units_by_code[resolved_code.lower()] = unit
         return unit.id

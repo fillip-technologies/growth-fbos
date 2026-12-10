@@ -65,6 +65,7 @@ from services.tasks import (
     _give_out_by_team_policy,
     _insert_task,
     _start_type_workflow,
+    resolve_scope_path,
     task_type_by_code,
 )
 from services.views import project_view
@@ -332,6 +333,7 @@ async def install_template(
     template, version, structure = await _template_version(session, actor, project, data)
     planned = await _plan_install(session, people, project, structure, data)
     now = datetime.now(timezone.utc)
+    project_scope_path = await resolve_scope_path(people, project.organization_id, project.owning_unit_id)
 
     task_ids: dict[str, uuid.UUID] = {}
     for seq, item in enumerate(planned, start=1):
@@ -362,7 +364,10 @@ async def install_template(
             last_rank: Optional[str] = None
             for task in (t for t in item.tasks if t.stage_key == stage.key):
                 last_rank = rank_between(last_rank, None)
-                made = await _install_task(session, people, actor, project, milestone, column, last_rank, task, now)
+                made = await _install_task(
+                    session, people, actor, project, milestone, column, last_rank, task, now,
+                    scope_path=project_scope_path,
+                )
                 task_ids[task.template.key] = made.id
 
     for task in structure.tasks():
@@ -389,6 +394,8 @@ async def _install_task(
     rank: str,
     task: _PlannedTask,
     now: datetime,
+    *,
+    scope_path: Optional[str] = None,
 ) -> Task:
     made = await _insert_task(
         session, project.organization_id, actor.user_id,
@@ -399,6 +406,7 @@ async def _install_task(
         priority=task.priority, start_at=task.start_at, due_at=task.due_at, estimate_minutes=task.estimate_minutes,
         parent_task_id=None, attributes={}, source="template", created_at=now,
         checklist=[(item.text, bool(item.mandatory)) for item in task.template.checklist],
+        scope_path=scope_path,
     )
     made.milestone_id = milestone.id
     made.board_column_id = column.id

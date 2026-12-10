@@ -78,6 +78,7 @@ from services.tasks import (
     enter_task_stage,
     governing_stage,
     open_required_stage_tasks,
+    resolve_scope_path,
     stage_entry_issues,
     workflow_step_waits,
 )
@@ -116,7 +117,11 @@ async def _subject_exists(session: AsyncSession, org_id: uuid.UUID, subject_type
 
 
 async def start_workflow_instance(
-    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: WorkflowInstanceStart
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: WorkflowInstanceStart,
+    people: Optional[PeopleDirectory] = None,
 ) -> WorkflowInstanceResponse:
     # Projects no longer run workflows; runs started before stay as they were.
     if data.subject.type == WORK_UNIT_SUBJECT:
@@ -167,7 +172,7 @@ async def start_workflow_instance(
         )
     ).scalars().first()
     if start_stage:
-        await _enter_stage(session, instance, start_stage, via_transition_id=None)
+        await _enter_stage(session, instance, start_stage, via_transition_id=None, people=people, user_id=user_id)
 
     return await _instance_response(session, instance)
 
@@ -239,11 +244,18 @@ async def _enter_stage(
         stage_run.status = "completed"
         return stage_run
 
-    await _create_stage_tasks(session, instance, stage, stage_run)
+    await _create_stage_tasks(session, instance, stage, stage_run, people=people)
     return stage_run
 
 
-async def _create_stage_tasks(session: AsyncSession, instance: WorkflowInstance, stage: Stage, stage_run: StageRun) -> None:
+async def _create_stage_tasks(
+    session: AsyncSession,
+    instance: WorkflowInstance,
+    stage: Stage,
+    stage_run: StageRun,
+    *,
+    people: Optional[PeopleDirectory] = None,
+) -> None:
     stage_tasks = (
         await session.execute(select(StageTaskTemplate).where(StageTaskTemplate.stage_id == stage.id))
     ).scalars().all()
@@ -268,6 +280,7 @@ async def _create_stage_tasks(session: AsyncSession, instance: WorkflowInstance,
         or (work_unit.owning_unit_id if work_unit else None)
         or (subject_task.owning_unit_id if subject_task else None)
     )
+    unit_scope_path = await resolve_scope_path(people, instance.organization_id, owning_unit_id)
 
     for stage_task in stage_tasks:
         # Publishing checks every template exists; one removed since is skipped.
@@ -284,6 +297,7 @@ async def _create_stage_tasks(session: AsyncSession, instance: WorkflowInstance,
             subject_id=instance.subject_id,
             work_unit_id=work_unit.id if work_unit else (subject_task.work_unit_id if subject_task else None),
             owning_unit_id=owning_unit_id,
+            scope_path=unit_scope_path,
             assignee_user_id=_uuid_or_none((stage_task.assignee_selector or {}).get("user_id")),
             due_at=due_at,
             workflow_instance_id=instance.id,

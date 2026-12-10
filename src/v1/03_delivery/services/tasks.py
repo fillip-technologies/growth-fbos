@@ -23,6 +23,7 @@ Simplification notes:
     queue isn't checked against the team (as ASSIGNEE_NOT_IN_UNIT isn't).
 """
 
+import logging
 import re
 import uuid
 from dataclasses import dataclass, replace
@@ -48,6 +49,7 @@ from exceptions import (
     NotHandoverSenderError,
     NotAssigneeError,
     NotReviewerError,
+    OrgUnitsUnavailableError,
     PersonalTaskOwnOnlyError,
     PermissionDeniedError,
     PreconditionRequiredError,
@@ -197,6 +199,29 @@ def _works_on(actor: Actor, task: Task) -> bool:
 def is_own_personal(actor: Actor, task: Task) -> bool:
     """The caller's own personal task: no team, created by and assigned to them."""
     return task.owning_unit_id is None and task.created_by == actor.user_id and task.assignee_user_id == actor.user_id
+
+
+logger = logging.getLogger(__name__)
+_UNSET_SCOPE_PATH = object()
+
+
+async def resolve_scope_path(
+    people: Optional[Any],
+    org_id: uuid.UUID,
+    owning_unit_id: Optional[uuid.UUID],
+) -> Optional[str]:
+    """Resolve the unit's Identity path (`/.../`) for `tasks.scope_path`; None when personal or unknown."""
+    if owning_unit_id is None or people is None or not hasattr(people, "org_units"):
+        return None
+    try:
+        units = await people.org_units(org_id, [owning_unit_id])
+    except OrgUnitsUnavailableError:
+        logger.warning("Could not resolve scope_path for unit %s", owning_unit_id, exc_info=True)
+        return None
+    unit = units.get(owning_unit_id)
+    if unit is None or not unit.path:
+        return None
+    return unit.path[:255] if len(unit.path) > 255 else unit.path
 
 
 def is_personal(task: Task) -> bool:
@@ -985,6 +1010,7 @@ async def create_task(
         ),
         checklist=[(item.text, item.mandatory if item.mandatory is not None else True) for item in data.checklist or []],
         origin_unit_id=origin_unit_id,
+        people=people,
     )
     if task.assignee_user_id is not None:
         notify.assigned(session, task, user_id)
@@ -1043,6 +1069,8 @@ async def _insert_task(
     created_at: datetime,
     checklist: list[tuple[str, bool]],
     origin_unit_id: Optional[uuid.UUID] = None,
+    people: Optional[PeopleDirectory] = None,
+    scope_path: Any = _UNSET_SCOPE_PATH,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
@@ -1052,6 +1080,11 @@ async def _insert_task(
     if due_at is None and sla_due is not None:
         due_at = sla_due
         attributes = {**attributes, "due_from_sla": True}
+    resolved_scope_path = (
+        await resolve_scope_path(people, org_id, owning_unit_id)
+        if scope_path is _UNSET_SCOPE_PATH
+        else scope_path
+    )
     status_value = "assigned" if assignee_user_id else "open"
 
     task = Task(
@@ -1065,6 +1098,7 @@ async def _insert_task(
         description=description,
         owning_unit_id=owning_unit_id,
         origin_unit_id=origin_unit_id or owning_unit_id,
+        scope_path=resolved_scope_path,
         assignee_user_id=assignee_user_id,
         reviewer_user_id=reviewer_user_id,
         task_type_id=task_type.id,
@@ -1114,9 +1148,16 @@ async def create_stage_task(
     workflow_instance_id: uuid.UUID,
     stage_run_id: uuid.UUID,
     required: bool,
+    people: Optional[PeopleDirectory] = None,
+    scope_path: Any = _UNSET_SCOPE_PATH,
 ) -> Task:
     """A task a workflow creates when a stage is entered, from one of the organization's task
     templates. Nobody created it, so it has no creator; `required` ones hold the stage open."""
+    resolved_scope_path = (
+        await resolve_scope_path(people, organization_id, owning_unit_id)
+        if scope_path is _UNSET_SCOPE_PATH
+        else scope_path
+    )
     status_value = "assigned" if assignee_user_id else "open"
     task = Task(
         organization_id=organization_id,
@@ -1131,6 +1172,7 @@ async def create_stage_task(
         description=template.description,
         owning_unit_id=owning_unit_id,
         origin_unit_id=owning_unit_id,
+        scope_path=resolved_scope_path,
         assignee_user_id=assignee_user_id,
         task_type_id=template.task_type_id,
         template_id=template.id,
@@ -1547,6 +1589,7 @@ async def enter_task_stage(
     if moved:
         await _end_assignments(session, task.id, "assignee", reason)
         task.owning_unit_id = unit_id
+        task.scope_path = await resolve_scope_path(people, task.organization_id, unit_id)
         task.assignee_user_id = None
     given_back = await _give_back_rework(session, people, task, stage)
     if stage.sla_minutes:
@@ -1851,7 +1894,7 @@ async def submit_task(
         # Submitting never fails over the follow-up: if its person no longer qualifies, the team gets it.
         follow_up_assignee = await keep_if_assignable(session, people, org_id, task.owning_unit_id, task.assignee_user_id)
         follow_up = await _schedule_follow_up(
-            session, org_id, user_id, task, task_type, profile, follow_up_at, follow_up_assignee
+            session, org_id, user_id, task, task_type, profile, follow_up_at, follow_up_assignee, people=people
         )
         await _give_out_by_team_policy(session, people, org_id, follow_up)
         task.attributes = {**attrs, "follow_up_task_id": str(follow_up.id)}
@@ -1931,6 +1974,8 @@ async def _schedule_follow_up(
     profile: Profile,
     due_at: datetime,
     assignee_user_id: Optional[uuid.UUID],
+    *,
+    people: Optional[PeopleDirectory] = None,
 ) -> Task:
     """
     The next touch of a cadence: same kind of task, same subject and team, one step on. It goes
@@ -1966,6 +2011,12 @@ async def _schedule_follow_up(
         source="followup",
         created_at=datetime.now(timezone.utc),
         checklist=[],
+        people=people,
+        scope_path=(
+            task.scope_path
+            if (task.scope_path is not None or task.owning_unit_id is None)
+            else _UNSET_SCOPE_PATH
+        ),
     )
 
 
@@ -2510,7 +2561,12 @@ async def _handover_subject(
 
 
 async def _move_to_receiving_unit(
-    session: AsyncSession, org_id: uuid.UUID, handover: Handover, user_id: uuid.UUID, assignee_user_id: Optional[uuid.UUID]
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    handover: Handover,
+    user_id: uuid.UUID,
+    assignee_user_id: Optional[uuid.UUID],
+    people: Optional[PeopleDirectory] = None,
 ) -> Optional[Task]:
     """
     An accepted handover makes the receiving unit the owner of the work. When the accepting side
@@ -2525,6 +2581,8 @@ async def _move_to_receiving_unit(
         raise ValidationFailedError("assignee_user_id", "Only a handed-over task takes an assignee")
     now = datetime.now(timezone.utc)
     handed_over.owning_unit_id = handover.to_unit_id
+    if hasattr(handed_over, "scope_path"):
+        handed_over.scope_path = await resolve_scope_path(people, org_id, handover.to_unit_id)
     handed_over.version += 1
     handed_over.updated_at = now
     if not isinstance(handed_over, Task):
@@ -2580,7 +2638,9 @@ async def accept_handover(
     if handover.mode == "link":
         await _link_child_task(session, people, org_id, handover, user_id, data.assignee_user_id)
     else:
-        task = await _move_to_receiving_unit(session, org_id, handover, user_id, data.assignee_user_id)
+        task = await _move_to_receiving_unit(
+            session, org_id, handover, user_id, data.assignee_user_id, people=people
+        )
         if task is not None:
             # Back in a queue (not waiting for review): the receiving team's policy may give it out.
             await _give_out_by_team_policy(session, people, org_id, task)
@@ -2617,6 +2677,7 @@ async def _link_child_task(
         parent_task_id=original.id, attributes={"labels": list((original.attributes or {}).get("labels", []))},
         source="handover", created_at=datetime.now(timezone.utc), checklist=[],
         origin_unit_id=handover.from_unit_id,
+        people=people,
     )
     handover.child_task_id = child.id
     if child.assignee_user_id is not None:
@@ -3045,6 +3106,7 @@ async def create_recurring_task(
         source="recurring",
         created_at=now,
         checklist=[(item["text"], item.get("mandatory", True)) for item in template.checklist or []],
+        people=people,
     )
     task.template_id = template.id
     await _give_out_by_team_policy(session, people, rule.organization_id, task)

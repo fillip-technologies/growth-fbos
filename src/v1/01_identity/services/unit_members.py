@@ -88,7 +88,10 @@ async def org_units(session: AsyncSession, organization_id: uuid.UUID, unit_ids:
         )
     ).scalars().all()
     return UnitsResponse(
-        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+        data=[
+            UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status, path=u.path)
+            for u in rows
+        ]
     )
 
 
@@ -105,7 +108,10 @@ async def org_units_by_code(session: AsyncSession, organization_id: uuid.UUID, c
         )
     ).scalars().all()
     return UnitsResponse(
-        data=[UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status) for u in rows]
+        data=[
+            UnitRefInternal(id=u.id, code=u.code, name=u.name, unit_type=u.unit_type, status=u.status, path=u.path)
+            for u in rows
+        ]
     )
 
 

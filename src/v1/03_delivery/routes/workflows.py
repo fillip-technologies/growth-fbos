@@ -231,11 +231,12 @@ async def start_workflow_instance(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    people: People,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> WorkflowInstanceResponse:
     """Start a workflow instance."""
-    instance = await instances.start_workflow_instance(session, org_id, user_id, payload)
+    instance = await instances.start_workflow_instance(session, org_id, user_id, payload, people=people)
     await session.commit()
     response.headers["ETag"] = f'"{instance.version}"'
     return instance

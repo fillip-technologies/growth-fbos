@@ -50,6 +50,7 @@ class OrgUnit:
     name: str
     status: str
     code: str = ""
+    path: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -270,7 +271,13 @@ class IdentityClient:
             raise OrgUnitsUnavailableError()
         try:
             return {
-                uuid.UUID(u["id"]): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u.get("code", ""))
+                uuid.UUID(u["id"]): OrgUnit(
+                    id=uuid.UUID(u["id"]),
+                    name=u["name"],
+                    status=u["status"],
+                    code=u.get("code", ""),
+                    path=u.get("path"),
+                )
                 for u in response.json()["data"]
             }
         except (ValueError, KeyError, TypeError) as exc:
@@ -316,7 +323,13 @@ class IdentityClient:
             raise OrgUnitsUnavailableError()
         try:
             return {
-                u["code"].lower(): OrgUnit(id=uuid.UUID(u["id"]), name=u["name"], status=u["status"], code=u["code"])
+                u["code"].lower(): OrgUnit(
+                    id=uuid.UUID(u["id"]),
+                    name=u["name"],
+                    status=u["status"],
+                    code=u["code"],
+                    path=u.get("path"),
+                )
                 for u in response.json()["data"]
             }
         except (ValueError, KeyError, TypeError) as exc:
