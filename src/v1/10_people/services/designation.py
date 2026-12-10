@@ -6,6 +6,9 @@ them (the same name "Add from users" uses) and follows it when it changes. That 
 or a profile is opened, at most every `designation_refresh_minutes` per person, and in the background
 worker, so the two never disagree for long. Someone without a login keeps the designation they were given.
 A user with no role in Identity keeps the designation they have.
+
+Except when their primary post is linked to a designation (a job profile, services/job_descriptions.py):
+then the designation is that job profile's title, and Identity's role no longer changes it.
 """
 
 import logging
@@ -19,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from exceptions import ConflictError
 from models.worker import Worker, WorkerTimelineEvent
+from models.worker_post import WorkerPost
 from services.identity_client import IdentityClient, IdentityEmployee
 from services.identity_sync import queue_sync
 from services.posts import sync_primary_post
@@ -83,12 +87,27 @@ async def refresh_designations(
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(minutes=settings.designation_refresh_minutes)
     due = [worker for worker in workers if _is_due(worker, cutoff)]
+
+    # A primary post linked to a designation (job profile) gives the designation; Identity's role does not.
+    linked = set(
+        (
+            await session.execute(
+                select(WorkerPost.worker_id).where(
+                    WorkerPost.worker_id.in_([w.id for w in due]),
+                    WorkerPost.post_type == "primary",
+                    WorkerPost.status == "active",
+                    WorkerPost.job_profile_id.is_not(None),
+                )
+            )
+        ).scalars().all()
+    ) if due else set()
+
+    changed = 0
+    checked: list = [worker.id for worker in due if worker.id in linked]
+    due = [worker for worker in due if worker.id not in linked]
     by_organization: dict = {}
     for worker in due:
         by_organization.setdefault(worker.organization_id, []).append(worker)
-
-    changed = 0
-    checked: list = []
     for organization_id, group in by_organization.items():
         for start in range(0, len(group), IDENTITY_PAGE):
             chunk = group[start : start + IDENTITY_PAGE]

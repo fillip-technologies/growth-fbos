@@ -51,6 +51,7 @@ class JobRequisitionResponse(BaseModel):
     openings_count: int
     filled_count: int
     job_description: Optional[str] = None
+    job_description_id: Optional[uuid.UUID] = None  # the designation's job description version it was made from
     target_start_date: Optional[date] = None
     status: str
     created_at: datetime

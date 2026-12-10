@@ -28,6 +28,7 @@ from schemas.recruitment import (
 )
 from services.codes import next_requisition_code
 from services.outbox_tasks import queue_linked_task, queue_linked_task_close
+import services.job_descriptions as job_descriptions
 
 
 async def create_requisition(
@@ -36,6 +37,8 @@ async def create_requisition(
     data: JobRequisitionCreate,
 ) -> JobRequisition:
     req_code = await next_requisition_code(session, organization_id)
+    # With job descriptions on, an opening for a seat starts from its designation's job description.
+    seat_jd = await job_descriptions.for_position(session, organization_id, data.position_id)
     req = JobRequisition(
         organization_id=organization_id,
         requisition_code=req_code,
@@ -47,7 +50,8 @@ async def create_requisition(
         hiring_manager_id=data.hiring_manager_id,
         recruiter_id=data.recruiter_id,
         openings_count=data.openings_count,
-        job_description=data.job_description,
+        job_description=data.job_description or (job_descriptions.as_text(seat_jd) if seat_jd else None),
+        job_description_id=seat_jd.id if seat_jd else None,
         target_start_date=data.target_start_date,
         status="open",
     )

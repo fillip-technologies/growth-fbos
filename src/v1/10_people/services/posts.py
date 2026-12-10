@@ -32,7 +32,10 @@ SHARING_TYPES = (PRIMARY, CONCURRENT)  # these split the person's working time
 FULL_TIME = Decimal(100)
 
 # Fields a new version of a post carries over from the one it replaces.
-CARRIED_FIELDS = ("post_type", "title", "unit_id", "position_id", "manager_id", "time_share", "monthly_allowance", "role_codes")
+CARRIED_FIELDS = (
+    "post_type", "title", "unit_id", "position_id", "manager_id", "time_share", "monthly_allowance", "role_codes",
+    "job_profile_id", "job_description_id",
+)
 
 
 # --- Rules ----------------------------------------------------------------------------------------
@@ -152,6 +155,8 @@ async def to_responses(session: AsyncSession, actor: Actor, posts: list[WorkerPo
             "status": p.status,
             "role_change_id": p.role_change_id,
             "role_codes": p.role_codes or [],
+            "job_profile_id": p.job_profile_id,
+            "job_description_id": p.job_description_id,
         }
         for p in posts
     ]

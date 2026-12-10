@@ -15,6 +15,7 @@ from schemas.position import (
     PositionResponse,
 )
 import services.position_service as service
+from services.job_descriptions import can_write, profile_summaries
 
 router = APIRouter(tags=["positions"])
 
@@ -77,9 +78,20 @@ async def list_job_profiles(
     org_id: OrgId,
     actor: CurrentActor,
 ):
-    """List corporate job profiles. A profile's band shows its salary range only to those who may read pay bands."""
+    """
+    List corporate job profiles. A profile's band shows its salary range only to those who may read pay bands.
+    Each carries its job description's published (and, for those who write them, draft) version and how many hold it.
+    """
     show_amounts = _may_read_pay_bands(actor)
-    return [_profile_response(profile, show_amounts) for profile in await service.list_job_profiles(session, org_id)]
+    summaries = await profile_summaries(session, org_id)
+    drafts_visible = can_write(actor)
+    responses = []
+    for profile in await service.list_job_profiles(session, org_id):
+        summary = dict(summaries.get(profile.id, {}))
+        if not drafts_visible:
+            summary.pop("draft_version", None)
+        responses.append(_profile_response(profile, show_amounts).model_copy(update=summary))
+    return responses
 
 
 @router.post("/positions", response_model=PositionResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_MANAGE, permissions.RECRUITMENT_MANAGE))])
