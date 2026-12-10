@@ -94,10 +94,12 @@ IN_VIEW = Depends(_task_in_view)
 async def task_filters(
     actor: CurrentActor,
     session: DatabaseSession,
+    people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id"),
     unassigned: bool = Query(False, description="Only tasks nobody has taken yet (a team's queue)"),
     my_teams: bool = Query(False, description="Only tasks of the teams the caller belongs to (with unassigned: their teams' queue)"),
     owning_unit_id: Optional[uuid.UUID] = Query(None),
+    include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
     personal: bool = Query(False, description="Only personal tasks: no team, kept by the person who created them"),
     status_: Optional[list[str]] = Query(None, alias="status"),
     priority: Optional[str] = Query(None),
@@ -128,11 +130,18 @@ async def task_filters(
     if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
         raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
     resolved_project_id = project_id if project_id is not None else work_unit_id
+    owning_unit_scope_path = (
+        await service.resolve_scope_path(people, actor.organization_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
     return TaskFilters(
         assignee=assignee,
         unassigned=unassigned,
         owning_unit_ids=actor.member_unit_ids if my_teams else None,
         owning_unit_id=owning_unit_id,
+        include_sub_units=include_sub_units,
+        owning_unit_scope_path=owning_unit_scope_path,
         personal=personal,
         statuses=status_,
         priority=priority,
@@ -239,10 +248,24 @@ async def get_tasks_summary(
     session: DatabaseSession,
     org_id: OrgId,
     caller_user_id: UserId,
+    people: People,
     owning_unit_id: Optional[uuid.UUID] = Query(None, description="Only the tasks this team owns"),
+    include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
 ) -> dict:
     """The caller's own counts: open, due today, overdue, waiting for their review, and given by them still in progress."""
-    return await service.get_tasks_summary(session, org_id, caller_user_id, owning_unit_id)
+    scope_path = (
+        await service.resolve_scope_path(people, org_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
+    return await service.get_tasks_summary(
+        session,
+        org_id,
+        caller_user_id,
+        owning_unit_id,
+        include_sub_units=include_sub_units,
+        owning_unit_scope_path=scope_path,
+    )
 
 
 @router.get("/tasks/stats", response_model=TaskStats, dependencies=[CAN_READ])

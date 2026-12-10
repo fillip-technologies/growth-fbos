@@ -276,6 +276,8 @@ class TaskFilters:
     # Only tasks these units own (`my_teams`: the units the caller belongs to; empty: none).
     owning_unit_ids: Optional[frozenset[uuid.UUID]] = None
     owning_unit_id: Optional[uuid.UUID] = None
+    include_sub_units: bool = False
+    owning_unit_scope_path: Optional[str] = None
     # Only personal tasks: no team, and someone created them (a workflow's team-less tasks aren't).
     personal: bool = False
     statuses: Optional[list[str]] = None
@@ -725,6 +727,22 @@ async def list_tasks(
     return PageResponse(data=await _task_responses(session, rows), page=page)
 
 
+def owning_unit_condition(
+    owning_unit_id: Optional[uuid.UUID],
+    *,
+    include_sub_units: bool = False,
+    scope_path: Optional[str] = None,
+) -> Optional[ColumnElement[bool]]:
+    if owning_unit_id is None:
+        return None
+    if include_sub_units and scope_path:
+        return or_(
+            Task.owning_unit_id == owning_unit_id,
+            Task.scope_path.startswith(scope_path),
+        )
+    return Task.owning_unit_id == owning_unit_id
+
+
 def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskFilters):
     query = select(Task).where(Task.organization_id == org_id)
     if filters.view is not None:
@@ -755,8 +773,13 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.template_id.in_(templates))
     if filters.owning_unit_ids is not None:
         query = query.where(Task.owning_unit_id.in_(filters.owning_unit_ids))
-    if filters.owning_unit_id is not None:
-        query = query.where(Task.owning_unit_id == filters.owning_unit_id)
+    unit_cond = owning_unit_condition(
+        filters.owning_unit_id,
+        include_sub_units=filters.include_sub_units,
+        scope_path=filters.owning_unit_scope_path,
+    )
+    if unit_cond is not None:
+        query = query.where(unit_cond)
     if filters.personal:
         query = query.where(Task.owning_unit_id.is_(None), Task.created_by.is_not(None))
     if filters.statuses:
@@ -3119,23 +3142,34 @@ async def create_recurring_task(
 
 
 async def get_tasks_summary(
-    session: AsyncSession, org_id: uuid.UUID, caller_user_id: uuid.UUID, owning_unit_id: Optional[uuid.UUID] = None
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    caller_user_id: uuid.UUID,
+    owning_unit_id: Optional[uuid.UUID] = None,
+    *,
+    include_sub_units: bool = False,
+    owning_unit_scope_path: Optional[str] = None,
 ) -> dict:
     """
     The caller's own counts for Home: open work assigned to them (and of it, due today and
     overdue), work waiting for their review, and work they gave someone else that is still open.
-    With `owning_unit_id`, only that team's tasks. Only their own tasks are counted, so no view
-    rule is needed.
+    With `owning_unit_id`, only that team's tasks (and sub-units when `include_sub_units`).
+    Only their own tasks are counted, so no view rule is needed.
     """
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, 0, 0, 0, tzinfo=timezone.utc)
     today_end = datetime(now.year, now.month, now.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
     open_statuses = sorted(_OPEN_TASK_STATUSES)
+    unit_cond = owning_unit_condition(
+        owning_unit_id,
+        include_sub_units=include_sub_units,
+        scope_path=owning_unit_scope_path,
+    )
 
     async def count(*conditions: ColumnElement[bool]) -> int:
         query = select(func.count(Task.id)).where(Task.organization_id == org_id, *conditions)
-        if owning_unit_id is not None:
-            query = query.where(Task.owning_unit_id == owning_unit_id)
+        if unit_cond is not None:
+            query = query.where(unit_cond)
         return int((await session.execute(query)).scalar_one() or 0)
 
     mine_open = (Task.assignee_user_id == caller_user_id, Task.status.in_(open_statuses))
