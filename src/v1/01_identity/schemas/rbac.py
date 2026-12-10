@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 import uuid
 
@@ -229,6 +229,9 @@ class EmployeeRef(BaseModel):
     employee_code: Optional[str] = None
     manager_user_id: Optional[uuid.UUID] = None
     home_unit_id: Optional[uuid.UUID] = None
+    date_of_joining: Optional[date] = None
+    invitation_accepted_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
     # In the order they were applied, so the first is the user's main role.
     roles: list[EmployeeRole] = []
 

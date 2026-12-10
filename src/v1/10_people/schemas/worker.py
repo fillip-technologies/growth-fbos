@@ -40,6 +40,8 @@ class WorkerBase(BaseModel):
     confirmation_date: Optional[date] = None
     resignation_date: Optional[date] = None
     last_working_date: Optional[date] = None
+    joining_date_needs_check: Optional[bool] = None
+    needs_completion: Optional[bool] = None
 
 
 
@@ -76,6 +78,8 @@ class WorkerUpdate(BaseModel):
     confirmation_date: Optional[date] = None
     resignation_date: Optional[date] = None
     last_working_date: Optional[date] = None
+    joining_date_needs_check: Optional[bool] = None
+    needs_completion: Optional[bool] = None
 
 
 class TimelineEventCreate(BaseModel):
@@ -116,6 +120,10 @@ class WorkerResponse(WorkerBase):
     name: str = ""
     # Posts held besides the primary one ("+1 more" in lists).
     extra_post_count: int = 0
+    joining_date_needs_check: bool = False
+    needs_completion: bool = False
+    completion_note: Optional[str] = None
+    identity_sync_status: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -145,6 +153,8 @@ class ImportableUser(BaseModel):
     employee_code: Optional[str] = None
     unit_id: Optional[uuid.UUID] = None
     manager_user_id: Optional[uuid.UUID] = None
+    date_of_joining: Optional[date] = None
+    invitation_accepted_at: Optional[datetime] = None
     # The user's roles in Identity, and the designation they give: the same, so the two never disagree.
     roles: List[str] = []
     designation: Optional[str] = None

@@ -6,6 +6,7 @@ import permissions
 import services.identity_sync as identity_sync
 from dependencies import CurrentActor, DatabaseSession, require_permission, worker_in_reach
 from schemas.identity_sync import IdentitySyncStatus
+from services.role_change_worker import trigger_identity_sync
 from services.worker_documents import ensure_worker
 
 router = APIRouter(tags=["identity-sync"])
@@ -34,4 +35,6 @@ async def request_identity_sync(session: DatabaseSession, actor: CurrentActor, w
     worker = await ensure_worker(session, actor.organization_id, worker_id)
     await identity_sync.queue_sync(session, worker)
     await session.commit()
+    if worker.user_id is not None:
+        trigger_identity_sync()
     return await identity_sync.sync_status(session, worker)

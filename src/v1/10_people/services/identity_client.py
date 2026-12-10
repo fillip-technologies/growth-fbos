@@ -9,6 +9,7 @@ which organization they act in and the permissions they hold.
 """
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Optional
 import uuid
 
@@ -98,6 +99,9 @@ class IdentityEmployee:
     employee_code: Optional[str] = None
     manager_user_id: Optional[uuid.UUID] = None
     home_unit_id: Optional[uuid.UUID] = None
+    date_of_joining: Optional[date] = None
+    invitation_accepted_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
     roles: tuple[EmployeeRole, ...] = ()  # earliest first: the first is the main role
 
 
@@ -352,6 +356,13 @@ class IdentityClient:
                     employee_code=row.get("employee_code"),
                     manager_user_id=uuid.UUID(row["manager_user_id"]) if row.get("manager_user_id") else None,
                     home_unit_id=uuid.UUID(row["home_unit_id"]) if row.get("home_unit_id") else None,
+                    date_of_joining=date.fromisoformat(row["date_of_joining"]) if row.get("date_of_joining") else None,
+                    invitation_accepted_at=(
+                        datetime.fromisoformat(row["invitation_accepted_at"])
+                        if row.get("invitation_accepted_at")
+                        else None
+                    ),
+                    created_at=datetime.fromisoformat(row["created_at"]) if row.get("created_at") else None,
                     roles=tuple(EmployeeRole(code=role["code"], name=role["name"]) for role in row.get("roles", [])),
                 )
                 for row in body["data"]
@@ -458,6 +469,12 @@ class IdentityClient:
         headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
         body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
         return {uuid.UUID(row["id"]): row["timezone"] for row in body["data"] if row.get("timezone")}
+
+    async def active_organizations(self) -> list[tuple[uuid.UUID, Optional[str]]]:
+        """Every active organization id and its IANA timezone from identity's /internal/organizations."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
+        return [(uuid.UUID(row["id"]), row.get("timezone")) for row in body.get("data", [])]
 
     async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
         if not codes:

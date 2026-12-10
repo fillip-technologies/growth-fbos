@@ -1,12 +1,15 @@
 import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from exceptions import ConflictError, ValidationFailedError, WorkerNotFoundError
+from models.identity_sync import WorkerIdentitySync
 from models.worker import Worker, WorkerDocument, WorkerTimelineEvent
 from schemas.common import PageMeta
 from schemas.worker import (
@@ -27,7 +30,7 @@ from services.pagination import paginate
 from services.posts import extra_post_counts, start_primary_post, sync_primary_post
 
 
-def _worker_to_response(w: Worker) -> dict:
+def _worker_to_response(w: Worker, identity_sync_status: Optional[str] = None) -> dict:
     d = {
         "id": w.id,
         "organization_id": w.organization_id,
@@ -57,10 +60,37 @@ def _worker_to_response(w: Worker) -> dict:
         "confirmation_date": w.confirmation_date,
         "resignation_date": w.resignation_date,
         "last_working_date": w.last_working_date,
+        "joining_date_needs_check": w.joining_date_needs_check,
+        "needs_completion": w.needs_completion,
+        "completion_note": w.completion_note,
+        "identity_sync_status": identity_sync_status,
         "created_at": w.created_at,
         "updated_at": w.updated_at,
     }
     return d
+
+
+async def _sync_statuses(session: AsyncSession, workers: list[Worker]) -> dict[uuid.UUID, str]:
+    linked_ids = [w.id for w in workers if w.user_id is not None]
+    states: dict[uuid.UUID, WorkerIdentitySync] = {}
+    if linked_ids:
+        rows = (
+            await session.execute(select(WorkerIdentitySync).where(WorkerIdentitySync.worker_id.in_(linked_ids)))
+        ).scalars().all()
+        states = {row.worker_id: row for row in rows}
+    result: dict[uuid.UUID, str] = {}
+    for w in workers:
+        if w.user_id is None:
+            result[w.id] = "not_linked"
+        elif w.id not in states:
+            result[w.id] = "not_synced"
+        else:
+            state = states[w.id]
+            result[w.id] = (
+                {"failed": "failed", "pending": "pending"}.get(state.status)
+                or ("drift" if state.drift else "in_sync")
+            )
+    return result
 
 
 async def create_worker(
@@ -236,6 +266,13 @@ async def update_worker(
         )
     update_dict.pop("designation", None)
 
+    if "date_of_joining" in update_dict and "joining_date_needs_check" not in update_dict:
+        update_dict["joining_date_needs_check"] = False
+    if update_dict.get("needs_completion") is False:
+        update_dict["completion_note"] = None
+        if "joining_date_needs_check" not in update_dict:
+            update_dict["joining_date_needs_check"] = False
+
     for field, val in update_dict.items():
         setattr(worker, field, val)
 
@@ -274,6 +311,7 @@ async def list_workers(
     cursor: Optional[str] = None,
     user_ids: Optional[list[uuid.UUID]] = None,
     has_login: Optional[bool] = None,
+    needs_completion: Optional[bool] = None,
     identity: Optional[IdentityClient] = None,
     scope: Optional[ColumnElement[bool]] = None,
 ) -> tuple[list[dict], PageMeta]:
@@ -284,6 +322,13 @@ async def list_workers(
         stmt = stmt.where(Worker.user_id.in_(user_ids))
     if has_login is not None:
         stmt = stmt.where(Worker.user_id.is_not(None) if has_login else Worker.user_id.is_(None))
+    if needs_completion is True:
+        stmt = stmt.where(
+            Worker.status != "exited",
+            or_(Worker.needs_completion.is_(True), Worker.joining_date_needs_check.is_(True)),
+        )
+    elif needs_completion is False:
+        stmt = stmt.where(Worker.needs_completion.is_(False), Worker.joining_date_needs_check.is_(False))
     if unit_id:
         stmt = stmt.where(Worker.unit_id == unit_id)
     if status:
@@ -306,7 +351,11 @@ async def list_workers(
     if identity is not None:
         await refresh_designations(session, identity, rows)  # their role in Identity is their designation
     extra_posts = await extra_post_counts(session, [w.id for w in rows])
-    return [{**_worker_to_response(w), "extra_post_count": extra_posts.get(w.id, 0)} for w in rows], page
+    sync_statuses = await _sync_statuses(session, rows)
+    return [
+        {**_worker_to_response(w, sync_statuses.get(w.id)), "extra_post_count": extra_posts.get(w.id, 0)}
+        for w in rows
+    ], page
 
 
 async def get_worker_detail(
@@ -325,7 +374,8 @@ async def get_worker_detail(
     if identity is not None:
         await refresh_designations(session, identity, [worker])
 
-    data = _worker_to_response(worker)
+    sync_statuses = await _sync_statuses(session, [worker])
+    data = _worker_to_response(worker, sync_statuses.get(worker.id))
     data["extra_post_count"] = (await extra_post_counts(session, [worker.id])).get(worker.id, 0)
 
     # Manager resolution
@@ -445,6 +495,8 @@ def _to_importable(employee: IdentityEmployee) -> ImportableUser:
         employee_code=employee.employee_code,
         unit_id=employee.home_unit_id,
         manager_user_id=employee.manager_user_id,
+        date_of_joining=employee.date_of_joining,
+        invitation_accepted_at=employee.invitation_accepted_at,
         roles=[role.name for role in employee.roles],
         designation=designation_from_roles(employee),
     )
@@ -549,6 +601,11 @@ async def _import_one(
     employee: IdentityEmployee,
     item: WorkerImportItem,
     created: list[Worker],
+    *,
+    joining_date_needs_check: bool = False,
+    needs_completion: bool = False,
+    extra_notes: Optional[list[str]] = None,
+    hire_description: str = "Created from an existing user",
 ) -> Optional[str]:
     """Create one worker and append it to `created`; the reason it was skipped, if it was."""
     designation = (item.designation or "").strip() or designation_from_roles(employee)
@@ -560,14 +617,18 @@ async def _import_one(
     if email_taken.first():
         return SKIP_EMAIL_TAKEN
 
+    notes = list(extra_notes or [])
     explicit_code = (item.worker_code or "").strip() or None
     worker_code = explicit_code or (employee.employee_code or "").strip() or None
     if worker_code and await _worker_code_taken(session, organization_id, worker_code):
         if explicit_code:
             return SKIP_CODE_TAKEN
+        notes.append(f"Employee code '{worker_code}' was already assigned, so it was left empty")
         worker_code = None  # identity's own code collides; the code can be filled in later
+        needs_completion = True
 
     first_name, last_name = _split_name(employee.name)
+    completion_note = "; ".join(notes) or None
     worker = Worker(
         organization_id=organization_id,
         worker_code=worker_code,
@@ -582,6 +643,9 @@ async def _import_one(
         employment_type=item.employment_type,
         status="active",
         date_of_joining=item.date_of_joining,
+        joining_date_needs_check=joining_date_needs_check,
+        needs_completion=needs_completion,
+        completion_note=completion_note,
     )
     try:
         async with session.begin_nested():
@@ -591,13 +655,14 @@ async def _import_one(
     except IntegrityError:
         return SKIP_ALREADY_LINKED  # a concurrent import linked this user first
 
+    timeline_desc = f"{hire_description}. {completion_note}" if completion_note else hire_description
     session.add(
         WorkerTimelineEvent(
             organization_id=organization_id,
             worker_id=worker.id,
             event_category="hire",
             title=f"Joined as {worker.designation}",
-            description="Created from an existing user",
+            description=timeline_desc,
             effective_date=worker.date_of_joining,
             new_state={
                 "designation": worker.designation,
@@ -609,6 +674,85 @@ async def _import_one(
     await queue_sync(session, worker)
     created.append(worker)
     return None
+
+
+def _zone_for(tz_name: Optional[str]) -> ZoneInfo:
+    try:
+        return ZoneInfo(tz_name or settings.default_timezone)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo(settings.default_timezone)
+
+
+def _joining_date_for(employee: IdentityEmployee, zone: ZoneInfo) -> tuple[date, bool]:
+    if employee.date_of_joining is not None:
+        return employee.date_of_joining, False
+    accepted = employee.invitation_accepted_at or employee.created_at
+    if accepted is not None:
+        if accepted.tzinfo is None:
+            accepted = accepted.replace(tzinfo=timezone.utc)
+        return accepted.astimezone(zone).date(), True
+    return datetime.now(zone).date(), True
+
+
+async def auto_create_workers_for_org(
+    session: AsyncSession,
+    identity: IdentityClient,
+    organization_id: uuid.UUID,
+    *,
+    tz_name: Optional[str] = None,
+) -> list[Worker]:
+    """
+    Create employee records for active employee logins in `organization_id` that have none yet.
+    Reuses `_import_one` rules (code copied, collision left empty with a note, never two records per login).
+    """
+    zone = _zone_for(tz_name)
+    offset = 0
+    created: list[Worker] = []
+    seen_employees: dict[uuid.UUID, IdentityEmployee] = {}
+    max_auto_scan = 10_000
+
+    while offset < max_auto_scan:
+        page = await identity.list_employees(
+            organization_id, limit=IDENTITY_FETCH_SIZE, offset=offset
+        )
+        if not page.data:
+            break
+        for emp in page.data:
+            seen_employees[emp.id] = emp
+        linked = await _linked_user_ids(session, organization_id, [emp.id for emp in page.data])
+        for employee in page.data:
+            if employee.id in linked:
+                continue
+            joining_date, needs_check = _joining_date_for(employee, zone)
+            notes: list[str] = []
+            if needs_check:
+                notes.append("Date of joining defaulted to invitation acceptance date — check this")
+            derived_designation = designation_from_roles(employee)
+            if derived_designation is None:
+                notes.append("No role assigned yet — check designation")
+            item = WorkerImportItem(
+                user_id=employee.id,
+                designation=derived_designation or "Employee",
+                date_of_joining=joining_date,
+                employment_type="full_time",
+            )
+            await _import_one(
+                session,
+                organization_id,
+                employee,
+                item,
+                created,
+                joining_date_needs_check=needs_check,
+                needs_completion=True,
+                extra_notes=notes,
+                hire_description="Created automatically from login",
+            )
+        offset += len(page.data)
+        if not page.has_more:
+            break
+
+    await _link_managers(session, organization_id, created, seen_employees)
+    return created
 
 
 async def _link_managers(

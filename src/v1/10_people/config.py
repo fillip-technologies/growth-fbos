@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # Tells Identity what People declares (placement, access from the job, leavers). Off by default: the
     # changes are queued either way and delivered once it is on. Run on one server only.
     identity_sync_enabled: bool = False
+    # Automatically create employee records for active employee logins that do not have one yet.
+    auto_employee_from_login: bool = True
     identity_sync_batch_size: int = 50
     # The drift check compares both sides for each linked employee at most this often.
     identity_drift_check_interval_hours: int = 24

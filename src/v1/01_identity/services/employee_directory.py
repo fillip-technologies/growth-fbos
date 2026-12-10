@@ -9,12 +9,25 @@ import uuid
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.auth import UserCredential
 from models.rbac import Role, RoleAssignment
 from models.user import User
 from schemas.rbac import EmployeeRef, EmployeeRole, EmployeesResponse
 
 EMPLOYEE_USER_TYPE = "employee"
 ACTIVE_STATUS = "active"
+
+
+async def _accepted_dates_of(session: AsyncSession, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+    if not user_ids:
+        return {}
+    rows = await session.execute(
+        select(UserCredential.user_id, UserCredential.password_changed_at).where(
+            UserCredential.user_id.in_(user_ids),
+            UserCredential.password_changed_at.is_not(None),
+        )
+    )
+    return {user_id: accepted_at for user_id, accepted_at in rows if accepted_at is not None}
 
 
 async def active_employees(
@@ -38,7 +51,10 @@ async def active_employees(
         query = query.where(or_(User.name.ilike(term), User.email.ilike(term), User.employee_code.ilike(term)))
 
     users = (await session.execute(query.order_by(User.name, User.id).offset(offset).limit(limit + 1))).scalars().all()
-    roles = await _roles_of(session, [user.id for user in users[:limit]])
+    page_users = users[:limit]
+    page_ids = [user.id for user in page_users]
+    roles = await _roles_of(session, page_ids)
+    accepted_dates = await _accepted_dates_of(session, page_ids)
     data = [
         EmployeeRef(
             id=user.id,
@@ -48,9 +64,12 @@ async def active_employees(
             employee_code=user.employee_code,
             manager_user_id=user.manager_user_id,
             home_unit_id=user.home_unit_id,
+            date_of_joining=user.date_of_joining,
+            invitation_accepted_at=accepted_dates.get(user.id) or user.created_at,
+            created_at=user.created_at,
             roles=roles.get(user.id, []),
         )
-        for user in users[:limit]
+        for user in page_users
     ]
     return EmployeesResponse(data=data, has_more=len(users) > limit)
 

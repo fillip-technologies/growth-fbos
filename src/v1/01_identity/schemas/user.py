@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 import re
 import uuid
 from typing import Literal, Optional
@@ -90,6 +90,7 @@ class UserInviteRequest(BaseModel):
     phone: Optional[str] = Field(None, max_length=50)
     employee_code: Optional[str] = Field(None, max_length=100)
     user_type: InvitableUserType = "employee"
+    date_of_joining: Optional[date] = None
     # Optional: an org without units can still invite. Users scoped to a unit must place
     # the invitee inside their scope (enforced by the service).
     home_unit_id: Optional[uuid.UUID] = None
@@ -169,6 +170,7 @@ class UserResponse(BaseModel):
     # Their roles come from their posts in People; access given here is extra access, with an end date.
     managed_by_people: bool = False
     last_login_at: Optional[str] = None
+    date_of_joining: Optional[date] = None
     version: int = 0
     created_at: Optional[str] = None
     # Only set while the user is `invited`.
