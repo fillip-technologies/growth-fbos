@@ -943,3 +943,9 @@ class TenderDocumentNotFoundError(RevenueServiceError):
     def __init__(self, doc_item_id: Optional[str] = None) -> None:
         msg = f"Tender document item '{doc_item_id}' not found" if doc_item_id else "Tender document item not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "TENDER_DOCUMENT_NOT_FOUND", msg)
+
+
+class CampaignNotFoundError(RevenueServiceError):
+    def __init__(self, campaign_id: Optional[str] = None) -> None:
+        msg = f"Campaign '{campaign_id}' not found" if campaign_id else "Campaign not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "CAMPAIGN_NOT_FOUND", msg)

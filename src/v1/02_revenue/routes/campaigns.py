@@ -1,0 +1,200 @@
+"""API routes for Marketing / Ads campaigns and daily performance metrics (AD-2)."""
+
+from datetime import date
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Header, Query, Response, status
+
+from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
+from permissions import CAMPAIGN_MANAGE, CAMPAIGN_READ
+from schemas.campaign import (
+    CampaignCreate,
+    CampaignDailyResponse,
+    CampaignDailyUpsert,
+    CampaignLeadSummary,
+    CampaignResponse,
+    CampaignSummaryResponse,
+    CampaignUpdate,
+)
+from schemas.common import PageResponse
+from services import campaign_service
+
+router = APIRouter(prefix="/campaigns", tags=["campaigns"])
+
+CAN_READ = Depends(require_permission(CAMPAIGN_READ))
+CAN_MANAGE = Depends(require_permission(CAMPAIGN_MANAGE))
+
+
+def _etag(response: Response, campaign: CampaignResponse) -> CampaignResponse:
+    response.headers["ETag"] = f'"{campaign.version}"'
+    return campaign
+
+
+@router.get("", response_model=PageResponse[CampaignResponse], dependencies=[CAN_READ])
+async def list_campaigns(
+    session: DatabaseSession,
+    org_id: OrgId,
+    platform: Optional[str] = Query(None),
+    client_id: Optional[uuid.UUID] = Query(None),
+    customer: Optional[uuid.UUID] = Query(None, description="Alias for client_id"),
+    for_whom: Optional[str] = Query(None),
+    status_: Optional[str] = Query(None, alias="status"),
+    owner_user_id: Optional[uuid.UUID] = Query(None),
+    q: Optional[str] = Query(None),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> PageResponse[CampaignResponse]:
+    """List campaigns with calculated spend, leads, CPL, won leads, revenue, and ROAS."""
+    return await campaign_service.list_campaigns(
+        session,
+        org_id,
+        platform=platform,
+        client_id=client_id or customer,
+        for_whom=for_whom,
+        status=status_,
+        owner_user_id=owner_user_id,
+        q=q,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/summary", response_model=CampaignSummaryResponse, dependencies=[CAN_READ])
+async def get_campaigns_summary(
+    session: DatabaseSession,
+    org_id: OrgId,
+    platform: Optional[str] = Query(None),
+    client_id: Optional[uuid.UUID] = Query(None),
+    customer: Optional[uuid.UUID] = Query(None),
+    for_whom: Optional[str] = Query(None),
+    status_: Optional[str] = Query(None, alias="status"),
+) -> CampaignSummaryResponse:
+    """Totals across filtered campaigns (spend, leads, won, revenue, CPL, ROAS)."""
+    return await campaign_service.summary(
+        session,
+        org_id,
+        platform=platform,
+        client_id=client_id or customer,
+        for_whom=for_whom,
+        status=status_,
+    )
+
+
+@router.post("", response_model=CampaignResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE])
+async def create_campaign(
+    payload: CampaignCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+) -> CampaignResponse:
+    """Create a marketing campaign in draft status."""
+    campaign = await campaign_service.create_campaign(session, org_id, actor.user_id, payload)
+    await session.commit()
+    return _etag(response, campaign)
+
+
+@router.get("/{campaign_id}", response_model=CampaignResponse, dependencies=[CAN_READ])
+async def get_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+) -> CampaignResponse:
+    """Fetch a single campaign with calculated metrics."""
+    return _etag(response, await campaign_service.get_campaign_response(session, org_id, campaign_id))
+
+
+@router.patch("/{campaign_id}", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
+async def update_campaign(
+    campaign_id: uuid.UUID,
+    payload: CampaignUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> CampaignResponse:
+    """Edit campaign details."""
+    campaign = await campaign_service.update_campaign(session, org_id, campaign_id, if_match, payload)
+    await session.commit()
+    return _etag(response, campaign)
+
+
+@router.get("/{campaign_id}/daily", response_model=list[CampaignDailyResponse], dependencies=[CAN_READ])
+async def list_daily_results(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+) -> list[CampaignDailyResponse]:
+    """List daily metrics (spend, impressions, clicks, reported leads, conversions) ordered by date."""
+    return await campaign_service.list_daily_results(
+        session, org_id, campaign_id, from_date=from_date, to_date=to_date
+    )
+
+
+@router.post("/{campaign_id}/daily", response_model=CampaignDailyResponse, dependencies=[CAN_MANAGE])
+async def upsert_daily_result(
+    campaign_id: uuid.UUID,
+    payload: CampaignDailyUpsert,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+) -> CampaignDailyResponse:
+    """Record or update one day's campaign results manually."""
+    row = await campaign_service.upsert_daily_result(session, org_id, campaign_id, actor.user_id, payload)
+    await session.commit()
+    return row
+
+
+@router.get("/{campaign_id}/leads", response_model=PageResponse[CampaignLeadSummary], dependencies=[CAN_READ])
+async def list_campaign_leads(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> PageResponse[CampaignLeadSummary]:
+    """List CRM leads attributed to this campaign."""
+    return await campaign_service.list_campaign_leads(session, org_id, campaign_id, limit=limit, offset=offset)
+
+
+@router.post("/{campaign_id}/pause", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
+async def pause_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> CampaignResponse:
+    campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "paused")
+    await session.commit()
+    return _etag(response, campaign)
+
+
+@router.post("/{campaign_id}/resume", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
+async def resume_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> CampaignResponse:
+    campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "live")
+    await session.commit()
+    return _etag(response, campaign)
+
+
+@router.post("/{campaign_id}/end", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
+async def end_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> CampaignResponse:
+    campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "ended")
+    await session.commit()
+    return _etag(response, campaign)

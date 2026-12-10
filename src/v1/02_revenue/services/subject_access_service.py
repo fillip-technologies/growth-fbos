@@ -14,7 +14,8 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import ContractNotFoundError, PermissionDeniedError, ProposalNotFoundError, SubjectLockedError, SubjectNotFoundError
+from exceptions import CampaignNotFoundError, ContractNotFoundError, PermissionDeniedError, ProposalNotFoundError, SubjectLockedError, SubjectNotFoundError
+from models.campaign import AdCampaign
 from models.contract import Contract
 from models.proposal import Proposal
 from schemas.subject_access import SubjectAccessResponse
@@ -53,6 +54,17 @@ async def _load_contract(session: AsyncSession, org_id: uuid.UUID, contract_id: 
     return LoadedSubject(status=contract.status, label=contract.contract_no)
 
 
+async def _load_campaign(session: AsyncSession, org_id: uuid.UUID, campaign_id: uuid.UUID) -> LoadedSubject:
+    campaign = (
+        await session.execute(
+            select(AdCampaign).where(AdCampaign.id == campaign_id, AdCampaign.organization_id == org_id)
+        )
+    ).scalar_one_or_none()
+    if not campaign:
+        raise CampaignNotFoundError(str(campaign_id))
+    return LoadedSubject(status=campaign.status, label=f"{campaign.campaign_no} · {campaign.name}")
+
+
 async def _load_proposal(session: AsyncSession, org_id: uuid.UUID, proposal_id: uuid.UUID) -> LoadedSubject:
     proposal = (
         await session.execute(select(Proposal).where(Proposal.id == proposal_id, Proposal.organization_id == org_id))
@@ -82,6 +94,18 @@ SUBJECT_RULES: dict[str, SubjectRule] = {
         attach_permission="revenue.contract.write",
         closed_statuses=frozenset({"completed", "terminated", "expired"}),
         load=_load_contract,
+    ),
+    "revenue.campaign": SubjectRule(
+        read_permission="revenue.campaign.read",
+        attach_permission="revenue.campaign.manage",
+        closed_statuses=frozenset({"ended"}),
+        load=_load_campaign,
+    ),
+    "revenue.ad_campaign": SubjectRule(
+        read_permission="revenue.campaign.read",
+        attach_permission="revenue.campaign.manage",
+        closed_statuses=frozenset({"ended"}),
+        load=_load_campaign,
     ),
 }
 

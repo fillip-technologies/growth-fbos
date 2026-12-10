@@ -207,6 +207,7 @@ async def get_record_owner(
     from models.collection import CollectionCase
     from models.contract import Contract
     from models.deal import Deal
+    from models.campaign import AdCampaign
     from models.lead import Lead
     from models.opportunity import Opportunity
     from models.quotation import Quotation
@@ -246,6 +247,12 @@ async def get_record_owner(
     elif kind == "tender":
         owner_id = await session.scalar(
             select(Tender.owner_user_id).where(Tender.id == subject_id, Tender.organization_id == organization_id)
+        )
+    elif kind in ("campaign", "ad_campaign"):
+        owner_id = await session.scalar(
+            select(AdCampaign.owner_user_id).where(
+                AdCampaign.id == subject_id, AdCampaign.organization_id == organization_id
+            )
         )
     elif kind == "quotation":
         row = (
