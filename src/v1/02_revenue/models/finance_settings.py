@@ -51,6 +51,11 @@ class BillingSettings(Base):
     quotation_approval_discount_pct: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), nullable=False, default=Decimal("10"), server_default="10"
     )
+    # Monthly/total budget limit above which ad campaign launch or budget raises require approval (AD-5).
+    # Null = no limit threshold configured (all launches go to approval unless 0 isn't desired; see approvals service).
+    ad_campaign_approval_limit: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(15, 2), nullable=True, default=None
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

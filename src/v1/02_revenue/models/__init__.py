@@ -2,6 +2,7 @@ from database.base import Base
 from models.accounting import AccountingExport
 from models.activity import Activity
 from models.billing import BillingSchedule, BillingScheduleLine
+from models.campaign import AdCampaign, AdCampaignDaily, AdCampaignImport, AdCampaignImportRow
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
 from models.client_tax_profile import ClientTaxProfile
@@ -38,6 +39,10 @@ __all__ = [
     "ServiceCategory",
     "ServiceProvider",
     "ClientServiceRecord",
+    "AdCampaign",
+    "AdCampaignDaily",
+    "AdCampaignImport",
+    "AdCampaignImportRow",
     "Lead",
     "LeadEvent",
     "LeadImport",

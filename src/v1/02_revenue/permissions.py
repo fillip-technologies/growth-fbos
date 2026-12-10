@@ -43,3 +43,7 @@ OPPORTUNITY_WRITE = "revenue.opportunity.write"
 # Tenders and bids (M1).
 TENDER_READ = "revenue.tender.read"
 TENDER_WRITE = "revenue.tender.write"
+
+# Marketing / Ads campaigns (W3 / AD-1).
+CAMPAIGN_READ = "revenue.campaign.read"
+CAMPAIGN_MANAGE = "revenue.campaign.manage"
