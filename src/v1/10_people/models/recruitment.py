@@ -60,7 +60,7 @@ class Candidate(Base):
     phone = Column(String(64), nullable=True)
     resume_doc_id = Column(UUIDType, nullable=True)
     linkedin_url = Column(String(512), nullable=True)
-    source = Column(String(64), nullable=True)  # referral, linkedin, career_site, agency
+    source = Column(String(64), nullable=True)  # career_site, referral, linkedin, indeed, agency, walk_in, other
     tags = Column(JSONType, default=list, nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
