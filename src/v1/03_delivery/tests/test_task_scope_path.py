@@ -54,10 +54,12 @@ async def test_scope_path_populated_on_create_personal_handover_and_request(asyn
     t_row = await db_session.scalar(select(Task).where(Task.id == uuid.UUID(t["id"])))
     assert t_row.scope_path == path_a
 
-    # 2. Personal task (no owning_unit_id) -> scope_path stays None
+    # 2. Personal task (no owning_unit_id) -> takes the maker's home team and its scope_path
     personal = await create_task(async_client, title="Personal task", owning_unit_id=None, assignee_user_id=None)
     p_row = await db_session.scalar(select(Task).where(Task.id == uuid.UUID(personal["id"])))
-    assert p_row.scope_path is None
+    assert p_row.personal is True
+    assert p_row.owning_unit_id == team_a
+    assert p_row.scope_path == path_a
 
     # 3. Handover move updates scope_path to receiving unit
     move_req = await ok(

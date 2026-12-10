@@ -31,7 +31,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Optional
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -209,8 +209,8 @@ def _works_on(actor: Actor, task: Task) -> bool:
 
 
 def is_own_personal(actor: Actor, task: Task) -> bool:
-    """The caller's own personal task: no team, created by and assigned to them."""
-    return task.owning_unit_id is None and task.created_by == actor.user_id and task.assignee_user_id == actor.user_id
+    """The caller's own personal task: made by and assigned to them (it may carry their home team)."""
+    return bool(task.personal) and task.created_by == actor.user_id and task.assignee_user_id == actor.user_id
 
 
 logger = logging.getLogger(__name__)
@@ -237,8 +237,8 @@ async def resolve_scope_path(
 
 
 def is_personal(task: Task) -> bool:
-    """A personal task: no team, kept by the person who created it (a workflow's team-less tasks have no creator)."""
-    return task.owning_unit_id is None and task.created_by is not None and task.created_by == task.assignee_user_id
+    """A personal task: made by someone for themselves and still theirs (a workflow's tasks have no creator)."""
+    return bool(task.personal) and task.created_by is not None and task.created_by == task.assignee_user_id
 
 
 async def _home_unit_for(people: Optional[PeopleDirectory], org_id: uuid.UUID, user_id: Optional[uuid.UUID]) -> Optional[uuid.UUID]:
@@ -277,20 +277,11 @@ async def reporting_line_user_ids(
     return frozenset(subordinates)
 
 
-def _non_private_personal_cond() -> ColumnElement[bool]:
-    """Exclude private self-made personal tasks (no team, created by and assigned to the same person)."""
-    return or_(
-        Task.owning_unit_id.is_not(None),
-        Task.created_by.is_(None),
-        Task.assignee_user_id.is_(None),
-        Task.created_by != Task.assignee_user_id,
-    )
-
-
 async def personal_task_rules(actor: Actor, data: TaskCreate, people: PeopleDirectory) -> TaskCreate:
     """
     A task with no team:
     - Without TASK_WRITE (only TASK_PERSONAL), only for themselves, and not under a task or role rule.
+      It is kept as personal and still counted under their home team (`_insert_task`).
     - When given by someone else (`TASK_WRITE`), counted under the assignee's home team (`W-S1`);
       if the assignee has no home team (or is unknown), refused as PERSONAL_TASK_OWN_ONLY.
     """
@@ -338,7 +329,7 @@ class TaskFilters:
 
     assignee: Optional[str] = None  # 'me' or a user id
     unassigned: bool = False
-    # My reporting line (everyone under caller, any depth): excludes private self-tasks.
+    # My reporting line (everyone under caller, any depth), their own tasks included.
     my_team: bool = False
     reporting_user_ids: Optional[frozenset[uuid.UUID]] = None
     # Only tasks these units own (`my_teams`: the units the caller belongs to; empty: none).
@@ -346,7 +337,7 @@ class TaskFilters:
     owning_unit_id: Optional[uuid.UUID] = None
     include_sub_units: bool = False
     owning_unit_scope_path: Optional[str] = None
-    # Only personal tasks: no team, and someone created them (a workflow's team-less tasks aren't).
+    # Only personal tasks: made by someone for themselves (the `personal` flag; they may carry a team).
     personal: bool = False
     statuses: Optional[list[str]] = None
     priority: Optional[str] = None
@@ -610,6 +601,7 @@ def _task_response(
         if task.workflow_instance_id
         else None,
         owning_unit=unit_ref(task.owning_unit_id),
+        personal=is_personal(task),
         origin_unit=unit_ref(task.origin_unit_id),
         current_unit=unit_ref(task.owning_unit_id),
         requested_by=user_ref(task.created_by) if task.source == "request" else None,
@@ -670,9 +662,9 @@ class TaskView:
     # Tasks that came from these units, wherever they are now (B8): to read only. Writes and
     # workload counts drop them (`for_writing`).
     origin_unit_ids: frozenset[uuid.UUID] = frozenset()
-    # Tasks of people reporting to the caller by manager line (S6-4), excluding private self-tasks.
+    # Tasks of people reporting to the caller by manager line (S6-4), their own tasks included.
     reporting_user_ids: frozenset[uuid.UUID] = frozenset()
-    # Non-superuser company-wide reader: sees all work except other people's private self-tasks.
+    # Non-superuser company-wide reader: sees all work, people's own tasks included.
     company_wide: bool = False
 
     def for_writing(self) -> "TaskView":
@@ -683,8 +675,7 @@ def visible_tasks(view: TaskView) -> ColumnElement[bool]:
     """Their own tasks, the tasks of the units their read covers, their reporting team, and queues."""
     conditions = [own_tasks(view.user_id)]
     if view.company_wide:
-        conditions.append(_non_private_personal_cond())
-        return or_(*conditions)
+        return true()
     if view.unit_ids:
         conditions.append(Task.owning_unit_id.in_(view.unit_ids))
     if view.queue_unit_ids:
@@ -692,7 +683,7 @@ def visible_tasks(view: TaskView) -> ColumnElement[bool]:
     if view.origin_unit_ids:
         conditions.append(Task.origin_unit_id.in_(view.origin_unit_ids))
     if view.reporting_user_ids:
-        conditions.append(and_(Task.assignee_user_id.in_(view.reporting_user_ids), _non_private_personal_cond()))
+        conditions.append(Task.assignee_user_id.in_(view.reporting_user_ids))
     return or_(*conditions)
 
 
@@ -858,7 +849,7 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
         query = query.where(Task.assignee_user_id == _user_id_filter("assignee", filters.assignee))
     if filters.my_team:
         if filters.reporting_user_ids:
-            query = query.where(Task.assignee_user_id.in_(filters.reporting_user_ids), _non_private_personal_cond())
+            query = query.where(Task.assignee_user_id.in_(filters.reporting_user_ids))
         else:
             query = query.where(Task.id.is_(None))
     if filters.unassigned:
@@ -888,7 +879,7 @@ def _filtered_tasks(org_id: uuid.UUID, caller_user_id: uuid.UUID, filters: TaskF
     if unit_cond is not None:
         query = query.where(unit_cond)
     if filters.personal:
-        query = query.where(Task.owning_unit_id.is_(None), Task.created_by.is_not(None))
+        query = query.where(Task.personal.is_(True))
     if filters.statuses:
         query = query.where(Task.status.in_(filters.statuses))
     if filters.priority is not None:
@@ -1240,11 +1231,22 @@ async def _insert_task(
     scope_path: Any = _UNSET_SCOPE_PATH,
     recurring_rule_id: Optional[uuid.UUID] = None,
     assignee_rule: Optional[dict] = None,
+    personal: Optional[bool] = None,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
     date of its own, a task whose type has a resolution SLA is due when the SLA runs out.
+
+    A task made without a team takes its assignee's home team from the company structure (when
+    Identity knows it). One made by someone for themselves is still `personal`; `personal`
+    given (a follow-up) carries the flag over instead.
     """
+    if personal is None:
+        personal = owning_unit_id is None and created_by is not None and created_by == assignee_user_id
+    if owning_unit_id is None and assignee_user_id is not None:
+        owning_unit_id = await _home_unit_for(people, org_id, assignee_user_id)
+        if owning_unit_id is not None:
+            scope_path = _UNSET_SCOPE_PATH
     sla_due = resolution_due_at(created_at, profile, priority, calendar=await _calendar_for(session, org_id, owning_unit_id))
     if due_at is None and sla_due is not None:
         due_at = sla_due
@@ -1269,6 +1271,7 @@ async def _insert_task(
         origin_unit_id=origin_unit_id or owning_unit_id,
         scope_path=resolved_scope_path,
         recurring_rule_id=recurring_rule_id,
+        personal=personal,
         assignee_user_id=assignee_user_id,
         assignee_rule=assignee_rule,
         reviewer_user_id=reviewer_user_id,
@@ -1325,7 +1328,12 @@ async def create_stage_task(
     assignee_rule: Optional[dict] = None,
 ) -> Task:
     """A task a workflow creates when a stage is entered, from one of the organization's task
-    templates. Nobody created it, so it has no creator; `required` ones hold the stage open."""
+    templates. Nobody created it, so it has no creator; `required` ones hold the stage open.
+    Without a team of its own it takes its assignee's home team."""
+    if owning_unit_id is None and assignee_user_id is not None:
+        owning_unit_id = await _home_unit_for(people, organization_id, assignee_user_id)
+        if owning_unit_id is not None:
+            scope_path = _UNSET_SCOPE_PATH
     resolved_scope_path = (
         await resolve_scope_path(people, organization_id, owning_unit_id)
         if scope_path is _UNSET_SCOPE_PATH
@@ -1808,6 +1816,7 @@ async def enter_task_stage(
         task.owning_unit_id = unit_id
         task.scope_path = await resolve_scope_path(people, task.organization_id, unit_id)
         task.assignee_user_id = None
+        task.personal = False
     given_back = await _give_back_rework(session, people, task, stage)
     if stage.sla_minutes:
         await _start_stage_clock(session, task, stage)
@@ -2229,6 +2238,7 @@ async def _schedule_follow_up(
         created_at=datetime.now(timezone.utc),
         checklist=[],
         people=people,
+        personal=bool(task.personal),
         scope_path=(
             task.scope_path
             if (task.scope_path is not None or task.owning_unit_id is None)
@@ -2806,6 +2816,8 @@ async def _move_to_receiving_unit(
         raise ValidationFailedError("assignee_user_id", "Only a handed-over task takes an assignee")
     now = datetime.now(timezone.utc)
     handed_over.owning_unit_id = handover.to_unit_id
+    if isinstance(handed_over, Task):
+        handed_over.personal = False  # now another team's work
     if hasattr(handed_over, "scope_path"):
         handed_over.scope_path = await resolve_scope_path(people, org_id, handover.to_unit_id)
     handed_over.version += 1

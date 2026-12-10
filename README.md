@@ -137,6 +137,25 @@ To go back to the normal (baked-in) mode, run `docker compose up -d` without the
 
 > Dev mode is for local development only — production uses `docker-compose.prod.yml` and never mounts source code.
 
+### 8. Start Dev Mode with a Copy of the Live Data
+
+Dev mode can fill the local MySQL from saved copies of the live (Hostinger) databases in `database/` (`fbos_<service>.sql`, one per service). The files are made once, by hand, and every later start uses them; nothing contacts live during a build.
+
+```bash
+# Once (or whenever you want newer data): copy live into database/
+python3 scripts/dump_live_db.py            # needs mariadb-dump/mysqldump; reads the commented live DATABASE_URL in each service .env
+
+# Load the copies: they are imported only when the db_data volume is empty
+docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v   # wipes the local DB
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+docker compose logs db | grep -E "Importing|Imported"
+```
+
+- Import order: `docker/init.sql` creates the `fbos_*` databases, then `docker/initdb/zz_import_database.sh` loads each `database/fbos_<service>.sql` into `fbos_<service>`. On start, each service migrates on from live's Alembic version.
+- Live runs MariaDB and local runs MySQL 8.0, so the dump script rewrites what MySQL rejects (the MariaDB sandbox line, `DEFINER`s, foreign keys named `1`/`2`, literal defaults on TEXT columns).
+- Services with no live URL in their `.env` (currently finance) start empty, as before.
+- `database/` holds real customer data and password hashes: it is gitignored, so never commit or share it. Log in with your live account.
+
 ---
 
 ## 🌱 Database Seeding Commands

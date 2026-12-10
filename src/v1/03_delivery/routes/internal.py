@@ -155,7 +155,7 @@ async def list_cost_entries(
     summary="A personal task for an activity on a revenue record (internal)",
     description=(
         "Asked by revenue with the user's forwarded credentials when they log a call: a task about the "
-        "record for the caller, with no team; done at once with `completion` (and its follow-up "
+        "record for the caller, under their home team (a personal task); done at once with `completion` (and its follow-up "
         "scheduled when asked). Needs delivery.task.write or delivery.task.personal."
     ),
 )

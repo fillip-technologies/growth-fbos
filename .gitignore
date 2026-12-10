@@ -57,3 +57,7 @@ scratch_management_endpoints_raw.txt
 scratch_management_spec.txt
 scratch_management_summary.txt
 scratch_schemas.txt
+
+
+# Live-database copies for dev mode (scripts/dump_live_db.py): real customer data, never commit.
+/database/

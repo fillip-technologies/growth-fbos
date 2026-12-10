@@ -9,15 +9,32 @@
 # after adding a migration, restart the service:
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml restart revenue
 
+x-dev-env: &dev-env
+  UVICORN_RELOAD: "1"
+  # Keep root-owned __pycache__ folders out of the mounted source tree.
+  PYTHONDONTWRITEBYTECODE: "1"
+
 x-dev: &dev
   # Run through sh so a start.sh without the executable bit still works.
   command: ["sh", "./start.sh"]
-  environment:
-    UVICORN_RELOAD: "1"
-    # Keep root-owned __pycache__ folders out of the mounted source tree.
-    PYTHONDONTWRITEBYTECODE: "1"
+  environment: *dev-env
+
+# Service-to-service URLs inside the compose network, for the ones whose .env/config
+# default is http://localhost:<port> (inside a container that is the container itself).
+# A service listing its own `environment` must merge *dev-env too (YAML merge is
+# shallow). URLs a service leaves empty on purpose (delivery's and revenue's
+# COMMUNICATION_SERVICE_URL: no notifications / customer emails off the live server)
+# are not set here.
 
 services:
+  # On the first start of an empty db_data volume, import the live-database copies in
+  # ./database (made by scripts/dump_live_db.py). Runs after docker/init.sql. To import
+  # a fresh copy: docker compose down -v, then start again.
+  db:
+    volumes:
+      - ./database:/fbos-database:ro
+      - ./docker/initdb/zz_import_database.sh:/docker-entrypoint-initdb.d/zz_import_database.sh:ro
+
   gateway:
     <<: *dev
     volumes:
@@ -30,21 +47,39 @@ services:
     <<: *dev
     volumes:
       - ./src/v1/01_identity:/app
+    environment:
+      <<: *dev-env
+      INSIGHT_SERVICE_URL: http://insight:8000
+      DELIVERY_SERVICE_URL: http://delivery:8000
 
   revenue:
     <<: *dev
     volumes:
       - ./src/v1/02_revenue:/app
+    environment:
+      <<: *dev-env
+      CONTROL_SERVICE_URL: http://control:8000
 
   delivery:
     <<: *dev
     volumes:
       - ./src/v1/03_delivery:/app
+    environment:
+      <<: *dev-env
+      # Task assignment by record owner (revenue) and by position (people). The outbox
+      # worker stays off: COMMUNICATION_SERVICE_URL is left empty on purpose.
+      REVENUE_SERVICE_URL: http://revenue:8000
+      PEOPLE_SERVICE_URL: http://people:8000
 
   control:
     <<: *dev
     volumes:
       - ./src/v1/04_control:/app
+    environment:
+      <<: *dev-env
+      IDENTITY_SERVICE_URL: http://identity:8000
+      COMMUNICATION_SERVICE_URL: http://communication:8000
+      INSIGHT_SERVICE_URL: http://insight:8000
 
   documents:
     <<: *dev
@@ -57,6 +92,9 @@ services:
     <<: *dev
     volumes:
       - ./src/v1/06_communication:/app
+    environment:
+      <<: *dev-env
+      IDENTITY_SERVICE_URL: http://identity:8000
 
   management:
     <<: *dev
@@ -72,11 +110,26 @@ services:
     <<: *dev
     volumes:
       - ./src/v1/09_assets:/app
+    environment:
+      <<: *dev-env
+      DELIVERY_SERVICE_URL: http://delivery:8000
+      CONTROL_SERVICE_URL: http://control:8000
+      DOCUMENTS_SERVICE_URL: http://documents:8000
+      COMMUNICATION_SERVICE_URL: http://communication:8000
 
   people:
     <<: *dev
     volumes:
       - ./src/v1/10_people:/app
+    environment:
+      <<: *dev-env
+      INSIGHT_SERVICE_URL: http://insight:8000
+      ASSETS_SERVICE_URL: http://assets:8000
+      DELIVERY_SERVICE_URL: http://delivery:8000
+      CONTROL_SERVICE_URL: http://control:8000
+      DOCUMENTS_SERVICE_URL: http://documents:8000
+      COMMUNICATION_SERVICE_URL: http://communication:8000
+      MANAGEMENT_SERVICE_URL: http://management:8000
 
   finance:
     <<: *dev

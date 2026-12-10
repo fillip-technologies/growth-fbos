@@ -113,7 +113,7 @@ async def task_filters(
     people: People,
     assignee: Optional[str] = Query(None, description="'me' or a user id"),
     unassigned: bool = Query(False, description="Only tasks nobody has taken yet (a team's queue)"),
-    my_team: bool = Query(False, description="Only non-private tasks of everyone reporting to the caller (any depth)"),
+    my_team: bool = Query(False, description="Only tasks of everyone reporting to the caller (any depth)"),
     my_teams: bool = Query(False, description="Only tasks of the teams the caller belongs to (with unassigned: their teams' queue)"),
     owning_unit_id: Optional[uuid.UUID] = Query(None),
     include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),

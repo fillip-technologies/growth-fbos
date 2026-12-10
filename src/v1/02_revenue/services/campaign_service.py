@@ -490,6 +490,10 @@ async def create_campaign(
     )
     session.add(row)
     await session.flush()
+    # created_at/updated_at come from server_default. MariaDB (live) hands them back via
+    # INSERT..RETURNING; MySQL has no RETURNING, so load them here instead of lazily (an
+    # implicit lazy load fails under asyncio with MissingGreenlet).
+    await session.refresh(row, attribute_names=["created_at", "updated_at"])
     return (await _to_responses(session, org_id, [row]))[0]
 
 

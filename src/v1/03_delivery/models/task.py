@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, event, ForeignKey, func, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, event, false, ForeignKey, func, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -70,6 +70,10 @@ class Task(Base):
     # tasks made before the migration `d8f0b2c4e6a7`.
     origin_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    # Made by someone for themselves (migration `d4e5f6a7b8c4`). Such a task still takes its
+    # assignee's home team when it has none, so the team no longer tells it apart. Cleared when
+    # the task moves to another team (handover, workflow stage).
+    personal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     assignee_rule: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
