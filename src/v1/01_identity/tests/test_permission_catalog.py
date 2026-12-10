@@ -8,9 +8,9 @@ from datetime import datetime, timedelta, timezone
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from models.rbac import Role, RoleAssignment
+from models.rbac import Permission, Role, RoleAssignment, RolePermission
 from models.user_permission import UserPermission
 from services import permission_catalog
 from services.organization_service import organization_service
@@ -148,3 +148,66 @@ def test_ad_campaign_read_joins_member_and_manage_stays_out():
     assert "revenue.campaign.manage" in catalog_codes
     assert "revenue.campaign.read" in member_codes
     assert "revenue.campaign.manage" not in member_codes
+
+
+@pytest.mark.asyncio
+async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(async_client, db_session, monkeypatch):
+    """A custom HR role with `people.employee.manage` picks up the job description codes, and so do its holders."""
+    units = await make_units(async_client)
+    first_admin = await make_user(db_session, "first-admin@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    hr_role = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="hr", name="HR")
+    db_session.add(hr_role)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=hr_role.id, permission_code="people.employee.manage"))
+    await db_session.commit()
+
+    hr_head = await make_user(db_session, "hr-head@example.com")
+    dept_hr = await make_user(db_session, "dept-hr@example.com")
+    former_hr = await make_user(db_session, "former-hr@example.com")
+    clerk = await make_user(db_session, "clerk@example.com")
+    expired = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    dept = uuid.UUID(units["DEPT-A"])
+    for user, scope, self_only, valid_to in (
+        (hr_head, None, False, None),
+        (dept_hr, dept, True, None),
+        (former_hr, None, False, expired),
+    ):
+        db_session.add(UserPermission(
+            organization_id=TEST_ORG_ID, user_id=user.id, permission_code="people.employee.manage",
+            scope_unit_id=scope, self_only=self_only, source_role_id=hr_role.id, valid_to=valid_to,
+        ))
+    db_session.add(UserPermission(
+        organization_id=TEST_ORG_ID, user_id=clerk.id, permission_code="people.employee.read", scope_unit_id=None,
+    ))
+    await db_session.commit()
+    hr_role_id, hr_head_id, dept_hr_id, former_hr_id, clerk_id = hr_role.id, hr_head.id, dept_hr.id, former_hr.id, clerk.id
+
+    # As on an Identity that does not know the job description codes yet.
+    new_codes = set(permission_catalog.GRANTED_WITH)
+    await db_session.execute(delete(UserPermission).where(UserPermission.permission_code.in_(new_codes)))
+    await db_session.execute(delete(RolePermission).where(RolePermission.permission_code.in_(new_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(new_codes)))
+    await db_session.commit()
+
+    assert sorted(await permission_catalog.ensure_permission_catalog(db_session)) == sorted(new_codes)
+    await db_session.commit()
+    db_session.expire_all()
+
+    hr_codes = set((
+        await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == hr_role_id))
+    ).scalars())
+    assert new_codes <= hr_codes
+    for code in new_codes:
+        [head_grant] = await grants_of(db_session, hr_head_id, code)
+        assert (head_grant.scope_unit_id, head_grant.self_only, head_grant.source_role_id) == (None, False, hr_role_id)
+        [dept_grant] = await grants_of(db_session, dept_hr_id, code)
+        assert (dept_grant.scope_unit_id, dept_grant.self_only) == (dept, True)
+        assert await grants_of(db_session, former_hr_id, code) == []
+        assert await grants_of(db_session, clerk_id, code) == []
+
+    # Only the first time: a revocation made afterwards sticks.
+    await db_session.execute(delete(UserPermission).where(UserPermission.user_id == hr_head_id, UserPermission.permission_code.in_(new_codes)))
+    await db_session.commit()
+    assert await permission_catalog.ensure_permission_catalog(db_session) == []
+    assert await grants_of(db_session, hr_head_id, "people.job_description.manage") == []

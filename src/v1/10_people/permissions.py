@@ -13,6 +13,12 @@ EMPLOYEE_READ = "people.employee.read"
 EMPLOYEE_MANAGE = "people.employee.manage"
 WORKER_IMPORT = "people.worker.import"
 
+# Job descriptions: `write` drafts them (HR, department heads); `manage` publishes and retires them, edits
+# designations, links people to them, sees who accepted and switches job descriptions on for the company.
+# Published job descriptions are read with EMPLOYEE_READ or RECRUITMENT_READ; drafts only with these two.
+JOB_DESCRIPTION_WRITE = "people.job_description.write"
+JOB_DESCRIPTION_MANAGE = "people.job_description.manage"
+
 # Attendance & Shifts
 ATTENDANCE_READ = "people.attendance.read"
 ATTENDANCE_MANAGE = "people.attendance.manage"

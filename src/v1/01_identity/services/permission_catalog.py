@@ -219,6 +219,12 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("people.role_change.manage", "people", "Choose the standing approvers for role changes (HR head, finance)"),
     ("people.separation.manage", "people", "Manage employee resignations, clearances, and full-and-final settlements"),
     ("people.summary.read", "people", "View headcount by employment type, who is on leave and the payroll total (CEO Command Center)"),
+    ("people.job_description.write", "people", "Write draft job descriptions for designations (HR publishes them)"),
+    (
+        "people.job_description.manage",
+        "people",
+        "Publish and retire job descriptions, edit designations, link people to them, see who accepted, and switch job descriptions on for the company",
+    ),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -308,6 +314,16 @@ MEMBER_ACTION_CODES = {
 }
 
 
+# A new code that goes, when it first enters the catalog, to everyone who already holds another one:
+# to every role that has the other code, and to every person holding it, in the same scope, with the same
+# "own records only" limit and expiry. So a custom "HR" role picks up a power that splits off one it has.
+# Only on that first time: a later revocation sticks.
+GRANTED_WITH = {
+    "people.job_description.write": "people.employee.manage",
+    "people.job_description.manage": "people.employee.manage",
+}
+
+
 # What every signed-in person holds whatever they were granted, as (code, own records only):
 # keeping their own tasks that belong to no team, and reading their own tasks (assigned to them,
 # to review, or created by them) so they can work them. A grant of the same code given to the
@@ -372,7 +388,59 @@ async def ensure_permission_catalog(session: AsyncSession) -> list[str]:
         await session.flush()
 
     await _top_up_member_presets(session, member_permission_codes(added))
+    await _top_up_granted_with(session, added)
     return added
+
+
+async def _top_up_granted_with(session: AsyncSession, added: list[str]) -> None:
+    """New codes in `GRANTED_WITH` reach the roles and the people that hold the code they go with."""
+    pairs = [(code, GRANTED_WITH[code]) for code in added if code in GRANTED_WITH]
+    if not pairs:
+        return
+    now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, like the column
+    for new_code, base_code in pairs:
+        roles = (
+            await session.execute(select(RolePermission.role_id).where(RolePermission.permission_code == base_code))
+        ).scalars().all()
+        roles_with_new = set(
+            (
+                await session.execute(select(RolePermission.role_id).where(RolePermission.permission_code == new_code))
+            ).scalars().all()
+        )
+        for role_id in set(roles) - roles_with_new:
+            session.add(RolePermission(role_id=role_id, permission_code=new_code))
+
+        holders = (
+            await session.execute(
+                select(UserPermission).where(
+                    UserPermission.permission_code == base_code,
+                    UserPermission.valid_to.is_(None) | (UserPermission.valid_to > now),
+                )
+            )
+        ).scalars().all()
+        granted = set(
+            (
+                await session.execute(
+                    select(UserPermission.user_id, UserPermission.scope_unit_id).where(
+                        UserPermission.permission_code == new_code
+                    )
+                )
+            ).all()
+        )
+        for grant in holders:
+            if (grant.user_id, grant.scope_unit_id) in granted:
+                continue
+            granted.add((grant.user_id, grant.scope_unit_id))
+            session.add(UserPermission(
+                organization_id=grant.organization_id,
+                user_id=grant.user_id,
+                permission_code=new_code,
+                scope_unit_id=grant.scope_unit_id,
+                self_only=grant.self_only,
+                source_role_id=grant.source_role_id,
+                valid_to=grant.valid_to,
+            ))
+    await session.flush()
 
 
 async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[str]) -> None:
