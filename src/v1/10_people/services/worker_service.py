@@ -111,15 +111,7 @@ async def create_worker(
     # Generate or assign worker code
     if data.custom_worker_code:
         worker_code = data.custom_worker_code.strip()
-        existing_code = (
-            await session.execute(
-                select(Worker).where(
-                    Worker.organization_id == organization_id,
-                    Worker.worker_code == worker_code,
-                )
-            )
-        ).scalar_one_or_none()
-        if existing_code:
+        if await _worker_code_taken(session, organization_id, worker_code):
             raise ConflictError(f"Worker code '{worker_code}' is already assigned")
     else:
         worker_code = await next_worker_code(session, organization_id)
@@ -223,7 +215,9 @@ async def update_worker(
     if "worker_code" in update_dict:
         update_dict["worker_code"] = (update_dict["worker_code"] or "").strip() or None
         new_code = update_dict["worker_code"]
-        if new_code and new_code != worker.worker_code and await _worker_code_taken(session, organization_id, new_code):
+        if new_code and await _worker_code_taken(
+            session, organization_id, new_code, exclude_worker_id=worker.id
+        ):
             raise ConflictError(f"Worker code '{new_code}' is already assigned")
 
     # Validate work email uniqueness if updated
@@ -470,10 +464,20 @@ SKIP_CODE_TAKEN = "worker_code_taken"
 SKIP_NO_ROLE = "no_role"
 
 
-async def _worker_code_taken(session: AsyncSession, organization_id: uuid.UUID, code: str) -> bool:
-    found = await session.execute(
-        select(Worker.id).where(Worker.organization_id == organization_id, Worker.worker_code == code)
+async def _worker_code_taken(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    code: str,
+    *,
+    exclude_worker_id: Optional[uuid.UUID] = None,
+) -> bool:
+    stmt = select(Worker.id).where(
+        Worker.organization_id == organization_id,
+        func.lower(Worker.worker_code) == code.lower(),
     )
+    if exclude_worker_id is not None:
+        stmt = stmt.where(Worker.id != exclude_worker_id)
+    found = await session.execute(stmt)
     return found.first() is not None
 
 
