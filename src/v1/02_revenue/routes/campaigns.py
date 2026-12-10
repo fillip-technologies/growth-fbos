@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
+from exceptions import CampaignImportFailedError
 from permissions import CAMPAIGN_MANAGE, CAMPAIGN_READ
 from schemas.campaign import (
     CampaignCreate,
@@ -20,8 +21,19 @@ from schemas.campaign import (
     LegacyLeadMatchApplyResponse,
     LegacyLeadMatchSuggestion,
 )
+from schemas.campaign_import import (
+    MAX_BATCH_ROWS,
+    DailyImportCheckResult,
+    DailyImportCreate,
+    DailyImportCsvCheckRequest,
+    DailyImportFormat,
+    DailyImportResponse,
+    DailyImportRowsInput,
+    DailyImportRowsPage,
+    DailyImportRun,
+)
 from schemas.common import PageResponse
-from services import campaign_service
+from services import campaign_import, campaign_service
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
@@ -121,6 +133,111 @@ async def apply_legacy_lead_matches(
     result = await campaign_service.apply_legacy_lead_matches(session, org_id, payload.mappings)
     await session.commit()
     return result
+
+
+@router.get("/daily-imports/format", response_model=DailyImportFormat, dependencies=[CAN_READ])
+async def get_daily_import_format() -> DailyImportFormat:
+    """Supported Google Ads / Meta CSV columns, date formats, and sample template."""
+    return campaign_import.FORMAT
+
+
+@router.post(
+    "/daily-imports",
+    response_model=DailyImportResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_MANAGE],
+)
+async def start_daily_import(
+    payload: DailyImportCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> DailyImportResponse:
+    """Start a check-first campaign daily CSV import."""
+    job = await campaign_import.start(session, actor, payload)
+    await session.commit()
+    return await campaign_import.to_response(session, job)
+
+
+@router.post(
+    "/daily-imports/check",
+    response_model=DailyImportCheckResult,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_MANAGE],
+)
+async def check_daily_import_csv(
+    payload: DailyImportCsvCheckRequest,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> DailyImportCheckResult:
+    """Parse and check a Google Ads or Meta daily export CSV without writing daily metrics."""
+    job, rows = await campaign_import.check_csv(session, actor, payload)
+    await session.commit()
+    return DailyImportCheckResult(
+        campaign_import=await campaign_import.to_response(session, job),
+        rows=[campaign_import.row_response(r) for r in rows],
+    )
+
+
+@router.get("/daily-imports", response_model=list[DailyImportResponse], dependencies=[CAN_READ])
+async def list_daily_imports(
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(25, ge=1, le=100),
+) -> list[DailyImportResponse]:
+    jobs = await campaign_import.list_imports(session, org_id, limit=limit)
+    return [await campaign_import.to_response(session, job) for job in jobs]
+
+
+@router.get("/daily-imports/{import_id}", response_model=DailyImportResponse, dependencies=[CAN_READ])
+async def get_daily_import(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> DailyImportResponse:
+    job = await campaign_import.get_import(session, org_id, import_id)
+    return await campaign_import.to_response(session, job)
+
+
+@router.post("/daily-imports/{import_id}/rows", response_model=DailyImportCheckResult, dependencies=[CAN_MANAGE])
+async def check_daily_import_rows(
+    import_id: uuid.UUID,
+    payload: DailyImportRowsInput,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> DailyImportCheckResult:
+    job, rows = await campaign_import.check_rows(session, org_id, import_id, payload.rows)
+    await session.commit()
+    return DailyImportCheckResult(
+        campaign_import=await campaign_import.to_response(session, job),
+        rows=[campaign_import.row_response(r) for r in rows],
+    )
+
+
+@router.get("/daily-imports/{import_id}/rows", response_model=DailyImportRowsPage, dependencies=[CAN_READ])
+async def list_daily_import_rows(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    problems_only: bool = Query(False),
+    after_row: int = Query(1, ge=1),
+    limit: int = Query(100, ge=1, le=MAX_BATCH_ROWS),
+) -> DailyImportRowsPage:
+    return await campaign_import.list_rows(session, org_id, import_id, problems_only, after_row, limit)
+
+
+@router.post("/daily-imports/{import_id}/run", response_model=DailyImportResponse, dependencies=[CAN_MANAGE])
+async def run_daily_import(
+    import_id: uuid.UUID,
+    payload: DailyImportRun,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> DailyImportResponse:
+    """Import every checked daily metric row in one transaction."""
+    job = await campaign_import.run(session, actor, import_id, payload.skip_errors)
+    await session.commit()
+    if job.status == "failed":
+        raise CampaignImportFailedError(job.id)
+    return await campaign_import.to_response(session, job)
 
 
 @router.get("/{campaign_id}", response_model=CampaignResponse, dependencies=[CAN_READ])
