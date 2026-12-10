@@ -11,6 +11,7 @@ The services raise these kinds with this context:
     people.leave_request / leave          manager_user_id, unit_id, no_approve_user_ids
     finance.expense / expense             amount, unit_id, no_approve_user_ids
     revenue.quotation / discount          discount_pct, unit_id (the opportunity owner's), no_approve_user_ids
+    revenue.ad_campaign / campaign        budget_amount, limit_amount, unit_id, no_approve_user_ids
     management.budget / budget            unit_id (none for an org-wide budget)
     management.kpi_target / kpi_target    unit_id
     people.role_change / role_change      home_head_user_ids, post_head_user_ids, hr_head_user_ids,
@@ -83,6 +84,12 @@ DEFAULTS: dict[tuple[str, str], tuple[str, list[tuple[str, dict, dict | None]]]]
             ("Unit head", {"kind": "unit_head", "fallback": _pool("revenue.quotation.approve")},
              _above("discount_pct", DISCOUNT_UNIT_HEAD_LIMIT)),
             ("Sales", _pool("revenue.quotation.approve"), _up_to("discount_pct", DISCOUNT_UNIT_HEAD_LIMIT)),
+        ],
+    ),
+    ("revenue.ad_campaign", "campaign"): (
+        "Campaign budget",
+        [
+            ("Unit head", {"kind": "unit_head", "fallback": _pool("revenue.campaign.manage")}, None),
         ],
     ),
     ("management.budget", "budget"): (

@@ -25,6 +25,7 @@ from services.identity_client import Actor, IdentityClient
 # Where each kind is decided in the console (the owning service's own screen).
 LINKS = {
     "revenue.quotation": "/quotations/{id}",
+    "revenue.ad_campaign": "/marketing/campaigns/{id}",
     "people.leave_request": "/people/leaves",
     "finance.expense": "/expenses/{id}",
     "management.budget": "/budgets/{id}",

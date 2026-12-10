@@ -67,6 +67,8 @@ class AdCampaign(Base):
     utm_campaign: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     checklist: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
     recurring_rule_ids: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+    approval_request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    pending_budget_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)

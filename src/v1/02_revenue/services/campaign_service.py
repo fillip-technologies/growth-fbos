@@ -1,8 +1,9 @@
 """Marketing / Ads campaigns CRUD, daily results, and CRM ROI calculations (AD-2)."""
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
+import logging
 from typing import Optional
 import uuid
 
@@ -10,14 +11,21 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    ApprovalsUnavailableError,
     CampaignNotFoundError,
     ClientNotFoundError,
+    DeliveryServiceUnavailableError,
     DuplicateCodeError,
     InvalidStateTransitionError,
     PreconditionRequiredError,
     RevenueServiceError,
+    SendBackReasonRequiredError,
     VersionConflictError,
 )
+from services import campaign_approvals
+from services.campaign_approvals import CampaignApprovals
+from services.delivery_client import DeliveryClient
+from services.identity_client import Actor
 from models.campaign import AdCampaign, AdCampaignDaily
 from models.client import Client
 from models.client_service import ClientServiceRecord
@@ -46,6 +54,15 @@ ALLOWED_CHECKLIST_ITEMS = (
     "weekly_client_report",
     "monthly_billing",
 )
+
+CHECKLIST_TASK_SPECS: dict[str, tuple[str, str, int]] = {
+    "daily_spend_check": ("Daily spend check: {name}", "FREQ=DAILY;INTERVAL=1", 0),
+    "weekly_optimisation": ("Weekly optimisation: {name}", "FREQ=WEEKLY;INTERVAL=1", 1),
+    "weekly_client_report": ("Weekly client report: {name}", "FREQ=WEEKLY;INTERVAL=1", 1),
+    "monthly_billing": ("Monthly billing check: {name}", "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1", 2),
+}
+
+logger = logging.getLogger("revenue.campaigns")
 
 
 def _now() -> datetime:
@@ -312,6 +329,10 @@ async def _to_responses(session: AsyncSession, org_id: uuid.UUID, rows: list[AdC
                 utm_campaign=r.utm_campaign,
                 checklist=list(r.checklist or []),
                 recurring_rule_ids=list(r.recurring_rule_ids or []),
+                approval_request_id=r.approval_request_id,
+                pending_budget_amount=(
+                    float(r.pending_budget_amount) if r.pending_budget_amount is not None else None
+                ),
                 notes=r.notes,
                 version=r.version,
                 created_at=r.created_at,
@@ -478,6 +499,9 @@ async def update_campaign(
     campaign_id: uuid.UUID,
     if_match: Optional[str],
     data: CampaignUpdate,
+    *,
+    actor: Optional[Actor] = None,
+    approvals: Optional[CampaignApprovals] = None,
 ) -> CampaignResponse:
     row = await get_campaign(session, org_id, campaign_id)
     _check_if_match(if_match, row.version)
@@ -490,6 +514,41 @@ async def update_campaign(
     end_date = data.end_date if "end_date" in data.model_fields_set else row.end_date
     if start_date and end_date and end_date < start_date:
         raise RevenueServiceError(422, "VALIDATION_ERROR", "end_date must be on or after start_date")
+
+    budget_needs_approval = False
+    raised_request_id: Optional[uuid.UUID] = None
+    if "budget_amount" in data.model_fields_set and data.budget_amount is not None and row.status in ("live", "paused"):
+        old_budget = float(row.budget_amount)
+        new_budget = float(data.budget_amount)
+        approved_cap = float(row.approved_budget_amount) if row.approved_budget_amount is not None else None
+        limit = await campaign_approvals.approval_limit(session, org_id)
+        if new_budget > old_budget and campaign_approvals.needs_approval(new_budget, limit, approved_cap):
+            if approvals is None:
+                raise ApprovalsUnavailableError()
+            budget_needs_approval = True
+            expected_version = row.version
+            target_unit_id = data.team_unit_id if "team_unit_id" in data.model_fields_set else row.team_unit_id
+            target_owner_id = data.owner_user_id if "owner_user_id" in data.model_fields_set else row.owner_user_id
+            submitter_id = actor.user_id if actor else approvals.actor.user_id
+            campaign_snapshot = campaign_approvals.snapshot(row)
+            # Close read snapshot before calling Identity/Control over HTTP.
+            await session.rollback()
+            assert limit is not None
+            unit_id = await campaign_approvals.prefetch_unit_id(
+                approvals.identity, org_id, target_unit_id, target_owner_id
+            )
+            raised_request_id = await campaign_approvals.raise_request(
+                approvals,
+                campaign_snapshot,
+                target_budget=new_budget,
+                limit_amount=limit,
+                unit_id=unit_id,
+                submitter_id=submitter_id,
+                subject_version=expected_version + 1,
+            )
+            row = await get_campaign(session, org_id, campaign_id)
+            if row.version != expected_version:
+                raise VersionConflictError(row.version)
 
     if data.name is not None:
         row.name = data.name.strip()
@@ -533,6 +592,10 @@ async def update_campaign(
         row.checklist = [c.strip() for c in data.checklist if c and c.strip()]
     if "notes" in data.model_fields_set:
         row.notes = data.notes
+    if budget_needs_approval:
+        row.status = "pending_approval"
+        row.pending_budget_amount = Decimal(str(data.budget_amount))
+        row.approval_request_id = raised_request_id
 
     row.updated_at = _now()
     row.version += 1
@@ -688,6 +751,9 @@ async def transition_campaign_status(
     campaign_id: uuid.UUID,
     if_match: Optional[str],
     to_status: str,
+    *,
+    actor: Optional[Actor] = None,
+    approvals: Optional[CampaignApprovals] = None,
 ) -> CampaignResponse:
     row = await get_campaign(session, org_id, campaign_id)
     _check_if_match(if_match, row.version)
@@ -702,11 +768,261 @@ async def transition_campaign_status(
     if to_status not in allowed:
         raise InvalidStateTransitionError(row.status, to_status)
 
+    if to_status == "live" and row.status == "paused":
+        limit = await campaign_approvals.approval_limit(session, org_id)
+        approved_cap = float(row.approved_budget_amount) if row.approved_budget_amount is not None else None
+        budget_val = float(row.budget_amount)
+        if campaign_approvals.needs_approval(budget_val, limit, approved_cap):
+            if approvals is None:
+                raise ApprovalsUnavailableError()
+            expected_version = row.version
+            snapshot = campaign_approvals.snapshot(row)
+            target_unit_id = row.team_unit_id
+            submitter_id = actor.user_id if actor else approvals.actor.user_id
+            await session.rollback()
+            assert limit is not None
+            unit_id = await campaign_approvals.prefetch_unit_id(
+                approvals.identity, org_id, target_unit_id, snapshot.owner_user_id
+            )
+            req_id = await campaign_approvals.raise_request(
+                approvals,
+                snapshot,
+                target_budget=budget_val,
+                limit_amount=limit,
+                unit_id=unit_id,
+                submitter_id=submitter_id,
+                subject_version=expected_version + 1,
+            )
+            row = await get_campaign(session, org_id, campaign_id)
+            if row.version != expected_version:
+                raise VersionConflictError(row.version)
+            row.status = "pending_approval"
+            row.pending_budget_amount = row.budget_amount
+            row.approval_request_id = req_id
+            row.updated_at = _now()
+            row.version += 1
+            await session.flush()
+            return (await _to_responses(session, org_id, [row]))[0]
+
     row.status = to_status
     if to_status == "live" and row.approved_budget_amount is None:
         row.approved_budget_amount = row.budget_amount
+    if to_status in ("live", "ended"):
+        row.pending_budget_amount = None
     row.updated_at = _now()
     row.version += 1
+    await session.flush()
+    return (await _to_responses(session, org_id, [row]))[0]
+
+
+async def launch_campaign(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    if_match: Optional[str],
+    actor: Actor,
+    approvals: Optional[CampaignApprovals],
+) -> CampaignResponse:
+    row = await get_campaign(session, org_id, campaign_id)
+    _check_if_match(if_match, row.version)
+    if row.status != "draft":
+        raise InvalidStateTransitionError(row.status, "launch")
+
+    budget_val = float(row.budget_amount)
+    limit = await campaign_approvals.approval_limit(session, org_id)
+    if campaign_approvals.needs_approval(budget_val, limit):
+        if approvals is None:
+            raise ApprovalsUnavailableError()
+        expected_version = row.version
+        snapshot = campaign_approvals.snapshot(row)
+        target_unit_id = row.team_unit_id
+        await session.rollback()
+        assert limit is not None
+        unit_id = await campaign_approvals.prefetch_unit_id(
+            approvals.identity, org_id, target_unit_id, snapshot.owner_user_id
+        )
+        req_id = await campaign_approvals.raise_request(
+            approvals,
+            snapshot,
+            target_budget=budget_val,
+            limit_amount=limit,
+            unit_id=unit_id,
+            submitter_id=actor.user_id,
+            subject_version=expected_version + 1,
+        )
+        row = await get_campaign(session, org_id, campaign_id)
+        if row.version != expected_version:
+            raise VersionConflictError(row.version)
+        row.status = "pending_approval"
+        row.pending_budget_amount = row.budget_amount
+        row.approval_request_id = req_id
+    else:
+        row.status = "live"
+        row.approved_budget_amount = row.budget_amount
+        row.pending_budget_amount = None
+
+    row.updated_at = _now()
+    row.version += 1
+    await session.flush()
+    return (await _to_responses(session, org_id, [row]))[0]
+
+
+async def approve_campaign(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    if_match: Optional[str],
+    approvals: Optional[CampaignApprovals],
+) -> CampaignResponse:
+    row = await get_campaign(session, org_id, campaign_id)
+    _check_if_match(if_match, row.version)
+    if row.status != "pending_approval":
+        raise InvalidStateTransitionError(row.status, "approve")
+    if approvals is None:
+        raise ApprovalsUnavailableError()
+    if row.approval_request_id is None:
+        raise RevenueServiceError(409, "NO_APPROVAL_REQUEST", "No pending approval request on this campaign")
+
+    expected_version = row.version
+    req_id = row.approval_request_id
+    await session.rollback()
+
+    outcome = await campaign_approvals.decide(
+        approvals, req_id, decision="approve", subject_version=expected_version
+    )
+    row = await get_campaign(session, org_id, campaign_id)
+    if row.version != expected_version:
+        raise VersionConflictError(row.version)
+
+    if outcome.request_completed and outcome.request.status == "approved":
+        row.status = "live"
+        row.approved_budget_amount = row.pending_budget_amount or row.budget_amount
+        row.pending_budget_amount = None
+        row.updated_at = _now()
+        row.version += 1
+        await session.flush()
+    return (await _to_responses(session, org_id, [row]))[0]
+
+
+async def send_back_campaign(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    if_match: Optional[str],
+    reason: str,
+    approvals: Optional[CampaignApprovals],
+) -> CampaignResponse:
+    row = await get_campaign(session, org_id, campaign_id)
+    _check_if_match(if_match, row.version)
+    cleaned_reason = (reason or "").strip()
+    if not cleaned_reason:
+        raise SendBackReasonRequiredError()
+    if row.status != "pending_approval":
+        raise InvalidStateTransitionError(row.status, "send_back")
+    if approvals is None:
+        raise ApprovalsUnavailableError()
+    if row.approval_request_id is None:
+        raise RevenueServiceError(409, "NO_APPROVAL_REQUEST", "No pending approval request on this campaign")
+
+    expected_version = row.version
+    req_id = row.approval_request_id
+    await session.rollback()
+
+    await campaign_approvals.decide(
+        approvals,
+        req_id,
+        decision="request_revision",
+        subject_version=expected_version,
+        comment=cleaned_reason,
+    )
+    row = await get_campaign(session, org_id, campaign_id)
+    if row.version != expected_version:
+        raise VersionConflictError(row.version)
+
+    if row.approved_budget_amount is not None:
+        # Returning a budget-increase request restores the live campaign at its previously approved budget.
+        row.budget_amount = row.approved_budget_amount
+        row.status = "live"
+    else:
+        row.status = "draft"
+    row.pending_budget_amount = None
+    row.approval_request_id = None
+    row.updated_at = _now()
+    row.version += 1
+    await session.flush()
+    return (await _to_responses(session, org_id, [row]))[0]
+
+
+async def sync_recurring_tasks_for_campaign(
+    delivery: Optional[DeliveryClient],
+    campaign: CampaignResponse,
+    actor_user_id: uuid.UUID,
+) -> Optional[list[str]]:
+    """
+    Sync W2 repeating tasks in Delivery for `campaign.checklist` while `live`, pause when
+    `paused`/`pending_approval`, and end when `ended`. Must be called OUTSIDE any DB transaction.
+    """
+    if delivery is None:
+        return None
+    if campaign.status != "live" and not campaign.recurring_rule_ids:
+        return None
+    if not campaign.checklist and not campaign.recurring_rule_ids:
+        return None
+
+    target_status = {
+        "live": "active",
+        "ended": "ended",
+    }.get(campaign.status, "paused")
+
+    items = []
+    for code in campaign.checklist:
+        spec = CHECKLIST_TASK_SPECS.get(code)
+        if spec:
+            tmpl, rrule_str, due_days = spec
+            title = tmpl.format(name=campaign.name)
+        else:
+            title = f"{code.replace('_', ' ').title()}: {campaign.name}"
+            rrule_str, due_days = "FREQ=WEEKLY;INTERVAL=1", 1
+        items.append({"code": code, "title": title, "rrule": rrule_str, "due_in_days": due_days})
+
+    starts_at = (
+        datetime.combine(campaign.start_date, time(9, 0), tzinfo=timezone.utc)
+        if campaign.start_date
+        else datetime.now(timezone.utc)
+    )
+    ends_at = (
+        datetime.combine(campaign.end_date, time(23, 59, 59), tzinfo=timezone.utc)
+        if campaign.end_date
+        else None
+    )
+
+    try:
+        return await delivery.sync_subject_recurring_rules(
+            campaign.organization_id,
+            subject_type="revenue.ad_campaign",
+            subject_id=campaign.id,
+            target_status=target_status,
+            actor_user_id=actor_user_id,
+            owner_user_id=campaign.owner_user_id,
+            owning_unit_id=campaign.team_unit_id,
+            items=items,
+            starts_at=starts_at,
+            ends_at=ends_at,
+        )
+    except DeliveryServiceUnavailableError:
+        logger.warning("Recurring task sync skipped for campaign %s: delivery unreachable", campaign.id)
+        return None
+
+
+async def persist_recurring_rule_ids(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    campaign_id: uuid.UUID,
+    rule_ids: list[str],
+) -> CampaignResponse:
+    row = await get_campaign(session, org_id, campaign_id)
+    row.recurring_rule_ids = rule_ids
+    row.updated_at = _now()
     await session.flush()
     return (await _to_responses(session, org_id, [row]))[0]
 

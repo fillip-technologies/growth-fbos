@@ -26,6 +26,11 @@ from services import activity_tasks
 from services.assignee_rules import reassign_tasks_for_holder_change
 from services.linked_tasks import close_linked_task, upsert_linked_task
 from services.settings import initialize_new_organization
+from services.subject_recurring import (
+    SubjectRecurringSyncRequest,
+    SubjectRecurringSyncResponse,
+    sync_subject_recurring_rules,
+)
 from services.report_rows import DateField, list_task_report_rows
 from services.subject_access_service import check_subject_access
 
@@ -363,3 +368,17 @@ async def initialize_organization_endpoint(
         revenue_activities=res.revenue_activities,
         version=res.version,
     )
+
+
+@router.post(
+    "/recurring-task-rules/sync",
+    response_model=SubjectRecurringSyncResponse,
+    summary="Idempotently create, pause, or end recurring rules for a domain subject (internal, AD-5)",
+)
+async def sync_subject_recurring_rules_endpoint(
+    payload: SubjectRecurringSyncRequest,
+    session: DatabaseSession,
+) -> SubjectRecurringSyncResponse:
+    res = await sync_subject_recurring_rules(session, payload)
+    await session.commit()
+    return res

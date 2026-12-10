@@ -6,7 +6,15 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
+from dependencies import (
+    CurrentActor,
+    DatabaseSession,
+    OrgId,
+    get_control_client,
+    get_delivery_client,
+    get_identity_client,
+    require_permission,
+)
 from exceptions import CampaignImportFailedError
 from permissions import CAMPAIGN_MANAGE, CAMPAIGN_READ
 from schemas.campaign import (
@@ -15,6 +23,7 @@ from schemas.campaign import (
     CampaignDailyUpsert,
     CampaignLeadSummary,
     CampaignResponse,
+    CampaignSendBack,
     CampaignSummaryResponse,
     CampaignUpdate,
     LegacyLeadMatchApplyRequest,
@@ -34,11 +43,42 @@ from schemas.campaign_import import (
 )
 from schemas.common import PageResponse
 from services import campaign_import, campaign_service
+from services.campaign_approvals import CampaignApprovals
+from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
+from services.identity_client import IdentityClient
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 CAN_READ = Depends(require_permission(CAMPAIGN_READ))
 CAN_MANAGE = Depends(require_permission(CAMPAIGN_MANAGE))
+CAN_DECIDE = CAN_READ
+
+
+def get_campaign_approvals(
+    actor: CurrentActor,
+    control: ControlClient = Depends(get_control_client),
+    identity: IdentityClient = Depends(get_identity_client),
+) -> CampaignApprovals:
+    return CampaignApprovals(control=control, identity=identity, actor=actor)
+
+
+CampaignApprovalsDep = Depends(get_campaign_approvals)
+DeliveryDep = Depends(get_delivery_client)
+
+
+async def _sync_recurring_after_commit(
+    session: DatabaseSession,
+    delivery: DeliveryClient,
+    org_id: uuid.UUID,
+    campaign: CampaignResponse,
+    actor_user_id: uuid.UUID,
+) -> CampaignResponse:
+    rule_ids = await campaign_service.sync_recurring_tasks_for_campaign(delivery, campaign, actor_user_id)
+    if rule_ids is not None and rule_ids != campaign.recurring_rule_ids:
+        campaign = await campaign_service.persist_recurring_rule_ids(session, org_id, campaign.id, rule_ids)
+        await session.commit()
+    return campaign
 
 
 def _etag(response: Response, campaign: CampaignResponse) -> CampaignResponse:
@@ -257,12 +297,18 @@ async def update_campaign(
     payload: CampaignUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: CampaignApprovals = CampaignApprovalsDep,
+    delivery: DeliveryClient = DeliveryDep,
 ) -> CampaignResponse:
-    """Edit campaign details."""
-    campaign = await campaign_service.update_campaign(session, org_id, campaign_id, if_match, payload)
+    """Edit campaign details; raising budget on a live/paused campaign above the org limit triggers approval."""
+    campaign = await campaign_service.update_campaign(
+        session, org_id, campaign_id, if_match, payload, actor=actor, approvals=approvals
+    )
     await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
     return _etag(response, campaign)
 
 
@@ -306,16 +352,76 @@ async def list_campaign_leads(
     return await campaign_service.list_campaign_leads(session, org_id, campaign_id, limit=limit, offset=offset)
 
 
+@router.post("/{campaign_id}/launch", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
+async def launch_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: CampaignApprovals = CampaignApprovalsDep,
+    delivery: DeliveryClient = DeliveryDep,
+) -> CampaignResponse:
+    """Launch a draft campaign directly to live, or send for approval if over the admin budget limit."""
+    campaign = await campaign_service.launch_campaign(session, org_id, campaign_id, if_match, actor, approvals)
+    await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
+    return _etag(response, campaign)
+
+
+@router.post("/{campaign_id}/approve", response_model=CampaignResponse, dependencies=[CAN_DECIDE])
+async def approve_campaign(
+    campaign_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: CampaignApprovals = CampaignApprovalsDep,
+    delivery: DeliveryClient = DeliveryDep,
+) -> CampaignResponse:
+    """Approve a campaign held for budget approval."""
+    campaign = await campaign_service.approve_campaign(session, org_id, campaign_id, if_match, approvals)
+    await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
+    return _etag(response, campaign)
+
+
+@router.post("/{campaign_id}/send-back", response_model=CampaignResponse, dependencies=[CAN_DECIDE])
+async def send_back_campaign(
+    campaign_id: uuid.UUID,
+    payload: CampaignSendBack,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: CampaignApprovals = CampaignApprovalsDep,
+    delivery: DeliveryClient = DeliveryDep,
+) -> CampaignResponse:
+    """Send back a pending campaign launch or budget increase with a reason."""
+    campaign = await campaign_service.send_back_campaign(
+        session, org_id, campaign_id, if_match, payload.reason, approvals
+    )
+    await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
+    return _etag(response, campaign)
+
+
 @router.post("/{campaign_id}/pause", response_model=CampaignResponse, dependencies=[CAN_MANAGE])
 async def pause_campaign(
     campaign_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    delivery: DeliveryClient = DeliveryDep,
 ) -> CampaignResponse:
     campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "paused")
     await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
     return _etag(response, campaign)
 
 
@@ -324,11 +430,17 @@ async def resume_campaign(
     campaign_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    approvals: CampaignApprovals = CampaignApprovalsDep,
+    delivery: DeliveryClient = DeliveryDep,
 ) -> CampaignResponse:
-    campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "live")
+    campaign = await campaign_service.transition_campaign_status(
+        session, org_id, campaign_id, if_match, "live", actor=actor, approvals=approvals
+    )
     await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
     return _etag(response, campaign)
 
 
@@ -337,9 +449,12 @@ async def end_campaign(
     campaign_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
+    delivery: DeliveryClient = DeliveryDep,
 ) -> CampaignResponse:
     campaign = await campaign_service.transition_campaign_status(session, org_id, campaign_id, if_match, "ended")
     await session.commit()
+    campaign = await _sync_recurring_after_commit(session, delivery, org_id, campaign, actor.user_id)
     return _etag(response, campaign)

@@ -17,6 +17,7 @@ from services.identity_client import relayed_error
 
 DELIVERY_API = "/api/delivery/v1"
 WORK_UNIT_NAMES_PATH = f"{DELIVERY_API}/internal/work-units/names"
+RECURRING_SYNC_PATH = f"{DELIVERY_API}/internal/recurring-task-rules/sync"
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,43 @@ class DeliveryClient:
             return {}
         data = response.json().get("data", [])
         return {uuid.UUID(item["id"]): item["name"] for item in data if item.get("id") and item.get("name")}
+
+    async def sync_subject_recurring_rules(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        target_status: str,
+        actor_user_id: Optional[uuid.UUID] = None,
+        owner_user_id: Optional[uuid.UUID] = None,
+        owning_unit_id: Optional[uuid.UUID] = None,
+        items: Optional[list[dict[str, Any]]] = None,
+        starts_at: Optional[datetime] = None,
+        ends_at: Optional[datetime] = None,
+    ) -> list[str]:
+        """Idempotently sync recurring task rules for a campaign or other domain record (AD-5)."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        payload: dict[str, Any] = {
+            "organization_id": str(organization_id),
+            "subject_type": subject_type,
+            "subject_id": str(subject_id),
+            "target_status": target_status,
+            "actor_user_id": str(actor_user_id) if actor_user_id else None,
+            "owner_user_id": str(owner_user_id) if owner_user_id else None,
+            "owning_unit_id": str(owning_unit_id) if owning_unit_id else None,
+            "items": items or [],
+            "starts_at": starts_at.isoformat() if starts_at else None,
+            "ends_at": ends_at.isoformat() if ends_at else None,
+        }
+        try:
+            response = await self._http.post(RECURRING_SYNC_PATH, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceUnavailableError() from exc
+        if response.status_code >= 400:
+            relayed = relayed_error(response) if response.status_code < 500 else None
+            raise relayed or DeliveryServiceUnavailableError()
+        return [str(rid) for rid in response.json().get("rule_ids", [])]
 
     async def _send(
         self, method: str, path: str, authorization: str, organization_id: uuid.UUID, **kwargs: Any

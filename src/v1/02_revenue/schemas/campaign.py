@@ -140,6 +140,8 @@ class CampaignResponse(BaseModel):
     utm_campaign: Optional[str] = None
     checklist: list[str] = Field(default_factory=list)
     recurring_rule_ids: list[str] = Field(default_factory=list)
+    approval_request_id: Optional[uuid.UUID] = None
+    pending_budget_amount: Optional[float] = None
     notes: Optional[str] = None
     version: int
     created_at: datetime
@@ -197,3 +199,9 @@ class LegacyLeadMatchApplyRequest(BaseModel):
 class LegacyLeadMatchApplyResponse(BaseModel):
     matched_groups: int
     updated_leads: int
+
+
+class CampaignSendBack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=2000)
