@@ -34,6 +34,9 @@ from schemas.campaign import (
     CampaignSummaryResponse,
     CampaignTotals,
     CampaignUpdate,
+    LegacyLeadMatchApplyResponse,
+    LegacyLeadMatchMapping,
+    LegacyLeadMatchSuggestion,
 )
 from schemas.common import PageMeta, PageResponse
 
@@ -706,3 +709,203 @@ async def transition_campaign_status(
     row.version += 1
     await session.flush()
     return (await _to_responses(session, org_id, [row]))[0]
+
+
+def _norm_campaign_key(value: Optional[str]) -> Optional[str]:
+    cleaned = (value or "").strip().lower()
+    return cleaned or None
+
+
+def _fuzzy_campaign_key(value: Optional[str]) -> str:
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+class CampaignMatcher:
+    """Case-insensitive campaign matcher prioritizing utm_campaign > campaign_no > name."""
+
+    def __init__(self, campaigns: list[AdCampaign]) -> None:
+        self.by_id: dict[uuid.UUID, AdCampaign] = {c.id: c for c in campaigns}
+        self._by_utm: dict[str, AdCampaign] = {}
+        self._by_no: dict[str, AdCampaign] = {}
+        self._by_name: dict[str, AdCampaign] = {}
+        self._by_fuzzy: dict[str, list[AdCampaign]] = defaultdict(list)
+        for campaign in campaigns:
+            if key := _norm_campaign_key(campaign.utm_campaign):
+                self._by_utm.setdefault(key, campaign)
+            if key := _norm_campaign_key(campaign.campaign_no):
+                self._by_no.setdefault(key, campaign)
+            if key := _norm_campaign_key(campaign.name):
+                self._by_name.setdefault(key, campaign)
+            for label in (campaign.utm_campaign, campaign.name):
+                fkey = _fuzzy_campaign_key(label)
+                if fkey and campaign not in self._by_fuzzy[fkey]:
+                    self._by_fuzzy[fkey].append(campaign)
+
+    def match_exact(self, text: Optional[str]) -> Optional[AdCampaign]:
+        campaign, reason = self.match_with_reason(text, allow_similar=False)
+        return campaign if reason else None
+
+    def match_with_reason(
+        self, text: Optional[str], *, allow_similar: bool = True
+    ) -> tuple[Optional[AdCampaign], Optional[str]]:
+        key = _norm_campaign_key(text)
+        if not key:
+            return None, None
+        if key in self._by_utm:
+            return self._by_utm[key], "exact_utm"
+        if key in self._by_no:
+            return self._by_no[key], "exact_code"
+        if key in self._by_name:
+            return self._by_name[key], "exact_name"
+        if allow_similar:
+            fkey = _fuzzy_campaign_key(text)
+            if fkey and len(self._by_fuzzy.get(fkey, [])) == 1:
+                return self._by_fuzzy[fkey][0], "similar_name"
+        return None, None
+
+
+async def load_campaign_matcher(session: AsyncSession, org_id: uuid.UUID) -> CampaignMatcher:
+    campaigns = list(
+        (
+            await session.execute(
+                select(AdCampaign)
+                .where(AdCampaign.organization_id == org_id)
+                .order_by(AdCampaign.created_at.desc(), AdCampaign.id.desc())
+            )
+        ).scalars().all()
+    )
+    return CampaignMatcher(campaigns)
+
+
+async def match_campaign_text(
+    session: AsyncSession, org_id: uuid.UUID, text: Optional[str]
+) -> Optional[AdCampaign]:
+    key = _norm_campaign_key(text)
+    if not key:
+        return None
+    rows = list(
+        (
+            await session.execute(
+                select(AdCampaign)
+                .where(
+                    AdCampaign.organization_id == org_id,
+                    or_(
+                        func.lower(func.trim(AdCampaign.utm_campaign)) == key,
+                        func.lower(func.trim(AdCampaign.campaign_no)) == key,
+                        func.lower(func.trim(AdCampaign.name)) == key,
+                    ),
+                )
+                .order_by(AdCampaign.created_at.desc(), AdCampaign.id.desc())
+            )
+        ).scalars().all()
+    )
+    return CampaignMatcher(rows).match_exact(text)
+
+
+async def campaigns_by_ids(
+    session: AsyncSession, org_id: uuid.UUID, campaign_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, AdCampaign]:
+    if not campaign_ids:
+        return {}
+    rows = list(
+        (
+            await session.execute(
+                select(AdCampaign).where(
+                    AdCampaign.organization_id == org_id,
+                    AdCampaign.id.in_(campaign_ids),
+                )
+            )
+        ).scalars().all()
+    )
+    return {row.id: row for row in rows}
+
+
+async def suggest_legacy_lead_matches(
+    session: AsyncSession, org_id: uuid.UUID
+) -> list[LegacyLeadMatchSuggestion]:
+    """Non-destructive suggestion list for leads that still carry free-text company_ref without campaign_id."""
+    rows = (
+        await session.execute(
+            select(Lead.id, Lead.company_ref)
+            .where(
+                Lead.organization_id == org_id,
+                Lead.campaign_id.is_(None),
+                Lead.company_ref.is_not(None),
+            )
+            .order_by(Lead.created_at.desc(), Lead.id.desc())
+        )
+    ).all()
+
+    grouped: dict[str, list[uuid.UUID]] = defaultdict(list)
+    for lead_id, ref in rows:
+        cleaned = (ref or "").strip()
+        if cleaned:
+            grouped[cleaned].append(lead_id)
+
+    if not grouped:
+        return []
+
+    matcher = await load_campaign_matcher(session, org_id)
+    suggestions: list[LegacyLeadMatchSuggestion] = []
+    for ref_text, lead_ids in sorted(grouped.items(), key=lambda item: (-len(item[1]), item[0].lower())):
+        matched, reason = matcher.match_with_reason(ref_text, allow_similar=True)
+        suggestions.append(
+            LegacyLeadMatchSuggestion(
+                company_ref=ref_text,
+                lead_count=len(lead_ids),
+                sample_lead_ids=lead_ids[:5],
+                suggested_campaign_id=matched.id if matched else None,
+                suggested_campaign_no=matched.campaign_no if matched else None,
+                suggested_campaign_name=matched.name if matched else None,
+                match_reason=reason,
+            )
+        )
+    return suggestions
+
+
+async def apply_legacy_lead_matches(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    mappings: list[LegacyLeadMatchMapping],
+) -> LegacyLeadMatchApplyResponse:
+    """Confirm and apply explicit company_ref -> campaign_id links without altering Lead.company_ref."""
+    normalized: dict[str, uuid.UUID] = {}
+    for item in mappings:
+        ref_key = item.company_ref.strip()
+        if not ref_key:
+            raise RevenueServiceError(422, "INVALID_MAPPING", "company_ref must not be blank")
+        if ref_key in normalized:
+            raise RevenueServiceError(422, "DUPLICATE_MAPPING", f"Duplicate mapping for '{ref_key}'")
+        normalized[ref_key] = item.campaign_id
+
+    found = await campaigns_by_ids(session, org_id, set(normalized.values()))
+    for cid in normalized.values():
+        if cid not in found:
+            raise CampaignNotFoundError(str(cid))
+
+    leads = list(
+        (
+            await session.execute(
+                select(Lead).where(
+                    Lead.organization_id == org_id,
+                    Lead.campaign_id.is_(None),
+                    Lead.company_ref.is_not(None),
+                    func.trim(Lead.company_ref).in_(set(normalized.keys())),
+                )
+            )
+        ).scalars().all()
+    )
+
+    matched_refs: set[str] = set()
+    updated = 0
+    for lead in leads:
+        ref_key = (lead.company_ref or "").strip()
+        target_campaign_id = normalized.get(ref_key)
+        if target_campaign_id is not None:
+            lead.campaign_id = target_campaign_id
+            lead.version += 1
+            matched_refs.add(ref_key)
+            updated += 1
+
+    await session.flush()
+    return LegacyLeadMatchApplyResponse(matched_groups=len(matched_refs), updated_leads=updated)

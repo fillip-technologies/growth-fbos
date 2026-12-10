@@ -33,6 +33,7 @@ from exceptions import (
     LeadImportTooManyRowsError,
 )
 from models.client import Client
+from services.campaign_service import load_campaign_matcher
 from models.lead import Lead
 from models.lead_import import LeadImport, LeadImportRow
 from permissions import LEAD_WRITE
@@ -677,26 +678,29 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: LeadImport) -> N
     )
     # Looked up again: a lead may have been imported since the file was checked.
     existing = await _leads_by_ref(session, job.organization_id, {r.external_ref for r in rows if r.external_ref})
+    campaign_matcher = await load_campaign_matcher(session, job.organization_id)
     to_create = [r for r in rows if r.action != "error" and r.external_ref not in existing]
     first_number = await next_lead_number(session, job.organization_id, len(to_create)) if to_create else 0
     now = now_utc()
 
     created = updated = skipped = 0
     for row in rows:
+        matched_campaign = campaign_matcher.match_exact((row.data or {}).get("campaign"))
+        matched_campaign_id = matched_campaign.id if matched_campaign else None
         if row.action == "error":
             row.outcome = "skipped"
             skipped += 1
         elif row.external_ref in existing:
             lead = existing[row.external_ref]
             if job.update_existing:
-                _update_lead(lead, row, job)
+                _update_lead(lead, row, job, campaign_id=matched_campaign_id)
                 row.outcome, row.lead_id = "updated", lead.id
                 updated += 1
             else:
                 row.outcome, row.lead_id = "skipped", lead.id
                 skipped += 1
         else:
-            lead = _new_lead(row, job, lead_code(first_number + created), now)
+            lead = _new_lead(row, job, lead_code(first_number + created), now, campaign_id=matched_campaign_id)
             session.add(lead)
             record_event(
                 session, lead, "created", actor.user_id, to_user_id=lead.owner_user_id, to_status=lead.status,
@@ -727,7 +731,14 @@ def _history_note(row: LeadImportRow, job: LeadImport) -> str:
     return f"{note}\n{notes}" if notes else note
 
 
-def _new_lead(row: LeadImportRow, job: LeadImport, code: str, now: datetime) -> Lead:
+def _new_lead(
+    row: LeadImportRow,
+    job: LeadImport,
+    code: str,
+    now: datetime,
+    *,
+    campaign_id: Optional[uuid.UUID] = None,
+) -> Lead:
     data = row.data
     created_on = data.get("created_on")
     created_at = datetime.combine(date.fromisoformat(created_on), time.min) if created_on else now
@@ -743,6 +754,7 @@ def _new_lead(row: LeadImportRow, job: LeadImport, code: str, now: datetime) -> 
         contact_phone=data.get("contact_phone"),
         company_name=data.get("company_name"),
         company_ref=data.get("campaign"),
+        campaign_id=campaign_id,
         source=data.get("source"),
         owner_user_id=uuid.UUID(owner) if owner else None,
         status=data.get("status") or "new",
@@ -754,12 +766,20 @@ def _new_lead(row: LeadImportRow, job: LeadImport, code: str, now: datetime) -> 
     )
 
 
-def _update_lead(lead: Lead, row: LeadImportRow, job: LeadImport) -> None:
+def _update_lead(
+    lead: Lead,
+    row: LeadImportRow,
+    job: LeadImport,
+    *,
+    campaign_id: Optional[uuid.UUID] = None,
+) -> None:
     """Contact details, the follow-up date and the imported details; never the status or the owner."""
     data = row.data
     for attribute in ("contact_name", "contact_email", "contact_phone", "company_name"):
         if data.get(attribute):
             setattr(lead, attribute, data[attribute])
+    if lead.campaign_id is None and campaign_id is not None:
+        lead.campaign_id = campaign_id
     follow_up = data.get("next_follow_up_on")
     if follow_up and lead.status in OPEN_STATUSES:
         lead.next_follow_up_on = date.fromisoformat(follow_up)

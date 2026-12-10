@@ -169,3 +169,31 @@ class CampaignLeadSummary(BaseModel):
     status: str
     owner_user_id: Optional[uuid.UUID] = None
     created_at: datetime
+
+
+class LegacyLeadMatchSuggestion(BaseModel):
+    company_ref: str
+    lead_count: int
+    sample_lead_ids: list[uuid.UUID] = Field(default_factory=list)
+    suggested_campaign_id: Optional[uuid.UUID] = None
+    suggested_campaign_no: Optional[str] = None
+    suggested_campaign_name: Optional[str] = None
+    match_reason: Optional[str] = None
+
+
+class LegacyLeadMatchMapping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    company_ref: str = Field(..., min_length=1, max_length=255)
+    campaign_id: uuid.UUID
+
+
+class LegacyLeadMatchApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mappings: list[LegacyLeadMatchMapping] = Field(..., min_length=1, max_length=200)
+
+
+class LegacyLeadMatchApplyResponse(BaseModel):
+    matched_groups: int
+    updated_leads: int

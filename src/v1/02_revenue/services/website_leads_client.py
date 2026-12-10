@@ -51,6 +51,7 @@ class WebsiteLead:
     fbos_status: str
     created_at: datetime
     deleted: bool
+    utm_campaign: Optional[str] = None
 
 
 def _text(value: Any) -> Optional[str]:
@@ -64,6 +65,13 @@ def parse_website_lead(record: dict[str, Any]) -> WebsiteLead:
     """Maps one website record; raises KeyError / ValueError on a record without id or date."""
     location = record.get("location")
     created_at = datetime.fromisoformat(record["created_at"].replace("Z", "+00:00"))
+    utm_block = record.get("utm")
+    raw_utm = (
+        record.get("utm_campaign")
+        or record.get("utmCampaign")
+        or record.get("campaign")
+        or (utm_block.get("campaign") or utm_block.get("utm_campaign") if isinstance(utm_block, dict) else None)
+    )
     return WebsiteLead(
         website_id=str(record["id"]),
         name=_text(record.get("name")),
@@ -78,6 +86,7 @@ def parse_website_lead(record: dict[str, Any]) -> WebsiteLead:
         fbos_status=FBOS_STATUS_BY_WEBSITE_STATUS.get(record.get("status"), "new"),
         created_at=created_at.astimezone(timezone.utc),
         deleted=record.get("deletedAt") is not None,
+        utm_campaign=_text(raw_utm),
     )
 
 

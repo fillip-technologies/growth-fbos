@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import async_session_factory
 from models.lead import Lead
+from services.campaign_service import load_campaign_matcher
 from services.lead_service import lead_code, next_lead_number, record_event
 from services.website_leads_client import WEBSITE_LEAD_ID_ATTRIBUTE, WebsiteLead, WebsiteLeadsClient
 
@@ -46,11 +47,18 @@ def _enquiry_attributes(website_lead: WebsiteLead) -> dict[str, str]:
         "budget": website_lead.budget,
         "message": website_lead.message,
         "location": website_lead.location,
+        "utm_campaign": website_lead.utm_campaign,
     }
     return {key: value for key, value in details.items() if value}
 
 
-def build_lead(website_lead: WebsiteLead, organization_id: uuid.UUID, code: str) -> Lead:
+def build_lead(
+    website_lead: WebsiteLead,
+    organization_id: uuid.UUID,
+    code: str,
+    *,
+    campaign_id: Optional[uuid.UUID] = None,
+) -> Lead:
     return Lead(
         id=uuid.uuid4(),
         organization_id=organization_id,
@@ -59,6 +67,8 @@ def build_lead(website_lead: WebsiteLead, organization_id: uuid.UUID, code: str)
         contact_email=_clip(website_lead.email, 255),
         contact_phone=_clip(website_lead.phone, 50),
         company_name=_clip(website_lead.company, 255),
+        company_ref=_clip(website_lead.utm_campaign, 255),
+        campaign_id=campaign_id,
         source="website",
         owner_user_id=None,
         status=website_lead.fbos_status,
@@ -96,11 +106,23 @@ async def import_new_enquiries(
         return []
 
     # One number for each enquiry, taken together.
+    matcher = (
+        await load_campaign_matcher(session, organization_id)
+        if any(enquiry.utm_campaign for enquiry in new_enquiries)
+        else None
+    )
     first_number = await next_lead_number(session, organization_id, len(new_enquiries))
-    new_leads = [
-        build_lead(enquiry, organization_id, lead_code(first_number + offset))
-        for offset, enquiry in enumerate(new_enquiries)
-    ]
+    new_leads = []
+    for offset, enquiry in enumerate(new_enquiries):
+        matched = matcher.match_exact(enquiry.utm_campaign) if (matcher and enquiry.utm_campaign) else None
+        new_leads.append(
+            build_lead(
+                enquiry,
+                organization_id,
+                lead_code(first_number + offset),
+                campaign_id=matched.id if matched else None,
+            )
+        )
     session.add_all(new_leads)
     await session.flush()
     # Each starts its history; nobody added it by hand.

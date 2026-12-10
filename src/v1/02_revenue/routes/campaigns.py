@@ -16,6 +16,9 @@ from schemas.campaign import (
     CampaignResponse,
     CampaignSummaryResponse,
     CampaignUpdate,
+    LegacyLeadMatchApplyRequest,
+    LegacyLeadMatchApplyResponse,
+    LegacyLeadMatchSuggestion,
 )
 from schemas.common import PageResponse
 from services import campaign_service
@@ -93,6 +96,31 @@ async def create_campaign(
     campaign = await campaign_service.create_campaign(session, org_id, actor.user_id, payload)
     await session.commit()
     return _etag(response, campaign)
+
+
+@router.get("/legacy-lead-matches", response_model=list[LegacyLeadMatchSuggestion], dependencies=[CAN_READ])
+async def list_legacy_lead_matches(
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> list[LegacyLeadMatchSuggestion]:
+    """Preview non-destructive campaign match suggestions for leads with legacy campaign text."""
+    return await campaign_service.suggest_legacy_lead_matches(session, org_id)
+
+
+@router.post(
+    "/legacy-lead-matches/apply",
+    response_model=LegacyLeadMatchApplyResponse,
+    dependencies=[CAN_MANAGE],
+)
+async def apply_legacy_lead_matches(
+    payload: LegacyLeadMatchApplyRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> LegacyLeadMatchApplyResponse:
+    """Confirm and link legacy free-text leads to selected campaigns without erasing company_ref."""
+    result = await campaign_service.apply_legacy_lead_matches(session, org_id, payload.mappings)
+    await session.commit()
+    return result
 
 
 @router.get("/{campaign_id}", response_model=CampaignResponse, dependencies=[CAN_READ])

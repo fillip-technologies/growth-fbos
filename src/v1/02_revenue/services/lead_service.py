@@ -19,6 +19,7 @@ from exceptions import (
     PreconditionRequiredError,
     VersionConflictError,
 )
+from models.campaign import AdCampaign
 from models.activity import Activity
 from models.client import Client, ClientContact
 from models.deal import Deal
@@ -29,6 +30,7 @@ from permissions import LEAD_ASSIGN, LEAD_WRITE
 from schemas.activity import ActivityResponse
 from schemas.common import PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.lead import (
+    CampaignRef,
     LeadCallCreate,
     LeadCallTaskRef,
     LeadCreate,
@@ -43,6 +45,7 @@ from schemas.lead import (
 from schemas.opportunity import UserRef, VerticalRef
 from services.activity_service import format_activity_response
 from services.activity_tasks import ActivityForTask, DeliveryCaller, activity_row, due_at, tasks_for_activity
+from services.campaign_service import campaigns_by_ids, get_campaign, match_campaign_text
 from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from services.client_service import ClientService
 from services.identity_client import Actor, IdentityClient
@@ -82,12 +85,23 @@ def merge_attributes(stored: Optional[dict], changes: dict) -> dict:
     return {key: value for key, value in merged.items() if value not in (None, "", [])}
 
 
-def format_lead_response(lead: Lead) -> LeadResponse:
+def format_lead_response(lead: Lead, campaigns: Optional[dict[uuid.UUID, AdCampaign]] = None) -> LeadResponse:
     score = None
     if lead.attributes and isinstance(lead.attributes, dict):
         score = lead.attributes.get("score")
 
     code = lead.name if lead.name.startswith("LD-") else f"LD-{str(lead.id)[:8].upper()}"
+    camp = campaigns.get(lead.campaign_id) if (campaigns and lead.campaign_id) else None
+    campaign_ref_obj = (
+        CampaignRef(
+            id=camp.id,
+            campaign_no=camp.campaign_no,
+            name=camp.name,
+            platform=camp.platform,
+        )
+        if camp
+        else None
+    )
 
     return LeadResponse(
         id=lead.id,
@@ -97,6 +111,8 @@ def format_lead_response(lead: Lead) -> LeadResponse:
         status=lead.status,
         source=lead.source,
         campaign_ref=lead.company_ref,
+        campaign_id=lead.campaign_id,
+        campaign=campaign_ref_obj,
         contact_name=lead.contact_name,
         contact_email=lead.contact_email,
         contact_phone=lead.contact_phone,
@@ -112,6 +128,18 @@ def format_lead_response(lead: Lead) -> LeadResponse:
         created_at=lead.created_at,
         external_ref=lead.external_ref,
     )
+
+
+async def _enrich_lead_responses(
+    session: AsyncSession, org_id: uuid.UUID, leads: list[Lead]
+) -> list[LeadResponse]:
+    campaign_ids = {ld.campaign_id for ld in leads if ld.campaign_id is not None}
+    campaigns = await campaigns_by_ids(session, org_id, campaign_ids) if campaign_ids else {}
+    return [format_lead_response(ld, campaigns) for ld in leads]
+
+
+async def _enrich_lead_response(session: AsyncSession, org_id: uuid.UUID, lead: Lead) -> LeadResponse:
+    return (await _enrich_lead_responses(session, org_id, [lead]))[0]
 
 
 def record_event(
@@ -266,6 +294,7 @@ class LeadService:
         vertical_id: Optional[uuid.UUID] = None,
         owner_user_id: Optional[uuid.UUID] = None,
         source: Optional[str] = None,
+        campaign_id: Optional[uuid.UUID] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
         unclaimed: bool = False,
@@ -285,6 +314,8 @@ class LeadService:
             query = query.where(Lead.owner_user_id == owner_user_id)
         if source:
             query = query.where(Lead.source == source)
+        if campaign_id:
+            query = query.where(Lead.campaign_id == campaign_id)
         term = search_term(q)
         if term:
             query = query.where(
@@ -312,7 +343,7 @@ class LeadService:
             next_cursor = encode_cursor({"created_at": last.created_at.isoformat(), "id": str(last.id)})
 
         return PageResponse(
-            data=[format_lead_response(ld) for ld in data_rows],
+            data=await _enrich_lead_responses(session, org_id, data_rows),
             page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
         )
 
@@ -334,6 +365,14 @@ class LeadService:
                 raise NotLeadOwnerError()
             await _ensure_can_take_leads(identity, org_id, owner_id)
 
+        campaign_id = payload.campaign_id
+        if campaign_id is not None:
+            await get_campaign(session, org_id, campaign_id)
+        elif payload.campaign_ref:
+            matched_campaign = await match_campaign_text(session, org_id, payload.campaign_ref)
+            if matched_campaign is not None:
+                campaign_id = matched_campaign.id
+
         lead = Lead(
             organization_id=org_id,
             vertical_id=payload.vertical_id,
@@ -343,6 +382,7 @@ class LeadService:
             contact_phone=payload.contact_phone,
             company_name=payload.company_name,
             company_ref=payload.campaign_ref,
+            campaign_id=campaign_id,
             source=payload.source,
             owner_user_id=owner_id,
             status="new",
@@ -373,7 +413,7 @@ class LeadService:
                 created_by=actor.user_id,
             )
         await session.flush()
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def get_lead(
@@ -387,7 +427,7 @@ class LeadService:
         lead = res.scalars().first()
         if not lead:
             raise LeadNotFoundError(str(lead_id))
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def update_lead(
@@ -404,6 +444,11 @@ class LeadService:
         if actor is not None and lead.owner_user_id is not None:
             _ensure_can_work(actor, lead)
 
+        if "campaign_id" in payload.model_fields_set:
+            if payload.campaign_id is not None:
+                await get_campaign(session, org_id, payload.campaign_id)
+            lead.campaign_id = payload.campaign_id
+
         if payload.score is not None:
             lead.attributes = merge_attributes(lead.attributes, {"score": payload.score})
 
@@ -412,7 +457,7 @@ class LeadService:
 
         lead.version += 1
         await session.flush()
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def claim_lead(session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID, actor: Actor) -> LeadResponse:
@@ -461,9 +506,9 @@ class LeadService:
                 created_by=actor.user_id,
             )
             await session.flush()
-            return format_lead_response(lead)
+            return await _enrich_lead_response(session, org_id, lead)
         if lead.owner_user_id == actor.user_id:
-            return format_lead_response(lead)
+            return await _enrich_lead_response(session, org_id, lead)
         if lead.owner_user_id is not None:
             raise LeadAlreadyClaimedError(lead.owner_user_id)
         raise InvalidStateTransitionError(lead.status, "claim")
@@ -521,7 +566,7 @@ class LeadService:
                 created_by=actor.user_id,
             )
         await session.flush()
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def log_call(
@@ -610,7 +655,7 @@ class LeadService:
         lead.version += 1
         await session.flush()
         return LeadCallResult(
-            lead=format_lead_response(lead),
+            lead=await _enrich_lead_response(session, org_id, lead),
             activity=format_activity_response(activity),
             task=tasks.task,
             follow_up_task=tasks.follow_up_task,
@@ -701,7 +746,7 @@ class LeadService:
         await session.flush()
 
         return LeadQualifyResult(
-            lead=format_lead_response(lead),
+            lead=await _enrich_lead_response(session, org_id, lead),
             client=client_resp,
             opportunity=format_opportunity_detail(opp, client_resp.name),
             client_created=client_created,
@@ -764,7 +809,7 @@ class LeadService:
             session, lead, "disqualified", actor.user_id, from_status=previous_status, to_status="disqualified", note=reason
         )
         await session.flush()
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def reopen_lead(
@@ -799,7 +844,7 @@ class LeadService:
         lead.version += 1
         record_event(session, lead, "reopened", actor.user_id, from_status="disqualified", to_status=lead.status)
         await session.flush()
-        return format_lead_response(lead)
+        return await _enrich_lead_response(session, org_id, lead)
 
     @staticmethod
     async def list_events(session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID) -> list[LeadEventResponse]:
@@ -862,7 +907,7 @@ async def convert_on_acceptance(
         )
     record_event(session, lead, "converted", actor_user_id, from_status=previous_status, to_status="converted")
     await session.flush()
-    return format_lead_response(lead)
+    return await _enrich_lead_response(session, org_id, lead)
 
 
 async def lead_of_opportunity(
@@ -878,7 +923,7 @@ async def lead_of_opportunity(
             .where(Opportunity.id == opportunity_id, Opportunity.organization_id == org_id)
         )
     ).scalars().first()
-    return format_lead_response(lead) if lead else None
+    return await _enrich_lead_response(session, org_id, lead) if lead else None
 
 
 def _clean(text: Optional[str]) -> Optional[str]:
