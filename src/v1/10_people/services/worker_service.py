@@ -26,6 +26,7 @@ from services.codes import next_worker_code
 from services.identity_client import IdentityClient, IdentityEmployee
 from services.designation import designation_from_roles, refresh_designations
 from services.identity_sync import queue_sync
+from services.outbox_tasks import queue_onboarding_checklist
 from services.pagination import paginate
 from services.posts import extra_post_counts, start_primary_post, sync_primary_post
 
@@ -187,6 +188,7 @@ async def create_worker(
         new_state={"designation": worker.designation, "unit_id": str(worker.unit_id) if worker.unit_id else None},
     )
     session.add(join_event)
+    await queue_onboarding_checklist(session, organization_id, worker)
     await session.flush()
 
     return worker
@@ -287,6 +289,8 @@ async def update_worker(
     # Department and manager belong to the primary post: keep it in step with the record.
     await sync_primary_post(session, worker, datetime.now(timezone.utc).date())
     await queue_sync(session, worker)
+    if "date_of_joining" in update_dict and worker.date_of_joining is not None:
+        await queue_onboarding_checklist(session, organization_id, worker)
     await session.flush()
     await session.refresh(worker)
     return worker

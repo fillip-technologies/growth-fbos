@@ -19,6 +19,7 @@ from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 from services.audit_client import audit_client
 from services.notification_client import notification_client
+from services.outbox_tasks import run_forever as run_task_outbox_forever
 from services.role_change_worker import run_forever
 
 logger = logging.getLogger("people.service")
@@ -36,7 +37,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.control_service_url, timeout=settings.control_timeout_seconds
     ) as control_http, httpx.AsyncClient(
         base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
-    ) as insight_http:
+    ) as insight_http, httpx.AsyncClient(
+        base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
+    ) as delivery_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         if settings.notifications_enabled:
@@ -44,9 +47,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "people")
         worker_task = asyncio.create_task(run_forever(app.state.identity_client, app.state.control_client)) if settings.role_change_worker_enabled else None
+        task_outbox_task = (
+            asyncio.create_task(
+                run_task_outbox_forever(delivery_http, settings.internal_service_token, settings.task_outbox_interval_seconds)
+            )
+            if settings.task_outbox_worker_enabled and settings.delivery_service_url
+            else None
+        )
         yield
         if worker_task is not None:
             worker_task.cancel()
+        if task_outbox_task is not None:
+            task_outbox_task.cancel()
         notification_client.stop()
         audit_client.stop()
         await notification_client.drain()

@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
@@ -183,6 +183,7 @@ class JobOfferCreate(BaseModel):
     expected_start_date: date
     out_of_band_reason: Optional[str] = None
     offer_letter_doc_id: Optional[uuid.UUID] = None
+    status: Literal["draft", "approved", "sent"] = "sent"
 
 
 class JobOfferResponse(BaseModel):
@@ -200,6 +201,7 @@ class JobOfferResponse(BaseModel):
     is_out_of_band: bool
     out_of_band_reason: Optional[str] = None
     offer_letter_doc_id: Optional[uuid.UUID] = None
+    status: Literal["draft", "approved", "sent"] = "sent"
     status: str
     created_at: datetime
     updated_at: datetime

@@ -85,6 +85,9 @@ class Settings(BaseSettings):
 
     assets_service_url: str = "http://localhost:8009"
     delivery_service_url: str = "http://localhost:8003"
+    delivery_timeout_seconds: float = 10.0
+    task_outbox_worker_enabled: bool = True
+    task_outbox_interval_seconds: float = 5.0
     # Leave is approved through control's /internal/approvals routes (gap plan C4.3).
     control_service_url: str = "http://localhost:8004"
     control_timeout_seconds: float = 5.0

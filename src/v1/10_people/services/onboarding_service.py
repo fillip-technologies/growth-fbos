@@ -15,6 +15,7 @@ from models.recruitment import Candidate, JobApplication, JobOffer, JobRequisiti
 from models.worker import PositionAssignment, Worker, WorkerTimelineEvent
 from schemas.recruitment import OnboardCandidateRequest
 from services.codes import next_worker_code
+from services.outbox_tasks import queue_linked_task_close, queue_onboarding_checklist
 from services.posts import refresh_seat, start_primary_post
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,14 @@ async def accept_and_onboard_candidate(
 
     # 6. Update Offer and Application status
     offer.status = "converted"
+    queue_linked_task_close(
+        session,
+        organization_id,
+        aggregate_type="offer",
+        aggregate_id=offer.id,
+        link_key=f"people.offer:{offer.id}:send",
+        outcome="converted",
+    )
 
     app_res = await session.execute(
         select(JobApplication).where(
@@ -169,6 +178,14 @@ async def accept_and_onboard_candidate(
             req.filled_count += 1
             if req.filled_count >= req.openings_count:
                 req.status = "filled"
+                queue_linked_task_close(
+                    session,
+                    organization_id,
+                    aggregate_type="requisition",
+                    aggregate_id=req.id,
+                    link_key=f"people.opening:{req.id}:fill",
+                    outcome="filled",
+                )
 
     # 7. Queue Cross-service Outbox Events
     # Identity provisioning event
@@ -203,7 +220,7 @@ async def accept_and_onboard_candidate(
             },
         )
     )
-
+    await queue_onboarding_checklist(session, organization_id, worker)
 
     await session.flush()
     return worker

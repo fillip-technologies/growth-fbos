@@ -1,6 +1,7 @@
 """Recruitment and ATS service layer."""
 
 import uuid
+from datetime import datetime, time, timezone
 from decimal import Decimal
 from typing import List, Optional
 
@@ -26,6 +27,7 @@ from schemas.recruitment import (
     ScorecardCreate,
 )
 from services.codes import next_requisition_code
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 
 
 async def create_requisition(
@@ -51,6 +53,26 @@ async def create_requisition(
     )
     session.add(req)
     await session.flush()
+    if req.status == "open":
+        due_at = (
+            datetime.combine(req.target_start_date, time(17, 0), tzinfo=timezone.utc)
+            if req.target_start_date
+            else None
+        )
+        queue_linked_task(
+            session,
+            organization_id,
+            aggregate_type="requisition",
+            aggregate_id=req.id,
+            link_key=f"people.opening:{req.id}:fill",
+            event_key="people.opening.opened",
+            title=f"Fill {req.title}",
+            subject_type="people.requisition",
+            subject_id=req.id,
+            task_type_code="task",
+            assignee_user_id=req.recruiter_id or req.hiring_manager_id,
+            due_at=due_at,
+        )
     await session.refresh(req)
     return req
 
@@ -94,8 +116,38 @@ async def update_requisition(
     data: JobRequisitionUpdate,
 ) -> JobRequisition:
     req = await get_requisition(session, organization_id, requisition_id)
+    prev_status = req.status
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(req, field, value)
+    if req.status in ("filled", "closed", "cancelled"):
+        queue_linked_task_close(
+            session,
+            organization_id,
+            aggregate_type="requisition",
+            aggregate_id=req.id,
+            link_key=f"people.opening:{req.id}:fill",
+            outcome=req.status,
+        )
+    elif req.status == "open" and prev_status != "open":
+        due_at = (
+            datetime.combine(req.target_start_date, time(17, 0), tzinfo=timezone.utc)
+            if req.target_start_date
+            else None
+        )
+        queue_linked_task(
+            session,
+            organization_id,
+            aggregate_type="requisition",
+            aggregate_id=req.id,
+            link_key=f"people.opening:{req.id}:fill",
+            event_key="people.opening.opened",
+            title=f"Fill {req.title}",
+            subject_type="people.requisition",
+            subject_id=req.id,
+            task_type_code="task",
+            assignee_user_id=req.recruiter_id or req.hiring_manager_id,
+            due_at=due_at,
+        )
     await session.flush()
     await session.refresh(req)
     return req
@@ -267,6 +319,29 @@ async def submit_scorecard(
     )
     session.add(scorecard)
     await session.flush()
+    # Close matching scheduled interview linked task if submitted directly on application scorecard
+    from models.recruitment import Interview
+
+    ivs = (
+        await session.execute(
+            select(Interview).where(
+                Interview.organization_id == organization_id,
+                Interview.application_id == application_id,
+                Interview.status == "scheduled",
+            )
+        )
+    ).scalars().all()
+    for iv in ivs:
+        if (data.interviewer_id and iv.interviewer_user_id == data.interviewer_id) or iv.round_name == data.stage_name:
+            queue_linked_task_close(
+                session,
+                organization_id,
+                aggregate_type="interview",
+                aggregate_id=iv.id,
+                link_key=f"people.interview:{iv.id}:conduct",
+                outcome="scorecard_submitted",
+                actor_user_id=data.interviewer_id,
+            )
     await session.refresh(scorecard)
     return scorecard
 
@@ -343,11 +418,90 @@ async def create_offer(
         is_out_of_band=is_out_of_band,
         out_of_band_reason=out_of_band_reason,
         offer_letter_doc_id=data.offer_letter_doc_id,
-        status="sent",
+        status=data.status,
     )
     session.add(offer)
     application.current_stage = "offer"
     application.status = "offered"
+    await session.flush()
+    if offer.status == "approved":
+        await _queue_offer_approved(session, organization_id, offer, application)
+    await session.refresh(offer)
+    return offer
+
+
+async def _queue_offer_approved(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    offer: JobOffer,
+    application: Optional[JobApplication] = None,
+) -> None:
+    if application is None:
+        application = await session.get(JobApplication, offer.application_id)
+    cand = await session.get(Candidate, offer.candidate_id)
+    req = await session.get(JobRequisition, application.requisition_id) if application else None
+    cand_name = f"{cand.first_name} {cand.last_name}".strip() if cand else "candidate"
+    recruiter = (req.recruiter_id or req.hiring_manager_id) if req else None
+    queue_linked_task(
+        session,
+        organization_id,
+        aggregate_type="offer",
+        aggregate_id=offer.id,
+        link_key=f"people.offer:{offer.id}:send",
+        event_key="people.offer.approved",
+        title=f"Send offer to {cand_name}",
+        subject_type="people.offer",
+        subject_id=offer.id,
+        task_type_code="task",
+        assignee_user_id=recruiter,
+        due_in_days=1,
+    )
+
+
+async def approve_offer(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    offer_id: uuid.UUID,
+) -> JobOffer:
+    offer = (
+        await session.execute(
+            select(JobOffer).where(JobOffer.id == offer_id, JobOffer.organization_id == organization_id)
+        )
+    ).scalar_one_or_none()
+    if not offer:
+        raise WorkerNotFoundError("Job offer not found")
+    if offer.status != "draft":
+        raise ConflictError(f"Offer is {offer.status} and cannot be approved")
+    offer.status = "approved"
+    await _queue_offer_approved(session, organization_id, offer)
+    await session.flush()
+    await session.refresh(offer)
+    return offer
+
+
+async def send_offer(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    offer_id: uuid.UUID,
+) -> JobOffer:
+    offer = (
+        await session.execute(
+            select(JobOffer).where(JobOffer.id == offer_id, JobOffer.organization_id == organization_id)
+        )
+    ).scalar_one_or_none()
+    if not offer:
+        raise WorkerNotFoundError("Job offer not found")
+    if offer.status not in ("draft", "approved"):
+        raise ConflictError(f"Offer is {offer.status} and cannot be sent")
+    offer.status = "sent"
+    queue_linked_task_close(
+        session,
+        organization_id,
+        aggregate_type="offer",
+        aggregate_id=offer.id,
+        link_key=f"people.offer:{offer.id}:send",
+        outcome="offer_sent",
+    )
     await session.flush()
     await session.refresh(offer)
     return offer
