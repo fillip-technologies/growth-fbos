@@ -30,6 +30,8 @@ from schemas.attendance_import import (
     AttendanceImportCheckRequest,
     AttendanceImportCheckResponse,
     AttendanceImportDefaultsResponse,
+    SuggestedWorkerHint,
+    UnmatchedCodeItem,
 )
 from schemas.worker_import import RowProblem
 from services.access_scope import worker_in_scope, worker_scope
@@ -280,6 +282,250 @@ def _names_look_different(sheet_name: str, worker_name: str) -> bool:
     if a_tokens & b_tokens:
         return False
     return SequenceMatcher(None, a, b).ratio() < 0.55
+
+
+def _name_match_score(sheet_name: str, worker_name: str) -> float:
+    a = _norm_ws(sheet_name).lower()
+    b = _norm_ws(worker_name).lower()
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    seq = SequenceMatcher(None, a, b).ratio()
+    a_tokens = re.findall(r"[a-z0-9]+", a)
+    b_tokens = re.findall(r"[a-z0-9]+", b)
+    if not a_tokens or not b_tokens:
+        return seq
+    matched = sum(1 for tok in a_tokens if any(bt == tok or bt.startswith(tok) or tok.startswith(bt) for bt in b_tokens))
+    token_score = matched / max(len(a_tokens), len(b_tokens))
+    return max(seq, token_score * 0.9)
+
+
+def _suggest_worker_by_name(
+    sheet_name: str,
+    scoped_workers: list[Worker],
+    exclude_worker_ids: set[uuid.UUID],
+) -> Optional[SuggestedWorkerHint]:
+    if not sheet_name or not scoped_workers:
+        return None
+    best_worker: Optional[Worker] = None
+    best_score = 0.0
+    for w in scoped_workers:
+        if w.id in exclude_worker_ids:
+            continue
+        full_name = f"{w.first_name} {w.last_name}".strip()
+        score = _name_match_score(sheet_name, full_name)
+        # Small tie-breaker favoring employees without a machine code yet
+        rank = score + (0.02 if not w.attendance_code else 0.0)
+        best_rank = best_score + (0.02 if (best_worker and not best_worker.attendance_code) else 0.0)
+        if score >= 0.45 and (best_worker is None or rank > best_rank):
+            best_worker = w
+            best_score = score
+    if best_worker is None:
+        return None
+    return SuggestedWorkerHint(
+        worker_id=best_worker.id,
+        worker_code=best_worker.worker_code,
+        display_name=f"{best_worker.first_name} {best_worker.last_name}".strip(),
+        attendance_code=best_worker.attendance_code,
+        score=round(min(best_score, 1.0), 3),
+    )
+
+
+def _validate_code_map_target(
+    emp_code: str,
+    target_id: uuid.UUID,
+    by_worker_id: dict[uuid.UUID, Worker],
+    by_att_code: dict[str, Worker],
+    scope,
+    claimed_worker_codes: dict[uuid.UUID, str],
+) -> tuple[Optional[Worker], Optional[str]]:
+    code_key = emp_code.strip().lower()
+    if len(emp_code.strip()) > 50:
+        return None, f"Machine code '{emp_code}' exceeds 50 characters."
+    target = by_worker_id.get(target_id)
+    if target is None or not scope.covers(target):
+        return None, f"Selected employee for machine code '{emp_code}' was not found or is outside your scope."
+    existing_holder = by_att_code.get(code_key)
+    if existing_holder is not None and existing_holder.id != target.id:
+        return None, f"Machine code '{emp_code}' is already assigned to another employee."
+    prior_code = claimed_worker_codes.get(target.id)
+    if prior_code is not None and prior_code.lower() != code_key:
+        full_name = f"{target.first_name} {target.last_name}".strip()
+        return None, f"Employee '{full_name}' is already mapped to machine code '{prior_code}'."
+    return target, None
+
+
+def _evaluate_day_cell(
+    day_num: int,
+    work_date: date,
+    raw: str,
+    tz,
+    worker: Optional[Worker],
+    emp_shift: Optional[WorkShift],
+    is_wo_day: bool,
+    is_holiday_day: bool,
+    replace_imported: bool,
+    existing_map: dict[tuple[uuid.UUID, date], DailyAttendance],
+    approved_leave_days: set[tuple[uuid.UUID, date]],
+) -> tuple[AttendanceDayPreview, list[RowProblem], list[RowProblem]]:
+    col_key = f"day_{day_num}"
+    kind, t_in, t_out = _parse_day_cell(raw)
+
+    day_warnings: list[str] = []
+    row_errors: list[RowProblem] = []
+    row_warnings: list[RowProblem] = []
+    day_error: Optional[str] = None
+    status_val: Optional[str] = None
+    clock_in_utc: Optional[datetime] = None
+    clock_out_utc: Optional[datetime] = None
+    working_minutes: Optional[int] = None
+    is_late = False
+    late_minutes = 0
+    worked_on_wo = False
+    missing_out = False
+    write_action: str = "create"
+
+    if kind == "invalid":
+        day_error = f"Day {day_num}: unrecognized attendance value '{raw}'."
+        row_errors.append(RowProblem(column=col_key, message=day_error))
+        write_action = "error"
+    elif kind == "empty":
+        write_action = "skip"
+        w_msg = f"Day {day_num}: empty cell skipped."
+        day_warnings.append(w_msg)
+        row_warnings.append(RowProblem(column=col_key, message=w_msg))
+    elif kind == "absent_code":
+        if is_holiday_day:
+            status_val = "holiday"
+        elif is_wo_day:
+            status_val = "weekly_off"
+        else:
+            status_val = "absent"
+    elif kind == "weekly_off_code":
+        status_val = "weekly_off"
+    elif kind == "holiday_code":
+        status_val = "holiday"
+    elif kind == "single_time":
+        assert t_in is not None
+        clock_in_utc = to_utc(datetime.combine(work_date, t_in), tz)
+        status_val = "present"
+        missing_out = True
+        if not is_wo_day and not is_holiday_day:
+            is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
+        w_msg = f"Day {day_num}: missing out punch (only {t_in.strftime('%H:%M')} recorded)."
+        day_warnings.append(w_msg)
+        row_warnings.append(RowProblem(column=col_key, message=w_msg))
+        if is_holiday_day:
+            hol_msg = f"Day {day_num}: punched on company holiday."
+            day_warnings.append(hol_msg)
+            row_warnings.append(RowProblem(column=col_key, message=hol_msg))
+        elif is_wo_day:
+            worked_on_wo = True
+            wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
+            day_warnings.append(wo_msg)
+            row_warnings.append(RowProblem(column=col_key, message=wo_msg))
+    elif kind == "in_out":
+        assert t_in is not None and t_out is not None
+        clock_in_utc = to_utc(datetime.combine(work_date, t_in), tz)
+        clock_out_utc = to_utc(datetime.combine(work_date, t_out), tz)
+        if clock_out_utc <= clock_in_utc:
+            day_error = f"Day {day_num}: out time ({t_out.strftime('%H:%M')}) must be after in time ({t_in.strftime('%H:%M')})."
+            row_errors.append(RowProblem(column=col_key, message=day_error))
+            write_action = "error"
+        else:
+            working_minutes = int((clock_out_utc - clock_in_utc).total_seconds() // 60)
+            status_val = "present"
+            if not is_wo_day and not is_holiday_day and emp_shift is not None:
+                is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
+                full_day_mins = int(Decimal(str(emp_shift.full_day_hours)) * 60)
+                half_day_mins = int(Decimal(str(emp_shift.half_day_hours)) * 60)
+                if working_minutes < full_day_mins:
+                    status_val = "half_day"
+                    if working_minutes < half_day_mins:
+                        hd_warn = (
+                            f"Day {day_num}: worked {working_minutes} mins "
+                            f"(below half-day {emp_shift.half_day_hours}h); marked half_day."
+                        )
+                        day_warnings.append(hd_warn)
+                        row_warnings.append(RowProblem(column=col_key, message=hd_warn))
+            if is_holiday_day:
+                hol_msg = f"Day {day_num}: punched on company holiday."
+                day_warnings.append(hol_msg)
+                row_warnings.append(RowProblem(column=col_key, message=hol_msg))
+            elif is_wo_day:
+                worked_on_wo = True
+                wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
+                day_warnings.append(wo_msg)
+                row_warnings.append(RowProblem(column=col_key, message=wo_msg))
+
+    if worker is not None and write_action not in ("error", "skip"):
+        existing = existing_map.get((worker.id, work_date))
+        on_leave = (worker.id, work_date) in approved_leave_days
+        override, prot_warn = _assess_existing_day(existing, replace_imported, day_num, on_leave)
+        if override is not None:
+            write_action = override
+        if prot_warn:
+            day_warnings.append(prot_warn)
+            row_warnings.append(RowProblem(column=col_key, message=prot_warn))
+    elif worker is None and write_action != "error":
+        write_action = "skip"
+
+    day_shift_id = emp_shift.id if (emp_shift is not None and status_val in ("present", "half_day")) else None
+    preview = AttendanceDayPreview(
+        day=day_num,
+        work_date=work_date,
+        raw=raw,
+        status=status_val,
+        write_action=write_action,  # type: ignore[arg-type]
+        shift_id=day_shift_id,
+        clock_in_time=clock_in_utc,
+        clock_out_time=clock_out_utc,
+        working_minutes=working_minutes,
+        is_late=is_late,
+        late_minutes=late_minutes,
+        is_weekly_off_day=is_wo_day,
+        worked_on_weekly_off=worked_on_wo,
+        missing_out_punch=missing_out,
+        warnings=day_warnings,
+        error=day_error,
+    )
+    return preview, row_errors, row_warnings
+
+
+def _serialize_day_previews(day_previews: list[AttendanceDayPreview]) -> list[dict[str, Any]]:
+    return [
+        {
+            "day": d.day,
+            "work_date": d.work_date.isoformat(),
+            "raw": d.raw,
+            "status": d.status,
+            "write_action": d.write_action,
+            "shift_id": str(d.shift_id) if d.shift_id else None,
+            "clock_in_time": d.clock_in_time.isoformat() if d.clock_in_time else None,
+            "clock_out_time": d.clock_out_time.isoformat() if d.clock_out_time else None,
+            "working_minutes": d.working_minutes,
+            "is_late": d.is_late,
+            "late_minutes": d.late_minutes,
+            "is_weekly_off_day": d.is_weekly_off_day,
+            "worked_on_weekly_off": d.worked_on_weekly_off,
+            "missing_out_punch": d.missing_out_punch,
+            "warnings": d.warnings,
+            "error": d.error,
+            "notes": "Worked on weekly off" if d.worked_on_weekly_off else None,
+        }
+        for d in day_previews
+    ]
+
+
+def _row_action_for_counts(errors: list[RowProblem], counts: AttendanceCounts) -> str:
+    if errors:
+        return "error"
+    if counts.created_days > 0:
+        return "create"
+    if counts.updated_days > 0:
+        return "update"
+    return "skip"
 
 
 def _day_counts_from_previews(days: list[AttendanceDayPreview]) -> AttendanceCounts:
@@ -550,14 +796,70 @@ async def check_attendance_grid(
         (await session.execute(select(Worker).where(Worker.organization_id == actor.organization_id))).scalars()
     )
     by_att_code = {w.attendance_code.strip().lower(): w for w in workers if w.attendance_code and w.attendance_code.strip()}
+    by_worker_id = {w.id: w for w in workers}
     scope = worker_scope(actor, ATTENDANCE_MANAGE)
+    scoped_workers = [w for w in workers if scope.covers(w)]
     tz = await organization_zone(identity, actor.organization_id)
 
-    matched_ids = [
-        w.id
-        for _, emp_code, _, _ in parsed_rows
-        if emp_code and (w := by_att_code.get(emp_code.lower())) is not None and scope.covers(w)
-    ]
+    code_map_ci: dict[str, uuid.UUID] = {
+        k.strip().lower(): v for k, v in (payload.code_map or {}).items() if k and k.strip()
+    }
+
+    # First pass over parsed_rows to identify matched workers & validated code_map targets
+    seen_codes_pre: set[str] = set()
+    claimed_worker_codes: dict[uuid.UUID, str] = {}
+    pre_resolved: dict[int, tuple[Optional[Worker], Optional[str], Optional[str]]] = {}
+    for row_no, (_, emp_code, _, _) in enumerate(parsed_rows, start=1):
+        if not emp_code:
+            pre_resolved[row_no] = (None, None, None)
+            continue
+        ck = emp_code.lower()
+        if ck in seen_codes_pre:
+            pre_resolved[row_no] = (None, None, None)
+            continue
+        seen_codes_pre.add(ck)
+        w = by_att_code.get(ck)
+        if ck in code_map_ci:
+            target_id = code_map_ci[ck]
+            if w is not None and w.id != target_id:
+                pre_resolved[row_no] = (
+                    None,
+                    f"Machine code '{emp_code}' is already assigned to another employee.",
+                    None,
+                )
+            elif w is not None and w.id == target_id:
+                if not scope.covers(w):
+                    pre_resolved[row_no] = (
+                        None,
+                        f"Employee with machine code '{emp_code}' is outside your attendance scope.",
+                        None,
+                    )
+                else:
+                    claimed_worker_codes[w.id] = emp_code
+                    pre_resolved[row_no] = (w, None, None)
+            else:
+                target, err = _validate_code_map_target(
+                    emp_code, target_id, by_worker_id, by_att_code, scope, claimed_worker_codes
+                )
+                if target is not None:
+                    claimed_worker_codes[target.id] = emp_code
+                    pre_resolved[row_no] = (target, None, emp_code)
+                else:
+                    pre_resolved[row_no] = (None, err, None)
+        elif w is not None:
+            if not scope.covers(w):
+                pre_resolved[row_no] = (
+                    None,
+                    f"Employee with machine code '{emp_code}' is outside your attendance scope.",
+                    None,
+                )
+            else:
+                claimed_worker_codes[w.id] = emp_code
+                pre_resolved[row_no] = (w, None, None)
+        else:
+            pre_resolved[row_no] = (None, None, None)
+
+    matched_ids = [res[0].id for res in pre_resolved.values() if res[0] is not None]
 
     days_in_month = calendar.monthrange(year, month)[1]
     month_start = date(year, month, 1)
@@ -592,6 +894,7 @@ async def check_attendance_grid(
     seen_codes: set[str] = set()
     kept_db_rows: list[WorkerImportRow] = []
     previews: list[AttendanceEmployeePreview] = []
+    unmatched_codes: list[UnmatchedCodeItem] = []
 
     for row_no, (sheet_row_no, emp_code, emp_name, cells) in enumerate(parsed_rows, start=1):
         errors: list[RowProblem] = []
@@ -601,6 +904,8 @@ async def check_attendance_grid(
         worker_display_name: Optional[str] = None
         worker_code: Optional[str] = None
         emp_shift: Optional[WorkShift] = None
+        suggested_worker: Optional[SuggestedWorkerHint] = None
+        assign_code: Optional[str] = None
 
         if not emp_code:
             errors.append(RowProblem(column="emp_code", message=f"Row {sheet_row_no}: Emp Code is empty."))
@@ -610,22 +915,27 @@ async def check_attendance_grid(
                 errors.append(RowProblem(column="emp_code", message=f"Duplicate Emp Code '{emp_code}' in the sheet."))
             else:
                 seen_codes.add(code_key)
-                worker = by_att_code.get(code_key)
-                if worker is None:
+                worker, pre_err, assign_code = pre_resolved[row_no]
+                if pre_err:
+                    errors.append(RowProblem(column="emp_code", message=pre_err))
+                elif worker is None:
                     errors.append(
                         RowProblem(
                             column="emp_code",
                             message=f"No employee matches machine code '{emp_code}'.",
                         )
                     )
-                elif not scope.covers(worker):
-                    errors.append(
-                        RowProblem(
-                            column="emp_code",
-                            message=f"Employee with machine code '{emp_code}' is outside your attendance scope.",
+                    suggested_worker = _suggest_worker_by_name(
+                        emp_name, scoped_workers, set(claimed_worker_codes.keys())
+                    )
+                    unmatched_codes.append(
+                        UnmatchedCodeItem(
+                            row_no=row_no,
+                            emp_code=emp_code,
+                            emp_name=emp_name or None,
+                            suggested_worker=suggested_worker,
                         )
                     )
-                    worker = None
 
         if worker is not None:
             worker_display_name = f"{worker.first_name} {worker.last_name}".strip()
@@ -644,157 +954,26 @@ async def check_attendance_grid(
             raw = cells[col_idx].strip() if col_idx < len(cells) else ""
             is_wo_day = _is_weekly_off(work_date, weekly_off_set, weekly_off_pattern)
             is_holiday_day = work_date in effective_holiday_dates
-            col_key = f"day_{day_num}"
-            kind, t_in, t_out = _parse_day_cell(raw)
-
-            day_warnings: list[str] = []
-            day_error: Optional[str] = None
-            status_val: Optional[str] = None
-            clock_in_utc: Optional[datetime] = None
-            clock_out_utc: Optional[datetime] = None
-            working_minutes: Optional[int] = None
-            is_late = False
-            late_minutes = 0
-            worked_on_wo = False
-            missing_out = False
-            write_action: str = "create"
-
-            if kind == "invalid":
-                day_error = f"Day {day_num}: unrecognized attendance value '{raw}'."
-                errors.append(RowProblem(column=col_key, message=day_error))
-                write_action = "error"
-            elif kind == "empty":
-                write_action = "skip"
-                w_msg = f"Day {day_num}: empty cell skipped."
-                day_warnings.append(w_msg)
-                warnings.append(RowProblem(column=col_key, message=w_msg))
-            elif kind == "absent_code":
-                if is_holiday_day:
-                    status_val = "holiday"
-                elif is_wo_day:
-                    status_val = "weekly_off"
-                else:
-                    status_val = "absent"
-            elif kind == "weekly_off_code":
-                status_val = "weekly_off"
-            elif kind == "holiday_code":
-                status_val = "holiday"
-            elif kind == "single_time":
-                assert t_in is not None
-                clock_in_utc = to_utc(datetime.combine(work_date, t_in), tz)
-                status_val = "present"
-                missing_out = True
-                if not is_wo_day and not is_holiday_day:
-                    is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
-                w_msg = f"Day {day_num}: missing out punch (only {t_in.strftime('%H:%M')} recorded)."
-                day_warnings.append(w_msg)
-                warnings.append(RowProblem(column=col_key, message=w_msg))
-                if is_holiday_day:
-                    hol_msg = f"Day {day_num}: punched on company holiday."
-                    day_warnings.append(hol_msg)
-                    warnings.append(RowProblem(column=col_key, message=hol_msg))
-                elif is_wo_day:
-                    worked_on_wo = True
-                    wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
-                    day_warnings.append(wo_msg)
-                    warnings.append(RowProblem(column=col_key, message=wo_msg))
-            elif kind == "in_out":
-                assert t_in is not None and t_out is not None
-                clock_in_utc = to_utc(datetime.combine(work_date, t_in), tz)
-                clock_out_utc = to_utc(datetime.combine(work_date, t_out), tz)
-                if clock_out_utc <= clock_in_utc:
-                    day_error = f"Day {day_num}: out time ({t_out.strftime('%H:%M')}) must be after in time ({t_in.strftime('%H:%M')})."
-                    errors.append(RowProblem(column=col_key, message=day_error))
-                    write_action = "error"
-                else:
-                    working_minutes = int((clock_out_utc - clock_in_utc).total_seconds() // 60)
-                    status_val = "present"
-                    if not is_wo_day and not is_holiday_day and emp_shift is not None:
-                        is_late, late_minutes = _evaluate_lateness(work_date, t_in, emp_shift)
-                        full_day_mins = int(Decimal(str(emp_shift.full_day_hours)) * 60)
-                        half_day_mins = int(Decimal(str(emp_shift.half_day_hours)) * 60)
-                        if working_minutes < full_day_mins:
-                            status_val = "half_day"
-                            if working_minutes < half_day_mins:
-                                hd_warn = (
-                                    f"Day {day_num}: worked {working_minutes} mins "
-                                    f"(below half-day {emp_shift.half_day_hours}h); marked half_day."
-                                )
-                                day_warnings.append(hd_warn)
-                                warnings.append(RowProblem(column=col_key, message=hd_warn))
-                    if is_holiday_day:
-                        hol_msg = f"Day {day_num}: punched on company holiday."
-                        day_warnings.append(hol_msg)
-                        warnings.append(RowProblem(column=col_key, message=hol_msg))
-                    elif is_wo_day:
-                        worked_on_wo = True
-                        wo_msg = f"Day {day_num}: punched on weekly off (worked on weekly off)."
-                        day_warnings.append(wo_msg)
-                        warnings.append(RowProblem(column=col_key, message=wo_msg))
-
-            if worker is not None and write_action not in ("error", "skip"):
-                existing = existing_map.get((worker.id, work_date))
-                on_leave = (worker.id, work_date) in approved_leave_days
-                override, prot_warn = _assess_existing_day(existing, payload.replace_imported, day_num, on_leave)
-                if override is not None:
-                    write_action = override
-                if prot_warn:
-                    day_warnings.append(prot_warn)
-                    warnings.append(RowProblem(column=col_key, message=prot_warn))
-            elif worker is None and write_action != "error":
-                write_action = "skip"
-
-            day_shift_id = emp_shift.id if (emp_shift is not None and status_val in ("present", "half_day")) else None
-            day_previews.append(
-                AttendanceDayPreview(
-                    day=day_num,
-                    work_date=work_date,
-                    raw=raw,
-                    status=status_val,
-                    write_action=write_action,  # type: ignore[arg-type]
-                    shift_id=day_shift_id,
-                    clock_in_time=clock_in_utc,
-                    clock_out_time=clock_out_utc,
-                    working_minutes=working_minutes,
-                    is_late=is_late,
-                    late_minutes=late_minutes,
-                    is_weekly_off_day=is_wo_day,
-                    worked_on_weekly_off=worked_on_wo,
-                    missing_out_punch=missing_out,
-                    warnings=day_warnings,
-                    error=day_error,
-                )
+            preview, d_errs, d_warns = _evaluate_day_cell(
+                day_num=day_num,
+                work_date=work_date,
+                raw=raw,
+                tz=tz,
+                worker=worker,
+                emp_shift=emp_shift,
+                is_wo_day=is_wo_day,
+                is_holiday_day=is_holiday_day,
+                replace_imported=payload.replace_imported,
+                existing_map=existing_map,
+                approved_leave_days=approved_leave_days,
             )
+            errors.extend(d_errs)
+            warnings.extend(d_warns)
+            day_previews.append(preview)
 
         counts = _day_counts_from_previews(day_previews)
-        if errors:
-            row_action = "error"
-        elif counts.created_days > 0:
-            row_action = "create"
-        elif counts.updated_days > 0:
-            row_action = "update"
-        else:
-            row_action = "skip"
-
-        stored_days = [
-            {
-                "day": d.day,
-                "work_date": d.work_date.isoformat(),
-                "status": d.status,
-                "write_action": d.write_action,
-                "shift_id": str(d.shift_id) if d.shift_id else None,
-                "clock_in_time": d.clock_in_time.isoformat() if d.clock_in_time else None,
-                "clock_out_time": d.clock_out_time.isoformat() if d.clock_out_time else None,
-                "working_minutes": d.working_minutes,
-                "is_late": d.is_late,
-                "late_minutes": d.late_minutes,
-                "is_weekly_off_day": d.is_weekly_off_day,
-                "worked_on_weekly_off": d.worked_on_weekly_off,
-                "missing_out_punch": d.missing_out_punch,
-                "notes": "Worked on weekly off" if d.worked_on_weekly_off else None,
-            }
-            for d in day_previews
-        ]
+        row_action = _row_action_for_counts(errors, counts)
+        stored_days = _serialize_day_previews(day_previews)
 
         summary = _summary_text(counts)
         db_row = WorkerImportRow(
@@ -807,6 +986,7 @@ async def check_attendance_grid(
                 "emp_name": emp_name,
                 "worker_code": worker_code or emp_code,
                 "display_name": worker_display_name or emp_name or emp_code,
+                "assign_attendance_code": assign_code,
                 "summary": summary,
                 "counts": counts.model_dump(),
                 "days": stored_days,
@@ -826,6 +1006,7 @@ async def check_attendance_grid(
                 worker_id=worker.id if worker else None,
                 worker_code=worker_code,
                 display_name=worker_display_name,
+                suggested_worker=suggested_worker,
                 action=row_action,
                 errors=errors,
                 warnings=warnings,
@@ -878,6 +1059,7 @@ async def check_attendance_grid(
         weekly_off_pattern=payload.weekly_off_pattern,
         replace_imported=payload.replace_imported,
         holidays=sorted_holidays,
+        unmatched_codes=unmatched_codes,
         employees=previews,
         totals=totals,
     )
@@ -890,12 +1072,170 @@ def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
     return datetime.fromisoformat(value)
 
 
+async def prepare_run_code_map(
+    session: AsyncSession,
+    identity: IdentityClient,
+    actor: Actor,
+    job: WorkerImport,
+    code_map: dict[str, uuid.UUID],
+) -> Optional[str]:
+    """
+    Resolve unmatched machine codes using `code_map` before running the attendance transaction.
+    Returns the first validation error message if any mapped code fails (collision/scope), else None.
+    """
+    code_map_ci = {k.strip().lower(): (k.strip(), v) for k, v in code_map.items() if k and k.strip()}
+    if not code_map_ci:
+        return None
+
+    rows = list(
+        (
+            await session.execute(
+                select(WorkerImportRow).where(WorkerImportRow.import_id == job.id).order_by(WorkerImportRow.row_no)
+            )
+        ).scalars()
+    )
+    workers = list(
+        (await session.execute(select(Worker).where(Worker.organization_id == actor.organization_id))).scalars()
+    )
+    by_att_code = {w.attendance_code.strip().lower(): w for w in workers if w.attendance_code and w.attendance_code.strip()}
+    by_worker_id = {w.id: w for w in workers}
+    scope = worker_scope(actor, ATTENDANCE_MANAGE)
+
+    claimed_worker_codes: dict[uuid.UUID, str] = {}
+    for row in rows:
+        data = row.data or {}
+        emp_code = (data.get("emp_code") or "").strip()
+        if row.worker_id is not None and emp_code:
+            claimed_worker_codes[row.worker_id] = emp_code
+
+    options = job.options or {}
+    month = options.get("month")
+    year = options.get("year")
+    replace_imported = bool(options.get("replace_imported", job.update_existing))
+    if not month or not year:
+        return None
+    month_i, year_i = int(month), int(year)
+    days_in_month = calendar.monthrange(year_i, month_i)[1]
+    month_start = date(year_i, month_i, 1)
+    month_end = date(year_i, month_i, days_in_month)
+
+    weekly_off_set = set(options.get("weekly_off_days") or [])
+    weekly_off_pattern = options.get("weekly_off_pattern") or {}
+    holiday_dates = {date.fromisoformat(h) for h in (options.get("holidays") or [])}
+
+    tz = await organization_zone(identity, actor.organization_id)
+    mapped_targets: dict[int, tuple[Worker, str]] = {}
+    first_error: Optional[str] = None
+
+    for row in rows:
+        data = dict(row.data or {})
+        emp_code = (data.get("emp_code") or "").strip()
+        ck = emp_code.lower()
+        if not ck or ck not in code_map_ci:
+            continue
+        _, target_id = code_map_ci[ck]
+        if row.worker_id is not None and row.worker_id != target_id:
+            err = f"Machine code '{emp_code}' is already assigned to another employee."
+            row.errors = [*(e for e in (row.errors or []) if e.get("column") != "emp_code"), {"column": "emp_code", "message": err}]
+            row.action = "error"
+            first_error = first_error or err
+            continue
+        target, err = _validate_code_map_target(
+            emp_code, target_id, by_worker_id, by_att_code, scope, claimed_worker_codes
+        )
+        if err is not None or target is None:
+            row.worker_id = None
+            row.errors = [*(e for e in (row.errors or []) if e.get("column") != "emp_code"), {"column": "emp_code", "message": err or "Invalid employee mapping."}]
+            row.action = "error"
+            first_error = first_error or err
+            continue
+        claimed_worker_codes[target.id] = emp_code
+        mapped_targets[row.id] = (target, emp_code)
+
+    if mapped_targets:
+        resolved_ids = list({w.id for w, _ in mapped_targets.values()})
+        existing_rows = (
+            await session.execute(
+                select(DailyAttendance).where(
+                    DailyAttendance.organization_id == actor.organization_id,
+                    DailyAttendance.worker_id.in_(resolved_ids),
+                    DailyAttendance.work_date >= month_start,
+                    DailyAttendance.work_date <= month_end,
+                )
+            )
+        ).scalars()
+        existing_map = {(rec.worker_id, rec.work_date): rec for rec in existing_rows}
+        approved_leave_days = await _load_approved_leave_days(
+            session, actor.organization_id, resolved_ids, month_start, month_end
+        )
+        default_shift, worker_shifts = await _resolve_worker_shifts(session, actor.organization_id, resolved_ids)
+
+        for row in rows:
+            if row.id not in mapped_targets:
+                continue
+            target, emp_code = mapped_targets[row.id]
+            data = dict(row.data or {})
+            emp_name = (data.get("emp_name") or "").strip()
+            display_name = f"{target.first_name} {target.last_name}".strip()
+            emp_shift = worker_shifts.get(target.id, default_shift)
+
+            row_errors: list[RowProblem] = []
+            row_warnings: list[RowProblem] = []
+            if emp_name and _names_look_different(emp_name, display_name):
+                row_warnings.append(
+                    RowProblem(
+                        column="emp_name",
+                        message=f"Name in sheet ('{emp_name}') looks different from '{display_name}'.",
+                    )
+                )
+
+            day_previews: list[AttendanceDayPreview] = []
+            for d in data.get("days") or []:
+                day_num = int(d["day"])
+                work_date = date.fromisoformat(d["work_date"])
+                raw = str(d.get("raw") or "")
+                is_wo_day = _is_weekly_off(work_date, weekly_off_set, weekly_off_pattern)
+                is_holiday_day = work_date in holiday_dates
+                preview, d_errs, d_warns = _evaluate_day_cell(
+                    day_num=day_num,
+                    work_date=work_date,
+                    raw=raw,
+                    tz=tz,
+                    worker=target,
+                    emp_shift=emp_shift,
+                    is_wo_day=is_wo_day,
+                    is_holiday_day=is_holiday_day,
+                    replace_imported=replace_imported,
+                    existing_map=existing_map,
+                    approved_leave_days=approved_leave_days,
+                )
+                row_errors.extend(d_errs)
+                row_warnings.extend(d_warns)
+                day_previews.append(preview)
+
+            counts = _day_counts_from_previews(day_previews)
+            row.worker_id = target.id
+            row.errors = [p.model_dump() for p in row_errors]
+            row.warnings = [p.model_dump() for p in row_warnings]
+            row.action = _row_action_for_counts(row_errors, counts)
+            data["worker_code"] = target.worker_code or emp_code
+            data["display_name"] = display_name
+            data["assign_attendance_code"] = emp_code
+            data["summary"] = _summary_text(counts)
+            data["counts"] = counts.model_dump()
+            data["days"] = _serialize_day_previews(day_previews)
+            row.data = data
+
+    await session.flush()
+    return first_error
+
+
 async def write_attendance_rows(
     session: AsyncSession,
     actor: Actor,
     job: WorkerImport,
 ) -> tuple[int, int, int]:
-    """Write all checked attendance days in one atomic transaction (W1 rules 7-10)."""
+    """Write all checked attendance days (and newly mapped machine codes) in one atomic transaction (W1 rules 7-10)."""
     rows = list(
         (
             await session.execute(
@@ -915,12 +1255,30 @@ async def write_attendance_rows(
     month_start = date(int(year), int(month), 1)
     month_end = date(int(year), int(month), days_in_month)
 
+    all_org_workers = list(
+        (await session.execute(select(Worker).where(Worker.organization_id == actor.organization_id))).scalars()
+    )
+    by_att_code = {w.attendance_code.strip().lower(): w for w in all_org_workers if w.attendance_code and w.attendance_code.strip()}
+
     active_worker_ids: list[uuid.UUID] = []
     for row in rows:
         if row.action in ("skip", "error") or row.worker_id is None:
             continue
-        await worker_in_scope(session, actor, row.worker_id, ATTENDANCE_MANAGE)
-        active_worker_ids.append(row.worker_id)
+        worker = await worker_in_scope(session, actor, row.worker_id, ATTENDANCE_MANAGE)
+        active_worker_ids.append(worker.id)
+        assign_code = (row.data or {}).get("assign_attendance_code")
+        if assign_code:
+            code_key = str(assign_code).strip().lower()
+            holder = by_att_code.get(code_key)
+            if holder is not None and holder.id != worker.id:
+                raise ValidationFailedError(
+                    "code_map",
+                    f"Machine code '{assign_code}' is already assigned to another employee.",
+                )
+            worker.attendance_code = str(assign_code).strip()
+            by_att_code[code_key] = worker
+
+    await session.flush()
 
     existing_map: dict[tuple[uuid.UUID, date], DailyAttendance] = {}
     if active_worker_ids:

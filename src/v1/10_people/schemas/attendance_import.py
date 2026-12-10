@@ -55,6 +55,21 @@ class AttendanceImportDefaultsResponse(BaseModel):
     calendar_found: bool = False
 
 
+class SuggestedWorkerHint(BaseModel):
+    worker_id: uuid.UUID
+    worker_code: Optional[str] = None
+    display_name: str
+    attendance_code: Optional[str] = None
+    score: float
+
+
+class UnmatchedCodeItem(BaseModel):
+    row_no: int
+    emp_code: str
+    emp_name: Optional[str] = None
+    suggested_worker: Optional[SuggestedWorkerHint] = None
+
+
 class AttendanceImportCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -66,6 +81,7 @@ class AttendanceImportCheckRequest(BaseModel):
     weekly_off_pattern: dict[str, list[int]] = Field(default_factory=dict)
     holidays: Optional[list[date]] = None
     replace_imported: bool = False
+    code_map: dict[str, uuid.UUID] = Field(default_factory=dict)
     grid: list[list[Any]] = Field(..., min_length=1)
 
     @field_validator("weekly_off_days")
@@ -141,6 +157,7 @@ class AttendanceEmployeePreview(BaseModel):
     worker_id: Optional[uuid.UUID] = None
     worker_code: Optional[str] = None
     display_name: Optional[str] = None
+    suggested_worker: Optional[SuggestedWorkerHint] = None
     action: str
     errors: list[RowProblem] = Field(default_factory=list)
     warnings: list[RowProblem] = Field(default_factory=list)
@@ -160,5 +177,6 @@ class AttendanceImportCheckResponse(BaseModel):
     weekly_off_pattern: dict[str, list[int]]
     replace_imported: bool
     holidays: list[date] = Field(default_factory=list)
+    unmatched_codes: list[UnmatchedCodeItem] = Field(default_factory=list)
     employees: list[AttendanceEmployeePreview] = Field(default_factory=list)
     totals: AttendanceCounts

@@ -94,11 +94,12 @@ class WorkerImportNotCheckedError(PeopleServiceError):
 
 
 class WorkerImportHasErrorsError(PeopleServiceError):
-    def __init__(self, error_rows: int) -> None:
+    def __init__(self, error_rows: int, detail_note: Optional[str] = None) -> None:
+        base = f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true."
         super().__init__(
             status.HTTP_409_CONFLICT,
             "WORKER_IMPORT_HAS_ERRORS",
-            f"{error_rows} row(s) have errors. Fix them or pass skip_errors=true.",
+            f"{base} {detail_note}" if detail_note else base,
         )
 
 
@@ -873,21 +874,34 @@ async def _check_people_rows(
 
 
 async def run(
-    session: AsyncSession, identity: IdentityClient, actor: Actor, import_id: uuid.UUID, skip_errors: bool
+    session: AsyncSession,
+    identity: IdentityClient,
+    actor: Actor,
+    import_id: uuid.UUID,
+    skip_errors: bool,
+    code_map: Optional[dict[str, uuid.UUID]] = None,
 ) -> WorkerImport:
     job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
     if job.status != "checking":
         raise WorkerImportClosedError(job.status)
+    code_map_error: Optional[str] = None
+    if job.kind == "attendance" and code_map:
+        from services import attendance_import
+
+        code_map_error = await attendance_import.prepare_run_code_map(session, identity, actor, job, code_map)
+    elif code_map:
+        raise ValidationFailedError("code_map", "code_map is only supported for attendance imports.")
     summary = await to_response(session, job)
     if summary.checked_rows < job.total_rows:
         raise WorkerImportNotCheckedError(summary.checked_rows, job.total_rows)
     if summary.error_rows and not skip_errors:
-        raise WorkerImportHasErrorsError(summary.error_rows)
+        raise WorkerImportHasErrorsError(summary.error_rows, code_map_error)
 
     try:
         async with session.begin_nested():
             created, updated, skipped = await _write_rows(session, identity, actor, job)
     except (SQLAlchemyError, PeopleServiceError, ValueError) as exc:
+        await session.refresh(job)
         job.status = "failed"
         job.failure = f"Import failed cleanly and nothing was imported ({type(exc).__name__})."
         job.finished_at = _now()

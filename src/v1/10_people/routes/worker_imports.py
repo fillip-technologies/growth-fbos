@@ -187,7 +187,9 @@ async def run_worker_import(
 ) -> WorkerImportResponse:
     existing_job = await worker_import.get(session, actor.organization_id, import_id)
     _require_kind_permission(actor, existing_job.kind)
-    job = await worker_import.run(session, identity, actor, import_id, payload.skip_errors)
+    job = await worker_import.run(
+        session, identity, actor, import_id, payload.skip_errors, code_map=payload.code_map or None
+    )
     await session.commit()
     if job.status == "failed":
         raise WorkerImportFailedError(job.id)
