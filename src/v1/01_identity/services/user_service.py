@@ -30,6 +30,7 @@ from models.org_unit import OrgUnit
 from models.organization import Organization
 from models.rbac import Role, RoleAssignment
 from models.user import User
+from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from schemas.common import PageInfo, PaginatedResponse
 from schemas.user import (
     HomeUnitRef,
@@ -522,6 +523,23 @@ class UserService:
             invitation_token_expires_at=expires_at,
         ))
         user_permission_service.add_to_user(session, actor.user_id, user, grants, presets, reason="Initial access on invitation")
+        who = user.name or user.email
+        queue_linked_task(
+            session,
+            org.id,
+            aggregate_type="user",
+            aggregate_id=user.id,
+            link_key=f"identity.invite:{user.id}:join",
+            event_key="identity.user.invited",
+            title=f"Make sure {who} joins",
+            subject_type="identity.user",
+            subject_id=user.id,
+            task_type_code="task",
+            owning_unit_id=user.home_unit_id,
+            assignee_user_id=actor.user_id,
+            due_in_days=3,
+            created_by=actor.user_id,
+        )
 
         try:
             await session.commit()
@@ -634,6 +652,15 @@ class UserService:
 
     async def deactivate_in_session(self, session: AsyncSession, user: User, now: datetime) -> None:
         """End the user's access: status, pending invitation / reset tokens and every session. The caller commits."""
+        if user.status == "invited":
+            queue_linked_task_close(
+                session,
+                user.organization_id,
+                aggregate_type="user",
+                aggregate_id=user.id,
+                link_key=f"identity.invite:{user.id}:join",
+                outcome="revoked",
+            )
         user.status = "deactivated"
         user.version += 1
         cred = await session.get(UserCredential, user.id)

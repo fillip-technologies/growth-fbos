@@ -33,6 +33,7 @@ from exceptions import (
 from models.client import Client
 from models.auth import ApiClient, RefreshToken, UserCredential
 from models.org_unit import OrgUnit
+from services.outbox_tasks import queue_linked_task_close
 from models.organization import Organization
 from models.platform_admin import PlatformAdmin
 from models.rbac import Permission, Role, RoleAssignment
@@ -1115,6 +1116,15 @@ class AuthService:
 
         user.status = "active"
         user.version += 1
+        queue_linked_task_close(
+            session,
+            user.organization_id,
+            aggregate_type="user",
+            aggregate_id=user.id,
+            link_key=f"identity.invite:{user.id}:join",
+            outcome="accepted",
+            actor_user_id=user.id,
+        )
         await session.commit()
 
         await event_publisher.publish(

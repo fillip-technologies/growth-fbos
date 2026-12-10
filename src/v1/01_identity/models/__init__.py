@@ -19,6 +19,7 @@ from models.rbac import Permission, Role, RolePermission, RoleAssignment
 from models.user_permission import UserPermission
 from models.legal import LegalEntity, TaxRegistration
 from models.audit import SecurityAuditLog
+from models.outbox import Outbox
 
 __all__ = [
     "Client",
@@ -51,4 +52,5 @@ __all__ = [
     "LegalEntity",
     "TaxRegistration",
     "SecurityAuditLog",
+    "Outbox",
 ]

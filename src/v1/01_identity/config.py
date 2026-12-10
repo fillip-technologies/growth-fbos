@@ -98,6 +98,12 @@ class Settings(BaseSettings):
     # Auth cache (services/auth_cache.py). Empty turns it off: every check reads the database.
     redis_url: str = ""
 
+    # Delivery linked tasks outbox (T5-4).
+    delivery_service_url: str = "http://localhost:8003"
+    delivery_timeout_seconds: float = 10.0
+    task_outbox_worker_enabled: bool = True
+    task_outbox_interval_seconds: float = 5.0
+
     # Mail (SMTP)
     mail_enabled: bool = False  # explicit opt-in so tests/dev never send real mail
     mail_mailer: str = "smtp"
