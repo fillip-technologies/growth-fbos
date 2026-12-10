@@ -526,10 +526,11 @@ async def review_task(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ReviewResponse:
     """Review a submitted task (its named reviewer, or anyone allowed to review tasks)."""
-    review = await service.review_task(session, org_id, actor, task_id, payload)
+    review = await service.review_task(session, org_id, actor, task_id, payload, people=people)
     await session.commit()
     return await names(review)
 
