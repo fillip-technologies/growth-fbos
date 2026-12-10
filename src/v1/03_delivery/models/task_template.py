@@ -54,21 +54,22 @@ class TaskTemplate(Base):
 
 class RecurringTaskRule(Base):
     """
-    Recurrence schedule generator (RRULE) that periodically spawns tasks from a template: the
-    worker creates one at each occurrence (services/recurring.py), moving `next_run_at` on.
+    Recurrence schedule generator (RRULE and/or RDATE list) that periodically spawns tasks from
+    either a checklist template (`template_id`) or a direct task blueprint (`blueprint`). The worker
+    creates one at each occurrence (services/recurring.py), or on task completion in `after_done` mode.
     """
 
     __tablename__ = "recurring_task_rules"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
-    template_id: Mapped[uuid.UUID] = mapped_column(
-        UUIDType, ForeignKey("task_templates.id", ondelete="CASCADE"), nullable=False, index=True
+    template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("task_templates.id", ondelete="CASCADE"), nullable=True, index=True
     )
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     subject_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     subject_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     owning_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
-    rrule: Mapped[str] = mapped_column(String(255), nullable=False)
+    rrule: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     timezone: Mapped[str] = mapped_column(String(100), nullable=False, default="UTC")
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -85,5 +86,15 @@ class RecurringTaskRule(Base):
     reviewer_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     due_in_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     labels: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # W2/RW-1 (added by `a1b2c3d4e5f1`): direct task blueprint, custom dates, non-working-day move policy,
+    # completion-triggered mode (`schedule` | `after_done`), org-structure assignee rule (W6), and creator.
+    blueprint: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    assignee_rule: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    on_non_working_day: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="move_next", server_default="move_next"
+    )
+    mode: Mapped[str] = mapped_column(String(20), nullable=False, default="schedule", server_default="schedule")
+    rdates: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     # Optimistic concurrency for edits (If-Match).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

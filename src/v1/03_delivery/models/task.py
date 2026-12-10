@@ -42,6 +42,9 @@ class Task(Base):
     work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     workflow_instance_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     stage_run_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    recurring_rule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("recurring_task_rules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     # A project task installed from its template (T4, migration `d4f6b8c0e2a3`): its milestone,
     # and its card on that milestone's board (the stage column, and its place there: a rank key,
     # services/ranks.py). The column is a planning stage, separate from the task's status.

@@ -285,6 +285,7 @@ class TaskResponse(BaseModel):
     reviewer: Optional[UserRef] = None
     parent_task_id: Optional[uuid.UUID] = None
     source: TaskSource
+    recurring_rule_id: Optional[uuid.UUID] = None
     start_at: Optional[datetime] = None
     due_at: Optional[datetime] = None
     # The first due date the task was given (null for tasks given one before it was kept).
@@ -558,19 +559,45 @@ class HandoverResultReject(BaseModel):
 # --- Recurring task rules ----------------------------------------------
 
 
+RecurringNonWorkingDayPolicy = Literal["move_next", "move_previous", "keep"]
+RecurringMode = Literal["schedule", "after_done"]
+
+
+class RecurringBlueprint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=255)
+    description: Optional[str] = None
+    task_type_code: str = Field(..., min_length=1, max_length=100)
+    priority: TaskPriority = "p3"
+    estimate_minutes: Optional[int] = Field(None, ge=1)
+    checklist: list[ChecklistItemInput] = Field(default_factory=list)
+    attributes: dict = Field(default_factory=dict)
+    labels: list[str] = Field(default_factory=list, max_length=20)
+    owning_unit_id: Optional[uuid.UUID] = None
+    assignee_user_id: Optional[uuid.UUID] = None
+    reviewer_user_id: Optional[uuid.UUID] = None
+    subject: Optional[SubjectRefInput] = None
+
+
 class RecurringRuleCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    template_code: str
-    subject: SubjectRefInput
-    owning_unit_id: uuid.UUID
-    rrule: str = Field(..., description="RFC 5545 recurrence rule.")
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
+    subject: Optional[SubjectRefInput] = None
+    owning_unit_id: Optional[uuid.UUID] = None
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500, description="RFC 5545 recurrence rule.")
+    rdates: list[datetime] = Field(default_factory=list, max_length=200)
     timezone: Optional[str] = "UTC"
     starts_at: datetime
     ends_at: Optional[datetime] = None
     # For each task the rule makes (all optional; without them the team's policy gives it out).
     assignee_user_id: Optional[uuid.UUID] = None
     reviewer_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+    mode: RecurringMode = "schedule"
     due_in_days: Optional[int] = Field(None, ge=0, le=366, description="Due this many days after each occurrence.")
     labels: list[str] = Field(default_factory=list, max_length=20)
 
@@ -579,18 +606,25 @@ class RecurringRuleUpdate(BaseModel):
     """
     A change to a rule (send its `version` as If-Match). Only the fields sent change; send null
     to clear an optional one. `status`: pause or resume it, or end it for good (`ended`).
-    A new `rrule` or `timezone` starts the series again from now.
+    A new `rrule`, `rdates`, or `timezone` starts the series again from now.
     """
 
     model_config = ConfigDict(extra="forbid")
 
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
+    subject: Optional[SubjectRefInput] = None
     status: Optional[Literal["active", "paused", "ended"]] = None
-    rrule: Optional[str] = Field(None, min_length=1, max_length=255)
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500)
+    rdates: Optional[list[datetime]] = Field(None, max_length=200)
     timezone: Optional[str] = None
     ends_at: Optional[datetime] = None
     owning_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
     reviewer_user_id: Optional[uuid.UUID] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: Optional[RecurringNonWorkingDayPolicy] = None
+    mode: Optional[RecurringMode] = None
     due_in_days: Optional[int] = Field(None, ge=0, le=366)
     labels: Optional[list[str]] = Field(None, max_length=20)
 
@@ -599,10 +633,12 @@ class RecurringRuleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    template_code: str
+    template_code: Optional[str] = None
+    blueprint: Optional[RecurringBlueprint] = None
     subject: Optional[SubjectRef] = None
-    owning_unit: UnitRef
-    rrule: str
+    owning_unit: Optional[UnitRef] = None
+    rrule: Optional[str] = None
+    rdates: list[datetime] = Field(default_factory=list)
     timezone: str
     next_run_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
@@ -611,6 +647,10 @@ class RecurringRuleResponse(BaseModel):
     last_run_at: Optional[datetime] = None
     assignee: Optional[UserRef] = None
     reviewer: Optional[UserRef] = None
+    assignee_rule: Optional[dict] = None
+    on_non_working_day: RecurringNonWorkingDayPolicy = "move_next"
+    mode: RecurringMode = "schedule"
     due_in_days: Optional[int] = None
     labels: list[str] = Field(default_factory=list)
+    created_by: Optional[UserRef] = None
     version: int = 1

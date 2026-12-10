@@ -928,13 +928,26 @@ async def list_recurring_rules(
     names: NameUsers,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     subject_id: Optional[uuid.UUID] = Query(None),
+    mine: bool = Query(False, description="Only rules the caller created, is assigned to, or whose team they belong to."),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[RecurringRuleResponse]:
     """List recurring task rules."""
-    return await names(await service.list_recurring_rules(session, org_id, subject_id, limit, cursor))
+    return await names(
+        await service.list_recurring_rules(
+            session,
+            org_id,
+            subject_id,
+            limit,
+            cursor,
+            mine=mine,
+            caller_user_id=actor.user_id,
+            caller_unit_ids=actor.member_unit_ids,
+        )
+    )
 
 
 @router.post(
@@ -945,11 +958,12 @@ async def create_recurring_rule(
     payload: RecurringRuleCreate,
     session: DatabaseSession,
     org_id: OrgId,
+    user_id: UserId,
     people: People,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> RecurringRuleResponse:
     """Create a recurring task rule, optionally naming who does and who checks each task, when it is due and its labels."""
-    rule = await service.create_recurring_rule(session, people, org_id, payload)
+    rule = await service.create_recurring_rule(session, people, org_id, payload, created_by=user_id)
     await session.commit()
     return await names(rule)
 
