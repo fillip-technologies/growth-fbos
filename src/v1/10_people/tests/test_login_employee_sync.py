@@ -562,3 +562,47 @@ async def test_sync_employee_codes_script_dry_run_and_apply_cli(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _load_sync_script():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[4] / "scripts" / "sync_employee_codes.py"
+    spec = importlib.util.spec_from_file_location("sync_employee_codes_script", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_sync_employee_codes_prefer_resolves_different_codes():
+    script = _load_sync_script()
+    org = str(uuid.uuid4())
+    u_a, u_b = str(uuid.uuid4()), str(uuid.uuid4())
+    w_a, w_b, w_holder = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+
+    def worker(wid, uid, code):
+        return {"id": wid, "user_id": uid, "worker_code": code, "phone": None, "_id_raw": wid, "_org_raw": org}
+
+    workers = [worker(w_a, u_a, "E-01"), worker(w_b, u_b, "E-02"), worker(w_holder, None, "HELD")]
+    states = {
+        u_a: {"employee_code": "LOGIN-01", "phone": None},
+        # The login's code belongs to another employee record, so it can never be copied over.
+        u_b: {"employee_code": "held", "phone": None},
+    }
+
+    neither = script._plan_org_sync(org, workers, states, [])
+    assert neither["people_updates"] == [] and neither["identity_updates"] == []
+    assert len(neither["conflicts"]) == 2
+
+    people_wins = script._plan_org_sync(org, workers, states, [], prefer="people")
+    assert people_wins["people_updates"] == []
+    assert [(u["user_id"], u["declaration"]) for u in people_wins["identity_updates"]] == [
+        (u_a, {"employee_code": "E-01"}),
+        (u_b, {"employee_code": "E-02"}),
+    ]
+    assert people_wins["conflicts"] == []
+
+    login_wins = script._plan_org_sync(org, workers, states, [], prefer="identity")
+    assert login_wins["identity_updates"] == []
+    assert [(u["worker_id"], u["fields"]) for u in login_wins["people_updates"]] == [(w_a, {"worker_code": "LOGIN-01"})]
+    assert [(c["worker_id"], c["identity_value"]) for c in login_wins["conflicts"]] == [(w_b, "held")]
