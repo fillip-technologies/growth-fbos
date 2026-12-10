@@ -241,3 +241,16 @@ async def test_interviewer_assignment_and_blinded_feedback(async_client: AsyncCl
     assert len(cards) == 1 and cards[0]["stage_name"] == "technical"
     listed = (await client.get(f"{base}/applications/{application['id']}/interviews")).json()
     assert listed[0]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_candidate_last_name_is_optional(async_client: AsyncClient):
+    base = "/api/people/v1/candidates"
+    missing = await async_client.post(base, json={"first_name": "Mononym", "email": "mono@example.com", "source": "indeed"})
+    assert missing.status_code == 201, missing.text
+    assert missing.json()["last_name"] == ""
+    assert missing.json()["source"] == "indeed"
+
+    null = await async_client.post(base, json={"first_name": "Nully", "last_name": None, "email": "nully@example.com"})
+    assert null.status_code == 201, null.text
+    assert null.json()["last_name"] == ""

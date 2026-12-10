@@ -62,7 +62,7 @@ class JobRequisitionResponse(BaseModel):
 # ---------------------------------------------------------
 class CandidateCreate(BaseModel):
     first_name: str = Field(..., max_length=128)
-    last_name: str = Field(..., max_length=128)
+    last_name: Optional[str] = Field("", max_length=128)
     email: EmailStr
     phone: Optional[str] = None
     resume_doc_id: Optional[uuid.UUID] = None
