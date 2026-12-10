@@ -115,6 +115,15 @@ AUTOMATIC_TASK_CATALOG: list[dict[str, Any]] = [
         "default_assignee_rule": None,
     },
     {
+        "key": "people.job_description.accept",
+        "area": "Hiring & people",
+        "label": "Read and accept your job description",
+        "description": "Created for an employee when they get a designation or its job description asks to be accepted again; closes when they accept.",
+        "default_due_in_days": 7,
+        "default_assignee_label": "The employee",
+        "default_assignee_rule": None,
+    },
+    {
         "key": "delivery.project.category",
         "area": "Projects",
         "label": "Fill team project detail category",
