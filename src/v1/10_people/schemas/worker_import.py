@@ -4,7 +4,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-WorkerImportKind = Literal["people", "leave_balances", "salary_structures", "bank_details"]
+WorkerImportKind = Literal["people", "leave_balances", "salary_structures", "bank_details", "attendance"]
 
 
 class StartedByRef(BaseModel):
@@ -94,6 +94,7 @@ class WorkerImportResponse(BaseModel):
     started_at: datetime
     finished_at: Optional[datetime] = None
     version: int
+    options: Optional[dict] = None
 
 
 class WorkerImportCheckResponse(BaseModel):
@@ -112,4 +113,8 @@ class WorkerImportRun(BaseModel):
     skip_errors: bool = Field(
         default=False,
         description="Import the valid rows and leave out rows with errors.",
+    )
+    code_map: dict[str, uuid.UUID] = Field(
+        default_factory=dict,
+        description="Optional mapping of machine attendance codes to employee ids (for attendance imports).",
     )
