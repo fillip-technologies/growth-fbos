@@ -164,6 +164,12 @@ class WorkUnitUpdate(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
 
 
+class WorkUnitCategoryAttributesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    values: dict[str, object] = Field(default_factory=dict)
+
+
 class WorkUnitStatusChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

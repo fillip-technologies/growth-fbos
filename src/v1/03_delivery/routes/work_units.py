@@ -36,6 +36,7 @@ from schemas.work_units import (
     WorkTemplateVersionCreate,
     WorkTemplateVersionResponse,
     WorkPackageResponse,
+    WorkUnitCategoryAttributesUpdate,
     WorkUnitCreate,
     WorkUnitResponse,
     WorkUnitStatusChange,
@@ -215,6 +216,31 @@ async def update_work_unit(
 ) -> WorkUnitResponse:
     """Update a work unit."""
     work_unit = await service.update_work_unit(session, org_id, work_unit_id, payload, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{work_unit.version}"'
+    return await names(work_unit)
+
+
+@router.patch(
+    "/work-units/{work_unit_id}/attribute-categories/{category_key}",
+    response_model=WorkUnitResponse,
+    dependencies=[CAN_WRITE, IN_VIEW],
+)
+async def update_work_unit_category_attributes(
+    names: NameUsers,
+    work_unit_id: uuid.UUID,
+    category_key: str,
+    payload: WorkUnitCategoryAttributesUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    people: People,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> WorkUnitResponse:
+    """Save one detail category card's fields on a project without touching other categories (PD-2)."""
+    work_unit = await service.update_work_unit_category_attributes(
+        session, org_id, work_unit_id, category_key, payload, if_match, people
+    )
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
     return await names(work_unit)

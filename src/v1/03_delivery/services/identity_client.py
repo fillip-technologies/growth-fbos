@@ -32,6 +32,7 @@ ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
 ORG_UNITS_BY_CODE_PATH = "/api/identity/v1/internal/org-units/by-code"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
+FORMS_PATH = "/api/identity/v1/internal/forms"
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,25 @@ class IdentityClient:
             return {}
         if response.status_code >= 400:
             raise WorkingCalendarsUnavailableError()
+        return response.json()
+
+    async def form_fields(
+        self, organization_id: uuid.UUID, object_type: str = "work.work_unit"
+    ) -> dict[str, Any]:
+        """Read the organization's live form categories & fields from Identity."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                f"{FORMS_PATH}/{object_type}",
+                params={"organization_id": str(organization_id)},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceError(503, "FORMS_UNAVAILABLE", "Custom field setup is temporarily unavailable") from exc
+        if response.status_code == 404:
+            return {"object_type": object_type, "revision": 0, "categories": [], "fields": [], "notes": []}
+        if response.status_code >= 400:
+            raise DeliveryServiceError(503, "FORMS_UNAVAILABLE", "Custom field setup is temporarily unavailable")
         return response.json()
 
 

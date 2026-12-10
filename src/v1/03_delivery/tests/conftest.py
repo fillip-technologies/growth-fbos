@@ -48,6 +48,8 @@ class FakePeopleDirectory:
         self.units_unavailable = False
         self.people_with_email: dict[str, Person] = {}
         self.units_by_code: dict[str, OrgUnit] = {}
+        self.forms: dict[tuple[uuid.UUID, str], dict] = {}
+        self.default_forms: dict[str, dict] = {}
 
     def add(
         self,
@@ -132,6 +134,33 @@ class FakePeopleDirectory:
         if self.unavailable:
             raise TeamMembersUnavailableError()
         return self.heads.get(unit_id, [])
+
+    def set_form(
+        self,
+        object_type: str,
+        categories: list[dict],
+        fields: list[dict],
+        *,
+        organization_id: Optional[uuid.UUID] = None,
+    ) -> None:
+        payload = {
+            "object_type": object_type,
+            "revision": 1,
+            "categories": categories,
+            "fields": fields,
+            "notes": [],
+        }
+        if organization_id is None:
+            self.default_forms[object_type] = payload
+        else:
+            self.forms[(organization_id, object_type)] = payload
+
+    async def form_fields(self, organization_id: uuid.UUID, object_type: str = "work.work_unit") -> dict:
+        if (organization_id, object_type) in self.forms:
+            return self.forms[(organization_id, object_type)]
+        if object_type in self.default_forms:
+            return self.default_forms[object_type]
+        return {"object_type": object_type, "revision": 0, "categories": [], "fields": [], "notes": []}
 
 
 @pytest.fixture(autouse=True)

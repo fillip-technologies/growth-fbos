@@ -85,6 +85,7 @@ from schemas.work_units import (
     WorkTemplateVersionCreate,
     WorkTemplateVersionResponse,
     WorkPackageResponse,
+    WorkUnitCategoryAttributesUpdate,
     WorkUnitCreate,
     WorkUnitRef,
     WorkUnitResponse,
@@ -910,6 +911,63 @@ async def update_work_unit(
     if "partner_organization_id" in data.model_fields_set:
         work_unit.partner_organization_id = _partner(org_id, data.partner_organization_id)
 
+    work_unit.updated_at = datetime.now(timezone.utc)
+    work_unit.version += 1
+    await session.flush()
+    return await _work_unit_response(session, work_unit)
+
+
+async def update_work_unit_category_attributes(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    work_unit_id: uuid.UUID,
+    category_key: str,
+    data: WorkUnitCategoryAttributesUpdate,
+    if_match: Optional[str],
+    people: object,
+) -> WorkUnitResponse:
+    """
+    Partially update `work_unit.attributes` for one declared form category only (PD-2).
+    Never modifies attribute keys belonging to other categories.
+    """
+    work_unit = await _get_work_unit(session, org_id, work_unit_id)
+    _check_if_match(if_match, work_unit.version)
+
+    form = await people.form_fields(org_id, "work.work_unit")
+    categories = [c for c in (form.get("categories") or []) if isinstance(c, dict) and c.get("key")]
+    fields = [f for f in (form.get("fields") or []) if isinstance(f, dict) and f.get("key")]
+    declared_cat_keys = {str(c["key"]) for c in categories}
+
+    if not categories:
+        if category_key != "more_details":
+            raise ValidationFailedError("category_key", f"Unknown detail category '{category_key}'.")
+        allowed_fields = fields
+    elif category_key == "more_details" and "more_details" not in declared_cat_keys:
+        allowed_fields = [
+            f for f in fields if not f.get("category") or str(f.get("category")) not in declared_cat_keys
+        ]
+        if not allowed_fields:
+            raise ValidationFailedError("category_key", f"Unknown detail category '{category_key}'.")
+    elif category_key not in declared_cat_keys:
+        raise ValidationFailedError("category_key", f"Unknown detail category '{category_key}'.")
+    else:
+        allowed_fields = [f for f in fields if f.get("category") == category_key]
+
+    allowed_keys = {str(f["key"]) for f in allowed_fields}
+    foreign_keys = sorted(set(data.values.keys()) - allowed_keys)
+    if foreign_keys:
+        raise ValidationFailedError(
+            "values",
+            f"Fields do not belong to category '{category_key}': {', '.join(foreign_keys)}.",
+        )
+
+    merged = dict(work_unit.attributes or {})
+    for key, val in data.values.items():
+        if val is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = val
+    work_unit.attributes = merged
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
