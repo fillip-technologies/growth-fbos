@@ -12,6 +12,7 @@ import uuid
 
 import httpx
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database.session import async_session_factory
@@ -28,6 +29,8 @@ BATCH_SIZE = 50
 BACKOFF_BASE_SECONDS = 30
 MAX_BACKOFF_SECONDS = 1800
 CONTRACT_RENEWAL_WINDOW_DAYS = 30
+# Renewals move by the day: looking for them once an hour is enough (the relay itself runs every few seconds).
+RENEWAL_SCAN_EVERY = timedelta(hours=1)
 
 
 def _retry_delay(attempts: int) -> timedelta:
@@ -141,11 +144,13 @@ async def enqueue_due_contract_renewals(
     if not rows:
         return 0
 
+    # Only the outbox rows of the contracts found, never the whole (ever-growing) outbox.
     existing_payloads = (
         await session.execute(
             select(Outbox.payload).where(
                 Outbox.event_type == UPSERT_EVENT,
                 Outbox.aggregate_type == "contract",
+                Outbox.aggregate_id.in_([contract.id for contract, _ in rows]),
             )
         )
     ).scalars().all()
@@ -251,15 +256,17 @@ async def run_forever(
     internal_token: str,
     interval_seconds: float = 5.0,
 ) -> None:
+    last_renewal_scan: Optional[datetime] = None
     while True:
         try:
-            async with async_session_factory() as session:
-                if await enqueue_due_contract_renewals(session) > 0:
-                    await session.commit()
+            now = datetime.now(timezone.utc)
+            if last_renewal_scan is None or now - last_renewal_scan >= RENEWAL_SCAN_EVERY:
+                async with async_session_factory() as session:
+                    if await enqueue_due_contract_renewals(session) > 0:
+                        await session.commit()
+                last_renewal_scan = now
             await relay_pending(async_session_factory, delivery_http, internal_token)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
+        except (SQLAlchemyError, httpx.HTTPError) as exc:
             logger.warning("Revenue task outbox relay sweep error: %s", exc)
         await asyncio.sleep(max(1.0, interval_seconds))
 

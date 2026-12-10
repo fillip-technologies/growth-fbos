@@ -13,6 +13,7 @@ import uuid
 
 import httpx
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database.session import AsyncSessionLocal
@@ -300,8 +301,12 @@ async def run_forever(
     while True:
         try:
             await relay_pending(AsyncSessionLocal, delivery_http, internal_token)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
+        except (SQLAlchemyError, httpx.HTTPError) as exc:
             logger.warning("People linked-task outbox relay error: %s", exc)
         await asyncio.sleep(max(1.0, interval_seconds))
+
+
+def log_if_stopped(done: asyncio.Task) -> None:
+    """Attached to the relay task: an unexpected error ends it, so say so in the log."""
+    if not done.cancelled() and done.exception():
+        logger.error("Task outbox relay stopped", exc_info=done.exception())

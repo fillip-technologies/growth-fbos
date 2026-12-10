@@ -19,6 +19,7 @@ from services.control_client import ControlClient
 from services.identity_client import IdentityClient
 from services.audit_client import audit_client
 from services.notification_client import notification_client
+from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
 from services.outbox_tasks import run_forever as run_task_outbox_forever
 from services.role_change_worker import run_forever
 
@@ -54,6 +55,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if settings.task_outbox_worker_enabled and settings.delivery_service_url
             else None
         )
+        if task_outbox_task is not None:
+            task_outbox_task.add_done_callback(log_task_outbox_stop)
         yield
         if worker_task is not None:
             worker_task.cancel()

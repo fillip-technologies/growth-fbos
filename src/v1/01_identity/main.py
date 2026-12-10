@@ -19,6 +19,7 @@ from schemas.auth import JwksResponse
 from services.auth_cache import auth_cache
 from services.audit_client import audit_client
 from services.auth_service import auth_service
+from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
 from services.outbox_tasks import run_forever as run_task_outbox_forever
 from services.rbac_service import rbac_service
 from utils.timing import ServerTimingMiddleware
@@ -110,6 +111,8 @@ async def lifespan(app: FastAPI):
             if settings.task_outbox_worker_enabled and settings.delivery_service_url
             else None
         )
+        if task_outbox_task is not None:
+            task_outbox_task.add_done_callback(log_task_outbox_stop)
         yield
         if task_outbox_task is not None:
             task_outbox_task.cancel()
