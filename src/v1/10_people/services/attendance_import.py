@@ -512,10 +512,20 @@ def _serialize_day_previews(day_previews: list[AttendanceDayPreview]) -> list[di
             "missing_out_punch": d.missing_out_punch,
             "warnings": d.warnings,
             "error": d.error,
-            "notes": "Worked on weekly off" if d.worked_on_weekly_off else None,
+            "notes": _day_note(d),
         }
         for d in day_previews
     ]
+
+
+def _day_note(day: AttendanceDayPreview) -> Optional[str]:
+    """What HR must still see on the saved day: a missing out punch to fix, work done on a weekly off."""
+    notes = []
+    if day.missing_out_punch:
+        notes.append("Missing out punch")
+    if day.worked_on_weekly_off:
+        notes.append("Worked on weekly off")
+    return "; ".join(notes) or None
 
 
 def _row_action_for_counts(errors: list[RowProblem], counts: AttendanceCounts) -> str:

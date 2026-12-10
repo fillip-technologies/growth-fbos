@@ -239,6 +239,18 @@ async def test_nov26_demo_counts_weekly_off_saturday_and_rules(
         )
     ).scalar_one()
     assert emp1_app.source == "app"
+    # An imported day with only an in-time keeps its "missing out punch" flag for HR to fix (W-A3).
+    single_punch_days = (
+        await db_session.execute(
+            select(DailyAttendance).where(
+                DailyAttendance.source == "import",
+                DailyAttendance.clock_in_time.is_not(None),
+                DailyAttendance.clock_out_time.is_(None),
+            )
+        )
+    ).scalars().all()
+    assert single_punch_days
+    assert all("Missing out punch" in (d.notes or "") for d in single_punch_days)
 
     # Re-import with replace_imported=True replaces source='import' but NEVER overwrites source='app' or approved leave
     re_chk = await async_client.post(
