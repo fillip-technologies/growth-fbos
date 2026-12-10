@@ -102,6 +102,8 @@ async def _run_rule(
             after_raw=scan_from,
             ends_at=ends,
             max_items=200,
+            # Only what can still be made (the latest within CATCH_UP) and the next date count.
+            count_from=max(read_next_utc, now - CATCH_UP),
         )
     except ValueError as exc:
         logger.warning("Recurring rule %s can't be read and is ended: %s", rule.id, exc)

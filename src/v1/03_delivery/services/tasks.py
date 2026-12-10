@@ -3186,10 +3186,15 @@ def adjusted_rule_occurrences(
     up_to_raw: Optional[datetime] = None,
     ends_at: Optional[datetime] = None,
     max_items: int = 200,
+    count_from: Optional[datetime] = None,
 ) -> list[AdjustedOccurrence]:
     """
     Build combined RRULE + RDATE occurrences adjusted for working calendar (`move_next` / `move_previous` / `keep`),
     deduplicating shifted timestamps that collapse onto the same moment.
+
+    `after_raw` reaches back far enough for a date moved forward off a run of holidays; `count_from` is the
+    moment the caller needs dates from. Only dates from there on count towards `max_items`, so a rule repeating
+    hourly (or several times a day) still returns its next dates however far `after_raw` reaches back.
     """
     start_utc = as_utc(series_start).replace(microsecond=0)
     try:
@@ -3199,6 +3204,9 @@ def adjusted_rule_occurrences(
 
     raw_set: set[datetime] = set()
     scan_limit = max_items + 60
+    count_utc = as_utc(count_from) if count_from is not None else None
+    # Dates before `count_from` are read but not counted; this bounds them (45 days of an hourly rule is 1,080).
+    uncounted_limit = 5000
     ends_utc = as_utc(ends_at) if ends_at is not None else None
     raw_cap = as_utc(up_to_raw) if up_to_raw is not None else (
         ends_utc + timedelta(days=61) if ends_utc is not None else None
@@ -3208,12 +3216,16 @@ def adjusted_rule_occurrences(
         occ = series(rrule_text, start_utc, timezone_name)
         cursor = occ.first_from(after_raw) if after_raw is not None else occ.first_from(start_utc)
         steps = 0
-        while cursor is not None and steps < scan_limit:
+        uncounted = 0
+        while cursor is not None and steps < scan_limit and uncounted < uncounted_limit:
             utc_cur = as_utc(cursor)
             if raw_cap is not None and utc_cur > raw_cap:
                 break
             raw_set.add(utc_cur)
-            steps += 1
+            if count_utc is not None and utc_cur < count_utc:
+                uncounted += 1
+            else:
+                steps += 1
             cursor = occ.next_after(utc_cur)
 
     for dt in rdates:
@@ -3227,6 +3239,7 @@ def adjusted_rule_occurrences(
         raw_set.add(utc_dt)
 
     adjusted: list[AdjustedOccurrence] = []
+    counted = 0
     seen_scheduled: set[datetime] = set()
     for raw in sorted(raw_set):
         adj = adjust_occurrence(raw, timezone_name, policy or "move_next", cal)
@@ -3236,7 +3249,9 @@ def adjusted_rule_occurrences(
             continue
         seen_scheduled.add(adj.scheduled_at)
         adjusted.append(adj)
-        if len(adjusted) >= max_items:
+        if count_utc is None or adj.scheduled_at >= count_utc:
+            counted += 1
+        if counted >= max_items:
             break
     return adjusted
 
@@ -3266,6 +3281,7 @@ def _next_occurrence_for_rule(
             after_raw=scan_from,
             ends_at=ends_at,
             max_items=50,
+            count_from=ref,
         )
     except ValueError as exc:
         raise RRuleInvalidError() from exc
