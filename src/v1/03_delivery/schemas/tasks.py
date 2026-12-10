@@ -103,7 +103,7 @@ class TaskCreate(BaseModel):
         None, description="What the task is about: a project (work.work_unit), a lead (revenue.lead), ... None for a stand-alone to-do."
     )
     owning_unit_id: Optional[uuid.UUID] = Field(
-        None, description="Team that owns the task. None for a personal task: it is the creator's own, assigned to them."
+        None, description="Team that owns the task. None: the assignee's home team from the company structure (for yourself, it stays a personal task)."
     )
     assignee_user_id: Optional[uuid.UUID] = Field(None, description="Must be an active member of the owning unit.")
     assignee_rule: Optional[dict] = None
@@ -329,6 +329,8 @@ class TaskResponse(BaseModel):
     board_column_id: Optional[uuid.UUID] = None
     workflow: Optional[dict] = None
     owning_unit: Optional[UnitRef] = None
+    # Made by someone for themselves and still theirs. It may carry their home team.
+    personal: bool = False
     # Across teams (B8): where the work came from, where it is now (= owning_unit), who asked for
     # it (a request's sender), who does it now and who checks it now.
     origin_unit: Optional[UnitRef] = None

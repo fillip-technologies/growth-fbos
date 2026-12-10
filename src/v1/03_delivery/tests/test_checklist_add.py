@@ -64,7 +64,7 @@ async def test_someone_adds_items_to_their_own_personal_task(client_as, db_sessi
     me = uuid.uuid4()
     task = await add_task(db_session, "in_progress", assignee=me)
     personal = await db_session.get(Task, task.id)
-    personal.owning_unit_id, personal.created_by = None, me
+    personal.owning_unit_id, personal.created_by, personal.personal = None, me, True
     await db_session.commit()
     res = await client_as(me, permissions.TASK_READ, permissions.TASK_PERSONAL).post(
         f"{BASE}/tasks/{task.id}/checklist", json={"text": "Book the room"}

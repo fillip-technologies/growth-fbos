@@ -191,6 +191,8 @@ async def upsert_linked_task(
         scope_path=scope_path,
         assignee_user_id=assignee_id,
         assignee_rule=effective_rule,
+        # Made for its own creator with no home team found: theirs alone, as a personal task.
+        personal=owning_unit_id is None and payload.created_by is not None and payload.created_by == assignee_id,
         task_type_id=task_type.id,
         priority=payload.priority,
         status=status_val,
