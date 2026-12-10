@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
@@ -7,6 +7,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
 from database.types import UUIDType
+
+
+def _utcnow() -> datetime:
+    # Set in Python too: MySQL (local dev) has no INSERT..RETURNING, so a server-only default
+    # would be lazily loaded after the insert and fail under asyncio (MissingGreenlet).
+    return datetime.now(timezone.utc)
 
 
 class SupportSlaPolicy(Base):
@@ -71,8 +77,8 @@ class SupportTicket(Base):
 
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
 class SupportTicketComment(Base):
@@ -88,4 +94,4 @@ class SupportTicketComment(Base):
     author_name: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)

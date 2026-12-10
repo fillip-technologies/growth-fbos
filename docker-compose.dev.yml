@@ -64,6 +64,12 @@ services:
     <<: *dev
     volumes:
       - ./src/v1/03_delivery:/app
+    environment:
+      <<: *dev-env
+      # Task assignment by record owner (revenue) and by position (people). The outbox
+      # worker stays off: COMMUNICATION_SERVICE_URL is left empty on purpose.
+      REVENUE_SERVICE_URL: http://revenue:8000
+      PEOPLE_SERVICE_URL: http://people:8000
 
   control:
     <<: *dev

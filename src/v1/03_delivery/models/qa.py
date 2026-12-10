@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
@@ -7,6 +7,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
 from database.types import UUIDType
+
+
+def _utcnow() -> datetime:
+    # Set in Python too: MySQL (local dev) has no INSERT..RETURNING, so a server-only default
+    # would be lazily loaded after the insert and fail under asyncio (MissingGreenlet).
+    return datetime.now(timezone.utc)
 
 
 class QaTestCase(Base):
@@ -32,8 +38,8 @@ class QaTestCase(Base):
     case_type: Mapped[str] = mapped_column(String(30), nullable=False, default="functional")
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active", index=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
 class QaTestRun(Base):
@@ -58,7 +64,7 @@ class QaTestRun(Base):
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
 class QaTestRunResult(Base):
@@ -111,8 +117,8 @@ class QaDefect(Base):
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     reported_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
 class QaReleaseSignoff(Base):
@@ -132,4 +138,4 @@ class QaReleaseSignoff(Base):
     open_blocker_defects: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     signed_off_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
-    signed_off_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    signed_off_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
