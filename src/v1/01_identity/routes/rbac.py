@@ -45,6 +45,8 @@ from services.work_calendars import work_calendars
 from services.active_organizations import active_organizations
 from schemas.calendar import WorkCalendarsResponse
 from schemas.organization import ActiveOrganizationsResponse
+from schemas.vertical import FormFieldsResponse
+from services.vertical_service import vertical_service
 
 # The most people one /internal/people answer carries.
 PEOPLE_LIMIT = 1000
@@ -489,6 +491,24 @@ async def list_active_organizations(
     """For jobs that run per company with no one signed in (the gateway's nightly snapshots)."""
     verify_internal_caller(x_fbos_internal_token)
     return ActiveOrganizationsResponse(data=await active_organizations(db))
+
+
+@internal_router.get(
+    "/forms/{object_type}",
+    response_model=FormFieldsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Live custom field categories and fields of a form for an organization (internal)",
+)
+async def get_form_fields_internal(
+    object_type: str,
+    organization_id: uuid.UUID = Query(..., description="Target organization"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> FormFieldsResponse:
+    verify_internal_caller(x_fbos_internal_token)
+    return await vertical_service.get_form_fields(
+        session=db, organization_id=organization_id, object_type=object_type
+    )
 
 
 @internal_router.get(

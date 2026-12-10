@@ -17,6 +17,7 @@ from exceptions import (
     VerticalPackInvalidError,
     VerticalPackNotFoundError,
 )
+from models.org_unit import OrgUnit
 from models.organization import Organization
 from models.vertical import (
     FieldDefinition,
@@ -49,7 +50,14 @@ from schemas.vertical import (
     VerticalUpdate,
 )
 from services.event_publisher import event_publisher
-from services.form_fields import form_revision, merge_lists, reserved_keys, stored_lists
+from services.form_fields import (
+    form_revision,
+    merge_categories,
+    merge_lists,
+    reserved_keys,
+    stored_lists,
+    validate_raw_field_definition,
+)
 from utils.dates import iso_utc
 
 logger = logging.getLogger("identity.vertical_service")
@@ -343,6 +351,11 @@ class VerticalService:
         if data.vertical_id is not None:
             logger.warning("Ignoring deprecated vertical_id=%s when creating field_definition (C1.5)", data.vertical_id)
 
+        try:
+            validate_raw_field_definition(data.json_schema, data.ui_schema)
+        except ValueError as exc:
+            raise FieldSchemaInvalidError(str(exc))
+
         fd = FieldDefinition(
             id=uuid.uuid4(),
             organization_id=organization_id,
@@ -433,7 +446,14 @@ class VerticalService:
         await self._check_record_type(session, object_type)
         live = await self._form_definitions(session, organization_id, object_type, ("published",))
         fields, notes = merge_lists(live, await self._vertical_names(session, organization_id))
-        return FormFieldsResponse(object_type=object_type, revision=form_revision(live), fields=fields, notes=notes)
+        categories = merge_categories(live)
+        return FormFieldsResponse(
+            object_type=object_type,
+            revision=form_revision(live),
+            categories=categories,
+            fields=fields,
+            notes=notes,
+        )
 
     async def replace_form_fields(
         self,
@@ -444,9 +464,9 @@ class VerticalService:
         if_match: Optional[str] = None,
     ) -> FormFieldsResponse:
         """
-        Make `data.fields` the form's live custom fields, in one transaction. Every list it had
-        (live or draft, any vertical, hand-made or from a pack) is retired, never deleted, so
-        values already entered on records are kept.
+        Make `data.fields` (and optional `data.categories`) the form's live custom fields, in one transaction.
+        Every list it had (live or draft, any vertical, hand-made or from a pack) is retired, never deleted,
+        so values already entered on records are kept.
         """
         await self._check_record_type(session, object_type)
         taken = reserved_keys(object_type, data.fields)
@@ -454,6 +474,23 @@ class VerticalService:
             raise FieldSchemaInvalidError(
                 f"The system already uses these keys on this form: {', '.join(taken)}. Choose other keys."
             )
+        team_unit_ids = {c.team_unit_id for c in data.categories if c.team_unit_id is not None}
+        if team_unit_ids:
+            valid_units = set(
+                (
+                    await session.execute(
+                        select(OrgUnit.id).where(
+                            OrgUnit.organization_id == organization_id,
+                            OrgUnit.id.in_(team_unit_ids),
+                        )
+                    )
+                ).scalars().all()
+            )
+            missing = sorted(str(uid) for uid in team_unit_ids - valid_units)
+            if missing:
+                raise FieldSchemaInvalidError(
+                    f"Unknown or out-of-company team_unit_id on form category: {', '.join(missing)}"
+                )
         if any(field.vertical_ids for field in data.fields):
             logger.warning("Ignoring deprecated vertical_ids when saving form fields for %s (C1.5)", object_type)
 
@@ -474,7 +511,7 @@ class VerticalService:
                 ui_schema=ui_schema,
                 status="published",
             )
-            for vertical_id, (json_schema, ui_schema) in stored_lists(data.fields).items()
+            for vertical_id, (json_schema, ui_schema) in stored_lists(data.fields, data.categories).items()
         ]
         session.add_all(saved)
         await session.commit()
@@ -490,7 +527,14 @@ class VerticalService:
                 },
             )
         fields, notes = merge_lists(saved, {})
-        return FormFieldsResponse(object_type=object_type, revision=version_no, fields=fields, notes=notes)
+        categories = merge_categories(saved)
+        return FormFieldsResponse(
+            object_type=object_type,
+            revision=version_no,
+            categories=categories,
+            fields=fields,
+            notes=notes,
+        )
 
     # -----------------------------------------------------------------------
     # Vertical packs: design (client-wide)
