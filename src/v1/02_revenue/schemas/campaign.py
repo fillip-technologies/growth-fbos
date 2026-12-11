@@ -7,7 +7,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CampaignPlatform = Literal["google", "meta", "linkedin", "youtube", "other"]
-CampaignObjective = Literal["leads", "traffic", "sales", "awareness"]
+CampaignObjective = Literal["leads", "traffic", "sales", "awareness", "engagement", "app_promotion"]
 CampaignFor = Literal["company", "customer"]
 CampaignBudgetType = Literal["daily", "monthly", "total"]
 CampaignStatus = Literal["draft", "pending_approval", "live", "paused", "ended"]

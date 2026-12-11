@@ -40,7 +40,7 @@ class AdCampaign(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     # google | meta | linkedin | youtube | other
     platform: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
-    # leads | traffic | sales | awareness
+    # leads | traffic | sales | awareness | engagement | app_promotion (Meta's six objectives)
     objective: Mapped[str] = mapped_column(String(30), nullable=False, default="leads")
     # company | customer
     for_whom: Mapped[str] = mapped_column(String(20), nullable=False, default="company")

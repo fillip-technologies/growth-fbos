@@ -349,3 +349,53 @@ async def test_daily_import_permissions_and_tenant_isolation(async_client):
         assert (await async_client.get(f"{BASE}/campaigns/daily-imports/{imp_id}")).status_code == 403
     finally:
         app.dependency_overrides[get_actor] = orig
+
+
+# --- Meta "Results" by objective, tab-separated exports ---------------------------------------
+
+
+async def test_result_metric_follows_indicator_then_objective():
+    assert campaign_import.result_metric("actions:onsite_conversion.lead_grouped", "traffic") == "leads_reported"
+    assert campaign_import.result_metric("actions:link_click", "leads") == "clicks"
+    assert campaign_import.result_metric("actions:offsite_conversion.fb_pixel_purchase", None) == "conversions"
+    assert campaign_import.result_metric("reach", "leads") is None
+    assert campaign_import.result_metric(None, "leads") == "leads_reported"
+    assert campaign_import.result_metric(None, "traffic") == "clicks"
+    assert campaign_import.result_metric(None, "sales") == "conversions"
+    assert campaign_import.result_metric(None, "app_promotion") == "conversions"
+    assert campaign_import.result_metric(None, "awareness") is None
+    assert campaign_import.result_metric(None, "engagement") is None
+
+
+async def test_results_go_to_the_metric_the_campaign_counts():
+    traffic = campaign_import.check_values(
+        {"Reporting starts": "2026-12-01", "Amount spent (INR)": "500", "Impressions": "9000", "Results": "120"}
+    )
+    campaign_import.apply_results(traffic, "traffic")
+    assert traffic.data["clicks"] == 120
+    assert traffic.data["leads_reported"] == 0
+    assert "_explicit" not in traffic.data
+
+    # A file's own Link clicks column wins over Results counted as clicks.
+    own_clicks = campaign_import.check_values(
+        {"Day": "2026-12-01", "Spend": "500", "Link clicks": "90", "Results": "120", "Result indicator": "actions:link_click"}
+    )
+    campaign_import.apply_results(own_clicks, "leads")
+    assert own_clicks.data["clicks"] == 90
+    assert own_clicks.data["leads_reported"] == 0
+
+    awareness = campaign_import.check_values({"Day": "2026-12-01", "Spend": "500", "Results": "40000"})
+    campaign_import.apply_results(awareness, "awareness")
+    assert awareness.data["leads_reported"] == 0
+    assert awareness.data["clicks"] == 0
+    assert any("not stored" in w.message for w in awareness.warnings)
+
+
+async def test_tab_separated_utf16_meta_export_is_read():
+    text = "Reporting starts\tCampaign name\tAmount spent (INR)\tResults\tResult indicator\n2026-12-01\tX\t1,200.50\t7\tactions:onsite_conversion.lead_grouped\n"
+    # What a UTF-16 file looks like when read as bytes-to-text without decoding.
+    rows = campaign_import.parse_csv_rows("﻿" + text)
+    assert len(rows) == 1
+    assert rows[0].values["Amount spent (INR)"] == "1,200.50"
+    rows_nul = campaign_import.parse_csv_rows("\x00".join(text))
+    assert rows_nul[0].values["Results"] == "7"
