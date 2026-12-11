@@ -27,6 +27,9 @@ from services.approvals_inbox import (
     _task_reviews,
 )
 
+# Delivery's review task (services/review_tasks.py): the reviewer's own task for one review.
+REVIEW_TASK_EVENT = "delivery.task.review"
+
 OPEN_WORK_STATUSES = ("draft", "open", "assigned", "in_progress", "blocked", "rework")
 
 _RECORD_ROUTES: dict[str, tuple[str, str]] = {
@@ -64,8 +67,12 @@ def classify_task_source(task: dict[str, Any]) -> tuple[MyWorkSource, str, Optio
     else:
         source = "projects"
 
-    if (task.get("attributes") or {}).get("automatic_event") == "people.job_description.accept":
+    automatic_event = (task.get("attributes") or {}).get("automatic_event")
+    if automatic_event == "people.job_description.accept":
         return source, f"/tasks/{task['id']}", "/people/my-job", "My job"
+    if automatic_event == REVIEW_TASK_EVENT and sub_id:
+        # A reviewer's review task: the record is the task they check.
+        return source, f"/tasks/{task['id']}", f"/tasks/{sub_id}", "Task to review"
 
     route_info = _RECORD_ROUTES.get(sub_type)
     record_link = f"{route_info[0]}{sub_id}" if route_info and sub_id else None
@@ -145,8 +152,13 @@ async def load_my_work(
         _role_changes(http, headers),
     )
 
+    # A review the caller already has as a review task is listed once: as that task.
+    reviewing = {
+        str(item.subject_id) for item in task_items if item.record_label == "Task to review" and item.subject_id
+    }
+    review_rows = [row for row in reviews_src.rows if str(row.subject_id) not in reviewing]
     decision_items: list[MyWorkItem] = []
-    for row in [*approvals_src.rows, *reviews_src.rows, *changes_src.rows]:
+    for row in [*approvals_src.rows, *review_rows, *changes_src.rows]:
         decision_items.append(
             MyWorkItem(
                 kind=row.kind,

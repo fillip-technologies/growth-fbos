@@ -201,6 +201,17 @@ class TaskTypeNotFoundError(DeliveryServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "TASK_TYPE_NOT_FOUND", message)
 
 
+class ReviewTaskClosesItselfError(DeliveryServiceError):
+    """409: A review task is done by reviewing the task it checks, never handed in by itself."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "REVIEW_TASK_CLOSES_ITSELF",
+            "This review closes by itself: open the task it checks and pass it or send it back.",
+        )
+
+
 class WorkflowGovernsStatusError(DeliveryServiceError):
     """409: The task follows its type's workflow: its status moves by the workflow's steps."""
 

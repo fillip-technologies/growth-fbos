@@ -133,6 +133,15 @@ AUTOMATIC_TASK_CATALOG: list[dict[str, Any]] = [
         "default_assignee_rule": None,
     },
     {
+        "key": "delivery.task.review",
+        "area": "Projects",
+        "label": "Review a task handed in",
+        "description": "Created for the reviewer when a task goes for review; closes when they pass it or send it back.",
+        "default_due_in_days": 1,
+        "default_assignee_label": "The task's reviewer",
+        "default_assignee_rule": None,
+    },
+    {
         "key": "revenue.ad_campaign.live",
         "area": "Marketing",
         "label": "Review live ad campaign",

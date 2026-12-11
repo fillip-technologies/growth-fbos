@@ -45,6 +45,7 @@ EVENT_MATRIX: list[tuple[str, str, str, list[dict]]] = [
     ),
     ("people.job_description.accept", "people.worker", "accepted", []),
     ("delivery.project.category", "work.work_unit", "category_filled", []),
+    ("delivery.task.review", "delivery.task", "passed", []),
     ("revenue.ad_campaign.live", "revenue.ad_campaign", "campaign_ended", []),
 ]
 
