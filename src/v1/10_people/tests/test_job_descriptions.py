@@ -143,6 +143,9 @@ async def test_drafts_are_seen_only_by_those_who_write_them_and_only_managers_pu
     assert (await async_client.get("/v1/job-description-templates")).status_code == 403
 
     act_as(OTHER_USER, "people.job_description.write")
+    # A writer lists the designations (with their drafts) even without reading employees.
+    listed = {p["id"]: p for p in (await async_client.get("/v1/job-profiles")).json()}
+    assert listed[profile_id]["draft_version"] == 2
     assert (await async_client.patch(f"/v1/job-descriptions/{v2['id']}", json={"purpose": "Better"})).status_code == 200
     res = await async_client.post(f"/v1/job-descriptions/{v2['id']}/publish", json={})
     assert res.status_code == 403

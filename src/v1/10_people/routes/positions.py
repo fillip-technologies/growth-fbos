@@ -72,7 +72,15 @@ async def create_job_profile(
     return _profile_response(profile, _may_read_pay_bands(actor))
 
 
-@router.get("/job-profiles", response_model=List[JobProfileResponse], dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ))])
+@router.get(
+    "/job-profiles",
+    response_model=List[JobProfileResponse],
+    # Those who write job descriptions read the designations they write them for.
+    dependencies=[Depends(require_any_permission(
+        permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ,
+        permissions.JOB_DESCRIPTION_WRITE, permissions.JOB_DESCRIPTION_MANAGE,
+    ))],
+)
 async def list_job_profiles(
     session: DatabaseSession,
     org_id: OrgId,
