@@ -7,6 +7,7 @@ import pytest
 
 from dependencies import get_http_client
 from main import app
+from services.my_work import classify_task_source
 from tests.test_ceo_route import BASE, HOME_ORG, TOKEN, actor_body
 
 pytestmark = pytest.mark.asyncio
@@ -15,15 +16,18 @@ REQUESTER = str(uuid.uuid4())
 
 
 class MyWorkDownstream:
-    def __init__(self, *, approval_decided: bool = False, approvals_403: bool = False) -> None:
+    def __init__(self, *, approval_decided: bool = False, approvals_403: bool = False, accept_task: bool = False) -> None:
         self.approval_decided = approval_decided
         self.approvals_403 = approvals_403
+        self.accept_task = accept_task
         self.calls: list[httpx.Request] = []
         self.approval_id = str(uuid.uuid4())
         self.quote_id = str(uuid.uuid4())
         self.opening_id = str(uuid.uuid4())
         self.project_id = str(uuid.uuid4())
         self.review_task_id = str(uuid.uuid4())
+        self.accept_task_id = str(uuid.uuid4())
+        self.worker_id = str(uuid.uuid4())
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -60,6 +64,22 @@ class MyWorkDownstream:
                         "created_at": "2026-12-08T08:00:00Z",
                         "updated_at": "2026-12-09T12:00:00Z",
                         "version": 2,
+                    }
+                ], "page": {"has_more": False}})
+            if self.accept_task:
+                return httpx.Response(200, json={"data": [
+                    {
+                        "id": self.accept_task_id,
+                        "code": "TSK-JD",
+                        "title": "Read and accept your job description: Sales Executive",
+                        "status": "assigned",
+                        "priority": "p3",
+                        "subject": {"type": "people.worker", "id": self.worker_id},
+                        "link_key": f"people.job_description:{self.worker_id}:{uuid.uuid4()}",
+                        "attributes": {"automatic_event": "people.job_description.accept"},
+                        "due_at": None,
+                        "created_at": "2026-12-10T08:00:00Z",
+                        "version": 1,
                     }
                 ], "page": {"has_more": False}})
             return httpx.Response(200, json={"data": [
@@ -166,3 +186,35 @@ async def test_my_work_degrades_gracefully_when_control_forbids(work_downstream)
         assert body["sources"]["approvals"] == "no_access"
         assert body["counts"]["sales"] == 1
         assert body["counts"]["decisions"] == 1  # task review still present
+
+
+async def test_classify_task_source_links_job_description_accept_task_to_my_job(work_downstream):
+    task_id = str(uuid.uuid4())
+    worker_id = str(uuid.uuid4())
+    base_task = {
+        "id": task_id,
+        "subject": {"type": "people.worker", "id": worker_id},
+        "link_key": f"people.job_description:{worker_id}:{uuid.uuid4()}",
+    }
+    assert classify_task_source({**base_task, "attributes": {"automatic_event": "people.job_description.accept"}}) == (
+        "hiring",
+        f"/tasks/{task_id}",
+        "/people/my-job",
+        "My job",
+    )
+    assert classify_task_source({**base_task, "attributes": {"automatic_event": "people.onboarding.joining"}}) == (
+        "hiring",
+        f"/tasks/{task_id}",
+        f"/employees/{worker_id}",
+        "Employee",
+    )
+
+    fake = work_downstream(accept_task=True)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(f"{BASE}/my-work", headers=TOKEN, params={"source": "hiring"})
+        assert res.status_code == 200, res.text
+        [row] = res.json()["data"]
+        assert row["id"] == fake.accept_task_id
+        assert row["link"] == f"/tasks/{fake.accept_task_id}"
+        assert row["record_link"] == "/people/my-job"
+        assert row["record_label"] == "My job"

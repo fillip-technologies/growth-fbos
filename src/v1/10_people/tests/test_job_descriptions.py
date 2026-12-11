@@ -329,3 +329,47 @@ async def test_import_checks_every_row_before_writing_anything(async_client):
     assert [r["text"] for r in acc["responsibilities"]] == ["Reconcile the bank", "File GST"]
     assert acc["responsibilities"][0]["weight_pct"] == 50 and acc["status"] == "draft"
     assert profiles["NEW_SE"]["job_level"] == "L2" and profiles["NEW_SE"]["job_family"] == "General"
+
+
+@pytest.mark.asyncio
+async def test_a_linked_post_refuses_a_typed_title_once_job_descriptions_are_switched_on(async_client, identity):
+    profile_id = await make_profile(async_client, "Sales Executive", code="SE_1")
+    next_profile_id = await make_profile(async_client, "Senior Sales Executive", code="SE_2")
+    worker_id = await make_worker(async_client, "linked.nologin@company.com")
+    await link(async_client, worker_id, profile_id)
+
+    # While switched off, typing a title on a linked post is still allowed.
+    off = await request(async_client, worker_id, new_designation="Sales Specialist")
+    assert off.status_code == 201, off.text
+    await async_client.post(f"/v1/role-changes/{off.json()['id']}/cancel")
+
+    await switch_on(async_client)
+    refused = await request(async_client, worker_id, new_designation="Sales Specialist")
+    assert refused.status_code == 422
+    assert refused.json()["errors"][0]["field"] == "new_designation"
+    assert "Choose another designation" in refused.json()["errors"][0]["issue"]
+
+    # A person with a login whose primary post is linked gets the same refusal.
+    user = user_with(identity, ("member", "Member"))
+    login_worker_id = await make_worker(async_client, "linked.login@company.com", user_id=user)
+    await link(async_client, login_worker_id, profile_id)
+    login_refused = await request(async_client, login_worker_id, new_designation="Sales Specialist")
+    assert login_refused.status_code == 422
+    assert login_refused.json()["errors"][0]["field"] == "new_designation"
+    assert "Choose another designation" in login_refused.json()["errors"][0]["issue"]
+
+    # Choosing another designation works, and adding an extra post still accepts a typed title.
+    switched = await request(async_client, worker_id, new_job_profile_id=next_profile_id)
+    assert switched.status_code == 201, switched.text
+    await approve(async_client, switched.json()["id"])
+    assert (await posts_of(async_client, worker_id))[0]["job_profile_id"] == next_profile_id
+
+    added = await request(
+        async_client,
+        worker_id,
+        change_type="add_post",
+        post_type="concurrent",
+        new_designation="Trainer",
+        new_time_share=40,
+    )
+    assert added.status_code == 201, added.text

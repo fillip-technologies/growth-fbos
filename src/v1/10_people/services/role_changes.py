@@ -340,6 +340,11 @@ async def _check_post_action(session: AsyncSession, change: RoleChange, worker: 
 async def _check_post_change(session: AsyncSession, change: RoleChange, worker: Worker, live: list[WorkerPost]) -> None:
     """Promote, demote, transfer or correct one post."""
     target = _target_post(live, change)
+    if change.new_designation is not None and target.job_profile_id is not None and change.new_job_profile_id is None:
+        if (await job_descriptions.get_settings(session, change.organization_id)).job_descriptions_enabled:
+            raise ValidationFailedError(
+                "new_designation", "This post has a designation. Choose another designation instead of typing a title"
+            )
     if change.new_designation is not None and target.post_type == posts.PRIMARY:
         if designation.designation_comes_from_identity(worker):
             raise ValidationFailedError(

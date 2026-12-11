@@ -268,4 +268,6 @@ class InterviewResponse(BaseModel):
     # Filled in lists that span applications ("my interviews").
     candidate_name: Optional[str] = None
     job_title: Optional[str] = None
+    requisition_id: Optional[uuid.UUID] = None
+    job_description_id: Optional[uuid.UUID] = None
     created_at: datetime

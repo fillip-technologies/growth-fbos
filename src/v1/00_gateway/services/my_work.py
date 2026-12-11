@@ -64,6 +64,9 @@ def classify_task_source(task: dict[str, Any]) -> tuple[MyWorkSource, str, Optio
     else:
         source = "projects"
 
+    if (task.get("attributes") or {}).get("automatic_event") == "people.job_description.accept":
+        return source, f"/tasks/{task['id']}", "/people/my-job", "My job"
+
     route_info = _RECORD_ROUTES.get(sub_type)
     record_link = f"{route_info[0]}{sub_id}" if route_info and sub_id else None
     record_label = route_info[1] if route_info else None
