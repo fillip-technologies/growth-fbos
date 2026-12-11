@@ -45,6 +45,7 @@ class PersonWork(BaseModel):
     in_progress: int = 0
     in_review: int = 0
     blocked: int = 0
+    on_hold: int = 0
     open: int = 0
     overdue: int = 0
     done_recent: int = 0
@@ -60,6 +61,7 @@ class UnitWork(BaseModel):
     in_progress: int = 0
     in_review: int = 0
     blocked: int = 0
+    on_hold: int = 0
     open: int = 0
     overdue: int = 0
     done_recent: int = 0
@@ -78,7 +80,7 @@ class TaskStats(BaseModel):
     overdue: int
     due_next_7_days: int
     unassigned: int
-    by_column: list[CountBucket]  # to do, in progress, in review, blocked, done (recently)
+    by_column: list[CountBucket]  # to do, in progress, in review, blocked, on hold, done (recently)
     by_priority: list[CountBucket]  # open tasks
     people: list[PersonWork]  # most open work first; the unassigned row last
     units: list[UnitWork] = []  # per owning team, most open work first; tasks no team owns last

@@ -291,7 +291,7 @@ async def test_board_groups_tasks_into_columns(async_client):
 
     board = await ok(await async_client.get(f"{BASE}/tasks/board"))
     columns = {c["key"]: c for c in board["columns"]}
-    assert list(columns) == ["todo", "in_progress", "in_review", "blocked", "done"]
+    assert list(columns) == ["todo", "in_progress", "in_review", "blocked", "on_hold", "done"]
     assert columns["todo"]["count"] == 3
     # Most urgent first.
     assert columns["todo"]["tasks"][0]["id"] == todo[1]["id"]

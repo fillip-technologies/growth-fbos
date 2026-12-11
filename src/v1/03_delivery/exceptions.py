@@ -796,6 +796,17 @@ class RRuleInvalidError(DeliveryServiceError):
 # --- Forbidden (403) --------------------------------------------------------
 
 
+class NotHolderError(DeliveryServiceError):
+    """403: Resume attempted by someone who neither put the task on hold, works on it, nor manages tasks."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_HOLDER",
+            "Only whoever put the task on hold, its assignee or a task manager can resume it.",
+        )
+
+
 class NotAssigneeError(DeliveryServiceError):
     """403: Start/submit attempted by someone other than the assignee."""
 

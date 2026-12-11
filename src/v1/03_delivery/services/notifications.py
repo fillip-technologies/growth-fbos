@@ -119,6 +119,16 @@ async def cancelled(session: AsyncSession, task: Task, by_user_id: uuid.UUID, re
     _about_task(session, task, "cancelled", "Cancelled", recipients=recipients, by_user_id=by_user_id, body=reason)
 
 
+def held(session: AsyncSession, task: Task, by_user_id: uuid.UUID, reason: str) -> None:
+    recipients = [task.assignee_user_id, task.reviewer_user_id, task.created_by]
+    _about_task(session, task, "held", "Put on hold", recipients=recipients, by_user_id=by_user_id, body=reason)
+
+
+def resumed(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
+    recipients = [task.assignee_user_id, task.reviewer_user_id, task.created_by]
+    _about_task(session, task, "resumed", "Back in play", recipients=recipients, by_user_id=by_user_id)
+
+
 # --- For team heads (the `team_alerts` setting) -----------------------------------
 
 

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, 
 from schemas.common import PastDate, SubjectRef, SubjectRefInput, UnitRef, UserRef
 
 TaskStatus = Literal[
-    "draft", "open", "assigned", "in_progress", "blocked", "submitted", "in_review", "rework", "done", "cancelled"
+    "draft", "open", "assigned", "in_progress", "blocked", "on_hold", "submitted", "in_review", "rework", "done", "cancelled"
 ]
 TaskPriority = Literal["p1", "p2", "p3", "p4"]
 DependencyType = Literal["finish_to_start", "start_to_start", "finish_to_finish"]
@@ -168,6 +168,22 @@ class TaskAssign(BaseModel):
             if not (rt == "manager_of" and self.assignee_rule.get("user") == "assignee"):
                 raise ValueError("Give either assignee_user_id or assignee_rule, not both.")
         return self
+
+
+class TaskHold(BaseModel):
+    """Put a task on hold, from any open stage: the reason is required."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1, max_length=2000)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A reason is required")
+        return value
 
 
 class TaskBlock(BaseModel):
