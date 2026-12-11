@@ -48,13 +48,48 @@ _SLASH_DMY = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
 _DASH_DMY = re.compile(r"^(\d{1,2})-(\d{1,2})-(\d{4})$")
 _CURRENCY_STRIP = re.compile(r"[,₹$€£\s]|^(?:INR|USD|EUR|GBP)\s*", re.IGNORECASE)
 
-DATE_ALIASES = ("metric_date", "date", "day", "reporting_starts", "date_start")
+DATE_ALIASES = ("metric_date", "date", "day", "reporting_starts", "date_start", "reporting_date", "starts")
 CAMPAIGN_ALIASES = ("campaign", "campaign_name", "campaign_no", "campaign_code", "utm_campaign")
 SPEND_ALIASES = ("spend", "cost", "cost_inr", "cost_usd", "amount_spent", "amount_spent_inr", "amount_spent_usd")
 IMPRESSIONS_ALIASES = ("impressions", "impr")
-CLICKS_ALIASES = ("clicks", "link_clicks", "clicks_all")
-LEADS_ALIASES = ("leads_reported", "leads", "on_facebook_leads", "website_leads", "results", "meta_leads")
-CONVERSIONS_ALIASES = ("conversions", "conv", "all_conv", "purchases", "website_purchases")
+CLICKS_ALIASES = ("clicks", "link_clicks", "clicks_all", "outbound_clicks", "unique_link_clicks")
+# Columns that always count leads, whatever the campaign's objective.
+LEADS_ALIASES = (
+    "leads_reported", "leads", "meta_leads", "on_facebook_leads", "website_leads",
+    "leads_form", "instant_form_leads", "lead_form_submissions", "all_leads",
+)
+CONVERSIONS_ALIASES = (
+    "conversions", "conv", "all_conv", "purchases", "website_purchases", "meta_purchases",
+    "on_facebook_purchases", "app_installs", "mobile_app_installs",
+)
+# Meta's "Results" counts what the campaign is optimised for (leads, link clicks, reach, purchases...):
+# "Result indicator" (or "Result type") names it, else the campaign's objective decides.
+RESULTS_ALIASES = ("results",)
+RESULT_INDICATOR_ALIASES = ("result_indicator", "result_type", "results_indicator")
+
+# Result indicator fragments (Ads Manager prints e.g. "actions:onsite_conversion.lead_grouped",
+# "actions:link_click", "reach", "actions:offsite_conversion.fb_pixel_purchase") -> metric they fill.
+_RESULT_KINDS = (
+    ("leads", ("lead", "messaging_conversation", "contact", "complete_registration", "submit_application", "schedule")),
+    ("conversions", ("purchase", "conversion", "app_install", "mobile_app_install", "add_to_cart", "initiate_checkout", "subscribe")),
+    ("clicks", ("link_click", "landing_page_view", "outbound_click")),
+)
+# Objectives whose results are one of our metrics; awareness and engagement results (reach, ThruPlays,
+# post engagement) are not stored.
+_OBJECTIVE_RESULT_METRIC = {"leads": "leads_reported", "sales": "conversions", "app_promotion": "conversions", "traffic": "clicks"}
+_KIND_TO_METRIC = {"leads": "leads_reported", "conversions": "conversions", "clicks": "clicks"}
+
+
+def result_metric(indicator: Optional[str], objective: Optional[str]) -> Optional[str]:
+    """Which daily metric a Meta "Results" number belongs to, or None when it is none of ours."""
+    text = (indicator or "").strip().lower()
+    if text:
+        for kind, fragments in _RESULT_KINDS:
+            if any(fragment in text for fragment in fragments):
+                return _KIND_TO_METRIC[kind]
+        return None
+    return _OBJECTIVE_RESULT_METRIC.get(objective or "")
+
 
 COLUMNS: list[DailyColumnFormat] = [
     DailyColumnFormat(
@@ -92,7 +127,7 @@ COLUMNS: list[DailyColumnFormat] = [
     DailyColumnFormat(
         key="clicks",
         label="Clicks",
-        aliases=["Clicks", "Link clicks", "Clicks (all)"],
+        aliases=["Clicks", "Link clicks", "Clicks (all)", "Outbound clicks"],
         required="no",
         description="Daily clicks count.",
         example="420",
@@ -100,15 +135,19 @@ COLUMNS: list[DailyColumnFormat] = [
     DailyColumnFormat(
         key="leads_reported",
         label="Leads reported / Results",
-        aliases=["Leads", "On-Facebook Leads", "Results"],
+        aliases=["Leads", "Meta leads", "On-Facebook Leads", "Website leads", "Results"],
         required="no",
-        description="Leads reported by the ad platform (Google or Meta).",
+        description=(
+            "Leads reported by the ad platform (Google or Meta). Meta's 'Results' column counts what the campaign "
+            "is optimised for: with a 'Result indicator' column it goes to leads, conversions or clicks by that; "
+            "otherwise by the campaign's objective (leads -> leads, sales / app promotion -> conversions, traffic -> clicks)."
+        ),
         example="16",
     ),
     DailyColumnFormat(
         key="conversions",
         label="Conversions",
-        aliases=["Conversions", "All conv.", "Website purchases"],
+        aliases=["Conversions", "All conv.", "Purchases", "Website purchases", "App installs"],
         required="no",
         description="Platform-reported conversions.",
         example="12",
@@ -128,7 +167,9 @@ FORMAT = DailyImportFormat(
     max_rows=MAX_FILE_ROWS,
     max_batch_rows=MAX_BATCH_ROWS,
     rules=[
-        "Accepts Google Ads ('Day', 'Cost (INR)', 'Impr.', 'Clicks', 'Conversions') and Meta Ads ('Reporting starts', 'Campaign name', 'Amount spent (INR)', 'Impressions', 'Clicks (all)', 'Results'/'Leads') exports.",
+        "Accepts Google Ads ('Day', 'Cost (INR)', 'Impr.', 'Clicks', 'Conversions') and Meta Ads ('Reporting starts', 'Campaign name', 'Amount spent (INR)', 'Impressions', 'Link clicks', 'Results', 'Result indicator', 'Leads', 'Purchases') exports, comma or tab separated, UTF-8 or UTF-16.",
+        "Break the Meta report down by Day (Breakdown > By time > Day) so each row is one day.",
+        "Meta 'Results' follow the 'Result indicator' column, else the campaign's objective; reach, ThruPlays and engagement results are not stored.",
         "Every row is checked first; nothing is saved to daily campaign results until all rows are checked and you click Import.",
         "Importing writes all valid rows in a single atomic batch and never triggers notifications, tasks, or approvals.",
     ],
@@ -273,6 +314,10 @@ def check_values(
     conv_col, conv_raw = _first_present(cells, CONVERSIONS_ALIASES)
     conversions = _parse_int_metric(row, conv_col or "conversions", conv_raw)
 
+    results_col, results_raw = _first_present(cells, RESULTS_ALIASES)
+    results = _parse_int_metric(row, results_col, results_raw) if results_col else None
+    _, indicator = _first_present(cells, RESULT_INDICATOR_ALIASES)
+
     if platform_hint == "google_ads" and leads_col is None and conv_col is not None and conversions > 0:
         # Google Ads reports Conversions cleanly when no separate Leads column is included.
         pass
@@ -286,7 +331,46 @@ def check_values(
         "leads_reported": leads_reported,
         "conversions": conversions,
     }
+    if results is not None:
+        # Placed on a metric by apply_results once the row's campaign (and its objective) is known.
+        row.data["results"] = results
+        row.data["result_indicator"] = indicator
+        row.data["_explicit"] = [
+            metric
+            for metric, col in (("leads_reported", leads_col), ("conversions", conv_col), ("clicks", click_col))
+            if col is not None
+        ]
     return row
+
+
+def apply_results(row: _CheckedRow, objective: Optional[str]) -> None:
+    """Put Meta's "Results" on the metric it counts, unless the file has its own column for that metric."""
+    explicit = row.data.pop("_explicit", None)
+    results = row.data.get("results")
+    if results is None:
+        return
+    indicator = row.data.get("result_indicator")
+    metric = result_metric(indicator, objective)
+    if metric is None:
+        what = f"'{indicator}'" if indicator else f"a {objective or 'unknown'} campaign"
+        row.warn("results", f"Results of {what} are not leads, conversions or clicks; not stored.")
+        return
+    if metric in (explicit or []):
+        return
+    row.data[metric] = results
+
+
+def _delimiter(text: str) -> str:
+    """Comma, tab or semicolon: whichever splits the first non-blank lines most (Meta's own downloads are often tab separated)."""
+    lines = [line for line in text.splitlines() if line.strip()][:10]
+    if not lines:
+        return ","
+    best, best_count = ",", 0
+    for candidate in (",", "\t", ";"):
+        count = max(len(next(csv.reader([line], delimiter=candidate))) for line in lines)
+        if count > best_count:
+            best, best_count = candidate, count
+    return best
 
 
 def parse_csv_rows(csv_text: str) -> list[DailyImportRowInput]:
@@ -294,14 +378,17 @@ def parse_csv_rows(csv_text: str) -> list[DailyImportRowInput]:
     Parse raw Google Ads or Meta CSV text into normalized DailyImportRowInput rows.
     Automatically skips UTF-8 BOM, optional pre-header banner lines, blank lines, and summary Total rows.
     """
-    cleaned = csv_text.lstrip("\ufeff")
-    reader = csv.reader(io.StringIO(cleaned))
+    cleaned = csv_text.lstrip("\ufeff").replace("\x00", "")
+    reader = csv.reader(io.StringIO(cleaned), delimiter=_delimiter(cleaned))
     raw_rows = list(reader)
     if not raw_rows:
         return []
 
     header_idx: Optional[int] = None
-    known_headers = set(DATE_ALIASES) | set(SPEND_ALIASES) | set(IMPRESSIONS_ALIASES) | set(CLICKS_ALIASES) | set(CAMPAIGN_ALIASES)
+    known_headers = (
+        set(DATE_ALIASES) | set(SPEND_ALIASES) | set(IMPRESSIONS_ALIASES) | set(CLICKS_ALIASES)
+        | set(CAMPAIGN_ALIASES) | set(LEADS_ALIASES) | set(RESULTS_ALIASES) | set(CONVERSIONS_ALIASES)
+    )
     for idx, cells in enumerate(raw_rows[:10]):
         norm = {column_key(c) for c in cells if c.strip()}
         if any(d in norm for d in DATE_ALIASES) and len(norm & known_headers) >= 2:
@@ -583,6 +670,7 @@ async def check_rows(
     target_pairs: set[tuple[uuid.UUID, date]] = set()
     for row_no, checked_row in checked.items():
         camp = _resolve_row_campaign(checked_row, fixed_campaign, matcher)
+        apply_results(checked_row, camp.objective if camp is not None else None)
         if camp is not None:
             checked_row.data["campaign_id"] = str(camp.id)
             checked_row.data["campaign_name"] = camp.name
