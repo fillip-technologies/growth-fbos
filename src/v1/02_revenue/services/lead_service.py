@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from typing import Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -15,7 +15,9 @@ from exceptions import (
     LeadNotClaimedError,
     LeadNotFoundError,
     LeadReopenNotAllowedError,
+    LeadsNotAssignableError,
     NotLeadOwnerError,
+    PermissionDeniedError,
     PreconditionRequiredError,
     VersionConflictError,
 )
@@ -31,6 +33,7 @@ from schemas.activity import ActivityResponse
 from schemas.common import PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.lead import (
     CampaignRef,
+    LeadBulkAssign,
     LeadCallCreate,
     LeadCallTaskRef,
     LeadCreate,
@@ -300,6 +303,7 @@ class LeadService:
         unclaimed: bool = False,
         follow_up_due: Optional[date] = None,
         q: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PageResponse[LeadResponse]:
         query = select(Lead).where(Lead.organization_id == org_id)
         if status:
@@ -320,6 +324,22 @@ class LeadService:
         if term:
             query = query.where(
                 contains(term, Lead.name, Lead.contact_name, Lead.contact_email, Lead.contact_phone, Lead.company_name)
+            )
+
+        # Numbered pages: an offset into the same order, with how many leads match in all.
+        if page is not None:
+            total = (await session.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
+            offset = (page - 1) * limit
+            rows = list(
+                (
+                    await session.execute(
+                        query.order_by(Lead.created_at.desc(), Lead.id.desc()).offset(offset).limit(limit)
+                    )
+                ).scalars().all()
+            )
+            return PageResponse(
+                data=await _enrich_lead_responses(session, org_id, rows),
+                page=PageMeta(has_more=offset + len(rows) < total, limit=limit, total=total, page=page),
             )
 
         # Newest first; the id breaks ties between leads added in the same second.
@@ -567,6 +587,74 @@ class LeadService:
             )
         await session.flush()
         return await _enrich_lead_response(session, org_id, lead)
+
+    @staticmethod
+    async def assign_leads(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        payload: LeadBulkAssign,
+        actor: Actor,
+        identity: IdentityClient,
+    ) -> list[LeadResponse]:
+        """
+        Gives unclaimed open leads to one person who may take leads, as a sales manager would one
+        by one: each is recorded as passed on and gets its call task. All or nothing: when any
+        lead is missing, closed or already taken (someone claimed it meanwhile), nothing changes
+        and the error names those leads. The rows are locked so a claim can't slip in between.
+        """
+        if not actor.has(LEAD_ASSIGN):
+            raise PermissionDeniedError(LEAD_ASSIGN)
+        lead_ids = list(dict.fromkeys(payload.lead_ids))
+        await _ensure_can_take_leads(identity, org_id, payload.to_user_id)
+
+        found = {
+            lead.id: lead
+            for lead in (
+                await session.execute(
+                    select(Lead)
+                    .where(Lead.organization_id == org_id, Lead.id.in_(lead_ids))
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
+        }
+        refused = []
+        for lead_id in lead_ids:
+            lead = found.get(lead_id)
+            if lead is None:
+                refused.append({"id": str(lead_id), "code": None, "reason": "not_found"})
+            elif lead.status not in OPEN_STATUSES:
+                refused.append({"id": str(lead_id), "code": format_lead_response(lead).code, "reason": "closed"})
+            elif lead.owner_user_id is not None:
+                refused.append({"id": str(lead_id), "code": format_lead_response(lead).code, "reason": "already_assigned"})
+        if refused:
+            raise LeadsNotAssignableError(refused)
+
+        note = (payload.reason or "").strip() or None
+        leads = [found[lead_id] for lead_id in lead_ids]
+        for lead in leads:
+            lead.owner_user_id = payload.to_user_id
+            lead.version += 1
+            record_event(session, lead, "transferred", actor.user_id, to_user_id=payload.to_user_id, note=note)
+            who = lead.contact_name or lead.company_name or lead.name
+            queue_linked_task(
+                session,
+                org_id,
+                aggregate_type="lead",
+                aggregate_id=lead.id,
+                link_key=f"revenue.lead:{lead.id}:call",
+                event_key="revenue.lead.assigned",
+                title=f"Call {who}",
+                subject_type=LEAD_SUBJECT,
+                subject_id=lead.id,
+                task_type_code="call",
+                assignee_user_id=payload.to_user_id,
+                assignee_rule={"type": "record_owner"},
+                due_in_days=0,
+                created_by=actor.user_id,
+            )
+        await session.flush()
+        return await _enrich_lead_responses(session, org_id, leads)
 
     @staticmethod
     async def log_call(

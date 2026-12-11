@@ -53,6 +53,19 @@ class LeadTransfer(BaseModel):
     reason: str = Field(..., min_length=1, max_length=1000)
 
 
+class LeadBulkAssign(BaseModel):
+    """
+    Give several unclaimed open leads to one person who may take leads. All of them are assigned
+    or, when any can't be (closed, already taken, not found), none.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    lead_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=100)
+    to_user_id: uuid.UUID
+    reason: Optional[str] = Field(None, max_length=1000)
+
+
 # The call's task and the task it finished or made: the same as any activity's.
 LeadCallTask = ActivityTaskChoice
 LeadCallTaskRef = ActivityTaskRef
@@ -150,3 +163,9 @@ class LeadQualifyResult(BaseModel):
     client: ClientResponse
     opportunity: OpportunityDetailResponse
     client_created: bool
+
+
+class LeadBulkAssignResult(BaseModel):
+    """The leads as assigned, in the order asked for."""
+
+    assigned: list[LeadResponse]

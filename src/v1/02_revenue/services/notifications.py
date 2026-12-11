@@ -35,6 +35,25 @@ def lead_assigned(actor: Actor, lead: LeadResponse) -> None:
     )
 
 
+def leads_assigned(actor: Actor, leads: list[LeadResponse]) -> None:
+    """Several leads given to one person at once: one notice, not one per lead."""
+    if len(leads) == 1:
+        lead_assigned(actor, leads[0])
+        return
+    if not leads or leads[0].owner is None:
+        return
+    notification_client.notify(
+        actor,
+        [leads[0].owner.id],
+        event_type="revenue.lead.assigned.v1",
+        title=f"{len(leads)} leads assigned to you",
+        body=f"Assigned by {actor.name}",
+        action_url="/leads?tab=mine",
+        subject_type="lead",
+        subject_id=leads[0].id,
+    )
+
+
 def customer_assigned(actor: Actor, client: ClientResponse) -> None:
     notification_client.notify(
         actor,
