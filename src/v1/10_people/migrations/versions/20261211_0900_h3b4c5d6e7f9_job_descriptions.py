@@ -21,7 +21,41 @@ depends_on: Union[str, Sequence[str], None] = None
 UUID = database.types.UUIDType(length=36)
 
 
+def _exists(table: str, column: str | None = None) -> bool:
+    """
+    Whether the table (or the column) is already there. People creates missing tables when it starts
+    (`create_all`), so a table this migration would create may exist already, with its indexes; a
+    column on an existing table cannot be.
+    """
+    inspector = sa.inspect(op.get_bind())
+    if table not in inspector.get_table_names():
+        return False
+    return column is None or column in {c["name"] for c in inspector.get_columns(table)}
+
+
+def _add_column(table: str, column: sa.Column) -> None:
+    if not _exists(table, column.name):
+        op.add_column(table, column)
+
+
 def upgrade() -> None:
+    if not _exists("job_descriptions"):
+        _create_job_descriptions()
+    if not _exists("job_description_acknowledgements"):
+        _create_job_description_acknowledgements()
+    if not _exists("people_settings"):
+        _create_people_settings()
+
+    _add_column("job_profiles", sa.Column("default_role_codes", sa.JSON(), nullable=True))
+    _add_column("worker_posts", sa.Column("job_profile_id", UUID, nullable=True))
+    _add_column("worker_posts", sa.Column("job_description_id", UUID, nullable=True))
+    indexes = {i["name"] for i in sa.inspect(op.get_bind()).get_indexes("worker_posts")}
+    if "ix_worker_posts_job_profile_id" not in indexes:
+        op.create_index("ix_worker_posts_job_profile_id", "worker_posts", ["job_profile_id"], unique=False)
+    _add_column("job_requisitions", sa.Column("job_description_id", UUID, nullable=True))
+
+
+def _create_job_descriptions() -> None:
     op.create_table(
         "job_descriptions",
         sa.Column("id", UUID, nullable=False),
@@ -50,6 +84,8 @@ def upgrade() -> None:
     op.create_index(op.f("ix_job_descriptions_job_profile_id"), "job_descriptions", ["job_profile_id"], unique=False)
     op.create_index(op.f("ix_job_descriptions_status"), "job_descriptions", ["status"], unique=False)
 
+
+def _create_job_description_acknowledgements() -> None:
     op.create_table(
         "job_description_acknowledgements",
         sa.Column("id", UUID, nullable=False),
@@ -70,6 +106,8 @@ def upgrade() -> None:
             op.f(f"ix_job_description_acknowledgements_{column}"), "job_description_acknowledgements", [column], unique=False
         )
 
+
+def _create_people_settings() -> None:
     op.create_table(
         "people_settings",
         sa.Column("organization_id", UUID, nullable=False),
@@ -79,15 +117,6 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.PrimaryKeyConstraint("organization_id"),
     )
-
-    with op.batch_alter_table("job_profiles") as batch:
-        batch.add_column(sa.Column("default_role_codes", sa.JSON(), nullable=True))
-    with op.batch_alter_table("worker_posts") as batch:
-        batch.add_column(sa.Column("job_profile_id", UUID, nullable=True))
-        batch.add_column(sa.Column("job_description_id", UUID, nullable=True))
-        batch.create_index("ix_worker_posts_job_profile_id", ["job_profile_id"], unique=False)
-    with op.batch_alter_table("job_requisitions") as batch:
-        batch.add_column(sa.Column("job_description_id", UUID, nullable=True))
 
 
 def downgrade() -> None:
