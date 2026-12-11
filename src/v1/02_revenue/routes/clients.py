@@ -22,6 +22,9 @@ async def list_clients(
     status: Optional[str] = Query(None, description="Filter by status: prospect, active, inactive"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[ClientResponse]:
     """List customers with keyset cursor pagination."""
     return await ClientService.list_clients(
@@ -30,6 +33,7 @@ async def list_clients(
         status=status,
         limit=limit,
         cursor=cursor,
+        page=page,
     )
 
 

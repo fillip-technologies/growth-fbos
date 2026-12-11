@@ -39,6 +39,7 @@ from schemas.payment import (
     PaymentResponse,
 )
 from services.list_search import contains, customer_matches, search_term
+from services.pagination import count_rows, page_offset
 
 
 def format_payment_response(
@@ -179,6 +180,7 @@ class PaymentService:
         unallocated: Optional[bool] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
         q: Optional[str] = None,
     ) -> PageResponse[PaymentResponse]:
         query = (
@@ -199,7 +201,11 @@ class PaymentService:
         if unallocated:
             query = query.where(Payment.unapplied_amount > 0)
 
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             c_data = decode_cursor(cursor)
             if "last_id" in c_data:
                 query = query.where(Payment.id > uuid.UUID(c_data["last_id"]))
@@ -228,7 +234,7 @@ class PaymentService:
 
         return PageResponse(
             data=items_resp,
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

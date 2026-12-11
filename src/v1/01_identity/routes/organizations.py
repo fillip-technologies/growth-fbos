@@ -60,11 +60,14 @@ async def create_organization(
 async def list_organizations(
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     current_user: TokenPayload = Depends(require_client_admin),
     db: AsyncSession = Depends(get_db_session),
 ) -> PaginatedResponse[OrganizationResponse]:
     return await organization_service.list_organizations(
-        session=db, client_id=_client_scope(current_user), limit=limit, cursor=cursor
+        session=db, client_id=_client_scope(current_user), limit=limit, cursor=cursor, page=page
     )
 
 

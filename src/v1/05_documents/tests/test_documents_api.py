@@ -362,3 +362,29 @@ async def test_share_url_uses_frontend_base_url_with_trailing_slash_stripped(asy
     )
     assert override_res.status_code == 201
     assert override_res.json()["url"].startswith("https://custom.example.test/s/")
+
+
+@pytest.mark.asyncio
+async def test_list_documents_by_page_number(async_client):
+    for i in range(3):
+        start_res = await async_client.post(
+            "/api/documents/v1/uploads",
+            json={
+                "file_name": f"paged_{i}.pdf",
+                "mime_type": "application/pdf",
+                "size_bytes": 1000,
+                "sha256": f"2222333344445555666677778888999{i}",
+                "category_code": "contract",
+                "title": f"Paged Document {i}",
+            },
+        )
+        await async_client.post(f"/api/documents/v1/uploads/{start_res.json()['upload_id']}/complete")
+
+    everything = (await async_client.get("/api/documents/v1/documents", params={"q": "Paged", "limit": 10})).json()
+    first = (await async_client.get("/api/documents/v1/documents", params={"q": "Paged", "limit": 2, "page": 1})).json()
+    second = (await async_client.get("/api/documents/v1/documents", params={"q": "Paged", "limit": 2, "page": 2})).json()
+
+    assert [d["id"] for d in first["data"] + second["data"]] == [d["id"] for d in everything["data"]]
+    assert (first["page"]["total"], first["page"]["page"], first["page"]["has_more"]) == (3, 1, True)
+    assert (second["page"]["total"], second["page"]["has_more"]) == (3, False)
+    assert everything["page"]["total"] is None

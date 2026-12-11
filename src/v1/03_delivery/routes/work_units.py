@@ -152,6 +152,9 @@ async def list_work_units(
     q: Optional[str] = Query(None),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     sort: Optional[str] = Query(None),
     top_level: bool = Query(False, description="Projects only: their workstreams show under them"),
     parent_id: Optional[uuid.UUID] = Query(None, description="One project's workstreams"),
@@ -161,7 +164,7 @@ async def list_work_units(
     return await names(await service.list_work_units(
         session, org_id, status_, owning_unit_id, vertical_id, client_id, manager_user_id, health, q, limit, cursor,
         view=await project_view(session, actor), contract_id=contract_id, top_level=top_level, parent_id=parent_id,
-        setup_needed=needs_setup,
+        setup_needed=needs_setup, page=page,
     ))
 
 

@@ -119,6 +119,7 @@ async def list_investments(
     *,
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
     status: Optional[str] = None,
     investment_type: Optional[str] = None,
     investee_organization_id: Optional[uuid.UUID] = None,
@@ -131,9 +132,11 @@ async def list_investments(
         query = query.where(Investment.investment_type == investment_type)
     if investee_organization_id:
         query = query.where(Investment.investee_organization_id == investee_organization_id)
-    rows, page = await paginate(session, query, Investment, limit, cursor, order_by=Investment.start_date, descending=True)
+    rows, meta = await paginate(
+        session, query, Investment, limit, cursor, order_by=Investment.start_date, descending=True, page=page
+    )
     totals = await _income_totals(session, [row.id for row in rows])
-    return [investment_response(row, totals.get(row.id, Decimal(0))) for row in rows], page
+    return [investment_response(row, totals.get(row.id, Decimal(0))) for row in rows], meta
 
 
 # --------------------------------------------------------------------------- income
@@ -199,6 +202,7 @@ async def list_income(
     *,
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     income_type: Optional[str] = None,
@@ -214,5 +218,7 @@ async def list_income(
         query = query.where(IncomeEntry.income_type == income_type)
     if investment_id:
         query = query.where(IncomeEntry.investment_id == investment_id)
-    rows, page = await paginate(session, query, IncomeEntry, limit, cursor, order_by=IncomeEntry.received_on, descending=True)
-    return [income_response(row) for row in rows], page
+    rows, meta = await paginate(
+        session, query, IncomeEntry, limit, cursor, order_by=IncomeEntry.received_on, descending=True, page=page
+    )
+    return [income_response(row) for row in rows], meta

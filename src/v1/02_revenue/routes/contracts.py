@@ -30,6 +30,9 @@ async def list_contracts(
     q: Optional[str] = Query(None, description="Contract number, customer or opportunity name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[ContractResponse]:
     """List contracts, e.g. one client's or the one made from an opportunity."""
     return await ContractService.list_contracts(
@@ -40,6 +43,7 @@ async def list_contracts(
         status=status,
         limit=limit,
         cursor=cursor,
+        page=page,
         q=q,
     )
 

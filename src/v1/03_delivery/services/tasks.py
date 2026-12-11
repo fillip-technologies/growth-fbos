@@ -860,11 +860,14 @@ async def list_tasks(
     filters: TaskFilters,
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
 ) -> PageResponse[TaskResponse]:
-    """Tasks matching the filters, newest first."""
+    """Tasks matching the filters, newest first; by number with `page`."""
     query = _filtered_tasks(org_id, caller_user_id, filters)
-    rows, page = await paginate(session, query, Task, limit, cursor, order_by=Task.created_at, descending=True)
-    return PageResponse(data=await _task_responses(session, rows), page=page)
+    rows, meta = await paginate(
+        session, query, Task, limit, cursor, order_by=Task.created_at, descending=True, page=page
+    )
+    return PageResponse(data=await _task_responses(session, rows), page=meta)
 
 
 def owning_unit_condition(
@@ -2836,6 +2839,7 @@ async def list_handovers(
     subject_id: Optional[uuid.UUID],
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
 ) -> PageResponse[HandoverResponse]:
     query = select(Handover).where(Handover.organization_id == org_id)
     if to_unit_id is not None:
@@ -2848,9 +2852,11 @@ async def list_handovers(
         query = query.where(Handover.subject_type == subject_type)
     if subject_id is not None:
         query = query.where(Handover.subject_id == subject_id)
-    rows, page = await paginate(session, query, Handover, limit, cursor, order_by=Handover.created_at, descending=True)
+    rows, meta = await paginate(
+        session, query, Handover, limit, cursor, order_by=Handover.created_at, descending=True, page=page
+    )
     statuses = await _child_statuses(session, list(rows))
-    return PageResponse(data=[_to_handover_response(h, statuses.get(h.child_task_id)) for h in rows], page=page)
+    return PageResponse(data=[_to_handover_response(h, statuses.get(h.child_task_id)) for h in rows], page=meta)
 
 
 async def request_handover(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, data: HandoverCreate) -> HandoverResponse:

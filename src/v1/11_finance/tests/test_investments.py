@@ -95,3 +95,16 @@ async def test_list_filters_by_status(admin):
     await admin.patch(f"{BASE}/investments/{b['id']}", json={"status": "matured"})
     active = (await admin.get(f"{BASE}/investments", params={"status": "active"})).json()["data"]
     assert [i["name"] for i in active] == ["A"]
+
+
+async def test_the_list_pages_by_number_latest_start_first(admin):
+    for month in ("01", "02", "03"):
+        await invest(admin, name=f"FD {month}", start_date=f"2026-{month}-01", maturity_date="2027-06-01")
+
+    first = (await admin.get(f"{BASE}/investments", params={"limit": 2, "page": 1})).json()
+    second = (await admin.get(f"{BASE}/investments", params={"limit": 2, "page": 2})).json()
+
+    assert [i["name"] for i in first["data"] + second["data"]] == ["FD 03", "FD 02", "FD 01"]
+    assert (first["page"]["total"], first["page"]["page"], first["page"]["has_more"]) == (3, 1, True)
+    assert (second["page"]["total"], second["page"]["has_more"]) == (3, False)
+    assert (await admin.get(f"{BASE}/investments", params={"limit": 2})).json()["page"]["total"] is None

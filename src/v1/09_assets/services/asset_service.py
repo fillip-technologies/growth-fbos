@@ -198,6 +198,7 @@ async def list_assets(
     expiring_within_days: Optional[int] = None,
     limit: int = 25,
     cursor: Optional[str] = None,
+    page: Optional[int] = None,
 ) -> PageResponse[AssetResponse]:
     query = select(Asset).where(Asset.organization_id == org_id)
 
@@ -215,9 +216,9 @@ async def list_assets(
         cutoff = date.today() + timedelta(days=expiring_within_days)
         query = query.where(Asset.expires_at <= cutoff, Asset.expires_at.isnot(None))
 
-    rows, page = await paginate(session, query, Asset, limit, cursor, order_by=Asset.asset_tag)
+    rows, meta = await paginate(session, query, Asset, limit, cursor, order_by=Asset.asset_tag, page=page)
     data = [await _build_asset_response(session, a) for a in rows]
-    return PageResponse(data=data, page=page)
+    return PageResponse(data=data, page=meta)
 
 
 async def register_asset(

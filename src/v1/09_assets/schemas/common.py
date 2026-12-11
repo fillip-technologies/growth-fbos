@@ -41,6 +41,9 @@ class PageMeta(BaseModel):
     next_cursor: Optional[str] = Field(None, description="Opaque cursor token for next page")
     has_more: bool = Field(False, description="Whether more records exist")
     limit: int = Field(25, description="Page limit requested")
+    # Set only by lists paged by number (`page=`): how many records match, and the page answered.
+    total: Optional[int] = Field(None, description="Records matching the filters (numbered paging only)")
+    page: Optional[int] = Field(None, description="Page number answered (numbered paging only)")
 
 
 class PageResponse(BaseModel, Generic[T]):

@@ -26,6 +26,7 @@ from schemas.opportunity import (
 )
 from services.list_search import contains, customer_matches, search_term
 from services.outbox_tasks import queue_linked_task, queue_linked_task_close
+from services.pagination import count_rows, page_offset
 
 
 def format_opportunity_detail(opp: Opportunity, client_name: str) -> OpportunityDetailResponse:
@@ -97,6 +98,7 @@ class OpportunityService:
         owner_user_id: Optional[uuid.UUID] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
         q: Optional[str] = None,
         expected_close_from: Optional[date] = None,
         expected_close_to: Optional[date] = None,
@@ -121,7 +123,11 @@ class OpportunityService:
         if expected_close_to:
             query = query.where(Opportunity.expected_close_date <= expected_close_to)
 
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             c_data = decode_cursor(cursor)
             if "last_id" in c_data:
                 query = query.where(Opportunity.id > uuid.UUID(c_data["last_id"]))
@@ -139,7 +145,7 @@ class OpportunityService:
 
         return PageResponse(
             data=[format_opportunity_detail(opp, client_name) for opp, client_name in data_rows],
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

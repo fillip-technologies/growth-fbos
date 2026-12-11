@@ -31,6 +31,7 @@ from schemas.organization import (
 )
 from services.event_publisher import event_publisher
 from services.outbox_tasks import queue_org_initialization
+from services.pagination import count_rows, page_offset
 from services.permission_catalog import ADMIN_ROLE_CODE, MEMBER_ROLE_CODE, member_permission_codes
 
 logger = logging.getLogger("identity.organization_service")
@@ -294,6 +295,7 @@ class OrganizationService:
         client_id: uuid.UUID,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PaginatedResponse[OrganizationResponse]:
         query = (
             select(Organization)
@@ -301,7 +303,11 @@ class OrganizationService:
             .order_by(Organization.created_at.desc(), Organization.id.desc())
         )
 
+        total = None
         offset = int(cursor) if cursor and cursor.isdigit() else 0
+        if page is not None:
+            total = await count_rows(session, query)
+            offset = page_offset(page, limit)
         query = query.offset(offset).limit(limit + 1)
 
         result = await session.execute(query)
@@ -316,7 +322,7 @@ class OrganizationService:
 
         return PaginatedResponse(
             data=[self._build_response(o) for o in orgs],
-            page=PageInfo(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageInfo(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     async def _switch_calendar(self, session: AsyncSession, org: Organization, calendar_id: uuid.UUID) -> None:

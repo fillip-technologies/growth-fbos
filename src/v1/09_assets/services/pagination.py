@@ -8,7 +8,7 @@ breaks ties.
 from datetime import date, datetime, timezone
 from typing import Any, Optional, Sequence, TypeVar
 
-from sqlalchemy import Select, and_, or_
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -26,10 +26,19 @@ async def paginate(
     cursor: Optional[str],
     order_by: Optional[InstrumentedAttribute] = None,
     descending: bool = False,
+    page: Optional[int] = None,
 ) -> tuple[list[Any], PageMeta]:
-    """One page of `query` ordered by (`order_by`, id), or by id alone when no column is given."""
+    """One page of `query` ordered by (`order_by`, id), or by id alone when no column is given.
+
+    With `page` (from 1) the list pages by number: it skips to that page of the same order and
+    counts the matching rows (`PageMeta.total`) instead of following `cursor`.
+    """
     sort_column = order_by if order_by is not None else model.id
-    if cursor:
+    total = None
+    if page is not None:
+        total = await _count(session, query)
+        query = query.offset((page - 1) * limit)
+    elif cursor:
         query = query.where(_after_cursor(decode_cursor(cursor), sort_column, model, descending))
 
     if descending:
@@ -44,7 +53,13 @@ async def paginate(
     if has_more and rows:
         last = rows[-1]
         next_cursor = encode_cursor({"key": _cursor_value(getattr(last, sort_column.key)), "id": str(last.id)})
-    return rows, PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit)
+    return rows, PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page)
+
+
+async def _count(session: AsyncSession, query: Select) -> int:
+    """How many rows `query` matches (its filters only)."""
+    counted = query.order_by(None).limit(None).offset(None).subquery()
+    return (await session.execute(select(func.count()).select_from(counted))).scalar_one()
 
 
 async def paginate_by_id(

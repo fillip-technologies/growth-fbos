@@ -64,12 +64,15 @@ async def list_users(
     q: Optional[str] = Query(None, max_length=255, description="Search by name, email or employee code"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     actor: Actor = Depends(require_permission(PERM_READ)),
     db: AsyncSession = Depends(get_db_session),
 ) -> PaginatedResponse[UserResponse]:
     return await user_service.list_users(
         session=db, actor=actor, status=status, unit_id=unit_id, team_id=team_id, role_code=role_code,
-        q=q, limit=limit, cursor=cursor,
+        q=q, limit=limit, cursor=cursor, page=page,
     )
 
 

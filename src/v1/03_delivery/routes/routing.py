@@ -115,7 +115,10 @@ async def list_my_requests(
     status_: Optional[list[str]] = Query(None, alias="status"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[TaskResponse]:
     """The requests you sent to other teams, newest first, to follow them."""
     filters = TaskFilters(requested_by=user_id, statuses=status_)
-    return await names(await tasks.list_tasks(session, org_id, user_id, filters, limit, cursor))
+    return await names(await tasks.list_tasks(session, org_id, user_id, filters, limit, cursor, page=page))

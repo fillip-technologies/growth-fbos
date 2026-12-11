@@ -33,6 +33,9 @@ async def list_payments(
     q: Optional[str] = Query(None, description="Receipt number, bank reference or customer name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[PaymentResponse]:
     """List inbound client payments with keyset pagination."""
     return await PaymentService.list_payments(
@@ -44,6 +47,7 @@ async def list_payments(
         unallocated=unallocated,
         limit=limit,
         cursor=cursor,
+        page=page,
         q=q,
     )
 

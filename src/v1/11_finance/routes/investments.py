@@ -24,17 +24,21 @@ async def list_investments(
     investee_organization_id: Optional[uuid.UUID] = None,
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = None,
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[InvestmentResponse]:
-    rows, page = await investment_service.list_investments(
+    rows, meta = await investment_service.list_investments(
         session,
         org_id,
         limit=limit,
         cursor=cursor,
+        page=page,
         status=status_filter,
         investment_type=investment_type,
         investee_organization_id=investee_organization_id,
     )
-    return PageResponse(data=rows, page=page)
+    return PageResponse(data=rows, page=meta)
 
 
 @router.post("", response_model=InvestmentResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
