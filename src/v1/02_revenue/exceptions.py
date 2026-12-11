@@ -598,6 +598,18 @@ class LeadAlreadyClaimedError(RevenueServiceError):
         )
 
 
+class LeadsNotAssignableError(RevenueServiceError):
+    """409: Some of the leads asked for can't be assigned in bulk; none were changed."""
+
+    def __init__(self, leads: list[dict]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "LEADS_NOT_ASSIGNABLE",
+            f"{len(leads)} of the selected leads can no longer be assigned (taken, closed or removed). Nothing was changed.",
+            meta={"leads": leads},
+        )
+
+
 class LeadNotClaimedError(RevenueServiceError):
     """409: The lead needs someone handling it before this can be done."""
 

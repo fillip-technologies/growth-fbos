@@ -11,6 +11,8 @@ from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE
 from schemas.activity import ActivityResponse
 from schemas.common import PageResponse
 from schemas.lead import (
+    LeadBulkAssign,
+    LeadBulkAssignResult,
     LeadCallCreate,
     LeadCallTaskRef,
     LeadCreate,
@@ -65,8 +67,14 @@ async def list_leads(
     q: Optional[str] = Query(None, description="Lead code, contact name, email, phone or company contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[LeadResponse]:
-    """List leads, newest first, with keyset pagination and filtering."""
+    """
+    List leads, newest first, with filtering. Pages by cursor, or by number with `page` (then
+    `page.total` says how many leads match and `cursor` is ignored).
+    """
     return await LeadService.list_leads(
         session=session,
         org_id=org_id,
@@ -80,6 +88,7 @@ async def list_leads(
         unclaimed=unclaimed,
         follow_up_due=follow_up_due,
         q=q,
+        page=page,
     )
 
 
@@ -94,6 +103,28 @@ async def list_assignable_people(org_id: OrgId, identity: Identity) -> list[Lead
     """
     people = await identity.people(org_id, LEAD_WRITE)
     return [LeadPerson(id=p.id, name=p.name) for p in people]
+
+
+@router.post(
+    "/assignments", response_model=LeadBulkAssignResult,
+    dependencies=[CAN_WRITE],
+)
+async def assign_leads(
+    payload: LeadBulkAssign,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    identity: Identity,
+) -> LeadBulkAssignResult:
+    """
+    Give up to 100 unclaimed open leads to one person who may take leads (needs
+    `revenue.lead.assign`). All or nothing: if any can't be assigned, 409 LEADS_NOT_ASSIGNABLE
+    names them in `meta.leads` and nothing changes.
+    """
+    assigned = await LeadService.assign_leads(session, org_id, payload, actor, identity)
+    await session.commit()
+    notifications.leads_assigned(actor, assigned)
+    return LeadBulkAssignResult(assigned=assigned)
 
 
 @router.post(
