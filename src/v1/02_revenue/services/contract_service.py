@@ -31,6 +31,7 @@ from services.list_search import contains, customer_matches, opportunity_ids_mat
 from services.billing_schedule_service import build_schedule
 from services.documents_client import DocumentsClient
 from services.outbox_tasks import queue_linked_task_close
+from services.pagination import count_rows, page_offset
 from services.quotation_service import get_quote_in_org
 
 # Statuses in which the signed copy can still be (re)attached.
@@ -235,6 +236,7 @@ class ContractService:
         status: Optional[str] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
         q: Optional[str] = None,
     ) -> PageResponse[ContractResponse]:
         query = (
@@ -254,7 +256,11 @@ class ContractService:
             query = query.where(Contract.opportunity_id == opportunity_id)
         if status:
             query = query.where(Contract.status == status)
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             last_id = decode_cursor(cursor).get("last_id")
             if last_id:
                 query = query.where(Contract.id > uuid.UUID(last_id))
@@ -280,7 +286,7 @@ class ContractService:
                 format_contract_response(contract, client, terms_by_contract[contract.id], fulfilment.get(contract.id))
                 for contract, client in rows
             ],
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

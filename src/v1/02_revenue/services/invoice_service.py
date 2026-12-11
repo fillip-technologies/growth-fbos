@@ -66,6 +66,7 @@ from schemas.opportunity import ClientRef
 from schemas.tax import DeadlineInfo, LineTax, TaxAmount, WithholdingPreview
 from services.client_service import require_billing_address
 from services.list_search import contains, contract_ids_from_opportunities_matching, customer_matches, search_term
+from services.pagination import count_rows, page_offset
 from services.tax_service import (
     DocumentLineSpec,
     TaxCalculation,
@@ -475,6 +476,7 @@ class InvoiceService:
         issue_to: Optional[date] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
         doc_type: Optional[str] = None,
         q: Optional[str] = None,
     ) -> PageResponse[InvoiceResponse]:
@@ -488,7 +490,11 @@ class InvoiceService:
             doc_type=doc_type,
             q=q,
         )
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             cursor_data = decode_cursor(cursor)
             if "last_id" in cursor_data:
                 query = query.where(Invoice.id > uuid.UUID(cursor_data["last_id"]))
@@ -512,7 +518,7 @@ class InvoiceService:
                 format_invoice_response(invoice, client, lines_by_invoice.get(invoice.id, []), taxes_by_invoice.get(invoice.id, []))
                 for invoice, client in page_rows
             ],
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

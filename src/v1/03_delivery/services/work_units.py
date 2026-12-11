@@ -552,6 +552,7 @@ async def list_work_units(
     top_level: bool = False,
     parent_id: Optional[uuid.UUID] = None,
     setup_needed: Optional[bool] = None,
+    page: Optional[int] = None,
 ) -> PageResponse[WorkUnitResponse]:
     """
     Projects matching the filters; only those in `view` when someone may not see every project.
@@ -589,8 +590,10 @@ async def list_work_units(
         term = f"%{q}%"
         query = query.where((WorkUnit.name.ilike(term)) | (WorkUnit.code.ilike(term)))
 
-    rows, page = await paginate(session, query, WorkUnit, limit, cursor, order_by=WorkUnit.created_at, descending=True)
-    return PageResponse(data=await _work_unit_responses(session, rows), page=page)
+    rows, meta = await paginate(
+        session, query, WorkUnit, limit, cursor, order_by=WorkUnit.created_at, descending=True, page=page
+    )
+    return PageResponse(data=await _work_unit_responses(session, rows), page=meta)
 
 
 async def _type_and_template_version(

@@ -41,6 +41,9 @@ async def list_assets(
     expiring_within_days: Optional[int] = Query(None),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[AssetResponse]:
     """List assets with flexible multi-axis filtering."""
     return await service.list_assets(
@@ -53,6 +56,7 @@ async def list_assets(
         expiring_within_days,
         limit,
         cursor,
+        page=page,
     )
 
 

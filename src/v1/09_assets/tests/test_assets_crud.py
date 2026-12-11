@@ -85,3 +85,20 @@ async def test_update_asset_concurrency(async_client: httpx.AsyncClient):
     )
     assert updated["name"] == 'Dell UltraSharp 27" USB-C Hub'
     assert updated["version"] == 2
+
+
+async def test_the_asset_list_pages_by_number(async_client):
+    for n in range(3):
+        res = await async_client.post(
+            "/v1/assets", json={"name": f"Laptop {n}", "type_code": "network_equipment", "owner_unit_id": str(uuid.uuid4())}
+        )
+        assert res.status_code == 201, res.text
+
+    everything = (await async_client.get("/v1/assets", params={"limit": 100})).json()
+    first = (await async_client.get("/v1/assets", params={"limit": 2, "page": 1})).json()
+    second = (await async_client.get("/v1/assets", params={"limit": 2, "page": 2})).json()
+
+    assert [a["id"] for a in first["data"] + second["data"]] == [a["id"] for a in everything["data"]]
+    assert (first["page"]["total"], first["page"]["page"], first["page"]["has_more"]) == (3, 1, True)
+    assert (second["page"]["total"], second["page"]["has_more"]) == (3, False)
+    assert everything["page"]["total"] is None

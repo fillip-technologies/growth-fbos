@@ -38,6 +38,9 @@ async def list_opportunities(
     expected_close_to: Optional[date] = Query(None, description="Expected to close on or before this day"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[OpportunityDetailResponse]:
     """List opportunities with cursor pagination."""
     return await OpportunityService.list_opportunities(
@@ -51,6 +54,7 @@ async def list_opportunities(
         expected_close_to=expected_close_to,
         limit=limit,
         cursor=cursor,
+        page=page,
     )
 
 

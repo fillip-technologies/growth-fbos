@@ -11,6 +11,7 @@ from models.user import User
 from schemas.audit_log import AuditLogResponse, AuditLogUserRef
 from schemas.common import PageInfo, PaginatedResponse
 from services.access_control import Actor
+from services.pagination import count_rows, page_offset
 from utils.dates import iso_utc
 
 logger = logging.getLogger("identity.audit")
@@ -43,6 +44,7 @@ class AuditService:
         created_before: Optional[datetime] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PaginatedResponse[AuditLogResponse]:
         """Entries of the actor's organization the actor may see, newest first."""
         query = select(SecurityAuditLog).where(self._visible_to(actor))
@@ -59,7 +61,11 @@ class AuditService:
         if created_before is not None:
             query = query.where(SecurityAuditLog.created_at < _naive_utc(created_before))
 
+        total = None
         offset = int(cursor) if cursor and cursor.isdigit() else 0
+        if page is not None:
+            total = await count_rows(session, query)
+            offset = page_offset(page, limit)
         query = (
             query.order_by(SecurityAuditLog.created_at.desc(), SecurityAuditLog.id.desc())
             .offset(offset)
@@ -76,7 +82,7 @@ class AuditService:
         next_cursor = str(offset + limit) if has_more else None
         return PaginatedResponse(
             data=[self._build_response(entry, users.get(entry.user_id)) for entry in entries],
-            page=PageInfo(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageInfo(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     def _visible_to(self, actor: Actor) -> ColumnElement[bool]:

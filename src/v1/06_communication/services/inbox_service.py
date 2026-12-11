@@ -57,7 +57,9 @@ async def list_inbox(
     urgency: Optional[str],
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
 ) -> PageResponse[InboxItemResponse]:
+    """The open items, newest first; by number with `page` (then `page.total` counts them)."""
     query = (
         select(InboxItem, Notification.organization_id)
         .outerjoin(Notification, Notification.id == InboxItem.notification_id)
@@ -69,8 +71,12 @@ async def list_inbox(
         query = query.where(InboxItem.read_at.isnot(None))
     if urgency is not None:
         query = query.where(InboxItem.urgency == urgency)
-    after = _after_cursor(cursor)
-    if after is not None:
+    total = None
+    if page is not None:
+        counted = query.subquery()
+        total = (await session.execute(select(func.count()).select_from(counted))).scalar_one()
+        query = query.offset((page - 1) * limit)
+    elif (after := _after_cursor(cursor)) is not None:
         query = query.where(after)
 
     query = query.order_by(InboxItem.created_at.desc(), InboxItem.id.desc()).limit(limit + 1)
@@ -84,7 +90,7 @@ async def list_inbox(
         next_cursor = encode_cursor({"created_at": last.created_at.isoformat(), "id": str(last.id)})
     return PageResponse(
         data=[_to_inbox_response(item, org_id) for item, org_id in rows],
-        page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+        page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
     )
 
 

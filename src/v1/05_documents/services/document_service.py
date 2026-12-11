@@ -4,7 +4,7 @@ import json
 from typing import Optional
 import uuid
 
-from sqlalchemy import desc, or_, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -49,10 +49,12 @@ class DocumentService:
         limit: int = 25,
         cursor: Optional[str] = None,
         sort: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> DocumentListResponse:
         """
         With a subject, the documents linked to that record (if the caller can see it).
         Without one, the caller's own uploads; a client admin sees the whole organization.
+        With `page` (from 1) it pages by number and counts the matches (`page.total`).
         """
         caller.require(PERM_READ)
         limit = max(1, min(limit, 100))
@@ -97,9 +99,13 @@ class DocumentService:
         else:
             stmt = stmt.order_by(desc(Document.created_at))
 
-        # Cursor decoding
+        total = None
         offset = 0
-        if cursor:
+        if page is not None:
+            counted = stmt.order_by(None).subquery()
+            total = (await session.execute(select(func.count()).select_from(counted))).scalar_one()
+            offset = (page - 1) * limit
+        elif cursor:
             try:
                 decoded = base64.b64decode(cursor.encode("utf-8")).decode("utf-8")
                 cursor_data = json.loads(decoded)
@@ -126,6 +132,8 @@ class DocumentService:
                 next_cursor=next_cursor,
                 has_more=has_more,
                 limit=limit,
+                total=total,
+                page=page,
             ),
         )
 

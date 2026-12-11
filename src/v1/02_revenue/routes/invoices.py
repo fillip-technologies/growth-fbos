@@ -42,6 +42,9 @@ async def list_invoices(
     q: Optional[str] = Query(None, description="Invoice number, customer or opportunity name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[InvoiceResponse]:
     """List invoices with cursor pagination and multi-field filtering."""
     return await InvoiceService.list_invoices(
@@ -54,6 +57,7 @@ async def list_invoices(
         issue_to=issue_to,
         limit=limit,
         cursor=cursor,
+        page=page,
         doc_type=doc_type,
         q=q,
     )

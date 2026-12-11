@@ -42,6 +42,9 @@ async def list_documents(
     q: Optional[str] = Query(None, description="Search query matching code or title"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     sort: Optional[str] = Query(None, description="Sort field, prefix with - for descending"),
 ) -> DocumentListResponse:
     if (subject_type is None) != (subject_id is None):
@@ -56,6 +59,7 @@ async def list_documents(
         limit=limit,
         cursor=cursor,
         sort=sort,
+        page=page,
     )
 
 

@@ -48,16 +48,20 @@ async def list_expenses(
     q: Optional[str] = Query(None, max_length=100, description="Matches description or vendor"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = None,
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[ExpenseResponse]:
     if from_date and to_date and to_date < from_date:
         raise ValidationFailedError("to", "must be on or after 'from'")
     if project_id is not None and work_unit_id is not None and project_id != work_unit_id:
         raise ValidationFailedError("project_id", "project_id and work_unit_id must match when both are provided")
-    rows, page = await expense_service.list_expenses(
+    rows, meta = await expense_service.list_expenses(
         session,
         org_id,
         limit=limit,
         cursor=cursor,
+        page=page,
         visibility=expense_service.expense_visibility_condition(actor),
         from_date=from_date,
         to_date=to_date,
@@ -68,7 +72,7 @@ async def list_expenses(
         org_unit_id=org_unit_id,
         search=q,
     )
-    return PageResponse(data=rows, page=page)
+    return PageResponse(data=rows, page=meta)
 
 
 @router.post("", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])

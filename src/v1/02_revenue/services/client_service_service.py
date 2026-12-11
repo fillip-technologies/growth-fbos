@@ -37,6 +37,7 @@ from schemas.client_service import (
     ServiceProviderUpdate,
 )
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from services.pagination import count_rows, page_offset
 
 # Created for an organization the first time it lists categories with none defined.
 DEFAULT_CATEGORIES = [
@@ -378,6 +379,7 @@ class ClientServiceService:
         renewal_within_days: Optional[int] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PageResponse[ClientServiceResponse]:
         query = select(ClientServiceRecord).where(ClientServiceRecord.organization_id == org_id)
         if client_id:
@@ -397,7 +399,11 @@ class ClientServiceService:
                 ClientServiceRecord.renewal_date <= date.today() + timedelta(days=renewal_within_days),
             )
 
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             cursor_data = decode_cursor(cursor)
             if "last_id" in cursor_data:
                 query = query.where(ClientServiceRecord.id > uuid.UUID(cursor_data["last_id"]))
@@ -411,7 +417,7 @@ class ClientServiceService:
 
         return PageResponse(
             data=await _format_records(session, data_rows),
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

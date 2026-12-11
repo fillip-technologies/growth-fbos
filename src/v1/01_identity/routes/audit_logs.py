@@ -37,6 +37,9 @@ async def list_audit_logs(
     created_before: Optional[datetime] = Query(None, description="ISO 8601, exclusive"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None, description="Opaque pagination cursor"),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     actor: Actor = Depends(require_permission(PERM_AUDIT_READ)),
     db: AsyncSession = Depends(get_db_session),
 ) -> PaginatedResponse[AuditLogResponse]:
@@ -51,4 +54,5 @@ async def list_audit_logs(
         created_before=created_before,
         limit=limit,
         cursor=cursor,
+        page=page,
     )

@@ -305,6 +305,7 @@ async def list_expenses(
     *,
     limit: int,
     cursor: Optional[str],
+    page: Optional[int] = None,
     visibility: Optional[ColumnElement[bool]] = None,
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
@@ -329,9 +330,11 @@ async def list_expenses(
         search=search,
     )
 
-    rows, page = await paginate(session, query, Expense, limit, cursor, order_by=Expense.expense_date, descending=True)
+    rows, meta = await paginate(
+        session, query, Expense, limit, cursor, order_by=Expense.expense_date, descending=True, page=page
+    )
     by_id = {c.id: c for c in await categories.list_categories(session, organization_id, active_only=False)}
-    return [to_response(row, by_id[row.category_id]) for row in rows], page
+    return [to_response(row, by_id[row.category_id]) for row in rows], meta
 
 
 async def list_expense_report_rows(

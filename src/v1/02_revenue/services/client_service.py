@@ -19,6 +19,7 @@ from models.client import Client, ClientContact
 from schemas.client import ClientCreate, ClientResponse, ClientUpdate, ContactCreate, ContactResponse, ProspectCreate
 from schemas.common import Address, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.opportunity import UserRef
+from services.pagination import count_rows, page_offset
 from services.tax_service import parse_address
 
 HOME_COUNTRY = "IN"
@@ -96,12 +97,17 @@ class ClientService:
         status: Optional[str] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PageResponse[ClientResponse]:
         query = select(Client).where(Client.organization_id == org_id)
         if status:
             query = query.where(Client.status == status)
 
-        if cursor:
+        total = None
+        if page is not None:
+            total = await count_rows(session, query)
+            query = query.offset(page_offset(page, limit))
+        elif cursor:
             cursor_data = decode_cursor(cursor)
             if "last_code" in cursor_data:
                 query = query.where(Client.code > cursor_data["last_code"])
@@ -127,7 +133,7 @@ class ClientService:
 
         return PageResponse(
             data=[format_client_response(c, contact_map.get(c.id, [])) for c in data_rows],
-            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
     @staticmethod

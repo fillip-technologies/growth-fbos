@@ -104,3 +104,20 @@ async def test_cannot_see_or_touch_someone_elses_items(async_client):
     await _raise(async_client, recipient_user_ids=[str(OTHER_USER_ID)])
     assert await _titles(async_client) == []
     assert (await async_client.post(f"{BASE}/inbox/{uuid.uuid4()}/read")).status_code == 404
+
+
+async def test_the_inbox_pages_by_number_newest_first(async_client):
+    for n in range(3):
+        await _raise(async_client, title=f"Note {n}")
+
+    async def page(n):
+        res = await async_client.get(f"{BASE}/inbox", params={"limit": 2, "page": n})
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    first, second = await page(1), await page(2)
+    newest_first = await _titles(async_client)
+    assert [i["title"] for i in first["data"] + second["data"]] == newest_first
+    assert (first["page"]["total"], first["page"]["page"], first["page"]["has_more"]) == (3, 1, True)
+    assert (second["page"]["total"], second["page"]["has_more"]) == (3, False)
+    assert (await async_client.get(f"{BASE}/inbox")).json()["page"]["total"] is None

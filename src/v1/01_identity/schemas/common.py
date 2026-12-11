@@ -10,6 +10,9 @@ class PageInfo(BaseModel):
     next_cursor: Optional[str] = None
     has_more: bool = False
     limit: int = 25
+    # Set only by lists paged by number (`page=`): how many records match, and the page answered.
+    total: Optional[int] = None
+    page: Optional[int] = None
 
 
 class PaginatedResponse(BaseModel, Generic[T]):

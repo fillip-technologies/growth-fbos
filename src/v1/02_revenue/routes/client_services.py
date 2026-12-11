@@ -145,6 +145,9 @@ async def list_client_services(
     ),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[ClientServiceResponse]:
     """Search outside services across all clients, e.g. every client using a provider or renewals due soon."""
     return await ClientServiceService.list_services(
@@ -158,6 +161,7 @@ async def list_client_services(
         renewal_within_days=renewal_within_days,
         limit=limit,
         cursor=cursor,
+        page=page,
     )
 
 
@@ -170,10 +174,13 @@ async def list_services_for_client(
     org_id: OrgId,
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
 ) -> PageResponse[ClientServiceResponse]:
     """List the outside services one client uses."""
     return await ClientServiceService.list_services(
-        session=session, org_id=org_id, client_id=client_id, limit=limit, cursor=cursor
+        session=session, org_id=org_id, client_id=client_id, limit=limit, cursor=cursor, page=page
     )
 
 

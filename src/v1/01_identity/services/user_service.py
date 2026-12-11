@@ -48,6 +48,7 @@ from schemas.user import (
 from services.access_control import Actor
 from services import access_audit
 from services.event_publisher import event_publisher
+from services.pagination import count_rows, page_offset
 from services.rate_limiter import rate_limiter
 from services.unit_members import HOME_UNIT_ROLE, TEAM_MEMBER_ROLE, belongs_to
 from services.user_permission_service import user_permission_service
@@ -393,7 +394,10 @@ class UserService:
         q: Optional[str] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
+        page: Optional[int] = None,
     ) -> PaginatedResponse[UserResponse]:
+        # A unit or team outside the organization: no one to list.
+        nobody = PaginatedResponse(data=[], page=PageInfo(limit=limit, total=None if page is None else 0, page=page))
         # Scope filtering happens in SQL so pages and counts never leak hidden users.
         query = select(User).where(
             User.organization_id == actor.organization_id,
@@ -407,7 +411,7 @@ class UserService:
             # Where people work: their home unit is this unit or one below it.
             unit = await session.get(OrgUnit, unit_id)
             if not unit or unit.organization_id != actor.organization_id:
-                return PaginatedResponse(data=[], page=PageInfo(next_cursor=None, has_more=False, limit=limit))
+                return nobody
             units_below = select(OrgUnit.id).where(
                 OrgUnit.organization_id == actor.organization_id,
                 OrgUnit.path.startswith(unit.path),
@@ -418,7 +422,7 @@ class UserService:
             # Everyone in the team: those who work in it and its current extra members.
             team = await session.get(OrgUnit, team_id)
             if not team or team.organization_id != actor.organization_id or team.unit_type != "team":
-                return PaginatedResponse(data=[], page=PageInfo(next_cursor=None, has_more=False, limit=limit))
+                return nobody
             query = query.where(belongs_to(team))
 
         if role_code:
@@ -438,7 +442,11 @@ class UserService:
                 User.name.ilike(term) | User.email.ilike(term) | User.employee_code.ilike(term)
             )
 
+        total = None
         offset = int(cursor) if cursor and cursor.isdigit() else 0
+        if page is not None:
+            total = await count_rows(session, query)
+            offset = page_offset(page, limit)
         query = query.order_by(User.created_at.desc(), User.id.desc()).offset(offset).limit(limit + 1)
         users = list((await session.execute(query)).scalars().all())
 
@@ -447,7 +455,13 @@ class UserService:
         teams_by_user = await self._teams_of(session, [u.id for u in users])
         return PaginatedResponse(
             data=[await self._build_user_response(session, u, teams_by_user.get(u.id, [])) for u in users],
-            page=PageInfo(next_cursor=str(offset + limit) if has_more else None, has_more=has_more, limit=limit),
+            page=PageInfo(
+                next_cursor=str(offset + limit) if has_more else None,
+                has_more=has_more,
+                limit=limit,
+                total=total,
+                page=page,
+            ),
         )
 
     async def get_user(self, session: AsyncSession, actor: Actor, user_id: uuid.UUID) -> UserResponse:

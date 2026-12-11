@@ -203,10 +203,13 @@ async def list_tasks(
     filters: Filters,
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[TaskResponse]:
     """List tasks, newest first."""
-    return await names(await service.list_tasks(session, org_id, caller_user_id, filters, limit, cursor))
+    return await names(await service.list_tasks(session, org_id, caller_user_id, filters, limit, cursor, page=page))
 
 
 @router.get("/tasks/board", response_model=BoardResponse, dependencies=[CAN_READ])
@@ -878,11 +881,14 @@ async def list_handovers(
     subject_id: Optional[uuid.UUID] = Query(None),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
+    page: Optional[int] = Query(
+        None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
+    ),
     sort: Optional[str] = Query(None),
 ) -> PageResponse[HandoverResponse]:
     """List handovers: to a team (incoming), from a team (outgoing), or about one piece of work."""
     return await names(await service.list_handovers(
-        session, org_id, to_unit_id, from_unit_id, status_, subject_type, subject_id, limit, cursor
+        session, org_id, to_unit_id, from_unit_id, status_, subject_type, subject_id, limit, cursor, page=page
     ))
 
 
