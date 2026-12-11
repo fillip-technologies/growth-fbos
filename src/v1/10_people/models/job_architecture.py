@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Date,
     ForeignKey,
@@ -56,7 +57,10 @@ class JobProfile(Base):
     pay_band_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("pay_bands.id", ondelete="SET NULL"), nullable=True, index=True
     )
-    status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
+    status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)  # active, retired
+    # The Identity roles a post of this designation usually gives, as worker_posts.role_codes: a default
+    # for the post form, still chosen per post.
+    default_role_codes: Mapped[Optional[list]] = mapped_column(JSON, nullable=True, default=list)
 
     pay_band = relationship("PayBand", lazy="selectin")
 

@@ -75,6 +75,7 @@ async def create_job_profile(
         job_level=data.job_level,
         pay_band_id=data.pay_band_id,
         status=data.status,
+        default_role_codes=[spec.model_dump(mode="json", exclude_none=True) for spec in data.default_role_codes or []],
     )
     session.add(profile)
     await session.flush()

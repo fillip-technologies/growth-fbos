@@ -39,6 +39,7 @@ class JobRequisition(Base):
     openings_count = Column(Integer, nullable=False, default=1)
     filled_count = Column(Integer, nullable=False, default=0)
     job_description = Column(Text, nullable=True)
+    job_description_id = Column(UUIDType, nullable=True)  # the job description version the posting was made from
     target_start_date = Column(Date, nullable=True)
     status = Column(String(32), nullable=False, default="open", index=True)  # draft, open, paused, filled, cancelled
 

@@ -225,6 +225,8 @@ async def test_interviewer_assignment_and_blinded_feedback(async_client: AsyncCl
     _as(interviewer_user, "people.recruitment.interview")
     mine = (await client.get(f"{base}/interviews/mine")).json()
     assert [i["id"] for i in mine] == [interview["id"]]
+    assert mine[0]["requisition_id"] == req["id"]
+    assert mine[0]["job_description_id"] is None
     done = await client.post(
         f"{base}/interviews/{interview['id']}/feedback",
         json={"overall_recommendation": "strong_yes", "feedback_notes": "Great"},
@@ -254,3 +256,66 @@ async def test_candidate_last_name_is_optional(async_client: AsyncClient):
     null = await async_client.post(base, json={"first_name": "Nully", "last_name": None, "email": "nully@example.com"})
     assert null.status_code == 201, null.text
     assert null.json()["last_name"] == ""
+
+
+@pytest.mark.asyncio
+async def test_my_interviews_include_requisition_and_job_description_ids(async_client: AsyncClient):
+    from tests.conftest import TEST_USER_ID
+
+    client = async_client
+    base = "/api/people/v1"
+    await client.patch(f"{base}/job-description-settings", json={"job_descriptions_enabled": True})
+    profile = (
+        await client.post(
+            f"{base}/job-profiles",
+            json={"job_code": "INT-JD-01", "title": "QA Engineer", "job_family": "Engineering", "job_level": "L3"},
+        )
+    ).json()
+    jd = (await client.post(f"{base}/job-profiles/{profile['id']}/job-descriptions", json={})).json()
+    await client.patch(
+        f"{base}/job-descriptions/{jd['id']}",
+        json={"purpose": "Ensure quality.", "responsibilities": [{"text": "Write test plans"}]},
+    )
+    published = (await client.post(f"{base}/job-descriptions/{jd['id']}/publish", json={})).json()
+    seat = (
+        await client.post(
+            f"{base}/positions",
+            json={"title": "QA Seat", "job_profile_id": profile["id"], "effective_from": "2026-01-01"},
+        )
+    ).json()
+    req = (await client.post(f"{base}/requisitions", json={"title": "QA Engineer", "position_id": seat["id"]})).json()
+    assert req["job_description_id"] == published["id"]
+
+    interviewer_user = uuid.uuid4()
+    interviewer = (
+        await client.post(
+            f"{base}/workers",
+            json={
+                "first_name": "Sam",
+                "last_name": "Panel",
+                "work_email": "sam@company.com",
+                "user_id": str(interviewer_user),
+                "designation": "Lead",
+                "date_of_joining": "2024-01-01",
+            },
+        )
+    ).json()
+    cand = (
+        await client.post(f"{base}/candidates", json={"first_name": "Pat", "last_name": "Lee", "email": "pat@example.com"})
+    ).json()
+    app_row = (
+        await client.post(f"{base}/applications", json={"candidate_id": cand["id"], "requisition_id": req["id"]})
+    ).json()
+    scheduled = await client.post(
+        f"{base}/applications/{app_row['id']}/interviews",
+        json={"round_name": "technical", "interviewer_worker_id": interviewer["id"], "scheduled_at": "2026-12-01T10:00:00Z"},
+    )
+    assert scheduled.status_code == 201, scheduled.text
+
+    _as(interviewer_user, "people.recruitment.interview")
+    mine = (await client.get(f"{base}/interviews/mine")).json()
+    assert len(mine) == 1
+    assert mine[0]["requisition_id"] == req["id"]
+    assert mine[0]["job_description_id"] == published["id"]
+    assert mine[0]["job_title"] == "QA Engineer"
+    _as(TEST_USER_ID, "people.recruitment.read", "people.recruitment.manage")

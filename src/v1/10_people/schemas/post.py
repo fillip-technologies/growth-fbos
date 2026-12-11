@@ -27,6 +27,8 @@ class WorkerPostResponse(BaseModel):
     status: str
     role_change_id: Optional[uuid.UUID] = None
     role_codes: List[dict] = []  # the Identity roles the post gives: [{"role_code", "scope", "name"}]
+    job_profile_id: Optional[uuid.UUID] = None  # its designation, when linked to one
+    job_description_id: Optional[uuid.UUID] = None  # that designation's job description version when the post was linked
 
 
 class WorkerPostList(BaseModel):

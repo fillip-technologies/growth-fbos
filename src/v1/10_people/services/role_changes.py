@@ -41,6 +41,7 @@ from schemas.role_change import RoleChangeCreate
 from services.identity_client import Actor, IdentityClient
 import services.designation as designation
 import services.identity_sync as identity_sync
+import services.job_descriptions as job_descriptions
 import services.role_change_approvals as approvals_flow
 import services.role_change_routing as routing
 from services.control_client import ControlClient
@@ -293,6 +294,8 @@ async def access_impact(session: AsyncSession, worker: Worker, change: RoleChang
 
 async def _check_post_action(session: AsyncSession, change: RoleChange, worker: Worker, live: list[WorkerPost]) -> None:
     """Add, end or make-primary: the person's posts must still follow the rules afterwards."""
+    if change.new_job_profile_id is not None:
+        await job_descriptions.profile_for_linking(session, change.organization_id, change.new_job_profile_id)
     if change.new_annual_ctc is not None:
         raise ValidationFailedError("new_annual_ctc", "Pay belongs to the person, not to a post. Use an allowance for an extra post")
 
@@ -337,6 +340,11 @@ async def _check_post_action(session: AsyncSession, change: RoleChange, worker: 
 async def _check_post_change(session: AsyncSession, change: RoleChange, worker: Worker, live: list[WorkerPost]) -> None:
     """Promote, demote, transfer or correct one post."""
     target = _target_post(live, change)
+    if change.new_designation is not None and target.job_profile_id is not None and change.new_job_profile_id is None:
+        if (await job_descriptions.get_settings(session, change.organization_id)).job_descriptions_enabled:
+            raise ValidationFailedError(
+                "new_designation", "This post has a designation. Choose another designation instead of typing a title"
+            )
     if change.new_designation is not None and target.post_type == posts.PRIMARY:
         if designation.designation_comes_from_identity(worker):
             raise ValidationFailedError(
@@ -344,6 +352,8 @@ async def _check_post_change(session: AsyncSession, change: RoleChange, worker: 
             )
     if change.new_designation is not None and change.new_designation == target.title:
         raise ValidationFailedError("new_designation", "Same as the current designation")
+    if change.new_job_profile_id is not None:
+        await job_descriptions.profile_for_linking(session, change.organization_id, change.new_job_profile_id)
     if change.new_role_codes is not None:
         if worker.user_id is None:
             raise ValidationFailedError("new_role_codes", "Roles give access to a login, and this employee has none")
@@ -367,7 +377,7 @@ async def _check_post_change(session: AsyncSession, change: RoleChange, worker: 
     if change.change_type == "transfer" and not (change.new_unit_id or change.new_manager_id or change.new_position_id):
         raise ValidationFailedError("change_type", "A transfer changes the department, manager or position")
     if change.change_type in ("promotion", "demotion") and not (
-        change.new_designation or change.new_annual_ctc or change.new_role_codes is not None
+        change.new_designation or change.new_annual_ctc or change.new_role_codes is not None or change.new_job_profile_id
     ):
         raise ValidationFailedError("change_type", f"A {change.change_type} changes the designation, the role or the salary")
 
@@ -781,7 +791,16 @@ async def _apply_post_change(session: AsyncSession, change: RoleChange, worker: 
     _remember_previous(change, target, seat_id)
 
     changes = _post_changes(change)
-    if change.new_role_codes and target.post_type == posts.PRIMARY and worker.user_id is not None and "title" not in changes:
+    new_profile = None
+    if change.new_job_profile_id is not None:
+        # The post becomes this designation: its title, unless the change names one, and its job description.
+        new_profile = await job_descriptions.profile_for_linking(session, change.organization_id, change.new_job_profile_id)
+        current_jd = await job_descriptions.published_for(session, change.organization_id, new_profile.id)
+        changes["job_profile_id"] = new_profile.id
+        changes["job_description_id"] = current_jd.id if current_jd else None
+        changes.setdefault("title", new_profile.title)
+    linked = new_profile is not None or target.job_profile_id is not None
+    if change.new_role_codes and target.post_type == posts.PRIMARY and worker.user_id is not None and "title" not in changes and not linked:
         # Their title is their role in Identity, so it moves with the role.
         changes["title"] = post_roles.title_from_roles(change.new_role_codes) or target.title
     updated = await posts.version_post(session, target, change.effective_date, role_change_id=change.id, **changes)
@@ -796,6 +815,8 @@ async def _apply_post_change(session: AsyncSession, change: RoleChange, worker: 
         await posts.set_seat_fte(session, worker, seat_id, fte)  # a new share of time is a new share of the seat
     if updated.post_type == posts.PRIMARY:
         posts.copy_primary_to_worker(worker, updated)
+    if new_profile is not None:
+        await job_descriptions.ask_new_holder(session, None, worker, new_profile)
 
     if change.new_annual_ctc is not None:
         current = await get_worker_salary_structure(session, change.organization_id, worker.id)
@@ -831,12 +852,18 @@ async def _apply_post_change(session: AsyncSession, change: RoleChange, worker: 
 
 
 async def _apply_add_post(session: AsyncSession, change: RoleChange, worker: Worker, approver: uuid.UUID):
+    new_profile = current_jd = None
+    if change.new_job_profile_id is not None:
+        new_profile = await job_descriptions.profile_for_linking(session, change.organization_id, change.new_job_profile_id)
+        current_jd = await job_descriptions.published_for(session, change.organization_id, new_profile.id)
     added = WorkerPost(
         organization_id=change.organization_id,
         worker_id=worker.id,
         post_type=change.post_type,
-        title=_new_post_title(change),
+        title=change.new_designation or (new_profile.title if new_profile else None) or _new_post_title(change),
         role_codes=change.new_role_codes or [],
+        job_profile_id=new_profile.id if new_profile else None,
+        job_description_id=current_jd.id if current_jd else None,
         unit_id=change.new_unit_id,
         position_id=change.new_position_id,
         manager_id=change.new_manager_id,
@@ -850,6 +877,8 @@ async def _apply_add_post(session: AsyncSession, change: RoleChange, worker: Wor
     session.add(added)
     await session.flush()
     change.post_ref = added.post_ref
+    if new_profile is not None:
+        await job_descriptions.ask_new_holder(session, None, worker, new_profile)
     if change.new_position_id is not None:
         position = await session.get(Position, change.new_position_id)
         live_now = await posts.live_posts(session, worker)

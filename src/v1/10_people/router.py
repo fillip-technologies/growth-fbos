@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from routes.attendance import router as attendance_router
 from routes.internal import router as internal_router
+from routes.job_descriptions import router as job_descriptions_router
 from routes.identity_sync import router as identity_sync_router
 from routes.leaves import router as leaves_router
 from routes.payroll import router as payroll_router
@@ -19,6 +20,7 @@ from routes.workers import router as workers_router
 core_router = APIRouter()
 core_router.include_router(positions_router)
 core_router.include_router(recruitment_router)
+core_router.include_router(job_descriptions_router)
 core_router.include_router(workers_router)
 core_router.include_router(worker_imports_router)
 core_router.include_router(worker_documents_router)

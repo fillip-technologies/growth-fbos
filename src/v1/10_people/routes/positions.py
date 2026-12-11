@@ -15,6 +15,7 @@ from schemas.position import (
     PositionResponse,
 )
 import services.position_service as service
+from services.job_descriptions import can_write, profile_summaries
 
 router = APIRouter(tags=["positions"])
 
@@ -71,15 +72,34 @@ async def create_job_profile(
     return _profile_response(profile, _may_read_pay_bands(actor))
 
 
-@router.get("/job-profiles", response_model=List[JobProfileResponse], dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ))])
+@router.get(
+    "/job-profiles",
+    response_model=List[JobProfileResponse],
+    # Those who write job descriptions read the designations they write them for.
+    dependencies=[Depends(require_any_permission(
+        permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ,
+        permissions.JOB_DESCRIPTION_WRITE, permissions.JOB_DESCRIPTION_MANAGE,
+    ))],
+)
 async def list_job_profiles(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
 ):
-    """List corporate job profiles. A profile's band shows its salary range only to those who may read pay bands."""
+    """
+    List corporate job profiles. A profile's band shows its salary range only to those who may read pay bands.
+    Each carries its job description's published (and, for those who write them, draft) version and how many hold it.
+    """
     show_amounts = _may_read_pay_bands(actor)
-    return [_profile_response(profile, show_amounts) for profile in await service.list_job_profiles(session, org_id)]
+    summaries = await profile_summaries(session, org_id)
+    drafts_visible = can_write(actor)
+    responses = []
+    for profile in await service.list_job_profiles(session, org_id):
+        summary = dict(summaries.get(profile.id, {}))
+        if not drafts_visible:
+            summary.pop("draft_version", None)
+        responses.append(_profile_response(profile, show_amounts).model_copy(update=summary))
+    return responses
 
 
 @router.post("/positions", response_model=PositionResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_any_permission(permissions.EMPLOYEE_MANAGE, permissions.RECRUITMENT_MANAGE))])

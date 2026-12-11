@@ -201,3 +201,27 @@ class DelegationNotFoundError(HTTPException):
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "DELEGATION_NOT_FOUND", "message": "Delegation not found", "status": 404},
         )
+
+
+class JobProfileNotFoundError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "JOB_PROFILE_NOT_FOUND", "message": "Designation not found", "status": 404},
+        )
+
+
+class JobDescriptionNotFoundError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "JOB_DESCRIPTION_NOT_FOUND", "message": "Job description not found", "status": 404},
+        )
+
+
+class JobDescriptionTemplateNotFoundError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "JOB_DESCRIPTION_TEMPLATE_NOT_FOUND", "message": "Template not found", "status": 404},
+        )

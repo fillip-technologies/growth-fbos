@@ -43,6 +43,7 @@ EVENT_MATRIX: list[tuple[str, str, str, list[dict]]] = [
         "checklist_done",
         [{"text": "Verify identity & PAN", "mandatory": True}],
     ),
+    ("people.job_description.accept", "people.worker", "accepted", []),
     ("delivery.project.category", "work.work_unit", "category_filled", []),
     ("revenue.ad_campaign.live", "revenue.ad_campaign", "campaign_ended", []),
 ]

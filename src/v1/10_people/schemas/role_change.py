@@ -56,8 +56,11 @@ class RoleChangeCreate(BaseModel):
     @model_validator(mode="after")
     def _says_what_it_does(self) -> "RoleChangeCreate":
         if self.change_type == "add_post":
-            if not self.post_type or not (self.new_designation or self.new_role_codes):
-                raise ValueError("A new post needs its kind (post_type) and a title (new_designation) or a role (new_role_codes)")
+            if not self.post_type or not (self.new_designation or self.new_role_codes or self.new_job_profile_id):
+                raise ValueError(
+                    "A new post needs its kind (post_type) and a title (new_designation), a designation (new_job_profile_id) "
+                    "or a role (new_role_codes)"
+                )
             if self.post_ref is not None:
                 raise ValueError("A new post has no post_ref")
             if self.end_date is not None and self.end_date <= self.effective_date:
@@ -66,7 +69,7 @@ class RoleChangeCreate(BaseModel):
         if self.change_type == "salary_revision":
             others = (
                 self.new_designation, self.new_role_codes, self.new_unit_id, self.new_manager_id, self.new_position_id,
-                self.new_time_share, self.new_monthly_allowance,
+                self.new_time_share, self.new_monthly_allowance, self.new_job_profile_id,
             )
             if self.new_annual_ctc is None or any(value is not None for value in others):
                 raise ValueError("A salary revision changes the salary (new_annual_ctc) and nothing else")
@@ -79,7 +82,7 @@ class RoleChangeCreate(BaseModel):
             value is not None
             for value in (
                 self.new_designation, self.new_role_codes, self.new_unit_id, self.new_manager_id, self.new_position_id,
-                self.new_annual_ctc, self.new_time_share, self.new_monthly_allowance,
+                self.new_annual_ctc, self.new_time_share, self.new_monthly_allowance, self.new_job_profile_id,
             )
         ):
             raise ValueError("Change at least one of designation, role, department, manager, position, salary, share of time or allowance")

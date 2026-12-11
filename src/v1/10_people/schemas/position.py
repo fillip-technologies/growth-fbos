@@ -1,9 +1,11 @@
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from schemas.role_change import RoleSpec
 
 
 class PayBandCreate(BaseModel):
@@ -34,6 +36,8 @@ class JobProfileCreate(BaseModel):
     job_level: str = Field(..., min_length=1, max_length=50)
     pay_band_id: Optional[uuid.UUID] = None
     status: str = "active"
+    # The Identity roles a post of this designation usually gives (a default for the post form).
+    default_role_codes: Optional[List[RoleSpec]] = Field(None, max_length=20)
 
 
 class PayBandOnProfile(BaseModel):
@@ -55,6 +59,16 @@ class JobProfileResponse(JobProfileCreate):
     id: uuid.UUID
     organization_id: uuid.UUID
     pay_band: Optional[PayBandOnProfile] = None
+    default_role_codes: List[dict] = []
+    # Its job description: the published and the draft version numbers, and how many posts hold it.
+    published_version: Optional[int] = None
+    draft_version: Optional[int] = None
+    holder_count: int = 0
+
+    @field_validator("default_role_codes", mode="before")
+    @classmethod
+    def _none_is_empty(cls, value):
+        return value or []
 
 
 class PositionCreate(BaseModel):

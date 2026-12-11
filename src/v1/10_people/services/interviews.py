@@ -42,25 +42,39 @@ async def get_interview(session: AsyncSession, org_id: uuid.UUID, interview_id: 
 
 
 async def describe(session: AsyncSession, interviews: list[Interview]) -> list[dict]:
-    """Interviews as response dicts, with the candidate's name and the job's title."""
+    """Interviews as response dicts, with the candidate's name, the job's title, and the opening/JD ids."""
     app_ids = {i.application_id for i in interviews}
     rows = {}
     if app_ids:
         result = await session.execute(
-            select(JobApplication.id, Candidate.first_name, Candidate.last_name, JobRequisition.title)
+            select(
+                JobApplication.id,
+                Candidate.first_name,
+                Candidate.last_name,
+                JobRequisition.title,
+                JobRequisition.id.label("requisition_id"),
+                JobRequisition.job_description_id,
+            )
             .join(Candidate, Candidate.id == JobApplication.candidate_id)
             .join(JobRequisition, JobRequisition.id == JobApplication.requisition_id)
             .where(JobApplication.id.in_(app_ids))
         )
-        rows = {r.id: (f"{r.first_name} {r.last_name}".strip(), r.title) for r in result}
+        rows = {
+            r.id: (f"{r.first_name} {r.last_name}".strip(), r.title, r.requisition_id, r.job_description_id)
+            for r in result
+        }
     described = []
     for interview in interviews:
-        candidate_name, job_title = rows.get(interview.application_id, (None, None))
+        candidate_name, job_title, requisition_id, job_description_id = rows.get(
+            interview.application_id, (None, None, None, None)
+        )
         described.append(
             {
                 **{c.name: getattr(interview, c.name) for c in Interview.__table__.columns},
                 "candidate_name": candidate_name,
                 "job_title": job_title,
+                "requisition_id": requisition_id,
+                "job_description_id": job_description_id,
             }
         )
     return described
