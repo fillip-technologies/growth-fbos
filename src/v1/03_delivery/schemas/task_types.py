@@ -38,6 +38,11 @@ RESERVED_ATTRIBUTE_KEYS = frozenset(
     {
         "labels",
         "blocked_reason",
+        "hold_reason",
+        "held_from_status",
+        "held_by",
+        "held_at",
+        "hold_paused_sla",
         "blocked_by_task_id",
         "outcome",
         "follow_up_of",

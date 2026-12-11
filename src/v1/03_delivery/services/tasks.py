@@ -48,6 +48,7 @@ from exceptions import (
     InvalidStateTransitionError,
     MakerCheckerRequiredError,
     NotHandoverSenderError,
+    NotHolderError,
     NotAssigneeError,
     NotReviewerError,
     OrgUnitsUnavailableError,
@@ -126,6 +127,7 @@ from schemas.tasks import (
     StageChecker,
     TaskAssign,
     TaskBlock,
+    TaskHold,
     TaskCancel,
     TaskCreate,
     TaskHistoryItemResponse,
@@ -175,14 +177,14 @@ from services.task_profiles import (
     stage_sla,
 )
 
-_OPEN_TASK_STATUSES = {"draft", "open", "assigned", "in_progress", "blocked", "submitted", "in_review", "rework"}
+_OPEN_TASK_STATUSES = {"draft", "open", "assigned", "in_progress", "blocked", "on_hold", "submitted", "in_review", "rework"}
 # Submitted work waits for its reviewer, not its assignee.
 _WAITING_FOR_REVIEW = {"submitted", "in_review"}
 # Subject types, as identity's object-type registry names them.
 WORK_UNIT_SUBJECT = "work.work_unit"
 TASK_SUBJECT = "task.task"
 _TERMINAL_TASK_STATUSES = {"done", "cancelled"}
-# What can be worked next from a queue: not waiting on someone else (blocked, in review).
+# What can be worked next from a queue: not waiting on someone else (blocked, on hold, in review).
 _ACTIONABLE_TASK_STATUSES = ["open", "assigned", "in_progress", "rework"]
 _FOLLOW_UP_PREFIX = "Follow up: "
 # Board columns when grouped by status; cancelled work isn't shown.
@@ -191,6 +193,7 @@ _STATUS_COLUMNS = [
     ("in_progress", "In progress", ["in_progress"]),
     ("in_review", "In review", ["submitted", "in_review"]),
     ("blocked", "Blocked", ["blocked"]),
+    ("on_hold", "On hold", ["on_hold"]),
     ("done", "Done", ["done"]),
 ]
 _UNASSIGNED = "unassigned"
@@ -731,7 +734,9 @@ async def _record_status_history(
         holder = checker if checker is not None else await _checker_of(session, task)
         await review_tasks.start_review(session, task, holder, user_id)
         return
-    outcome = review_tasks.outcome_of(from_status, to_status, handed_over=reason == _HANDED_OVER)
+    # A held task leaves review from where it was held.
+    left = (task.attributes or {}).get("held_from_status") if from_status == "on_hold" else from_status
+    outcome = review_tasks.outcome_of(left, to_status, handed_over=reason == _HANDED_OVER)
     if outcome is not None:
         await review_tasks.finish_review(session, task, outcome, user_id, reason)
 
@@ -1000,8 +1005,8 @@ async def get_board(
     done_within_days: int,
 ) -> BoardResponse:
     """
-    The tasks as board columns: by status (to do, in progress, in review, blocked, recently
-    done), or the open ones by assignee, priority or task type. Each column carries its full
+    The tasks as board columns: by status (to do, in progress, in review, blocked, on hold,
+    recently done), or the open ones by assignee, priority or task type. Each column carries its full
     count and its first `per_column` tasks, most urgent first.
     """
     base = _filtered_tasks(org_id, caller_user_id, filters)
@@ -1804,7 +1809,8 @@ async def _follow_stage(
     actions do). Work going back from review starts a new review round and tells the assignee,
     with the step's note. `checker`: the entered stage's named checker, for the review task.
     """
-    if category is None:
+    if category is None or task.status == "on_hold":
+        # A task on hold keeps its place: resuming it takes the stage's status then.
         return
     to_status = status_in_stage(category, task.assignee_user_id)
     if to_status == task.status:
@@ -2007,6 +2013,8 @@ async def stage_entry_issues(session: AsyncSession, task: Task, category: Option
     reasons = []
     if task.status == "blocked":
         reasons.append("The task is blocked: unblock it first")
+    if task.status == "on_hold":
+        reasons.append("The task is on hold: resume it first")
     if category == "in_progress" and await _waits_for_open_tasks(session, task):
         reasons.append("It waits for tasks that aren't finished yet")
     if category in ("in_review", "done"):
@@ -2059,7 +2067,7 @@ async def block_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, tas
         raise NotAssigneeError()
     _check_if_match(if_match, task.version)
 
-    if task.status in _TERMINAL_TASK_STATUSES or task.status == "blocked":
+    if task.status in _TERMINAL_TASK_STATUSES or task.status in ("blocked", "on_hold"):
         raise InvalidStateTransitionError(task.status, "blocked")
 
     now = datetime.now(timezone.utc)
@@ -2101,6 +2109,78 @@ async def unblock_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, t
     category = governed[1].status_category if governed else None
     task.status = status_in_stage(category, task.assignee_user_id) if category else "in_progress"
     await _record_status_history(session, task, "blocked", task.status, actor.user_id)
+
+    task.updated_at = now
+    task.version += 1
+    await session.flush()
+    return await _build_task_response(session, task)
+
+
+async def hold_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, task_id: uuid.UUID, data: TaskHold, if_match: Optional[str]) -> TaskResponse:
+    """Put a task on hold, from any open status, by anyone who can see it. Its reason is kept and its clock stops."""
+    task = await _get_task(session, org_id, task_id)
+    _check_if_match(if_match, task.version)
+
+    if task.status in _TERMINAL_TASK_STATUSES or task.status == "on_hold":
+        raise InvalidStateTransitionError(task.status, "on_hold")
+
+    now = datetime.now(timezone.utc)
+    from_status = task.status
+    attrs = dict(task.attributes or {})
+    attrs["held_from_status"] = from_status
+    attrs["hold_reason"] = data.reason
+    attrs["held_by"] = str(actor.user_id)
+    attrs["held_at"] = now.isoformat()
+    if "sla_paused_since" not in attrs:
+        profile = await load_profile(session, task.task_type_id)
+        if profile.resolution_sla_minutes.get(task.priority) or await _in_timed_stage(session, task):
+            attrs["sla_paused_since"] = now.isoformat()
+            attrs["hold_paused_sla"] = True
+    task.attributes = attrs
+    task.status = "on_hold"
+    await _record_status_history(session, task, from_status, task.status, actor.user_id, data.reason)
+    notify.held(session, task, actor.user_id, data.reason)
+
+    task.updated_at = now
+    task.version += 1
+    await session.flush()
+    return await _build_task_response(session, task)
+
+
+async def resume_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, task_id: uuid.UUID, if_match: Optional[str]) -> TaskResponse:
+    """Take a task off hold: back to the status it was held from (or the stage's status, if a workflow governs it)."""
+    task = await _get_task(session, org_id, task_id)
+    _check_if_match(if_match, task.version)
+
+    if task.status != "on_hold":
+        raise InvalidStateTransitionError(task.status, "resumed")
+    attrs = dict(task.attributes or {})
+    if not (str(actor.user_id) == attrs.get("held_by") or _works_on(actor, task)):
+        raise NotHolderError()
+
+    now = datetime.now(timezone.utc)
+    if attrs.get("hold_paused_sla"):
+        _end_sla_pause(task, now, await _calendar_for(session, org_id, task.owning_unit_id))
+        attrs = dict(task.attributes or {})
+    held_from = attrs.get("held_from_status") or "open"
+    governed = await governing_stage(session, task.id)
+    if governed is not None and governed[1].status_category and held_from != "blocked":
+        target = status_in_stage(governed[1].status_category, task.assignee_user_id)
+    elif held_from in ("assigned", "in_progress", "rework") and task.assignee_user_id is None:
+        target = "open"
+    elif held_from == "open" and task.assignee_user_id is not None:
+        target = "assigned"
+    else:
+        target = held_from
+    # The history is recorded while the hold's details are still on the task (see _record_status_history).
+    task.status = "on_hold"
+    task.attributes = attrs
+    await _record_status_history(session, task, "on_hold", target, actor.user_id, "Resumed")
+    for key in ("held_from_status", "hold_reason", "held_by", "held_at", "hold_paused_sla"):
+        attrs.pop(key, None)
+    task.attributes = attrs
+    task.status = target
+    notify.resumed(session, task, actor.user_id)
 
     task.updated_at = now
     task.version += 1

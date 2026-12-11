@@ -56,6 +56,7 @@ from schemas.tasks import (
     ReviewResponse,
     TaskAssign,
     TaskBlock,
+    TaskHold,
     TaskCancel,
     TaskCreate,
     TaskHistoryItemResponse,
@@ -525,6 +526,41 @@ async def unblock_task(
 ) -> TaskResponse:
     """Resume a blocked task (its assignee, or a task manager)."""
     task = await service.unblock_task(session, org_id, actor, task_id, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{task.version}"'
+    return await names(task)
+
+
+@router.post("/tasks/{task_id}/hold", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
+async def hold_task(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    payload: TaskHold,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> TaskResponse:
+    """Put a task on hold, at any open stage, with a reason (anyone who can see the task)."""
+    task = await service.hold_task(session, org_id, actor, task_id, payload, if_match)
+    await session.commit()
+    response.headers["ETag"] = f'"{task.version}"'
+    return await names(task)
+
+
+@router.post("/tasks/{task_id}/resume", response_model=TaskResponse, dependencies=[CAN_READ, IN_VIEW])
+async def resume_task(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> TaskResponse:
+    """Take a task off hold (whoever held it, its assignee, or a task manager)."""
+    task = await service.resume_task(session, org_id, actor, task_id, if_match)
     await session.commit()
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)

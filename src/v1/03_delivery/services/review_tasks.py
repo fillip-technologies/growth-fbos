@@ -242,7 +242,7 @@ def outcome_of(from_status: Optional[str], to_status: str, handed_over: bool) ->
     What leaving `from_status` for `to_status` means for the review: None while it still waits
     (or it never was in review, or is only blocked for now).
     """
-    if from_status not in REVIEW_STATUSES or to_status in REVIEW_STATUSES or to_status == "blocked":
+    if from_status not in REVIEW_STATUSES or to_status in REVIEW_STATUSES or to_status in ("blocked", "on_hold"):
         return None
     if to_status == "cancelled" or handed_over:
         return "cancelled"

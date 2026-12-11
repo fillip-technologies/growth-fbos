@@ -51,7 +51,7 @@ async def test_task_stats_counts_columns_people_late_work_and_weeks(act_as, db_s
     result = await stats.task_stats(db_session, TEST_ORG_ID, TEST_USER_ID, TaskFilters(), done_within_days=30, weeks=8, now=NOW)
 
     assert result.open == 5 and result.overdue == 2 and result.due_next_7_days == 1 and result.unassigned == 1
-    assert {c.key: c.count for c in result.by_column} == {"todo": 2, "in_progress": 1, "in_review": 1, "blocked": 1, "done": 1}
+    assert {c.key: c.count for c in result.by_column} == {"todo": 2, "in_progress": 1, "in_review": 1, "blocked": 1, "on_hold": 0, "done": 1}
     people = {p.user_id: p for p in result.people}
     assert (people[ASHA].todo, people[ASHA].in_progress, people[ASHA].in_review, people[ASHA].open) == (1, 1, 1, 3)
     assert (people[ASHA].overdue, people[ASHA].done_recent) == (1, 1)
