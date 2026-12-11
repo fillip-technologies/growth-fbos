@@ -16,10 +16,15 @@ REQUESTER = str(uuid.uuid4())
 
 
 class MyWorkDownstream:
-    def __init__(self, *, approval_decided: bool = False, approvals_403: bool = False, accept_task: bool = False) -> None:
+    def __init__(
+        self, *, approval_decided: bool = False, approvals_403: bool = False, accept_task: bool = False,
+        reviewer_task: bool = False,
+    ) -> None:
         self.approval_decided = approval_decided
         self.approvals_403 = approvals_403
         self.accept_task = accept_task
+        self.reviewer_task = reviewer_task
+        self.reviewer_task_id = str(uuid.uuid4())
         self.calls: list[httpx.Request] = []
         self.approval_id = str(uuid.uuid4())
         self.quote_id = str(uuid.uuid4())
@@ -64,6 +69,23 @@ class MyWorkDownstream:
                         "created_at": "2026-12-08T08:00:00Z",
                         "updated_at": "2026-12-09T12:00:00Z",
                         "version": 2,
+                    }
+                ], "page": {"has_more": False}})
+            if self.reviewer_task:
+                # The reviewer's own review task (Delivery's delivery.task.review), about the task waiting for them.
+                return httpx.Response(200, json={"data": [
+                    {
+                        "id": self.reviewer_task_id,
+                        "code": "TSK-RT",
+                        "title": "Review: Check landing copy",
+                        "status": "assigned",
+                        "priority": "p3",
+                        "subject": {"type": "delivery.task", "id": self.review_task_id},
+                        "link_key": f"delivery.task.review:{self.review_task_id}:1",
+                        "attributes": {"automatic_event": "delivery.task.review", "review_of": self.review_task_id},
+                        "due_at": "2026-12-12T08:00:00Z",
+                        "created_at": "2026-12-11T08:00:00Z",
+                        "version": 1,
                     }
                 ], "page": {"has_more": False}})
             if self.accept_task:
@@ -218,3 +240,17 @@ async def test_classify_task_source_links_job_description_accept_task_to_my_job(
         assert row["link"] == f"/tasks/{fake.accept_task_id}"
         assert row["record_link"] == "/people/my-job"
         assert row["record_label"] == "My job"
+
+
+async def test_a_review_task_links_to_the_task_it_checks_and_is_listed_once(work_downstream):
+    fake = work_downstream(reviewer_task=True, approval_decided=True)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(f"{BASE}/my-work", headers=TOKEN)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    [row] = body["data"]
+    assert row["id"] == fake.reviewer_task_id and row["source"] == "projects"
+    assert row["link"] == f"/tasks/{fake.reviewer_task_id}"
+    assert (row["record_link"], row["record_label"]) == (f"/tasks/{fake.review_task_id}", "Task to review")
+    # The same review from the reviewer=me list is not listed again as a decision.
+    assert body["counts"]["decisions"] == 0 and body["counts"]["all"] == 1

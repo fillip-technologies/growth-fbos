@@ -56,6 +56,7 @@ from exceptions import (
     PreconditionRequiredError,
     ReviewerNotAllowedError,
     ReviewerRequiredError,
+    ReviewTaskClosesItselfError,
     RRuleInvalidError,
     RecurringRuleNotFoundError,
     SameUnitError,
@@ -153,6 +154,7 @@ import services.notifications as notify
 from services.revenue_activities import log_finished_task
 from services.identity_client import Actor
 from services.codes import next_task_code
+from services import review_tasks
 from services.pagination import paginate
 from services.refs import unit_ref, user_ref
 from services.task_profiles import (
@@ -705,10 +707,50 @@ async def _get_task(session: AsyncSession, org_id: uuid.UUID, task_id: uuid.UUID
     return task
 
 
-async def _record_status_history(session: AsyncSession, task: Task, from_status: Optional[str], to_status: str, user_id: Optional[uuid.UUID], reason: Optional[str] = None) -> None:
+async def _record_status_history(
+    session: AsyncSession,
+    task: Task,
+    from_status: Optional[str],
+    to_status: str,
+    user_id: Optional[uuid.UUID],
+    reason: Optional[str] = None,
+    *,
+    checker: Optional[uuid.UUID] = None,
+) -> None:
+    """
+    One row of the task's history. Every status change passes here, so the reviewer's review task
+    (services/review_tasks.py) follows the task in and out of review from here too. `checker`:
+    the named checker of the workflow stage being entered, when the caller knows it.
+    """
     session.add(
         TaskStatusHistory(task_id=task.id, from_status=from_status, to_status=to_status, changed_by=user_id, reason=reason)
     )
+    if from_status == to_status or review_tasks.is_review_task(task):
+        return
+    if to_status in review_tasks.REVIEW_STATUSES and from_status not in review_tasks.REVIEW_STATUSES:
+        holder = checker if checker is not None else await _checker_of(session, task)
+        await review_tasks.start_review(session, task, holder, user_id)
+        return
+    outcome = review_tasks.outcome_of(from_status, to_status, handed_over=reason == _HANDED_OVER)
+    if outcome is not None:
+        await review_tasks.finish_review(session, task, outcome, user_id, reason)
+
+
+def _review_task_holder(stage: Optional[Stage], task: Task) -> Optional[uuid.UUID]:
+    """
+    Who gets the review task: the person a review stage names as its checker (B2); nobody when the
+    stage is checked by a pool (only the pool may move it on); else the task's reviewer.
+    """
+    selector = (stage.reviewer_selector or {}) if stage is not None and stage.status_category == "in_review" else {}
+    if not selector:
+        return task.reviewer_user_id
+    value = selector.get("user_id")
+    return uuid.UUID(str(value)) if value else None
+
+
+async def _checker_of(session: AsyncSession, task: Task) -> Optional[uuid.UUID]:
+    governed = await governing_stage(session, task.id)
+    return _review_task_holder(governed[1] if governed else None, task)
 
 
 # --- Task templates (task types: services/task_types.py) ---------------------------
@@ -1530,6 +1572,8 @@ async def assign_task(
             )
         )
         task.reviewer_user_id = data.reviewer_user_id
+        if task.status in review_tasks.REVIEW_STATUSES:
+            await review_tasks.move_review(session, task, await _checker_of(session, task), user_id)
     if target_assignee_id is not None and task.status in ("open", "draft"):
         task.status = "assigned"
     elif target_assignee_id is None and task.status == "assigned":
@@ -1753,11 +1797,12 @@ async def _follow_stage(
     note: Optional[str] = None,
     *,
     people: Optional[PeopleDirectory] = None,
+    checker: Optional[uuid.UUID] = None,
 ) -> None:
     """
     Sets the status the stage stands for, with what that status brings (as the task's own
     actions do). Work going back from review starts a new review round and tells the assignee,
-    with the step's note.
+    with the step's note. `checker`: the entered stage's named checker, for the review task.
     """
     if category is None:
         return
@@ -1778,7 +1823,7 @@ async def _follow_stage(
     elif to_status == "cancelled":
         await notify.cancelled(session, task, user_id, reason)
     history_reason = f"{reason}: {note.strip()}" if note and note.strip() else reason
-    await _record_status_history(session, task, from_status, to_status, user_id, history_reason)
+    await _record_status_history(session, task, from_status, to_status, user_id, history_reason, checker=checker)
 
 
 async def _restate_governed(session: AsyncSession, task: Task, user_id: Optional[uuid.UUID]) -> None:
@@ -1820,11 +1865,17 @@ async def enter_task_stage(
     given_back = await _give_back_rework(session, people, task, stage)
     if stage.sla_minutes:
         await _start_stage_clock(session, task, stage)
-    await _follow_stage(session, task, stage.status_category, user_id, reason, now, note, people=people)
+    checker = _review_task_holder(stage, task)
+    if task.status in review_tasks.REVIEW_STATUSES and stage.status_category == "in_review":
+        # From one review stage straight into another: the status stays, so the history won't
+        # say it. The first checker's review is done; the next stage's checker gets theirs.
+        await review_tasks.finish_review(session, task, "passed", user_id, note)
+        await review_tasks.start_review(session, task, checker, user_id)
+    await _follow_stage(session, task, stage.status_category, user_id, reason, now, note, people=people, checker=checker)
     if moved and not given_back:
         if people is not None:
             await _give_out_by_team_policy(session, people, task.organization_id, task)
-            await _follow_stage(session, task, stage.status_category, user_id, reason, now, people=people)
+            await _follow_stage(session, task, stage.status_category, user_id, reason, now, people=people, checker=checker)
         if task.assignee_user_id is None and await team_alerts(session, task.organization_id):
             notify.request_for_team(session, task, user_id)
     task.updated_at = now
@@ -2087,6 +2138,8 @@ async def submit_task(
 
     if task.assignee_user_id != user_id:
         raise NotAssigneeError()
+    if review_tasks.is_review_task(task):
+        raise ReviewTaskClosesItselfError()
     await _refuse_if_governed(session, task)
     if task.status not in ("in_progress", "rework"):
         raise InvalidStateTransitionError(task.status, "submitted")

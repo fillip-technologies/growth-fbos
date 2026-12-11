@@ -42,6 +42,14 @@ async def test_the_feed_says_who_did_what_newest_first(act_as):
 
     feed = await ok(await act_as(ADMIN).get(f"{BASE}/tasks/activity"))
 
+    # The reviewer's review task (services/review_tasks.py) is in the feed too: made on hand-in,
+    # done by the send-back.
+    reviews = [item for item in feed["data"] if item["task"]["id"] != task["id"]]
+    assert {item["task"]["title"] for item in reviews} == {"Review: Write the brief"}
+    assert [item["kind"] for item in reviews] == ["completed", "assigned", "created"]
+    assert reviews[0]["actor"]["id"] == str(TEST_USER_ID)
+    feed = {"data": [item for item in feed["data"] if item["task"]["id"] == task["id"]]}
+
     kinds = [item["kind"] for item in feed["data"]]
     assert kinds == ["commented", "sent_back", "submitted", "started", "assigned", "created"]
     by_kind = {item["kind"]: item for item in feed["data"]}
@@ -70,7 +78,8 @@ async def test_pages_never_skip_or_repeat_an_event(act_as):
         cursor = page["page"]["next_cursor"]
         if not cursor:
             break
-    assert seen == [item["id"] for item in everything["data"]] and len(seen) == 12
+    # Six events on each task, three on each one's review task.
+    assert seen == [item["id"] for item in everything["data"]] and len(seen) == 18
 
 
 async def test_only_events_on_tasks_you_may_see(act_as):
@@ -89,7 +98,7 @@ async def test_filters_by_person_team_and_actor(act_as):
     ravis = await ok(await admin.get(f"{BASE}/tasks/activity", params={"assignee": str(RAVI), "limit": 100}))
     assert {item["task"]["title"] for item in ravis["data"]} == {"Ravi's"}
     team = await ok(await admin.get(f"{BASE}/tasks/activity", params={"owning_unit_id": str(TEAM), "limit": 100}))
-    assert len(team["data"]) == 12
+    assert len(team["data"]) == 18  # the review tasks are the team's work too
     done_by_asha = await ok(await admin.get(f"{BASE}/tasks/activity", params={"actor_user_id": str(ASHA), "limit": 100}))
     assert {item["kind"] for item in done_by_asha["data"]} == {"started", "submitted", "commented"}
 
