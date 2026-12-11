@@ -22,13 +22,22 @@ import permissions
 from exceptions import (
     ConflictError,
     JobDescriptionNotFoundError,
+    JobDescriptionTemplateNotFoundError,
     JobProfileNotFoundError,
     PermissionDeniedError,
     ValidationFailedError,
     WorkerNotFoundError,
 )
 from models.job_architecture import JobProfile, PayBand, Position
-from models.job_description import DRAFT, PUBLISHED, RETIRED, JobDescription, JobDescriptionAcknowledgement, PeopleSettings
+from models.job_description import (
+    DRAFT,
+    PUBLISHED,
+    RETIRED,
+    CompanyJobDescriptionTemplate,
+    JobDescription,
+    JobDescriptionAcknowledgement,
+    PeopleSettings,
+)
 from models.worker import Worker, WorkerTimelineEvent
 from models.worker_post import WorkerPost
 from schemas.job_description import (
@@ -59,6 +68,9 @@ def can_write(actor: Actor) -> bool:
 def _require_write(actor: Actor) -> None:
     if not can_write(actor):
         raise PermissionDeniedError(permissions.JOB_DESCRIPTION_WRITE)
+
+
+require_write = _require_write  # for the company templates service
 
 
 def _accept_link_key(worker_id: uuid.UUID, jd_id: uuid.UUID) -> str:
@@ -323,6 +335,8 @@ async def create_draft(
         needs_reacceptance=False,
         created_by=actor.user_id,
     )
+    if data.template_code and data.template_id:
+        raise ValidationFailedError("template_id", "Start from one template, not two")
     if data.template_code:
         template = get_template(data.template_code)
         if template is None:
@@ -330,6 +344,21 @@ async def create_draft(
         draft.purpose = template.purpose
         draft.responsibilities = _numbered(template.responsibilities)
         draft.requirements = _requirements(template.requirements)
+    elif data.template_id:
+        own = (
+            await session.execute(
+                select(CompanyJobDescriptionTemplate).where(
+                    CompanyJobDescriptionTemplate.organization_id == actor.organization_id,
+                    CompanyJobDescriptionTemplate.id == data.template_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if own is None:
+            raise JobDescriptionTemplateNotFoundError()
+        draft.purpose = own.purpose
+        draft.responsibilities = _numbered([Responsibility.model_validate(r) for r in own.responsibilities or []])
+        draft.requirements = _requirements([Requirement.model_validate(r) for r in own.requirements or []])
+        draft.working_conditions = own.working_conditions
     else:
         current = await published_for(session, actor.organization_id, profile_id)
         if current is not None:

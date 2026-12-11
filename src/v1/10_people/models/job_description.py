@@ -51,6 +51,32 @@ class JobDescription(Base):
     )
 
 
+class CompanyJobDescriptionTemplate(Base):
+    """
+    A company's own reusable job description: a starting point for drafts, kept apart from any designation.
+    The built-in starter templates live in code (services/job_description_templates.py); these are the
+    ones a company writes, copies from a starter or saves from a published job description.
+    """
+
+    __tablename__ = "job_description_templates"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    job_family: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    job_level: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    purpose: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    responsibilities: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    requirements: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    working_conditions: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class JobDescriptionAcknowledgement(Base):
     """An employee has read and accepted one version of their job description."""
 

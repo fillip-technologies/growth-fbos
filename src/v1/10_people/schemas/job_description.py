@@ -31,7 +31,8 @@ class Requirement(BaseModel):
 class JobDescriptionDraftCreate(BaseModel):
     """A new draft: from a starter template when named, else a copy of the published version (or empty)."""
 
-    template_code: Optional[str] = Field(None, max_length=64)
+    template_code: Optional[str] = Field(None, max_length=64)  # a built-in starter template
+    template_id: Optional[uuid.UUID] = None  # one of the company's own templates
 
 
 class JobDescriptionUpdate(BaseModel):
@@ -153,13 +154,49 @@ class JobDescriptionSettingsUpdate(BaseModel):
 
 
 class JobDescriptionTemplate(BaseModel):
-    code: str
+    """A template to start a draft from: a built-in starter (`code`) or one of the company's own (`id`)."""
+
+    source: Literal["builtin", "company"] = "builtin"
+    code: Optional[str] = None  # built-in only
+    id: Optional[uuid.UUID] = None  # company only
     title: str
-    job_family: str
-    job_level: str
-    purpose: str
-    responsibilities: List[Responsibility]
-    requirements: List[Requirement]
+    job_family: Optional[str] = None
+    job_level: Optional[str] = None
+    purpose: Optional[str] = None
+    responsibilities: List[Responsibility] = []
+    requirements: List[Requirement] = []
+    working_conditions: Optional[str] = None
+    created_by: Optional[uuid.UUID] = None
+    updated_at: Optional[datetime] = None
+
+
+class JobDescriptionTemplateCreate(BaseModel):
+    """
+    A company template. Start it from a built-in starter (`from_code`) or a job description version
+    (`from_job_description_id`), or write it from scratch; fields sent alongside replace the copied ones.
+    """
+
+    from_code: Optional[str] = Field(None, max_length=64)
+    from_job_description_id: Optional[uuid.UUID] = None
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    job_family: Optional[str] = Field(None, max_length=100)
+    job_level: Optional[str] = Field(None, max_length=50)
+    purpose: Optional[str] = Field(None, max_length=4000)
+    responsibilities: Optional[List[Responsibility]] = Field(None, max_length=100)
+    requirements: Optional[List[Requirement]] = Field(None, max_length=50)
+    working_conditions: Optional[str] = Field(None, max_length=4000)
+
+
+class JobDescriptionTemplateUpdate(BaseModel):
+    """Change a company template. Only the fields sent change; a list sent replaces the whole list."""
+
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    job_family: Optional[str] = Field(None, max_length=100)
+    job_level: Optional[str] = Field(None, max_length=50)
+    purpose: Optional[str] = Field(None, max_length=4000)
+    responsibilities: Optional[List[Responsibility]] = Field(None, max_length=100)
+    requirements: Optional[List[Requirement]] = Field(None, max_length=50)
+    working_conditions: Optional[str] = Field(None, max_length=4000)
 
 
 class MyJobDescriptionPost(BaseModel):

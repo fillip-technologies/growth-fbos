@@ -8,7 +8,12 @@ from models.attendance import (
 )
 from models.identity_sync import WorkerIdentitySync
 from models.job_architecture import JobProfile, PayBand, Position
-from models.job_description import JobDescription, JobDescriptionAcknowledgement, PeopleSettings
+from models.job_description import (
+    CompanyJobDescriptionTemplate,
+    JobDescription,
+    JobDescriptionAcknowledgement,
+    PeopleSettings,
+)
 from models.platform import (
     CodeSequence,
     IdempotencyKey,
@@ -65,6 +70,7 @@ __all__ = [
     "Position",
     "JobDescription",
     "JobDescriptionAcknowledgement",
+    "CompanyJobDescriptionTemplate",
     "PeopleSettings",
     # Worker & Employee Master
     "Worker",

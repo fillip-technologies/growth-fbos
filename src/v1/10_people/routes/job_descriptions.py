@@ -26,6 +26,8 @@ from schemas.job_description import (
     JobDescriptionSettings,
     JobDescriptionSettingsUpdate,
     JobDescriptionTemplate,
+    JobDescriptionTemplateCreate,
+    JobDescriptionTemplateUpdate,
     JobDescriptionUpdate,
     JobProfileUpdate,
     MyJobDescriptions,
@@ -34,9 +36,9 @@ from schemas.job_description import (
 )
 from schemas.position import JobProfileResponse
 from schemas.post import WorkerPostResponse
+import services.company_templates as company_templates
 import services.job_descriptions as service
 from services import posts
-from services.job_description_templates import list_templates
 from services.worker_documents import ensure_worker
 
 router = APIRouter(tags=["job descriptions"])
@@ -77,9 +79,47 @@ async def update_job_description_settings(session: DatabaseSession, actor: Curre
 
 
 @router.get("/job-description-templates", response_model=List[JobDescriptionTemplate], dependencies=[CAN_WRITE])
-async def list_job_description_templates():
-    """Starter job descriptions to copy into a draft (POST /job-profiles/{id}/job-descriptions with template_code)."""
-    return list_templates()
+async def list_job_description_templates(session: DatabaseSession, actor: CurrentActor):
+    """
+    Templates to start a draft from: the company's own (`source: company`, start one with template_id), then the
+    built-in starters (`source: builtin`, start one with template_code).
+    """
+    return await company_templates.list_all(session, actor.organization_id)
+
+
+@router.post(
+    "/job-description-templates",
+    response_model=JobDescriptionTemplate,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def create_job_description_template(session: DatabaseSession, actor: CurrentActor, payload: JobDescriptionTemplateCreate):
+    """A company template: from scratch, a copy of a built-in starter (from_code), or of a job description (from_job_description_id)."""
+    row = await company_templates.create(session, actor, payload)
+    await session.commit()
+    return company_templates.to_response(row)
+
+
+@router.get("/job-description-templates/{template_id}", response_model=JobDescriptionTemplate, dependencies=[CAN_WRITE])
+async def get_job_description_template(session: DatabaseSession, actor: CurrentActor, template_id: uuid.UUID):
+    return company_templates.to_response(await company_templates.get(session, actor.organization_id, template_id))
+
+
+@router.patch("/job-description-templates/{template_id}", response_model=JobDescriptionTemplate, dependencies=[CAN_WRITE])
+async def update_job_description_template(
+    session: DatabaseSession, actor: CurrentActor, template_id: uuid.UUID, payload: JobDescriptionTemplateUpdate
+):
+    row = await company_templates.update(session, actor, template_id, payload)
+    await session.commit()
+    return company_templates.to_response(row)
+
+
+@router.delete("/job-description-templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])
+async def delete_job_description_template(session: DatabaseSession, actor: CurrentActor, template_id: uuid.UUID):
+    """Drafts already started from the template keep their copy."""
+    await company_templates.delete(session, actor, template_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # --- Designations ---------------------------------------------------------------------------------

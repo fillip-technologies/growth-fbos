@@ -376,3 +376,69 @@ async def test_a_linked_post_refuses_a_typed_title_once_job_descriptions_are_swi
         new_time_share=40,
     )
     assert added.status_code == 201, added.text
+
+
+@pytest.mark.asyncio
+async def test_company_templates_are_kept_listed_and_start_drafts(async_client):
+    # From scratch, from a built-in starter, and from a published job description.
+    own = await async_client.post("/v1/job-description-templates", json={
+        "title": "Field Engineer", "job_family": "Service", "purpose": "Keeps customer equipment running.",
+        "responsibilities": [{**DUTY, "id": str(uuid.uuid4())}], "requirements": [{"kind": "skill", "text": "Wiring"}],
+        "working_conditions": "Travels to customer sites",
+    })
+    assert own.status_code == 201, own.text
+    own = own.json()
+    assert own["source"] == "company" and own["code"] is None
+    assert "id" not in own["responsibilities"][0] or own["responsibilities"][0]["id"] is None
+
+    copied = (await async_client.post("/v1/job-description-templates", json={"from_code": "sales_executive", "title": "Sales Exec (ours)"})).json()
+    assert copied["title"] == "Sales Exec (ours)" and copied["job_family"] == "Sales" and len(copied["responsibilities"]) == 5
+
+    profile_id = await make_profile(async_client, "Store Keeper", code="SK_T")
+    jd = await published_jd(async_client, profile_id, duties=(DUTY, REPORT))
+    saved = (await async_client.post("/v1/job-description-templates", json={"from_job_description_id": jd["id"]})).json()
+    assert saved["title"] == "Store Keeper" and [r["text"] for r in saved["responsibilities"]] == [DUTY["text"], REPORT["text"]]
+
+    listed = (await async_client.get("/v1/job-description-templates")).json()
+    assert [t["title"] for t in listed if t["source"] == "company"] == ["Field Engineer", "Sales Exec (ours)", "Store Keeper"]
+    assert sum(t["source"] == "builtin" for t in listed) == 15
+
+    edited = await async_client.patch(f"/v1/job-description-templates/{own['id']}", json={"purpose": "Fixes things.", "requirements": []})
+    assert edited.status_code == 200 and edited.json()["purpose"] == "Fixes things." and edited.json()["requirements"] == []
+    assert (await async_client.patch(f"/v1/job-description-templates/{own['id']}", json={"title": "  "})).status_code == 422
+
+    # A draft from the company template copies it, with new duty ids.
+    target = await make_profile(async_client, "Field Engineer", code="FE_T")
+    started = await draft(async_client, target, template_id=own["id"])
+    assert started["purpose"] == "Fixes things." and started["working_conditions"] == "Travels to customer sites"
+    assert started["responsibilities"][0]["text"] == DUTY["text"] and started["responsibilities"][0]["id"]
+    two = await async_client.post(f"/v1/job-profiles/{target}/job-descriptions", json={"template_id": own["id"], "template_code": "BDM"})
+    assert two.status_code == 409  # the designation has a draft already
+
+    # Deleting keeps the draft; the template is gone.
+    assert (await async_client.delete(f"/v1/job-description-templates/{own['id']}")).status_code == 204
+    assert (await async_client.get(f"/v1/job-description-templates/{own['id']}")).status_code == 404
+    assert (await async_client.get(f"/v1/job-descriptions/{started['id']}")).json()["purpose"] == "Fixes things."
+    other = await make_profile(async_client, "Helper", code="HLP_T")
+    gone = await async_client.post(f"/v1/job-profiles/{other}/job-descriptions", json={"template_id": own["id"]})
+    assert gone.status_code == 404 and gone.json()["code"] == "JOB_DESCRIPTION_TEMPLATE_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_only_writers_keep_templates_and_another_company_cannot_see_them(async_client):
+    made = (await async_client.post("/v1/job-description-templates", json={"title": "Driver"})).json()
+
+    # Another organization's template answers 404, and is not in its list.
+    other = {"X-Organization-Id": str(uuid.uuid4())}
+    assert (await async_client.get(f"/v1/job-description-templates/{made['id']}", headers=other)).status_code == 404
+    listed = (await async_client.get("/v1/job-description-templates", headers=other)).json()
+    assert all(t["source"] == "builtin" for t in listed)
+
+    act_as(OTHER_USER, "people.employee.read")
+    assert (await async_client.get("/v1/job-description-templates")).status_code == 403
+    assert (await async_client.post("/v1/job-description-templates", json={"title": "X"})).status_code == 403
+    assert (await async_client.delete(f"/v1/job-description-templates/{made['id']}")).status_code == 403
+    act_as(OTHER_USER, "people.job_description.write")
+    assert (await async_client.patch(f"/v1/job-description-templates/{made['id']}", json={"job_level": "L1"})).status_code == 200
+    as_requester()
+
