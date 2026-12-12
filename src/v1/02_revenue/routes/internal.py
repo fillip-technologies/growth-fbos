@@ -149,6 +149,47 @@ async def list_clients_by_code(
     )
 
 
+class ClientRef(BaseModel):
+    id: uuid.UUID
+    code: str
+    name: str
+    status: str
+
+
+class ClientRefsResponse(BaseModel):
+    data: list[ClientRef]
+
+
+@router.get(
+    "/clients/refs",
+    response_model=ClientRefsResponse,
+    summary="Customers of an organization looked up by ID (internal)",
+)
+async def list_client_refs(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    id: Optional[list[uuid.UUID]] = Query(None),
+) -> ClientRefsResponse:
+    """Assets verifies client-scoped vault secrets and names customers by id."""
+    wanted = list(dict.fromkeys(id or []))[:200]
+    if not wanted:
+        return ClientRefsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(Client.id, Client.code, Client.name, Client.status).where(
+                Client.organization_id == organization_id,
+                Client.id.in_(wanted),
+            )
+        )
+    ).all()
+    return ClientRefsResponse(
+        data=[
+            ClientRef(id=client_id, code=code, name=name, status=client_status)
+            for client_id, code, name, client_status in rows
+        ]
+    )
+
+
 @router.get(
     "/report-rows/{source}",
     response_model=ReportRowsResponse,

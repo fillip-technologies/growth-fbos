@@ -4,13 +4,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from dependencies import CurrentActor, DatabaseSession, People, PeopleHr, Revenue, verify_internal_caller
 from exceptions import SubjectNotFoundError, ValidationFailedError
 from models.financial import CostEntry
 from models.task_tracking import TimeEntry
-from models.work_unit import WorkUnit
+from models.work_unit import WorkUnit, WorkUnitMember
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
 from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
 from schemas.effort_feed import EffortListResponse, EffortRow
@@ -208,6 +208,72 @@ async def list_work_unit_names(
         )
     ).all()
     return WorkUnitNamesResponse(data=[WorkUnitNameRef(id=wu_id, name=wu_name) for wu_id, wu_name in rows])
+
+
+class WorkUnitRef(BaseModel):
+    id: uuid.UUID
+    name: str
+    client_id: Optional[uuid.UUID] = None
+
+
+class WorkUnitRefsResponse(BaseModel):
+    data: list[WorkUnitRef]
+
+
+class WorkUnitMembershipsResponse(BaseModel):
+    data: list[uuid.UUID]
+
+
+@router.get(
+    "/work-units/refs",
+    response_model=WorkUnitRefsResponse,
+    summary="Project names and customer IDs for work unit IDs (internal)",
+)
+async def list_work_unit_refs(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    id: Optional[list[uuid.UUID]] = Query(None),
+) -> WorkUnitRefsResponse:
+    wanted = list(dict.fromkeys(id or []))[:200]
+    if not wanted:
+        return WorkUnitRefsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id).where(
+                WorkUnit.organization_id == organization_id,
+                WorkUnit.id.in_(wanted),
+            )
+        )
+    ).all()
+    return WorkUnitRefsResponse(
+        data=[WorkUnitRef(id=wu_id, name=wu_name, client_id=client_id) for wu_id, wu_name, client_id in rows]
+    )
+
+
+@router.get(
+    "/work-unit-memberships",
+    response_model=WorkUnitMembershipsResponse,
+    summary="Work unit IDs where the user is an active team member or manager (internal)",
+)
+async def list_work_unit_memberships(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    user_id: uuid.UUID = Query(...),
+) -> WorkUnitMembershipsResponse:
+    today = date.today()
+    on_the_team = select(WorkUnitMember.work_unit_id).where(
+        WorkUnitMember.user_id == user_id,
+        or_(WorkUnitMember.valid_to.is_(None), WorkUnitMember.valid_to >= today),
+    )
+    rows = (
+        await session.execute(
+            select(WorkUnit.id).where(
+                WorkUnit.organization_id == organization_id,
+                or_(WorkUnit.manager_user_id == user_id, WorkUnit.id.in_(on_the_team)),
+            )
+        )
+    ).scalars().all()
+    return WorkUnitMembershipsResponse(data=list(rows))
 
 
 @router.get(
