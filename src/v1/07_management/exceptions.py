@@ -225,6 +225,46 @@ class CorrectiveActionNotFoundError(ManagementServiceError):
         super().__init__(*_not_found("CORRECTIVE_ACTION_NOT_FOUND", "Corrective action", action_id))
 
 
+class MeetingNotFoundError(ManagementServiceError):
+    def __init__(self, meeting_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_NOT_FOUND", "Meeting", meeting_id))
+
+
+class MeetingSeriesNotFoundError(ManagementServiceError):
+    def __init__(self, series_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_SERIES_NOT_FOUND", "Meeting series", series_id))
+
+
+class MeetingAttendeeNotFoundError(ManagementServiceError):
+    def __init__(self, attendee_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_ATTENDEE_NOT_FOUND", "Meeting attendee", attendee_id))
+
+
+class MeetingAgendaItemNotFoundError(ManagementServiceError):
+    def __init__(self, item_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_AGENDA_ITEM_NOT_FOUND", "Agenda item", item_id))
+
+
+class MeetingDecisionNotFoundError(ManagementServiceError):
+    def __init__(self, decision_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_DECISION_NOT_FOUND", "Meeting decision", decision_id))
+
+
+class MeetingActionItemNotFoundError(ManagementServiceError):
+    def __init__(self, item_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_ACTION_ITEM_NOT_FOUND", "Meeting action item", item_id))
+
+
+class MeetingMinutesNotFoundError(ManagementServiceError):
+    def __init__(self, version: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_MINUTES_NOT_FOUND", "Meeting minutes", version))
+
+
+class SubjectNotFoundError(ManagementServiceError):
+    def __init__(self, subject: Optional[str] = None) -> None:
+        super().__init__(*_not_found("SUBJECT_NOT_FOUND", "Subject", subject))
+
+
 # --- Referenced in a request body but missing (422) ---------------------------
 
 
@@ -349,3 +389,106 @@ class DuplicateBudgetCodeError(ManagementServiceError):
 class DuplicateKPICodeError(ManagementServiceError):
     def __init__(self, code: str) -> None:
         super().__init__(*_duplicate("DUPLICATE_KPI_CODE", "KPI definition", code))
+
+
+# --- Meetings & Minutes -------------------------------------------------------
+
+
+class MeetingCancelledError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MEETING_CANCELLED",
+            "Cancelled meetings are read-only.",
+        )
+
+
+class AgendaItemHasMinutesError(ManagementServiceError):
+    def __init__(self, item_ids: list) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AGENDA_ITEM_HAS_MINUTES",
+            "Cannot remove agenda items that already have proceedings, decisions, or action items.",
+            meta={"agenda_item_ids": [str(item_id) for item_id in item_ids]},
+        )
+
+
+class MinutesLockedError(ManagementServiceError):
+    def __init__(self, current_status: str) -> None:
+        message = (
+            "Minutes are approved and locked."
+            if current_status == "approved"
+            else "Minutes are waiting for chair review and cannot be edited."
+        )
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MINUTES_LOCKED",
+            message,
+            meta={"current_status": current_status},
+        )
+
+
+class NotMinuteTakerError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_MINUTE_TAKER",
+            "Only the meeting's minute-taker or chair may record minutes.",
+        )
+
+
+class NotChairError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_CHAIR",
+            "Only the meeting's chair may perform this action.",
+        )
+
+
+class MinutesIncompleteError(ManagementServiceError):
+    def __init__(self, *, missing_attendance: bool, missing_agenda_items: list[dict]) -> None:
+        missing: list[str] = []
+        if missing_attendance:
+            missing.append("attendance")
+        if missing_agenda_items:
+            missing.append("proceedings")
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MINUTES_INCOMPLETE",
+            "Minutes cannot be submitted until attendance and proceedings are complete.",
+            meta={
+                "missing": missing,
+                "missing_attendance": missing_attendance,
+                "missing_agenda_item_ids": [item["id"] for item in missing_agenda_items],
+                "missing_agenda_items": missing_agenda_items,
+            },
+        )
+
+
+class SubjectLockedError(ManagementServiceError):
+    def __init__(self, subject_type: str, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SUBJECT_LOCKED",
+            f"'{subject_type}' is '{current_status}' and cannot take new attachments.",
+            meta={"subject_type": subject_type, "status": current_status},
+        )
+
+
+class EmailNotConfiguredError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "EMAIL_NOT_CONFIGURED",
+            "Organization email sending is not configured.",
+        )
+
+
+class PeopleDirectoryUnavailableError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_DIRECTORY_UNAVAILABLE",
+            "Could not look up participant names right now. Try again in a minute.",
+        )

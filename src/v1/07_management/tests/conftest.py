@@ -16,9 +16,13 @@ from database.session import get_db
 from dependencies import (
     get_absence_client,
     get_actor,
+    get_communication_client,
     get_control_client,
+    get_delivery_client,
+    get_documents_client,
     get_effort_client,
     get_identity_client,
+    get_revenue_activity_client,
 )
 from exceptions import AuthServiceUnavailableError
 from main import app
@@ -44,13 +48,20 @@ class FakeIdentity:
         self.employees_by_id: dict[uuid.UUID, Employee] = {}
         self.holidays: list[dict] = []
         self.weekly_hours = {day: NINE_TO_FIVE for day in ("mon", "tue", "wed", "thu", "fri")}
+        self.timezones: dict[uuid.UUID, str] = {TEST_ORG_ID: "Asia/Kolkata"}
         self.has_calendar = True
         self.down = False
+        self.people_down = False
 
     async def people_names(self, organization_id: uuid.UUID) -> dict[uuid.UUID, str]:
-        if self.down:
+        if self.down or self.people_down:
             raise AuthServiceUnavailableError()
         return dict(self.names)
+
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        return dict(self.timezones)
 
     async def unit_name(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> Optional[str]:
         return self.units.get(unit_id)
@@ -113,6 +124,244 @@ class FakeEffort:
         return self.rows
 
 
+class FakeDocuments:
+    def __init__(self) -> None:
+        self.stored: list[dict] = []
+        self.fail_with: Optional[Exception] = None
+
+    async def store_service_document(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        file_name: str,
+        content: bytes,
+        title: str,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        category_code: str = "report",
+        mime_type: str = "application/pdf",
+        document_id: Optional[uuid.UUID] = None,
+        change_note: Optional[str] = None,
+    ) -> uuid.UUID:
+        if self.fail_with is not None:
+            raise self.fail_with
+        doc_id = document_id or uuid.uuid4()
+        self.stored.append(
+            {
+                "id": doc_id,
+                "organization_id": organization_id,
+                "owner_user_id": owner_user_id,
+                "file_name": file_name,
+                "content": content,
+                "title": title,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "category_code": category_code,
+                "mime_type": mime_type,
+                "document_id": document_id,
+                "change_note": change_note,
+            }
+        )
+        return doc_id
+
+
+class FakeCommunication:
+    def __init__(self) -> None:
+        self.notifications: list[dict] = []
+        self.emails: list[dict] = []
+        self.email_enabled: bool = True
+        self.fail_notifications: Optional[Exception] = None
+        self.fail_email: Optional[Exception] = None
+
+    async def send_notification(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        recipient_user_ids: list[uuid.UUID],
+        event_type: str,
+        title: str,
+        body: Optional[str] = None,
+        action_url: Optional[str] = None,
+        subject_type: Optional[str] = None,
+        subject_id: Optional[uuid.UUID] = None,
+        source_event_id: Optional[uuid.UUID] = None,
+    ) -> None:
+        if not recipient_user_ids:
+            return
+        if self.fail_notifications is not None:
+            return
+        self.notifications.append(
+            {
+                "organization_id": organization_id,
+                "recipient_user_ids": list(dict.fromkeys(recipient_user_ids)),
+                "event_type": event_type,
+                "title": title,
+                "body": body,
+                "action_url": action_url,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "source_event_id": source_event_id,
+            }
+        )
+
+    async def email_sender(self, *, organization_id: uuid.UUID, user_id: uuid.UUID) -> dict:
+        if self.fail_email is not None:
+            raise self.fail_email
+        return {
+            "address": "meetings@acme.test" if self.email_enabled else None,
+            "name": "Acme Meetings" if self.email_enabled else "",
+            "enabled": self.email_enabled,
+            "accounts": [],
+            "default_account_id": None,
+        }
+
+    async def send_email(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        user_id: uuid.UUID,
+        to: list[str],
+        subject: str,
+        text: str,
+        attachments: list[dict[str, str]],
+        source: str = "management.meeting_minutes",
+    ) -> dict:
+        if self.fail_email is not None:
+            raise self.fail_email
+        record = {
+            "organization_id": organization_id,
+            "user_id": user_id,
+            "to": list(to),
+            "subject": subject,
+            "text": text,
+            "attachments": list(attachments),
+            "source": source,
+        }
+        self.emails.append(record)
+        return {"message_id": "<mock@acme.test>", "recipients": len(to)}
+
+
+class FakeDelivery:
+    def __init__(self) -> None:
+        self.upserts: list[dict] = []
+        self.closed: list[dict] = []
+        self.by_key: dict[tuple[uuid.UUID, str], uuid.UUID] = {}
+        self.fail_with: Optional[Exception] = None
+        self.fail_keys: set[str] = set()
+
+    async def upsert_linked_task(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        link_key: str,
+        title: str,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        assignee_user_id: Optional[uuid.UUID],
+        due_at=None,
+        description: Optional[str] = None,
+        priority: str = "p3",
+        created_by: Optional[uuid.UUID] = None,
+        task_type_code: str = "task",
+    ) -> Optional[uuid.UUID]:
+        if self.fail_with is not None:
+            raise self.fail_with
+        if link_key in self.fail_keys:
+            from exceptions import UpstreamServiceUnavailableError
+
+            raise UpstreamServiceUnavailableError("delivery")
+        key = (organization_id, link_key)
+        task_id = self.by_key.get(key)
+        if task_id is None:
+            task_id = uuid.uuid4()
+            self.by_key[key] = task_id
+        self.upserts.append(
+            {
+                "task_id": task_id,
+                "organization_id": organization_id,
+                "link_key": link_key,
+                "title": title,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "assignee_user_id": assignee_user_id,
+                "due_at": due_at,
+                "description": description,
+                "priority": priority,
+                "created_by": created_by,
+                "task_type_code": task_type_code,
+            }
+        )
+        return task_id
+
+    async def close_linked_task(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        link_key: str,
+        outcome: str = "cancelled",
+        actor_user_id: Optional[uuid.UUID] = None,
+        note: Optional[str] = None,
+    ) -> bool:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.closed.append(
+            {
+                "organization_id": organization_id,
+                "link_key": link_key,
+                "outcome": outcome,
+                "actor_user_id": actor_user_id,
+                "note": note,
+            }
+        )
+        return (organization_id, link_key) in self.by_key
+
+
+class FakeRevenueActivities:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.fail_with: Optional[Exception] = None
+
+    async def log_meeting_activity(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        meeting_id: uuid.UUID,
+        occurred_at,
+        summary: str,
+        owner_user_id: uuid.UUID,
+        outcome: Optional[str] = None,
+    ) -> uuid.UUID:
+        if self.fail_with is not None:
+            raise self.fail_with
+        activity_id = uuid.uuid4()
+        self.calls.append(
+            {
+                "id": activity_id,
+                "organization_id": organization_id,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "meeting_id": meeting_id,
+                "occurred_at": occurred_at,
+                "summary": summary,
+                "owner_user_id": owner_user_id,
+                "outcome": outcome,
+            }
+        )
+        return activity_id
+
+
+@pytest.fixture(autouse=True)
+def _reset_timezone_cache():
+    from services.local_time import clear_cache
+
+    clear_cache()
+    yield
+    clear_cache()
+
+
 @pytest.fixture
 def identity() -> FakeIdentity:
     return FakeIdentity()
@@ -131,6 +380,26 @@ def absences() -> FakeAbsences:
 @pytest.fixture
 def effort() -> FakeEffort:
     return FakeEffort()
+
+
+@pytest.fixture
+def documents() -> FakeDocuments:
+    return FakeDocuments()
+
+
+@pytest.fixture
+def communication() -> FakeCommunication:
+    return FakeCommunication()
+
+
+@pytest.fixture
+def delivery() -> FakeDelivery:
+    return FakeDelivery()
+
+
+@pytest.fixture
+def revenue_activities() -> FakeRevenueActivities:
+    return FakeRevenueActivities()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -170,7 +439,9 @@ async def _override_get_actor(
     return ADMIN
 
 
-def _wire(db_session, identity, control, absences, effort) -> None:
+def _wire(
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+) -> None:
     async def override_get_db():
         # As database.session.get_db does: a request that fails leaves nothing behind.
         try:
@@ -185,12 +456,18 @@ def _wire(db_session, identity, control, absences, effort) -> None:
     app.dependency_overrides[get_control_client] = lambda: control
     app.dependency_overrides[get_absence_client] = lambda: absences
     app.dependency_overrides[get_effort_client] = lambda: effort
+    app.dependency_overrides[get_documents_client] = lambda: documents
+    app.dependency_overrides[get_communication_client] = lambda: communication
+    app.dependency_overrides[get_delivery_client] = lambda: delivery
+    app.dependency_overrides[get_revenue_activity_client] = lambda: revenue_activities
 
 
 @pytest_asyncio.fixture(scope="function")
-async def async_client(db_session, identity, control, absences, effort) -> AsyncGenerator[httpx.AsyncClient, None]:
+async def async_client(
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     """A client admin (superuser) acting in TEST_ORG_ID, or the organization in X-Organization-Id."""
-    _wire(db_session, identity, control, absences, effort)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
@@ -200,9 +477,11 @@ ClientAs = Callable[..., httpx.AsyncClient]
 
 
 @pytest_asyncio.fixture
-async def client_as(db_session, identity, control, absences, effort) -> AsyncGenerator[ClientAs, None]:
+async def client_as(
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+) -> AsyncGenerator[ClientAs, None]:
     """`client_as(user_id, *codes, own_only=())`: a client whose requests run as that user, holding just those codes."""
-    _wire(db_session, identity, control, absences, effort)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
     clients: list[httpx.AsyncClient] = []
 
     def as_user(user_id: uuid.UUID, *codes: str, own_only: tuple[str, ...] = ()) -> httpx.AsyncClient:

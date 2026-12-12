@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, status
 
 from dependencies import Authorization, DatabaseSession, Delivery, OrgId, UserId, require_permission
-from schemas.activity import ActivityCreate, ActivityLogged, ActivityResponse
+from schemas.activity import ActivityCreate, ActivityHistoryItem, ActivityLogged, ActivityResponse
 from schemas.common import PageResponse
 from services.activity_service import ActivityService
 from services.activity_tasks import DeliveryCaller
@@ -35,6 +35,34 @@ async def list_activities(
         subject_type=subject_type,
         subject_id=subject_id,
         owner_user_id=owner_user_id,
+        limit=limit,
+        cursor=cursor,
+    )
+
+
+@router.get(
+    "/history",
+    response_model=PageResponse[ActivityHistoryItem],
+    dependencies=[CAN_READ],
+)
+async def list_activity_history(
+    session: DatabaseSession,
+    org_id: OrgId,
+    client_id: Optional[uuid.UUID] = Query(None, description="Customer UUID"),
+    lead_id: Optional[uuid.UUID] = Query(None, description="Lead UUID"),
+    opportunity_id: Optional[uuid.UUID] = Query(None, description="Opportunity UUID"),
+    contract_id: Optional[uuid.UUID] = Query(None, description="Contract UUID"),
+    limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
+    cursor: Optional[str] = Query(None, description="Opaque cursor token"),
+) -> PageResponse[ActivityHistoryItem]:
+    """Unified sales activity history across lead, opportunity, contract, and customer."""
+    return await ActivityService.list_history(
+        session=session,
+        org_id=org_id,
+        client_id=client_id,
+        lead_id=lead_id,
+        opportunity_id=opportunity_id,
+        contract_id=contract_id,
         limit=limit,
         cursor=cursor,
     )

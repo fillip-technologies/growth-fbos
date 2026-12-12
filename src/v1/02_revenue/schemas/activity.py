@@ -7,7 +7,7 @@ from schemas.opportunity import UserRef
 
 
 class SubjectRefInput(BaseModel):
-    type: str = Field(..., description="Subject type e.g. commercial.lead, commercial.opportunity, commercial.contract")
+    type: str = Field(..., description="Subject type e.g. commercial.lead, commercial.opportunity, commercial.contract, commercial.client")
     id: uuid.UUID
 
 
@@ -57,9 +57,16 @@ class ActivityCreate(BaseModel):
     occurred_at: datetime
     summary: str = Field(..., min_length=1)
     outcome: Optional[str] = None
+    meeting_id: Optional[uuid.UUID] = None
     follow_up: Optional[FollowUpTaskInput] = None
     # What happens in tasks; by default the activity is recorded as a done task of yours.
     task: ActivityTaskChoice = Field(default_factory=ActivityTaskChoice)
+
+    @model_validator(mode="after")
+    def _validate_meeting_id(self) -> "ActivityCreate":
+        if self.meeting_id is not None and self.activity_type != "meeting":
+            raise ValueError("meeting_id is only allowed when activity_type is 'meeting'")
+        return self
 
 
 class ActivitySource(BaseModel):
@@ -73,20 +80,27 @@ ActivityType = Literal["call", "meeting", "email", "whatsapp", "note", "site_vis
 
 
 class InternalActivityCreate(BaseModel):
-    """An activity another service logs (POST /internal/activities): delivery, when a sales task is done."""
+    """An activity another service logs (POST /internal/activities): delivery or management."""
 
     model_config = ConfigDict(extra="forbid")
 
     organization_id: uuid.UUID
-    subject: SubjectRefInput = Field(..., description="A lead, opportunity or contract: revenue.* (delivery's names) or commercial.*")
+    subject: SubjectRefInput = Field(..., description="A lead, opportunity, contract or customer: revenue.* or commercial.*")
     activity_type: ActivityType
     occurred_at: datetime
     summary: str = Field(..., min_length=1)
     outcome: Optional[str] = Field(None, max_length=255)
+    meeting_id: Optional[uuid.UUID] = None
     owner_user_id: uuid.UUID
     source: ActivitySource
-    # The producer's event id; repeats are found by `source` anyway.
+    # The producer's event id; repeats are found by `source` or `meeting_id` anyway.
     source_event_id: Optional[uuid.UUID] = None
+
+    @model_validator(mode="after")
+    def _validate_meeting_id(self) -> "InternalActivityCreate":
+        if self.meeting_id is not None and self.activity_type != "meeting":
+            raise ValueError("meeting_id is only allowed when activity_type is 'meeting'")
+        return self
 
 
 class ActivityResponse(BaseModel):
@@ -98,14 +112,21 @@ class ActivityResponse(BaseModel):
     occurred_at: datetime
     summary: str
     outcome: Optional[str] = None
+    meeting_id: Optional[uuid.UUID] = None
     owner: UserRef
-    # Logged from another service's record (a finished task) rather than typed in.
+    # Logged from another service's record (a finished task or approved meeting) rather than typed in.
     source: Optional[ActivitySource] = None
     # A call's details (logged on a lead), or a follow-up on any activity.
     requirements: Optional[str] = None
     expectations: Optional[str] = None
     next_action: Optional[str] = None
     follow_up_on: Optional[date] = None
+
+
+class ActivityHistoryItem(ActivityResponse):
+    """Unified history entry showing which record in the sale chain it was logged on."""
+
+    on: SubjectRef
 
 
 class ActivityLogged(ActivityResponse):

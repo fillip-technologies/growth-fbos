@@ -56,6 +56,10 @@ async def test_every_code_used_by_a_route_is_a_management_code():
             name = getattr(dep.dependency, "__name__", "")
             if name.startswith("require_management_"):
                 used.add("management." + ".".join(name.removeprefix("require_management_").rsplit("_", 1)))
+            elif name.startswith("require_any_of_"):
+                for part in name.removeprefix("require_any_of_").split("_or_"):
+                    if part.startswith("management_"):
+                        used.add("management." + ".".join(part.removeprefix("management_").rsplit("_", 1)))
     assert used <= permissions.ALL
     # Every code guards something (cost.read and allocation.override are checked in the service layer).
     assert permissions.ALL - used <= {permissions.COST_READ, permissions.ALLOCATION_OVERRIDE}
@@ -111,10 +115,45 @@ SOME_ID = uuid.uuid4()
         ("get", "/allocations", permissions.ALLOCATION_READ),
         ("get", "/summaries/health?from=2030-01-01&to=2030-01-31", permissions.SUMMARY_READ),
         ("post", "/allocations", permissions.ALLOCATION_MANAGE),
+        ("get", "/meeting-people", permissions.MEETING_READ),
+        ("get", "/meetings", permissions.MEETING_READ),
+        ("post", "/meetings", permissions.MEETING_WRITE),
+        ("get", f"/meetings/{SOME_ID}", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}", permissions.MEETING_WRITE),
+        ("post", f"/meetings/{SOME_ID}/cancel", permissions.MEETING_WRITE),
+        ("put", f"/meetings/{SOME_ID}/attendees", permissions.MEETING_WRITE),
+        ("put", f"/meetings/{SOME_ID}/agenda", permissions.MEETING_WRITE),
+        ("put", f"/meetings/{SOME_ID}/attendance", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}/agenda/{SOME_ID}/proceedings", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}/other-business", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/decisions", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}/decisions/{SOME_ID}", permissions.MEETING_READ),
+        ("delete", f"/meetings/{SOME_ID}/decisions/{SOME_ID}", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/action-items", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}/action-items/{SOME_ID}", permissions.MEETING_READ),
+        ("delete", f"/meetings/{SOME_ID}/action-items/{SOME_ID}", permissions.MEETING_READ),
+        ("patch", f"/meeting-action-items/{SOME_ID}", permissions.MEETING_READ),
+        ("get", "/meeting-action-items", permissions.MEETING_READ),
+        ("get", f"/meetings/{SOME_ID}/minutes/preview.pdf", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/submit", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/approve", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/send-back", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/reopen", permissions.MEETING_READ),
+        ("get", f"/meetings/{SOME_ID}/minutes/1/pdf", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/1/store-pdf", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/minutes/1/send", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/action-items/sync-tasks", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/history/sync", permissions.MEETING_READ),
+        ("get", f"/meetings/{SOME_ID}/matters-arising", permissions.MEETING_READ),
+        ("get", "/meeting-series", permissions.MEETING_READ),
+        ("post", "/meeting-series", permissions.MEETING_WRITE),
+        ("patch", f"/meeting-series/{SOME_ID}", permissions.MEETING_WRITE),
+        ("post", f"/meeting-series/{SOME_ID}/next", permissions.MEETING_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required):
-    res = await client_as(uuid.uuid4()).request(method.upper(), f"{BASE}{path}", json={} if method == "post" else None)
+    body = [] if path.endswith("/attendance") else ({} if method in ("post", "patch", "put") else None)
+    res = await client_as(uuid.uuid4()).request(method.upper(), f"{BASE}{path}", json=body)
     assert res.status_code == 403, res.text
     assert res.json()["detail"]["meta"]["required_permission"] == required
 
@@ -237,3 +276,12 @@ async def test_booking_past_capacity_needs_the_override_permission(async_client,
     assert res.status_code == 403 and res.json()["detail"]["meta"]["required_permission"] == permissions.ALLOCATION_OVERRIDE
     overrider = client_as(uuid.uuid4(), permissions.ALLOCATION_MANAGE, permissions.ALLOCATION_OVERRIDE)
     await ok(await overrider.post(f"{BASE}/allocations", json=body), 201)
+
+
+async def test_meeting_people_allows_read_write_or_manage(client_as):
+    for code in (permissions.MEETING_READ, permissions.MEETING_WRITE, permissions.MEETING_MANAGE):
+        res = await client_as(uuid.uuid4(), code).get(f"{BASE}/meeting-people")
+        assert res.status_code == 200, (code, res.text)
+    denied = await client_as(uuid.uuid4(), permissions.GOAL_READ).get(f"{BASE}/meeting-people")
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["meta"]["required_permission"] == permissions.MEETING_READ

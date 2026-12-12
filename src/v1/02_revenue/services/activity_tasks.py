@@ -1,7 +1,7 @@
 """
-The delivery tasks behind an activity logged on a lead, opportunity or contract (a call, meeting,
-email, WhatsApp, site visit or note; POST /activities, and a lead's POST /leads/{id}/calls): the
-activity finishes one of the caller's open tasks about the record, or is recorded as a new task
+The delivery tasks behind an activity logged on a lead, opportunity, contract or customer (a call,
+meeting, email, WhatsApp, site visit or note; POST /activities, and a lead's POST /leads/{id}/calls):
+the activity finishes one of the caller's open tasks about the record, or is recorded as a new task
 of theirs, already done; and its follow-up becomes an open task. Delivery is asked before the
 activity is saved, so when it refuses (not their task, one that goes for review) or can't be
 reached, nothing is.
@@ -24,6 +24,7 @@ DELIVERY_SUBJECTS = {
     "commercial.lead": "revenue.lead",
     "commercial.opportunity": "revenue.opportunity",
     "commercial.contract": "revenue.contract",
+    "commercial.client": "revenue.client",
 }
 TASK_SOURCE = "task.task"
 ACTIVITY_LABELS = {

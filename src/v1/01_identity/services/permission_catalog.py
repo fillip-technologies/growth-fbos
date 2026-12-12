@@ -217,6 +217,21 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("management.allocation.override", "management", "Book someone past their capacity, giving a reason"),
     ("management.cost.read", "management", "View and set internal cost rates (rate cards)"),
     ("management.summary.read", "management", "View business health from the scorecard and budget vs actual (CEO Command Center)"),
+    (
+        "management.meeting.read",
+        "management",
+        "View meetings you are part of, and write proceedings and minutes for those you take minutes in",
+    ),
+    (
+        "management.meeting.write",
+        "management",
+        "Schedule meetings, and edit the meetings you organize",
+    ),
+    (
+        "management.meeting.manage",
+        "management",
+        "See and edit every meeting in the company (approving minutes stays with each meeting's chair)",
+    ),
     # People (HCM & ATS: recruitment, employee directory, shifts, attendance, overtime, leaves, compensation, separation)
     ("people.recruitment.read", "people", "View job requisitions, candidate pipeline and applications"),
     ("people.recruitment.manage", "people", "Manage job postings, schedule interviews, and issue offers"),

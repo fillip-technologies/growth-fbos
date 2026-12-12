@@ -9,9 +9,13 @@ from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.common import Directory
+from services.communication_client import CommunicationClient
 from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
+from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.resource_service import LedgerSources
+from services.revenue_client import RevenueActivityClient
 from services.source_clients import AbsenceClient, EffortClient
 
 
@@ -29,6 +33,22 @@ def get_absence_client(request: Request) -> AbsenceClient:
 
 def get_effort_client(request: Request) -> EffortClient:
     return request.app.state.effort_client
+
+
+def get_documents_client(request: Request) -> DocumentsClient:
+    return request.app.state.documents_client
+
+
+def get_communication_client(request: Request) -> CommunicationClient:
+    return request.app.state.communication_client
+
+
+def get_delivery_client(request: Request) -> DeliveryClient:
+    return request.app.state.delivery_client
+
+
+def get_revenue_activity_client(request: Request) -> RevenueActivityClient:
+    return request.app.state.revenue_activity_client
 
 
 async def get_actor(
@@ -111,6 +131,10 @@ OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 Control = Annotated[ControlClient, Depends(get_control_client)]
+Communication = Annotated[CommunicationClient, Depends(get_communication_client)]
+Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
+Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
+RevenueActivities = Annotated[RevenueActivityClient, Depends(get_revenue_activity_client)]
 Absences = Annotated[AbsenceClient, Depends(get_absence_client)]
 Effort = Annotated[EffortClient, Depends(get_effort_client)]
 Names = Annotated[Directory, Depends(get_directory)]
@@ -118,13 +142,17 @@ Sources = Annotated[LedgerSources, Depends(get_ledger_sources)]
 
 __all__ = [
     "Absences",
+    "Communication",
     "Control",
     "CurrentActor",
     "DatabaseSession",
+    "Delivery",
+    "Documents",
     "Effort",
     "Identity",
     "Names",
     "OrgId",
+    "RevenueActivities",
     "Sources",
     "UserId",
     "get_db",

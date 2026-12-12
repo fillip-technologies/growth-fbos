@@ -21,6 +21,7 @@ PEOPLE_PATH = "/api/identity/v1/internal/people"
 EMPLOYEES_PATH ="/api/identity/v1/internal/people/employees"
 UNIT_HEADS_PATH = "/api/identity/v1/internal/unit-heads"
 WORK_CALENDARS_PATH = "/api/identity/v1/internal/work-calendars"
+ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,15 @@ class IdentityClient:
         return await self._get_json(
             WORK_CALENDARS_PATH, headers=self._internal_headers(), params={"organization_id": str(organization_id)}
         )
+
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        """Every active organization's IANA time zone from identity's /internal/organizations."""
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=self._internal_headers())
+        return {
+            uuid.UUID(row["id"]): row["timezone"]
+            for row in body.get("data", [])
+            if row.get("timezone")
+        }
 
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None

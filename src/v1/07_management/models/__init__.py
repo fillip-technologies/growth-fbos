@@ -1,4 +1,13 @@
 from database.base import Base
+from models.meeting import (
+    Meeting,
+    MeetingActionItem,
+    MeetingAgendaItem,
+    MeetingAttendee,
+    MeetingDecision,
+    MeetingMinutes,
+    MeetingSeries,
+)
 from models.performance import (
     CorrectiveAction,
     GoalKPI,
@@ -73,4 +82,12 @@ __all__ = [
     "KPIResult",
     "KPIPeriodSnapshot",
     "CorrectiveAction",
+    # Meeting Models (7)
+    "MeetingSeries",
+    "Meeting",
+    "MeetingAttendee",
+    "MeetingAgendaItem",
+    "MeetingDecision",
+    "MeetingActionItem",
+    "MeetingMinutes",
 ]
