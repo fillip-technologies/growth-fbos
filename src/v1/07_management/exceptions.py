@@ -245,6 +245,16 @@ class MeetingAgendaItemNotFoundError(ManagementServiceError):
         super().__init__(*_not_found("MEETING_AGENDA_ITEM_NOT_FOUND", "Agenda item", item_id))
 
 
+class MeetingDecisionNotFoundError(ManagementServiceError):
+    def __init__(self, decision_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_DECISION_NOT_FOUND", "Meeting decision", decision_id))
+
+
+class MeetingActionItemNotFoundError(ManagementServiceError):
+    def __init__(self, item_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_ACTION_ITEM_NOT_FOUND", "Meeting action item", item_id))
+
+
 # --- Referenced in a request body but missing (422) ---------------------------
 
 

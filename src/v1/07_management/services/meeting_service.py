@@ -19,9 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import permissions
 from exceptions import (
     InvalidStateTransitionError,
+    MeetingActionItemNotFoundError,
+    MeetingAgendaItemNotFoundError,
     MeetingCancelledError,
+    MeetingDecisionNotFoundError,
     MeetingNotFoundError,
     MinutesLockedError,
+    NotMinuteTakerError,
     PermissionDeniedError,
     ValidationFailedError,
 )
@@ -36,9 +40,16 @@ from models.meeting import (
 )
 from schemas.common import PageMeta, PageResponse, UserRef, decode_cursor, encode_cursor
 from schemas.meeting import (
+    ActionItemCreate,
+    ActionItemOwnerUpdate,
+    ActionItemUpdate,
     AgendaItemInput,
+    AttendanceItem,
     AttendeeInput,
+    DecisionCreate,
+    DecisionUpdate,
     MeetingActionItemResponse,
+    MeetingActionItemSummaryResponse,
     MeetingAgendaItemResponse,
     MeetingAttendeeResponse,
     MeetingCancel,
@@ -48,6 +59,8 @@ from schemas.meeting import (
     MeetingMinutesVersionResponse,
     MeetingSummaryResponse,
     MeetingUpdate,
+    OtherBusinessUpdate,
+    ProceedingsUpdate,
 )
 from services.common import Directory, get_in_org
 from services.identity_client import Actor
@@ -138,6 +151,27 @@ def _require_may_edit(actor: Actor, meeting: Meeting) -> None:
         permissions.MEETING_MANAGE,
         "Only the organizer, chair, or a meeting manager may edit this meeting.",
     )
+
+
+def _require_may_take_minutes(actor: Actor, meeting: Meeting) -> None:
+    if not actor.has(permissions.MEETING_MANAGE):
+        if not (
+            actor.has(permissions.MEETING_READ)
+            and actor.user_id in {meeting.chair_user_id, meeting.minute_taker_user_id}
+        ):
+            raise NotMinuteTakerError()
+    _require_editable_status(meeting)
+    if meeting.status == "scheduled" and _as_utc(meeting.starts_at) > _utcnow():
+        raise InvalidStateTransitionError(
+            "meeting",
+            meeting.status,
+            "record attendance or minutes before start time for",
+        )
+
+
+def _promote_to_held_if_scheduled(meeting: Meeting) -> None:
+    if meeting.status == "scheduled":
+        meeting.status = "held"
 
 
 async def _load_attendees(session: AsyncSession, meeting_id: uuid.UUID) -> list[MeetingAttendee]:
@@ -1007,3 +1041,492 @@ async def set_agenda(
     _require_may_edit(actor, meeting)
     await _apply_agenda(session, actor.organization_id, meeting, items)
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+# --- Public service operations (Group B: recording the meeting) -------------
+
+
+async def _validate_agenda_item_ref(
+    session: AsyncSession, meeting_id: uuid.UUID, agenda_item_id: Optional[uuid.UUID]
+) -> None:
+    if agenda_item_id is None:
+        return
+    item = await session.get(MeetingAgendaItem, agenda_item_id)
+    if item is None or item.meeting_id != meeting_id:
+        raise ValidationFailedError("agenda_item_id", "Agenda item does not belong to this meeting.")
+
+
+async def _validate_decision_ref(
+    session: AsyncSession, meeting_id: uuid.UUID, decision_id: Optional[uuid.UUID]
+) -> None:
+    if decision_id is None:
+        return
+    decision = await session.get(MeetingDecision, decision_id)
+    if decision is None or decision.meeting_id != meeting_id:
+        raise ValidationFailedError("decision_id", "Decision does not belong to this meeting.")
+
+
+async def _resolve_action_owner(
+    session: AsyncSession,
+    meeting_id: uuid.UUID,
+    owner_user_id: Optional[uuid.UUID],
+    owner_attendee_id: Optional[uuid.UUID],
+    existing_task_sync: str = "none",
+) -> tuple[Optional[uuid.UUID], Optional[uuid.UUID], str]:
+    if owner_user_id is not None and owner_attendee_id is not None:
+        raise ValidationFailedError("owner_attendee_id", "Provide either owner_user_id or owner_attendee_id, not both.")
+    if owner_attendee_id is not None:
+        attendee = await session.get(MeetingAttendee, owner_attendee_id)
+        if attendee is None or attendee.meeting_id != meeting_id:
+            raise ValidationFailedError("owner_attendee_id", "Owner attendee does not belong to this meeting.")
+        if attendee.user_id is not None:
+            return attendee.user_id, None, ("created" if existing_task_sync == "created" else "none")
+        return None, attendee.id, "not_applicable"
+    if owner_user_id is not None:
+        return owner_user_id, None, ("created" if existing_task_sync == "created" else "none")
+    return None, None, "none"
+
+
+async def _action_item_response(
+    session: AsyncSession, item: MeetingActionItem, directory: Directory
+) -> MeetingActionItemResponse:
+    owner_ref = await directory.user(item.owner_user_id) if item.owner_user_id else None
+    owner_name = owner_ref.name if owner_ref else None
+    if owner_name is None and item.owner_attendee_id is not None:
+        guest = await session.get(MeetingAttendee, item.owner_attendee_id)
+        if guest is not None:
+            owner_name = guest.external_name or guest.external_email
+    return MeetingActionItemResponse(
+        id=item.id,
+        meeting_id=item.meeting_id,
+        agenda_item_id=item.agenda_item_id,
+        decision_id=item.decision_id,
+        description=item.description,
+        owner_user_id=item.owner_user_id,
+        owner=owner_ref,
+        owner_attendee_id=item.owner_attendee_id,
+        owner_name=owner_name,
+        due_on=item.due_on,
+        priority=item.priority,
+        status=item.status,
+        closure_note=item.closure_note,
+        delivery_task_id=item.delivery_task_id,
+        task_sync=item.task_sync,
+        created_at=_as_utc(item.created_at),
+    )
+
+
+async def set_attendance(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    entries: list[AttendanceItem],
+    directory: Directory,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    by_id = {att.id: att for att in attendees}
+    seen_ids: set[uuid.UUID] = set()
+    for entry in entries:
+        if entry.attendee_id in seen_ids:
+            raise ValidationFailedError("attendee_id", f"Duplicate attendee_id '{entry.attendee_id}'.")
+        if entry.attendee_id not in by_id:
+            raise ValidationFailedError("attendee_id", f"Attendee '{entry.attendee_id}' does not belong to this meeting.")
+        seen_ids.add(entry.attendee_id)
+        by_id[entry.attendee_id].attendance = entry.attendance
+
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def update_agenda_proceedings(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+    payload: ProceedingsUpdate,
+    directory: Directory,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    item = await session.get(MeetingAgendaItem, item_id)
+    if item is None or item.meeting_id != meeting.id:
+        raise MeetingAgendaItemNotFoundError(str(item_id))
+
+    item.proceedings = payload.proceedings
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def update_other_business(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    payload: OtherBusinessUpdate,
+    directory: Directory,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    meeting.other_business = payload.other_business
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def create_decision(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    payload: DecisionCreate,
+) -> MeetingDecisionResponse:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+    await _validate_agenda_item_ref(session, meeting.id, payload.agenda_item_id)
+
+    position = payload.position
+    if position is None:
+        max_pos = (
+            await session.execute(
+                select(func.max(MeetingDecision.position)).where(MeetingDecision.meeting_id == meeting.id)
+            )
+        ).scalar_one_or_none()
+        position = (max_pos or 0) + 1
+
+    decision = MeetingDecision(
+        organization_id=actor.organization_id,
+        meeting_id=meeting.id,
+        agenda_item_id=payload.agenda_item_id,
+        text=payload.text,
+        position=position,
+    )
+    session.add(decision)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return MeetingDecisionResponse(
+        id=decision.id,
+        agenda_item_id=decision.agenda_item_id,
+        text=decision.text,
+        position=decision.position,
+        created_at=_as_utc(decision.created_at),
+    )
+
+
+async def update_decision(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    decision_id: uuid.UUID,
+    payload: DecisionUpdate,
+) -> MeetingDecisionResponse:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    decision = await session.get(MeetingDecision, decision_id)
+    if decision is None or decision.meeting_id != meeting.id:
+        raise MeetingDecisionNotFoundError(str(decision_id))
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "agenda_item_id" in changes:
+        await _validate_agenda_item_ref(session, meeting.id, changes["agenda_item_id"])
+    if "text" in changes and changes["text"] is None:
+        raise ValidationFailedError("text", "Decision text cannot be null.")
+    if "position" in changes and changes["position"] is None:
+        raise ValidationFailedError("position", "Decision position cannot be null.")
+
+    for field_name, value in changes.items():
+        setattr(decision, field_name, value)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return MeetingDecisionResponse(
+        id=decision.id,
+        agenda_item_id=decision.agenda_item_id,
+        text=decision.text,
+        position=decision.position,
+        created_at=_as_utc(decision.created_at),
+    )
+
+
+async def delete_decision(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    decision_id: uuid.UUID,
+) -> None:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    decision = await session.get(MeetingDecision, decision_id)
+    if decision is None or decision.meeting_id != meeting.id:
+        raise MeetingDecisionNotFoundError(str(decision_id))
+
+    linked_actions = (
+        await session.execute(
+            select(MeetingActionItem).where(MeetingActionItem.decision_id == decision.id)
+        )
+    ).scalars().all()
+    for action in linked_actions:
+        action.decision_id = None
+
+    await session.delete(decision)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+
+
+async def create_action_item(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    payload: ActionItemCreate,
+    directory: Directory,
+) -> MeetingActionItemResponse:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+    await _validate_agenda_item_ref(session, meeting.id, payload.agenda_item_id)
+    await _validate_decision_ref(session, meeting.id, payload.decision_id)
+
+    owner_user_id, owner_attendee_id, task_sync = await _resolve_action_owner(
+        session, meeting.id, payload.owner_user_id, payload.owner_attendee_id
+    )
+    item = MeetingActionItem(
+        organization_id=actor.organization_id,
+        meeting_id=meeting.id,
+        agenda_item_id=payload.agenda_item_id,
+        decision_id=payload.decision_id,
+        description=payload.description,
+        owner_user_id=owner_user_id,
+        owner_attendee_id=owner_attendee_id,
+        due_on=payload.due_on,
+        priority=payload.priority,
+        status="open",
+        task_sync=task_sync,
+    )
+    session.add(item)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return await _action_item_response(session, item, directory)
+
+
+async def update_action_item(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+    payload: ActionItemUpdate,
+    directory: Directory,
+) -> MeetingActionItemResponse:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    item = await session.get(MeetingActionItem, item_id)
+    if item is None or item.meeting_id != meeting.id:
+        raise MeetingActionItemNotFoundError(str(item_id))
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "agenda_item_id" in changes:
+        await _validate_agenda_item_ref(session, meeting.id, changes["agenda_item_id"])
+    if "decision_id" in changes:
+        await _validate_decision_ref(session, meeting.id, changes["decision_id"])
+    if "description" in changes and changes["description"] is None:
+        raise ValidationFailedError("description", "Description cannot be null.")
+    if "priority" in changes and changes["priority"] is None:
+        raise ValidationFailedError("priority", "Priority cannot be null.")
+    if "status" in changes and changes["status"] is None:
+        raise ValidationFailedError("status", "Status cannot be null.")
+
+    if "owner_user_id" in changes or "owner_attendee_id" in changes:
+        next_user = (
+            changes["owner_user_id"]
+            if "owner_user_id" in changes
+            else (None if changes.get("owner_attendee_id") is not None else item.owner_user_id)
+        )
+        next_att = (
+            changes["owner_attendee_id"]
+            if "owner_attendee_id" in changes
+            else (None if changes.get("owner_user_id") is not None else item.owner_attendee_id)
+        )
+        resolved_user, resolved_att, task_sync = await _resolve_action_owner(
+            session, meeting.id, next_user, next_att, existing_task_sync=item.task_sync
+        )
+        changes["owner_user_id"] = resolved_user
+        changes["owner_attendee_id"] = resolved_att
+        item.task_sync = task_sync
+
+    for field_name, value in changes.items():
+        setattr(item, field_name, value)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+    return await _action_item_response(session, item, directory)
+
+
+async def delete_action_item(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+) -> None:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+
+    item = await session.get(MeetingActionItem, item_id)
+    if item is None or item.meeting_id != meeting.id:
+        raise MeetingActionItemNotFoundError(str(item_id))
+
+    await session.delete(item)
+    _promote_to_held_if_scheduled(meeting)
+    await session.flush()
+
+
+async def update_own_action_item(
+    session: AsyncSession,
+    actor: Actor,
+    item_id: uuid.UUID,
+    payload: ActionItemOwnerUpdate,
+    directory: Directory,
+) -> MeetingActionItemResponse:
+    item = await get_in_org(
+        session,
+        MeetingActionItem,
+        item_id,
+        actor.organization_id,
+        MeetingActionItemNotFoundError(str(item_id)),
+    )
+    meeting = await get_in_org(
+        session,
+        Meeting,
+        item.meeting_id,
+        actor.organization_id,
+        MeetingActionItemNotFoundError(str(item_id)),
+    )
+    attendees = await _load_attendees(session, meeting.id)
+    if item.owner_user_id != actor.user_id and not _can_see(actor, meeting, attendees):
+        raise MeetingActionItemNotFoundError(str(item_id))
+
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status == "minutes_review":
+        raise MinutesLockedError(meeting.status)
+    if item.owner_user_id != actor.user_id:
+        raise PermissionDeniedError(
+            permissions.MEETING_MANAGE,
+            "Only the action item's owner may update its progress.",
+        )
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "status" in changes and changes["status"] is None:
+        raise ValidationFailedError("status", "Status cannot be null.")
+    for field_name, value in changes.items():
+        setattr(item, field_name, value)
+    await session.flush()
+    return await _action_item_response(session, item, directory)
+
+
+async def list_action_items(
+    session: AsyncSession,
+    actor: Actor,
+    directory: Directory,
+    *,
+    mine: bool = False,
+    status: Optional[str] = None,
+    meeting_id: Optional[uuid.UUID] = None,
+    limit: int = 25,
+    cursor: Optional[str] = None,
+) -> PageResponse[MeetingActionItemSummaryResponse]:
+    query = (
+        select(MeetingActionItem, Meeting)
+        .join(Meeting, Meeting.id == MeetingActionItem.meeting_id)
+        .where(
+            MeetingActionItem.organization_id == actor.organization_id,
+            Meeting.organization_id == actor.organization_id,
+            Meeting.status != "cancelled",
+        )
+    )
+    if mine:
+        query = query.where(MeetingActionItem.owner_user_id == actor.user_id)
+    elif not actor.has(permissions.MEETING_MANAGE):
+        query = query.where(
+            or_(
+                MeetingActionItem.owner_user_id == actor.user_id,
+                Meeting.organizer_user_id == actor.user_id,
+                Meeting.chair_user_id == actor.user_id,
+                Meeting.minute_taker_user_id == actor.user_id,
+                exists(
+                    select(1).where(
+                        MeetingAttendee.meeting_id == Meeting.id,
+                        MeetingAttendee.user_id == actor.user_id,
+                    )
+                ),
+            )
+        )
+
+    if status is not None:
+        query = query.where(MeetingActionItem.status == status)
+    if meeting_id is not None:
+        query = query.where(MeetingActionItem.meeting_id == meeting_id)
+
+    offset = 0
+    if cursor:
+        raw_offset = decode_cursor(cursor).get("offset")
+        if isinstance(raw_offset, int) and raw_offset >= 0:
+            offset = raw_offset
+
+    rows = (
+        await session.execute(
+            query.order_by(MeetingActionItem.created_at.desc(), MeetingActionItem.id.desc())
+            .offset(offset)
+            .limit(limit + 1)
+        )
+    ).all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor({"offset": offset + limit}) if has_more and rows else None
+
+    users = await directory.users([item.owner_user_id for item, _ in rows])
+    attendee_ids = [item.owner_attendee_id for item, _ in rows if item.owner_attendee_id is not None]
+    guests: dict[uuid.UUID, MeetingAttendee] = {}
+    if attendee_ids:
+        guests = {
+            row.id: row
+            for row in (
+                await session.execute(select(MeetingAttendee).where(MeetingAttendee.id.in_(attendee_ids)))
+            )
+            .scalars()
+            .all()
+        }
+
+    items: list[MeetingActionItemSummaryResponse] = []
+    for item, meeting in rows:
+        owner_ref = users.get(item.owner_user_id) if item.owner_user_id else None
+        owner_name = owner_ref.name if owner_ref else None
+        if owner_name is None and item.owner_attendee_id and item.owner_attendee_id in guests:
+            guest = guests[item.owner_attendee_id]
+            owner_name = guest.external_name or guest.external_email
+        items.append(
+            MeetingActionItemSummaryResponse(
+                id=item.id,
+                meeting_id=item.meeting_id,
+                agenda_item_id=item.agenda_item_id,
+                decision_id=item.decision_id,
+                description=item.description,
+                owner_user_id=item.owner_user_id,
+                owner=owner_ref,
+                owner_attendee_id=item.owner_attendee_id,
+                owner_name=owner_name,
+                due_on=item.due_on,
+                priority=item.priority,
+                status=item.status,
+                closure_note=item.closure_note,
+                delivery_task_id=item.delivery_task_id,
+                task_sync=item.task_sync,
+                created_at=_as_utc(item.created_at),
+                meeting_code=meeting.code,
+                meeting_title=meeting.title,
+                meeting_status=meeting.status,
+                meeting_starts_at=_as_utc(meeting.starts_at),
+            )
+        )
+    return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))

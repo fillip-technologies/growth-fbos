@@ -5,7 +5,7 @@ import uuid
 import pytest
 
 import permissions
-from models.meeting import MeetingAgendaItem
+from models.meeting import Meeting, MeetingAgendaItem
 from tests.conftest import BASE, TEST_USER_ID
 from tests.helpers import ok
 
@@ -357,3 +357,254 @@ async def test_filters_and_cursor_pagination(client_as):
     page2 = await ok(await writer.get(f"{BASE}/meetings", params={"limit": 2, "cursor": page1["page"]["next_cursor"]}))
     assert [row["id"] for row in page2["data"]] == [m1["id"]]
     assert page2["page"]["has_more"] is False and page2["page"]["next_cursor"] is None
+
+
+async def test_attendance_and_proceedings_require_start_time_or_held_and_minute_taker(client_as):
+    organizer, chair, taker, member = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    future_start = datetime.now(timezone.utc) + timedelta(days=3)
+    writer = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    meeting = await ok(
+        await writer.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                starts_at=future_start,
+                attendees=[{"user_id": str(member)}],
+                agenda=[{"title": "Budget"}],
+            ),
+        ),
+        201,
+    )
+    chair_att_id = next(a["id"] for a in meeting["attendees"] if a["user_id"] == str(chair))
+    agenda_id = meeting["agenda"][0]["id"]
+
+    taker_client = client_as(taker, permissions.MEETING_READ)
+    member_client = client_as(member, permissions.MEETING_READ)
+
+    # Before start time while status is scheduled: refused (409) for minute-taker
+    res = await taker_client.put(
+        f"{BASE}/meetings/{meeting['id']}/attendance",
+        json=[{"attendee_id": chair_att_id, "attendance": "present"}],
+    )
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "INVALID_STATE_TRANSITION"
+
+    res = await taker_client.patch(
+        f"{BASE}/meetings/{meeting['id']}/agenda/{agenda_id}/proceedings",
+        json={"proceedings": "Too early"},
+    )
+    assert res.status_code == 409
+
+    # Plain attendee cannot take minutes (403 NOT_MINUTE_TAKER)
+    res = await member_client.patch(
+        f"{BASE}/meetings/{meeting['id']}/agenda/{agenda_id}/proceedings",
+        json={"proceedings": "Unauthorized"},
+    )
+    assert res.status_code == 403 and res.json()["detail"]["code"] == "NOT_MINUTE_TAKER"
+
+    # Meeting whose start time has passed allows attendance & proceedings and promotes scheduled -> held
+    past_start = datetime.now(timezone.utc) - timedelta(hours=1)
+    past_meeting = await ok(
+        await writer.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                starts_at=past_start,
+                attendees=[{"user_id": str(member)}],
+                agenda=[{"title": "Sprint Review"}],
+            ),
+        ),
+        201,
+    )
+    past_chair_att = next(a["id"] for a in past_meeting["attendees"] if a["user_id"] == str(chair))
+    past_member_att = next(a["id"] for a in past_meeting["attendees"] if a["user_id"] == str(member))
+    past_agenda = past_meeting["agenda"][0]["id"]
+
+    recorded_att = await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{past_meeting['id']}/attendance",
+            json=[
+                {"attendee_id": past_chair_att, "attendance": "present"},
+                {"attendee_id": past_member_att, "attendance": "apologies"},
+            ],
+        )
+    )
+    assert recorded_att["status"] == "held"
+    att_map = {a["id"]: a["attendance"] for a in recorded_att["attendees"]}
+    assert att_map[past_chair_att] == "present" and att_map[past_member_att] == "apologies"
+
+    # Plain attendee still gets 403 NOT_MINUTE_TAKER on held meeting
+    res = await member_client.patch(
+        f"{BASE}/meetings/{past_meeting['id']}/agenda/{past_agenda}/proceedings",
+        json={"proceedings": "Sneaky"},
+    )
+    assert res.status_code == 403 and res.json()["detail"]["code"] == "NOT_MINUTE_TAKER"
+
+    # Minute-taker writes proceedings & other business
+    with_notes = await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{past_meeting['id']}/agenda/{past_agenda}/proceedings",
+            json={"proceedings": "Velocity stayed steady."},
+        )
+    )
+    assert with_notes["agenda"][0]["proceedings"] == "Velocity stayed steady."
+
+    with_aob = await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{past_meeting['id']}/other-business",
+            json={"other_business": "Next holiday schedule"},
+        )
+    )
+    assert with_aob["other_business"] == "Next holiday schedule"
+
+
+async def test_decisions_action_items_and_approved_lock(client_as, db_session, identity):
+    organizer, chair, taker, owner, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    identity.names.update({owner: "Devon Owner"})
+    past_start = datetime.now(timezone.utc) - timedelta(hours=3)
+    writer = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    meeting = await ok(
+        await writer.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                starts_at=past_start,
+                attendees=[
+                    {"user_id": str(owner)},
+                    {"external_name": "Vendor Lead", "external_email": "vendor@example.com"},
+                ],
+                agenda=[{"title": "Contract Terms"}],
+            ),
+        ),
+        201,
+    )
+    agenda_id = meeting["agenda"][0]["id"]
+    guest_att_id = next(a["id"] for a in meeting["attendees"] if a["external_email"] == "vendor@example.com")
+
+    taker_client = client_as(taker, permissions.MEETING_READ)
+    decision = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{meeting['id']}/decisions",
+            json={"agenda_item_id": agenda_id, "text": "Approve renewal"},
+        ),
+        201,
+    )
+    assert decision["position"] == 1
+    updated_decision = await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{meeting['id']}/decisions/{decision['id']}",
+            json={"text": "Approve 12-month renewal"},
+        )
+    )
+    assert updated_decision["text"] == "Approve 12-month renewal"
+
+    # Internal owner action item + external guest action item
+    internal_action = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{meeting['id']}/action-items",
+            json={
+                "agenda_item_id": agenda_id,
+                "decision_id": decision["id"],
+                "description": "Send signed MSA",
+                "owner_user_id": str(owner),
+                "due_on": "2030-03-01",
+                "priority": "p1",
+            },
+        ),
+        201,
+    )
+    assert internal_action["task_sync"] == "none"
+    assert internal_action["owner"] == {"id": str(owner), "name": "Devon Owner", "avatar_url": None}
+
+    guest_action = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{meeting['id']}/action-items",
+            json={
+                "description": "Counter-sign addendum",
+                "owner_attendee_id": guest_att_id,
+                "priority": "p2",
+            },
+        ),
+        201,
+    )
+    assert guest_action["task_sync"] == "not_applicable"
+    assert guest_action["owner_name"] == "Vendor Lead"
+
+    # Owner lists their action items
+    owner_client = client_as(owner, permissions.MEETING_READ)
+    mine = await ok(await owner_client.get(f"{BASE}/meeting-action-items", params={"mine": "true"}))
+    assert [row["id"] for row in mine["data"]] == [internal_action["id"]]
+    assert mine["data"][0]["meeting_code"] == meeting["code"]
+
+    # Lock the meeting as approved (status flow endpoints arrive in step 5)
+    db_meeting = await db_session.get(Meeting, uuid.UUID(meeting["id"]))
+    assert db_meeting is not None
+    db_meeting.status = "approved"
+    await db_session.commit()
+
+    # Nothing editable once minutes are approved (409 MINUTES_LOCKED)
+    for req in (
+        writer.patch(f"{BASE}/meetings/{meeting['id']}", json={"title": "Locked"}),
+        writer.put(f"{BASE}/meetings/{meeting['id']}/attendees", json={"attendees": []}),
+        writer.put(f"{BASE}/meetings/{meeting['id']}/agenda", json={"items": []}),
+        taker_client.put(f"{BASE}/meetings/{meeting['id']}/attendance", json={"items": []}),
+        taker_client.patch(f"{BASE}/meetings/{meeting['id']}/agenda/{agenda_id}/proceedings", json={"proceedings": "x"}),
+        taker_client.patch(f"{BASE}/meetings/{meeting['id']}/other-business", json={"other_business": "x"}),
+        taker_client.post(f"{BASE}/meetings/{meeting['id']}/decisions", json={"text": "x"}),
+        taker_client.patch(f"{BASE}/meetings/{meeting['id']}/decisions/{decision['id']}", json={"text": "x"}),
+        taker_client.delete(f"{BASE}/meetings/{meeting['id']}/decisions/{decision['id']}"),
+        taker_client.post(f"{BASE}/meetings/{meeting['id']}/action-items", json={"description": "x"}),
+        taker_client.patch(f"{BASE}/meetings/{meeting['id']}/action-items/{internal_action['id']}", json={"description": "x"}),
+        taker_client.delete(f"{BASE}/meetings/{meeting['id']}/action-items/{internal_action['id']}"),
+    ):
+        res = await req
+        assert res.status_code == 409, res.text
+        assert res.json()["detail"]["code"] == "MINUTES_LOCKED"
+
+    # Action item owner CAN still update status/closure_note after approval
+    closed = await ok(
+        await owner_client.patch(
+            f"{BASE}/meeting-action-items/{internal_action['id']}",
+            json={"status": "done", "closure_note": "Signed and filed"},
+        )
+    )
+    assert closed["status"] == "done" and closed["closure_note"] == "Signed and filed"
+
+    # Non-owner gets 403 (or 404 if not a participant) on PATCH /meeting-action-items/{id}
+    other_attendee_client = client_as(taker, permissions.MEETING_READ)
+    res = await other_attendee_client.patch(
+        f"{BASE}/meeting-action-items/{internal_action['id']}",
+        json={"status": "dropped"},
+    )
+    assert res.status_code == 403
+    outsider_client = client_as(other, permissions.MEETING_READ)
+    assert (
+        await outsider_client.patch(f"{BASE}/meeting-action-items/{internal_action['id']}", json={"status": "dropped"})
+    ).status_code == 404
+
+    # Owner cannot send non-status fields on PATCH /meeting-action-items/{id}
+    assert (
+        await owner_client.patch(
+            f"{BASE}/meeting-action-items/{internal_action['id']}",
+            json={"description": "Cannot edit description"},
+        )
+    ).status_code == 422
+
+    # Filtered action items list by status
+    done_items = await ok(await owner_client.get(f"{BASE}/meeting-action-items", params={"mine": "true", "status": "done"}))
+    assert [row["id"] for row in done_items["data"]] == [internal_action["id"]]
+    open_items = await ok(await owner_client.get(f"{BASE}/meeting-action-items", params={"mine": "true", "status": "open"}))
+    assert open_items["data"] == []
+
+    # Delete decision / action item works while held
+    db_meeting.status = "held"
+    await db_session.commit()
+    await ok(await taker_client.delete(f"{BASE}/meetings/{meeting['id']}/action-items/{guest_action['id']}"), 204)
+    await ok(await taker_client.delete(f"{BASE}/meetings/{meeting['id']}/decisions/{decision['id']}"), 204)
+    refreshed = await ok(await taker_client.get(f"{BASE}/meetings/{meeting['id']}"))
+    assert refreshed["decisions"] == []
+    assert [a["id"] for a in refreshed["action_items"]] == [internal_action["id"]]
+    assert refreshed["action_items"][0]["decision_id"] is None
+

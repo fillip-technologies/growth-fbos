@@ -201,6 +201,140 @@ class MeetingCancel(BaseModel):
     reason: Optional[str] = None
 
 
+class AttendanceItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attendee_id: uuid.UUID
+    attendance: AttendanceStatus
+
+
+class AttendanceSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: Optional[list[AttendanceItem]] = None
+    attendees: Optional[list[AttendanceItem]] = None
+
+    @model_validator(mode="after")
+    def _one_list(self) -> "AttendanceSet":
+        if self.items is not None and self.attendees is not None:
+            raise ValueError("Provide either items or attendees, not both.")
+        if self.items is None and self.attendees is None:
+            raise ValueError("Provide items.")
+        return self
+
+    def entries(self) -> list[AttendanceItem]:
+        return self.items if self.items is not None else (self.attendees or [])
+
+
+class ProceedingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proceedings: Optional[str] = None
+
+
+class OtherBusinessUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    other_business: Optional[str] = None
+
+
+class DecisionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agenda_item_id: Optional[uuid.UUID] = None
+    text: str = Field(..., min_length=1)
+    position: Optional[int] = Field(None, ge=1)
+
+    @field_validator("text")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Decision text must not be blank.")
+        return cleaned
+
+
+class DecisionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agenda_item_id: Optional[uuid.UUID] = None
+    text: Optional[str] = Field(None, min_length=1)
+    position: Optional[int] = Field(None, ge=1)
+
+    @field_validator("text")
+    @classmethod
+    def _strip_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Decision text must not be blank.")
+        return cleaned
+
+
+class ActionItemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agenda_item_id: Optional[uuid.UUID] = None
+    decision_id: Optional[uuid.UUID] = None
+    description: str = Field(..., min_length=1)
+    owner_user_id: Optional[uuid.UUID] = None
+    owner_attendee_id: Optional[uuid.UUID] = None
+    due_on: Optional[date] = None
+    priority: ActionPriority = "p3"
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Action item description must not be blank.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _single_owner(self) -> "ActionItemCreate":
+        if self.owner_user_id is not None and self.owner_attendee_id is not None:
+            raise ValueError("Provide either owner_user_id or owner_attendee_id, not both.")
+        return self
+
+
+class ActionItemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agenda_item_id: Optional[uuid.UUID] = None
+    decision_id: Optional[uuid.UUID] = None
+    description: Optional[str] = Field(None, min_length=1)
+    owner_user_id: Optional[uuid.UUID] = None
+    owner_attendee_id: Optional[uuid.UUID] = None
+    due_on: Optional[date] = None
+    priority: Optional[ActionPriority] = None
+    status: Optional[ActionStatus] = None
+    closure_note: Optional[str] = None
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Action item description must not be blank.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _single_owner(self) -> "ActionItemUpdate":
+        if self.owner_user_id is not None and self.owner_attendee_id is not None:
+            raise ValueError("Provide either owner_user_id or owner_attendee_id, not both.")
+        return self
+
+
+class ActionItemOwnerUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Optional[ActionStatus] = None
+    closure_note: Optional[str] = None
+
+
 class MeetingAttendeeResponse(BaseModel):
     id: uuid.UUID
     user_id: Optional[uuid.UUID] = None
@@ -249,6 +383,13 @@ class MeetingActionItemResponse(BaseModel):
     delivery_task_id: Optional[uuid.UUID] = None
     task_sync: str
     created_at: datetime
+
+
+class MeetingActionItemSummaryResponse(MeetingActionItemResponse):
+    meeting_code: str
+    meeting_title: str
+    meeting_status: str
+    meeting_starts_at: datetime
 
 
 class MeetingMinutesVersionResponse(BaseModel):

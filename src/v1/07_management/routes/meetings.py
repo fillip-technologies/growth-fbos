@@ -1,7 +1,7 @@
 import uuid
-from typing import Optional
+from typing import Optional, Union
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 import permissions
 import services.meeting_service as service
@@ -14,16 +14,29 @@ from dependencies import (
 )
 from schemas.common import PageResponse
 from schemas.meeting import (
+    ActionItemCreate,
+    ActionItemOwnerUpdate,
+    ActionItemUpdate,
+    ActionStatus,
     AgendaSet,
+    AttendanceItem,
+    AttendanceSet,
     AttendeesSet,
+    DecisionCreate,
+    DecisionUpdate,
+    MeetingActionItemResponse,
+    MeetingActionItemSummaryResponse,
     MeetingCancel,
     MeetingCreate,
+    MeetingDecisionResponse,
     MeetingDetailResponse,
     MeetingKind,
     MeetingStatus,
     MeetingSummaryResponse,
     MeetingUpdate,
     MineFilter,
+    OtherBusinessUpdate,
+    ProceedingsUpdate,
 )
 
 router = APIRouter(tags=["meetings"])
@@ -31,6 +44,7 @@ router = APIRouter(tags=["meetings"])
 CAN_READ = Depends(require_any_permission(permissions.MEETING_READ, permissions.MEETING_MANAGE))
 CAN_WRITE = Depends(require_permission(permissions.MEETING_WRITE))
 CAN_EDIT = Depends(require_any_permission(permissions.MEETING_WRITE, permissions.MEETING_MANAGE))
+CAN_TAKE_MINUTES = Depends(require_any_permission(permissions.MEETING_READ, permissions.MEETING_MANAGE))
 
 Limit = Query(25, ge=1, le=100)
 
@@ -140,3 +154,197 @@ async def set_agenda(
     meeting = await service.set_agenda(session, actor, meeting_id, payload.items, names)
     await session.commit()
     return meeting
+
+
+# --- Group B: Attendance, proceedings, decisions, action items ----------------
+
+
+@router.put("/meetings/{meeting_id}/attendance", response_model=MeetingDetailResponse, dependencies=[CAN_TAKE_MINUTES])
+async def set_attendance(
+    meeting_id: uuid.UUID,
+    payload: Union[AttendanceSet, list[AttendanceItem]],
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingDetailResponse:
+    entries = payload if isinstance(payload, list) else payload.entries()
+    meeting = await service.set_attendance(session, actor, meeting_id, entries, names)
+    await session.commit()
+    return meeting
+
+
+@router.patch(
+    "/meetings/{meeting_id}/agenda/{item_id}/proceedings",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def update_agenda_proceedings(
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+    payload: ProceedingsUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingDetailResponse:
+    meeting = await service.update_agenda_proceedings(session, actor, meeting_id, item_id, payload, names)
+    await session.commit()
+    return meeting
+
+
+@router.patch("/meetings/{meeting_id}/other-business", response_model=MeetingDetailResponse, dependencies=[CAN_TAKE_MINUTES])
+async def update_other_business(
+    meeting_id: uuid.UUID,
+    payload: OtherBusinessUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingDetailResponse:
+    meeting = await service.update_other_business(session, actor, meeting_id, payload, names)
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/decisions",
+    response_model=MeetingDecisionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def create_decision(
+    meeting_id: uuid.UUID,
+    payload: DecisionCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> MeetingDecisionResponse:
+    decision = await service.create_decision(session, actor, meeting_id, payload)
+    await session.commit()
+    return decision
+
+
+@router.patch(
+    "/meetings/{meeting_id}/decisions/{decision_id}",
+    response_model=MeetingDecisionResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def update_decision(
+    meeting_id: uuid.UUID,
+    decision_id: uuid.UUID,
+    payload: DecisionUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> MeetingDecisionResponse:
+    decision = await service.update_decision(session, actor, meeting_id, decision_id, payload)
+    await session.commit()
+    return decision
+
+
+@router.delete(
+    "/meetings/{meeting_id}/decisions/{decision_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def delete_decision(
+    meeting_id: uuid.UUID,
+    decision_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    await service.delete_decision(session, actor, meeting_id, decision_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/meetings/{meeting_id}/action-items",
+    response_model=MeetingActionItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def create_action_item(
+    meeting_id: uuid.UUID,
+    payload: ActionItemCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingActionItemResponse:
+    item = await service.create_action_item(session, actor, meeting_id, payload, names)
+    await session.commit()
+    return item
+
+
+@router.patch(
+    "/meetings/{meeting_id}/action-items/{item_id}",
+    response_model=MeetingActionItemResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def update_action_item(
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+    payload: ActionItemUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingActionItemResponse:
+    item = await service.update_action_item(session, actor, meeting_id, item_id, payload, names)
+    await session.commit()
+    return item
+
+
+@router.delete(
+    "/meetings/{meeting_id}/action-items/{item_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def delete_action_item(
+    meeting_id: uuid.UUID,
+    item_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    await service.delete_action_item(session, actor, meeting_id, item_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch(
+    "/meeting-action-items/{item_id}",
+    response_model=MeetingActionItemResponse,
+    dependencies=[CAN_READ],
+)
+async def update_own_action_item(
+    item_id: uuid.UUID,
+    payload: ActionItemOwnerUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingActionItemResponse:
+    item = await service.update_own_action_item(session, actor, item_id, payload, names)
+    await session.commit()
+    return item
+
+
+@router.get(
+    "/meeting-action-items",
+    response_model=PageResponse[MeetingActionItemSummaryResponse],
+    dependencies=[CAN_READ],
+)
+async def list_action_items(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    mine: bool = Query(False),
+    status_: Optional[ActionStatus] = Query(None, alias="status"),
+    meeting_id: Optional[uuid.UUID] = Query(None),
+    limit: int = Limit,
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[MeetingActionItemSummaryResponse]:
+    return await service.list_action_items(
+        session,
+        actor,
+        names,
+        mine=mine,
+        status=status_,
+        meeting_id=meeting_id,
+        limit=limit,
+        cursor=cursor,
+    )
