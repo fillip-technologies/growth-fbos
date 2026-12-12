@@ -2,6 +2,7 @@
 Customers + contacts CSV import: every row checked first, duplicate checks reuse ClientMatch,
 multi-contact rows group cleanly, and all rows commit together or none (I4).
 """
+from datetime import date, datetime
 import json
 import uuid
 
@@ -16,6 +17,7 @@ from models.client import Client, ClientContact
 from services import client_import, mail_client, notification_client
 from services.client_import import FORMAT, check_values, column_key
 from services.identity_client import Person
+from services.lead_service import now_utc
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID, valid_gstin
 from tests.test_permissions import client_as  # noqa: F401
 from tests.test_sales_flow import BASE
@@ -73,6 +75,32 @@ async def test_format_template_and_field_validation():
     assert inferred.data["pan"] == "AABCU9603R"
     assert inferred.data["state_code"] == "29"
     assert inferred.data["contact_phone"] == "+919876543210"
+
+    today = date(2026, 12, 12)
+    assert check_values({"name": "Acme", "created_on": "2024-04-01"}, today).data["created_on"] == "2024-04-01"
+    assert check_values({"name": "Acme", "created_on": "01/04/2024"}, today).data["created_on"] == "2024-04-01"
+    assert check_values({"name": "Acme"}, today).data["created_on"] is None
+    assert "created_on" in problems(check_values({"name": "Acme", "created_on": "April 2024"}, today))
+    assert "created_on" in problems(check_values({"name": "Acme", "created_on": "31/02/2024"}, today))
+    assert "created_on" in problems(check_values({"name": "Acme", "created_on": "2026-12-13"}, today))
+
+
+async def test_customer_since_date_is_kept_on_create_and_update(async_client, db_session):
+    job = await start(async_client, 2)
+    await check(async_client, job["id"], [
+        {"external_ref": "C-OLD", "name": "Old Co", "created_on": "15/06/2023"},
+        {"external_ref": "C-NEW", "name": "New Co"},
+    ])
+    assert (await async_client.post(f"{IMPORTS}/{job['id']}/run", json={})).json()["created"] == 2
+    old, new = sorted(await customers(db_session), key=lambda c: c.external_ref, reverse=True)
+    assert old.created_at == datetime(2023, 6, 15)
+    assert new.created_at.date() == now_utc().date()
+
+    again = await start(async_client, 1, update_existing=True)
+    await check(async_client, again["id"], [{"external_ref": "C-NEW", "name": "New Co", "created_on": "2022-01-10"}])
+    assert (await async_client.post(f"{IMPORTS}/{again['id']}/run", json={})).json()["updated"] == 1
+    await db_session.refresh(new)
+    assert new.created_at == datetime(2022, 1, 10)
 
 
 async def test_multi_contact_import_with_client_match_warning_and_zero_notifications(

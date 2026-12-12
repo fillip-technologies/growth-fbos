@@ -6,6 +6,7 @@ additional contact columns. Duplicate checks reuse `services.client_matches.find
 Sends no emails or notifications during import.
 """
 from dataclasses import dataclass, field
+from datetime import date, datetime, time
 import json
 import re
 from typing import Optional
@@ -41,6 +42,7 @@ from schemas.opportunity import UserRef
 from services import client_matches
 from services.client_service import HOME_COUNTRY
 from services.identity_client import Actor, IdentityClient
+from services.lead_import import DATE_FORMATS, parse_date
 from services.lead_service import merge_attributes, now_utc
 
 MAX_FILE_ROWS = 10_000
@@ -144,6 +146,10 @@ COLUMNS: list[ColumnFormat] = [
         description="Origin label; defaults to import.",
     ),
     ColumnFormat(
+        key="created_on", label="Customer since", required="no", example="2024-04-01",
+        description="When the customer was added in the earlier system, not in the future; blank is the import date.",
+    ),
+    ColumnFormat(
         key="contact_name", label="Contact name", required="no", example="Priya Sharma",
         description="Person to add as a contact on this customer. Repeat customer rows to add more contacts.",
     ),
@@ -167,14 +173,14 @@ COLUMNS: list[ColumnFormat] = [
 KNOWN_COLUMNS = {c.key for c in COLUMNS}
 
 TEMPLATE_ROWS = [
-    "external_ref,code,name,legal_name,client_type,status,gstin,pan,billing_line1,billing_city,billing_state,billing_state_code,billing_postal_code,billing_country,owner_email,contact_name,contact_designation,contact_email,contact_phone,is_primary",
-    "CUST-101,ACME-001,Acme Pvt Ltd,Acme Technologies Private Limited,company,active,,AABCU9603R,123 MG Road,Bengaluru,Karnataka,29,560001,IN,,Priya Sharma,CFO,priya@acme.in,9876543210,yes",
-    "CUST-101,ACME-001,Acme Pvt Ltd,,,,,,,,,,,,,Rajesh Nair,Procurement,rajesh@acme.in,9811122233,no",
+    "external_ref,code,name,legal_name,client_type,status,gstin,pan,billing_line1,billing_city,billing_state,billing_state_code,billing_postal_code,billing_country,owner_email,created_on,contact_name,contact_designation,contact_email,contact_phone,is_primary",
+    "CUST-101,ACME-001,Acme Pvt Ltd,Acme Technologies Private Limited,company,active,,AABCU9603R,123 MG Road,Bengaluru,Karnataka,29,560001,IN,,2024-04-01,Priya Sharma,CFO,priya@acme.in,9876543210,yes",
+    "CUST-101,ACME-001,Acme Pvt Ltd,,,,,,,,,,,,,,Rajesh Nair,Procurement,rajesh@acme.in,9811122233,no",
 ]
 
 FORMAT = ClientImportFormat(
     columns=COLUMNS,
-    date_formats=[],
+    date_formats=DATE_FORMATS,
     max_rows=MAX_FILE_ROWS,
     max_batch_rows=MAX_BATCH_ROWS,
     rules=[
@@ -278,8 +284,9 @@ def _billing_address_fields(row: CheckedRow, cells: dict[str, str], gstin: Optio
     return None, country, state_code
 
 
-def check_values(values: dict[str, Optional[str]]) -> CheckedRow:
+def check_values(values: dict[str, Optional[str]], today: Optional[date] = None) -> CheckedRow:
     """Syntax and field-level checks for one customer + contact CSV row (no DB lookups)."""
+    today = today or now_utc().date()
     row = CheckedRow()
     cells = _cells(values)
     data = row.data
@@ -349,6 +356,18 @@ def check_values(values: dict[str, Optional[str]]) -> CheckedRow:
     data["owner_user_id"] = None
 
     data["source"] = _text(row, cells, "source", _LENGTHS["source"]) or "import"
+
+    created_on: Optional[date] = None
+    raw_created = cells.get("created_on")
+    if raw_created is not None:
+        try:
+            created_on = parse_date(raw_created)
+        except ValueError:
+            row.error("created_on", f"'{raw_created}' is not a date: write it as YYYY-MM-DD (2024-04-01) or DD/MM/YYYY (01/04/2024).")
+    if created_on is not None and created_on > today:
+        row.error("created_on", "The date the customer was added cannot be in the future.")
+        created_on = None
+    data["created_on"] = created_on.isoformat() if created_on else None
 
     # Optional contact fields.
     contact_name = _text(row, cells, "contact_name", _LENGTHS["contact_name"])
@@ -761,6 +780,11 @@ async def _add_contact_if_new(
     return True
 
 
+def _created_at(data: dict) -> Optional[datetime]:
+    created_on = data.get("created_on")
+    return datetime.combine(date.fromisoformat(created_on), time.min) if created_on else None
+
+
 def _imported_details(row: ClientImportRow, job: ClientImport) -> dict:
     return {"file": job.file_name, "row": row.row_no, **(row.data.get("imported") or {})}
 
@@ -830,6 +854,9 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
                 existing.state_code = data["state_code"]
             if data.get("source"):
                 existing.source = data["source"]
+            created_at = _created_at(data)
+            if created_at is not None:
+                existing.created_at = created_at
             existing.attributes = merge_attributes(existing.attributes, {"imported": _imported_details(row, job)})
             existing.version += 1
             await _add_contact_if_new(session, existing.id, data, contacts_cache)
@@ -878,6 +905,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             owner_user_id=owner_uid,
             source=data.get("source") or "import",
             attributes={"imported": _imported_details(row, job)},
+            created_at=_created_at(data) or now_utc(),
             version=1,
         )
         session.add(client)
