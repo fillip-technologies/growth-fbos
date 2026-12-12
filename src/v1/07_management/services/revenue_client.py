@@ -34,7 +34,6 @@ class RevenueActivityClient:
         owner_user_id: uuid.UUID,
         outcome: Optional[str] = None,
     ) -> Optional[uuid.UUID]:
-        source_id = uuid.uuid5(meeting_id, f"{subject_type}:{subject_id}")
         payload: dict[str, Any] = {
             "organization_id": str(organization_id),
             "subject": {"type": subject_type, "id": str(subject_id)},
@@ -44,7 +43,8 @@ class RevenueActivityClient:
             "outcome": outcome,
             "meeting_id": str(meeting_id),
             "owner_user_id": str(owner_user_id),
-            "source": {"type": "management.meeting", "id": str(source_id)},
+            # Revenue derives the per-record source id when `meeting_id` is set.
+            "source": {"type": "management.meeting", "id": str(meeting_id)},
         }
         try:
             response = await self._http.post(

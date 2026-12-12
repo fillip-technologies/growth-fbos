@@ -2115,7 +2115,7 @@ async def test_approve_minutes_syncs_sales_and_client_history_and_handles_v2(
     identity.names[member] = "Member"
     opp_id, cust_id, proj_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 
-    # 1. Meeting linked to opportunity of customer X -> two calls (opportunity, client), capped at 5 decisions
+    # 1. Meeting linked to opportunity of customer X -> one call (opportunity only), capped at 5 decisions
     mid, chair_client, taker_client = await _prepare_for_approval(
         client_as,
         identity,
@@ -2136,7 +2136,6 @@ async def test_approve_minutes_syncs_sales_and_client_history_and_handles_v2(
     assert approved["history_sync"] == "done"
     assert [(c["subject_type"], c["subject_id"]) for c in revenue_activities.calls] == [
         ("revenue.opportunity", opp_id),
-        ("revenue.client", cust_id),
     ]
     summary = revenue_activities.calls[0]["summary"]
     assert summary.startswith("Minutes v1 approved: Opp QBR\n- Decision 1")
@@ -2144,13 +2143,15 @@ async def test_approve_minutes_syncs_sales_and_client_history_and_handles_v2(
     assert revenue_activities.calls[0]["owner_user_id"] == chair
     assert revenue_activities.calls[0]["meeting_id"] == uuid.UUID(mid)
 
-    # Reopen and approve v2 -> calls again with v2 summary
+    # Reopen and approve v2 -> calls again with v2 summary (still one call)
     revenue_activities.calls.clear()
     await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Add follow-up"}))
     await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
     approved_v2 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
     assert approved_v2["history_sync"] == "done"
-    assert len(revenue_activities.calls) == 2
+    assert [(c["subject_type"], c["subject_id"]) for c in revenue_activities.calls] == [
+        ("revenue.opportunity", opp_id),
+    ]
     assert revenue_activities.calls[0]["summary"].startswith("Minutes v2 approved: Opp QBR")
 
     # 2. Meeting on a project with client_id -> one call (customer only)
@@ -2214,7 +2215,8 @@ async def test_approve_minutes_syncs_sales_and_client_history_and_handles_v2(
     revenue_activities.fail_with = None
     retried = await ok(await fail_taker.post(f"{BASE}/meetings/{fail_mid}/history/sync"))
     assert retried["history_sync"] == "done"
-    assert len(revenue_activities.calls) == 2
+    assert len(revenue_activities.calls) == 1
+    assert revenue_activities.calls[0]["subject_type"] == "revenue.contract"
 
 
 async def test_revenue_activity_client_http_contract():
@@ -2261,7 +2263,7 @@ async def test_revenue_activity_client_http_contract():
     assert body["meeting_id"] == str(meeting_id)
     assert body["source"] == {
         "type": "management.meeting",
-        "id": str(uuid.uuid5(meeting_id, f"revenue.client:{client_id}")),
+        "id": str(meeting_id),
     }
 
     async with httpx.AsyncClient(

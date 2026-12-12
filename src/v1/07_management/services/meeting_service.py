@@ -2222,14 +2222,13 @@ SALES_HISTORY_RELATED_TYPES = frozenset(
 
 
 def _history_targets(meeting: Meeting) -> list[tuple[str, uuid.UUID]]:
-    targets: list[tuple[str, uuid.UUID]] = []
+    # One target per meeting: sales-linked meetings log only on that record (history chains read
+    # across links), while non-sales or unlinked meetings with a customer log on the customer.
     if meeting.related_type in SALES_HISTORY_RELATED_TYPES and meeting.related_id is not None:
-        targets.append((meeting.related_type, meeting.related_id))
+        return [(meeting.related_type, meeting.related_id)]
     if meeting.client_id is not None:
-        client_target = ("revenue.client", meeting.client_id)
-        if client_target not in targets:
-            targets.append(client_target)
-    return targets
+        return [("revenue.client", meeting.client_id)]
+    return []
 
 
 def _history_summary(meeting: Meeting, version: int, snapshot: dict[str, Any]) -> str:

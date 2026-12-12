@@ -11,6 +11,7 @@ from models.client import Client
 from models.contract import Contract
 from models.lead import Lead
 from models.opportunity import Opportunity
+from models.outbox import Outbox
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_sales_flow import ADDRESS, BASE, CONSENT
 
@@ -476,7 +477,7 @@ async def test_meeting_id_validation_duplicate_conflict_and_internal_upsert(asyn
     assert dup.status_code == 409
     assert dup.json()["detail"]["code"] == "MEETING_ALREADY_LOGGED"
 
-    # Internal upsert for the opportunity (already logged by hand) -> 200 and updates summary/outcome in place
+    # Internal upsert for the opportunity (already logged by hand) -> 200 and keeps manual notes intact
     internal_opp = await async_client.post(
         f"{BASE}/internal/activities",
         json={
@@ -493,13 +494,13 @@ async def test_meeting_id_validation_duplicate_conflict_and_internal_upsert(asyn
     )
     assert internal_opp.status_code == 200, internal_opp.text
     assert internal_opp.json()["id"] == manual.json()["id"]
-    assert internal_opp.json()["summary"] == "Minutes v1 approved: Sync Meeting"
-    assert internal_opp.json()["outcome"] == "Minutes v1 approved"
+    assert internal_opp.json()["summary"] == "Manual note before approval"
+    assert internal_opp.json()["outcome"] is None
 
-    # Verify update actually persisted in DB (internal 200 commits!)
+    # Verify the hand-logged entry also stayed untouched in DB
     row = (await db_session.execute(select(Activity).where(Activity.id == uuid.UUID(manual.json()["id"])))).scalar_one()
-    assert row.summary == "Minutes v1 approved: Sync Meeting"
-    assert row.outcome == "Minutes v1 approved"
+    assert row.summary == "Manual note before approval"
+    assert row.outcome is None
 
     # Internal sync for the customer (different subject) with the same meeting_id -> 201, then v2 updates -> 200
     internal_cust_v1 = await async_client.post(
@@ -551,5 +552,90 @@ async def test_meeting_id_validation_duplicate_conflict_and_internal_upsert(asyn
         )
     ).scalars().all()
     assert len(opp_rows) == 1 and len(cust_rows) == 1
+
+
+async def test_website_style_commercial_lead_log_makes_one_follow_up_and_no_outbox_task(
+    async_client, fake_delivery, db_session
+):
+    lead = Lead(
+        organization_id=TEST_ORG_ID,
+        vertical_id=uuid.uuid4(),
+        name="Web Lead",
+        contact_name="Asha Patel",
+        owner_user_id=TEST_USER_ID,
+        status="new",
+    )
+    db_session.add(lead)
+    await db_session.commit()
+
+    res = await async_client.post(
+        f"{BASE}/activities",
+        json={
+            "subject": {"type": "commercial.lead", "id": str(lead.id)},
+            "activity_type": "note",
+            "occurred_at": "2026-12-04T09:00:00Z",
+            "summary": "Requested brochure",
+            "follow_up": {"title": "Call Asha", "due_at": "2026-12-10T12:00:00Z"},
+            "task": {"mode": "record", "follow_up": True},
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert len(fake_delivery.recorded) == 1
+    assert fake_delivery.recorded[0]["completion"].follow_up_title == "Call Asha"
+    assert body["follow_up_task"]["title"] == "Call Asha"
+    outbox_rows = (
+        await db_session.execute(select(Outbox).where(Outbox.aggregate_id == lead.id))
+    ).scalars().all()
+    assert outbox_rows == []
+
+
+async def test_history_includes_unlinked_lead_referenced_by_customer_opportunity(async_client, db_session):
+    client = Client(
+        organization_id=TEST_ORG_ID,
+        code="CL-LEGACY-1",
+        name="Legacy Account",
+        client_type="company",
+        owner_user_id=TEST_USER_ID,
+    )
+    lead = Lead(
+        organization_id=TEST_ORG_ID,
+        vertical_id=uuid.uuid4(),
+        name="Legacy Lead",
+        contact_name="Rohan Verma",
+        client_id=None,
+        owner_user_id=TEST_USER_ID,
+        status="qualified",
+    )
+    db_session.add_all([client, lead])
+    await db_session.flush()
+    opp = Opportunity(
+        organization_id=TEST_ORG_ID,
+        client_id=client.id,
+        lead_id=lead.id,
+        name="Legacy Deal",
+        status="qualification",
+        owner_user_id=TEST_USER_ID,
+    )
+    db_session.add(opp)
+    await db_session.commit()
+
+    act_res = await async_client.post(
+        f"{BASE}/activities",
+        json={
+            "subject": {"type": "commercial.lead", "id": str(lead.id)},
+            "activity_type": "call",
+            "occurred_at": "2026-12-02T10:00:00Z",
+            "summary": "Legacy intro call",
+        },
+    )
+    assert act_res.status_code == 201, act_res.text
+
+    hist = await async_client.get(f"{BASE}/activities/history", params={"client_id": str(client.id)})
+    assert hist.status_code == 200, hist.text
+    rows = hist.json()["data"]
+    assert len(rows) == 1
+    assert rows[0]["summary"] == "Legacy intro call"
+    assert rows[0]["on"] == {"type": "commercial.lead", "id": str(lead.id), "label": "Rohan Verma"}
 
 

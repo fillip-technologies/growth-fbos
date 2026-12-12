@@ -151,6 +151,11 @@ _RECORDS = {
 }
 
 
+def _record_lead_labels(lead_rows: list, labels: dict[uuid.UUID, str]) -> None:
+    for lid, contact_name, company_name, fallback_name in lead_rows:
+        labels[lid] = contact_name or company_name or fallback_name
+
+
 class ActivityService:
     @staticmethod
     async def list_activities(
@@ -275,8 +280,7 @@ class ActivityService:
                     )
                 )
             ).all()
-            for lid, contact_name, company_name, fallback_name in lead_rows:
-                labels_by_type["commercial.lead"][lid] = contact_name or company_name or fallback_name
+            _record_lead_labels(lead_rows, labels_by_type["commercial.lead"])
 
         opp_filters = []
         if resolved_client_id is not None:
@@ -288,13 +292,25 @@ class ActivityService:
         if opp_filters:
             opp_rows = (
                 await session.execute(
-                    select(Opportunity.id, Opportunity.name).where(
+                    select(Opportunity.id, Opportunity.name, Opportunity.lead_id).where(
                         Opportunity.organization_id == org_id, or_(*opp_filters)
                     )
                 )
             ).all()
-            for oid, name in opp_rows:
+            opp_lead_ids: set[uuid.UUID] = set()
+            for oid, name, opp_lead_id in opp_rows:
                 labels_by_type["commercial.opportunity"][oid] = name
+                if opp_lead_id is not None and opp_lead_id not in labels_by_type["commercial.lead"]:
+                    opp_lead_ids.add(opp_lead_id)
+            if opp_lead_ids:
+                missing_lead_rows = (
+                    await session.execute(
+                        select(Lead.id, Lead.contact_name, Lead.company_name, Lead.name).where(
+                            Lead.organization_id == org_id, Lead.id.in_(opp_lead_ids)
+                        )
+                    )
+                ).all()
+                _record_lead_labels(missing_lead_rows, labels_by_type["commercial.lead"])
 
         contract_filters = []
         if resolved_client_id is not None:
@@ -419,7 +435,9 @@ class ActivityService:
                 if await _find_meeting_activity(session, org_id, payload.meeting_id, subject_type, payload.subject.id):
                     raise MeetingAlreadyLoggedError(payload.meeting_id) from exc
                 raise
-        if subject_type == "commercial.lead":
+        # Website logs `commercial.lead` through `tasks_for_activity` only; closing the call task
+        # and queueing the outbox follow-up is reserved for callers logging on raw `revenue.lead`.
+        if payload.subject.type == "revenue.lead":
             lead = await session.get(Lead, payload.subject.id)
             queue_linked_task_close(
                 session,
@@ -465,11 +483,24 @@ class ActivityService:
         )
 
 
+async def _update_synced_meeting(
+    session: AsyncSession, activity: Activity, data: InternalActivityCreate
+) -> tuple[ActivityResponse, bool]:
+    # Only entries created by `management.meeting` sync are overwritten on re-approval;
+    # a user's hand-logged meeting note stays intact.
+    if activity.source_type == "management.meeting":
+        activity.summary = data.summary
+        activity.outcome = data.outcome
+        await session.flush()
+    return format_activity_response(activity), False
+
+
 async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -> tuple[ActivityResponse, bool]:
     """
     An activity another service logs from one of its records (a finished delivery task or approved
-    meeting minutes). When `meeting_id` is set, an existing entry for that `(meeting_id, subject)`
-    is updated (`summary`, `outcome`) and returned as 200; otherwise created once per source.
+    meeting minutes). When `meeting_id` is set and an entry for `(meeting_id, subject)` was
+    created by `management.meeting` sync, it is updated (`summary`, `outcome`) and returned as 200;
+    a user's hand-logged entry is returned untouched as 200; otherwise created once per source.
     """
     subject_type = await _ensure_subject_exists(session, data.organization_id, data.subject.type, data.subject.id)
 
@@ -478,10 +509,7 @@ async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -
             session, data.organization_id, data.meeting_id, subject_type, data.subject.id
         )
         if existing_meeting is not None:
-            existing_meeting.summary = data.summary
-            existing_meeting.outcome = data.outcome
-            await session.flush()
-            return format_activity_response(existing_meeting), False
+            return await _update_synced_meeting(session, existing_meeting, data)
         source_type = "management.meeting"
         source_id = _meeting_source_id(data.meeting_id, subject_type, data.subject.id)
     else:
@@ -525,10 +553,7 @@ async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -
                 session, data.organization_id, data.meeting_id, subject_type, data.subject.id
             )
             if concurrent is not None:
-                concurrent.summary = data.summary
-                concurrent.outcome = data.outcome
-                await session.flush()
-                return format_activity_response(concurrent), False
+                return await _update_synced_meeting(session, concurrent, data)
         # The same source logged at the same moment by another request: that one stands.
         existing = await logged()
         if existing is None:
