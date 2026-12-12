@@ -15,6 +15,9 @@ sqlalchemy[asyncio]>=2.0.0
 aiomysql>=0.2.0
 alembic>=1.13.0
 
+# Encryption at rest (SMTP passwords)
+cryptography>=42.0.5
+
 # Testing
 pytest>=8.3.0
 pytest-asyncio>=0.24.0

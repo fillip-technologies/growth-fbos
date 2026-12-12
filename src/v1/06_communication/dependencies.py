@@ -1,6 +1,6 @@
 import secrets
 import uuid
-from typing import Annotated, Optional
+from typing import Annotated, Awaitable, Callable, Optional
 
 from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +30,30 @@ async def get_actor(
 
 
 CurrentActor = Annotated[Actor, Depends(get_actor)]
+
+
+def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold `permission`."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if not actor.has(permission):
+            raise PermissionDeniedError(permission)
+        return actor
+
+    guard.__name__ = f"require_{permission.replace('.', '_')}"
+    return guard
+
+
+def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold at least one of `permissions` (the first is named when refused)."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if not any(actor.has(permission) for permission in permissions):
+            raise PermissionDeniedError(permissions[0])
+        return actor
+
+    guard.__name__ = "require_any_of_" + "_or_".join(p.replace(".", "_") for p in permissions)
+    return guard
 
 
 async def require_org_admin(actor: CurrentActor) -> Actor:

@@ -1,4 +1,5 @@
 from database.base import Base
+from models.mail import MailAccount, MailAccountAccess, MailMessage
 from models.notification import (
     Delivery,
     DeliveryAttempt,
@@ -26,4 +27,7 @@ __all__ = [
     "NotificationPreference",
     "DeviceToken",
     "WebhookSubscription",
+    "MailAccount",
+    "MailAccountAccess",
+    "MailMessage",
 ]

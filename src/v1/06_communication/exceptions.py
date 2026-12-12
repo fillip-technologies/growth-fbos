@@ -103,3 +103,25 @@ class MailSendFailedError(CommunicationServiceError):
             "The mail server did not accept the email. Nothing was sent.",
             meta={"reason": reason[:300]},
         )
+
+
+class EncryptionUnavailableError(CommunicationServiceError):
+    """503: Mail account passwords cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ENCRYPTION_UNAVAILABLE",
+            "Mail account passwords can't be saved or used right now. Ask an administrator to set up field encryption.",
+        )
+
+
+class PeopleDirectoryUnavailableError(CommunicationServiceError):
+    """503: Identity could not be reached to load people or names."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_DIRECTORY_UNAVAILABLE",
+            "The list of people can't be loaded right now. Try again shortly.",
+        )
