@@ -934,16 +934,25 @@ async def remove_grant(
     await session.commit()
 
     if my_level != "manage":
-        manager_user_ids = _active_user_manager_ids(
-            grants,
-            now,
-            exclude_user_id=actor.user_id,
-            exclude_grant_id=target.id,
+        recipient_ids = list(
+            dict.fromkeys(
+                _active_user_manager_ids(
+                    grants,
+                    now,
+                    exclude_user_id=actor.user_id,
+                    exclude_grant_id=target.id,
+                )
+                + (
+                    [target.principal_id]
+                    if target.principal_type == "user" and target.principal_id != actor.user_id
+                    else []
+                )
+            )
         )
-        if manager_user_ids:
+        if recipient_ids:
             notification_client.notify(
                 actor.organization_id,
-                manager_user_ids,
+                recipient_ids,
                 event_type="assets.vault.sharing_changed",
                 title=f"Sharing changed on {row.name}",
                 body=f"{actor.name} removed {target.level} access ({target.principal_type}) on {row.name}.",

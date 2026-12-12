@@ -936,7 +936,7 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         await notification_client.drain()
         assert len(sent_notifications) == 2
         n_rem = sent_notifications[1]
-        assert n_rem["recipient_user_ids"] == [str(ALICE)]
+        assert set(n_rem["recipient_user_ids"]) == {str(ALICE), str(CAROL)}
         assert n_rem["title"] == "Sharing changed on GitHub Deploy Key"
         assert "Bob Security" in n_rem["body"]
         assert "user" in n_rem["body"]
@@ -966,6 +966,30 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         assert (await admin_client.delete(f"{BASE}/secrets/{sid}/grants/{dave_grant.json()['id']}")).status_code == 204
         await notification_client.drain()
         assert len(sent_notifications) == 2
+
+        # R8: When an org_unit holds the only other manage grant, removing the creator's user grant
+        # still notifies the removed user.
+        unit_mgr_grant = await admin_client.post(
+            f"{BASE}/secrets/{sid}/grants",
+            json={"principal_type": "org_unit", "principal_id": str(UNIT_ENG), "level": "manage"},
+        )
+        assert unit_mgr_grant.status_code == 201
+        bob_mgr = vault_env["as_actor"](
+            _actor(BOB, permissions.VAULT_READ, permissions.VAULT_MANAGE, name="Bob Security")
+        )
+        alice_grants = (await bob_mgr.get(f"{BASE}/secrets/{sid}/grants")).json()
+        alice_grant_id = next(
+            g["id"] for g in alice_grants if g["principal_type"] == "user" and g["principal_id"] == str(ALICE)
+        )
+        assert (await bob_mgr.delete(f"{BASE}/secrets/{sid}/grants/{alice_grant_id}")).status_code == 204
+        await notification_client.drain()
+        assert len(sent_notifications) == 3
+        n_creator = sent_notifications[2]
+        assert n_creator["recipient_user_ids"] == [str(ALICE)]
+        assert n_creator["title"] == "Sharing changed on GitHub Deploy Key"
+        assert "Bob Security" in n_creator["body"]
+        assert "manage" in n_creator["body"]
+        assert secret_val not in json.dumps(n_creator)
     finally:
         notification_client.stop()
         await notification_client.drain()
