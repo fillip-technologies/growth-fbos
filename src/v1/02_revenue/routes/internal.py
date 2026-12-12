@@ -55,7 +55,6 @@ async def log_activity_from_source(payload: InternalActivityCreate, session: Dat
     activity, created = await log_from_source(session, payload)
     if not created:
         response.status_code = status.HTTP_200_OK
-        return activity
     await session.commit()
     return activity
 

@@ -1030,3 +1030,26 @@ class CampaignNotFoundError(RevenueServiceError):
     def __init__(self, campaign_id: Optional[str] = None) -> None:
         msg = f"Campaign '{campaign_id}' not found" if campaign_id else "Campaign not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "CAMPAIGN_NOT_FOUND", msg)
+
+
+class MeetingAlreadyLoggedError(RevenueServiceError):
+    """409: This meeting has already been logged as an activity on this record."""
+
+    def __init__(self, meeting_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MEETING_ALREADY_LOGGED",
+            "This meeting is already on this record's history.",
+            meta={"meeting_id": str(meeting_id)},
+        )
+
+
+class HistoryTargetInvalidError(RevenueServiceError):
+    """422: Unified activity history requires exactly one anchor id."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VALIDATION_ERROR",
+            "Provide exactly one of client_id, lead_id, opportunity_id, or contract_id.",
+        )

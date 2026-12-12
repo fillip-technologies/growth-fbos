@@ -17,7 +17,12 @@ class Activity(Base):
 
     __tablename__ = "activities"
     # One activity per record another service logs it from (a delivery task): a resend finds it.
-    __table_args__ = (UniqueConstraint("organization_id", "source_type", "source_id", name="uq_activities_source"),)
+    # One activity per meeting per subject record: manual logging refuses a second entry, while
+    # internal meeting approval sync updates the existing record. NULLs never clash in MySQL/SQLite.
+    __table_args__ = (
+        UniqueConstraint("organization_id", "source_type", "source_id", name="uq_activities_source"),
+        UniqueConstraint("organization_id", "meeting_id", "subject_type", "subject_id", name="uq_activities_meeting_subject"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
@@ -33,6 +38,8 @@ class Activity(Base):
     # Added by the migration `a7d3c9e1f5b2`.
     source_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     source_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # Linked Management meeting (manual log or approved minutes sync).
+    meeting_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     # A call's details (POST /leads/{id}/calls, or a follow-up on any activity). Added by the
     # migration `f3a9c1e7b5d2`.
     requirements: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

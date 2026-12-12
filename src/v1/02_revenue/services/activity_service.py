@@ -2,14 +2,16 @@ from datetime import datetime, timezone
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
     ClientNotFoundError,
     ContractNotFoundError,
+    HistoryTargetInvalidError,
     LeadNotFoundError,
+    MeetingAlreadyLoggedError,
     OpportunityNotFoundError,
     SubjectTypeUnsupportedError,
 )
@@ -19,8 +21,9 @@ from models.contract import Contract
 from models.lead import Lead
 from models.opportunity import Opportunity
 from schemas.activity import (
-    ActivityLogged,
     ActivityCreate,
+    ActivityHistoryItem,
+    ActivityLogged,
     ActivityResponse,
     ActivitySource,
     InternalActivityCreate,
@@ -49,6 +52,7 @@ def format_activity_response(act: Activity) -> ActivityResponse:
         occurred_at=act.occurred_at,
         summary=act.summary or "",
         outcome=act.outcome,
+        meeting_id=act.meeting_id,
         owner=UserRef(id=act.owner_user_id, name="Activity Owner"),
         source=ActivitySource(type=act.source_type, id=act.source_id) if act.source_type and act.source_id else None,
         requirements=act.requirements,
@@ -107,6 +111,31 @@ async def _ensure_subject_exists(
     return subject_type
 
 
+async def _find_meeting_activity(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    meeting_id: uuid.UUID,
+    subject_type: str,
+    subject_id: uuid.UUID,
+) -> Optional[Activity]:
+    found = await session.execute(
+        select(Activity).where(
+            Activity.organization_id == org_id,
+            Activity.meeting_id == meeting_id,
+            Activity.subject_type == subject_type,
+            Activity.subject_id == subject_id,
+        )
+    )
+    return found.scalars().first()
+
+
+def _meeting_source_id(meeting_id: uuid.UUID, subject_type: str, subject_id: uuid.UUID) -> uuid.UUID:
+    # `(organization_id, source_type, source_id)` is unique per organization, and an approved meeting
+    # can feed both a sales record and its customer; hashing `(subject_type, subject_id)` onto
+    # `meeting_id` gives each target record its own deterministic source id.
+    return uuid.uuid5(meeting_id, f"{subject_type}:{subject_id}")
+
+
 # Other services name revenue's records `revenue.*`; activities keep the timeline's `commercial.*`.
 _TIMELINE_SUBJECTS = {
     "revenue.lead": "commercial.lead",
@@ -157,6 +186,192 @@ class ActivityService:
         )
 
     @staticmethod
+    async def list_history(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        client_id: Optional[uuid.UUID] = None,
+        lead_id: Optional[uuid.UUID] = None,
+        opportunity_id: Optional[uuid.UUID] = None,
+        contract_id: Optional[uuid.UUID] = None,
+        limit: int = 25,
+        cursor: Optional[str] = None,
+    ) -> PageResponse[ActivityHistoryItem]:
+        provided = sum(x is not None for x in (client_id, lead_id, opportunity_id, contract_id))
+        if provided != 1:
+            raise HistoryTargetInvalidError()
+
+        resolved_client_id: Optional[uuid.UUID] = None
+        seed_lead_ids: set[uuid.UUID] = set()
+        seed_opp_ids: set[uuid.UUID] = set()
+        seed_contract_ids: set[uuid.UUID] = set()
+
+        if client_id is not None:
+            exists_id = await session.scalar(
+                select(Client.id).where(Client.id == client_id, Client.organization_id == org_id)
+            )
+            if exists_id is None:
+                raise ClientNotFoundError(str(client_id))
+            resolved_client_id = client_id
+        elif lead_id is not None:
+            lead_row = (
+                await session.execute(
+                    select(Lead.id, Lead.client_id).where(Lead.id == lead_id, Lead.organization_id == org_id)
+                )
+            ).first()
+            if lead_row is None:
+                raise LeadNotFoundError(str(lead_id))
+            seed_lead_ids.add(lead_row[0])
+            resolved_client_id = lead_row[1]
+        elif opportunity_id is not None:
+            opp_row = (
+                await session.execute(
+                    select(Opportunity.id, Opportunity.client_id).where(
+                        Opportunity.id == opportunity_id, Opportunity.organization_id == org_id
+                    )
+                )
+            ).first()
+            if opp_row is None:
+                raise OpportunityNotFoundError(str(opportunity_id))
+            seed_opp_ids.add(opp_row[0])
+            resolved_client_id = opp_row[1]
+        elif contract_id is not None:
+            contract_row = (
+                await session.execute(
+                    select(Contract.id, Contract.client_id).where(
+                        Contract.id == contract_id, Contract.organization_id == org_id
+                    )
+                )
+            ).first()
+            if contract_row is None:
+                raise ContractNotFoundError(str(contract_id))
+            seed_contract_ids.add(contract_row[0])
+            resolved_client_id = contract_row[1]
+
+        # Batch-load every record in the sale chain and its label (one query per table).
+        labels_by_type: dict[str, dict[uuid.UUID, str]] = {
+            "commercial.client": {},
+            "commercial.lead": {},
+            "commercial.opportunity": {},
+            "commercial.contract": {},
+        }
+
+        if resolved_client_id is not None:
+            client_name = await session.scalar(
+                select(Client.name).where(Client.id == resolved_client_id, Client.organization_id == org_id)
+            )
+            if client_name:
+                labels_by_type["commercial.client"][resolved_client_id] = client_name
+
+        lead_filters = []
+        if resolved_client_id is not None:
+            lead_filters.append(Lead.client_id == resolved_client_id)
+        if seed_lead_ids:
+            lead_filters.append(Lead.id.in_(seed_lead_ids))
+        if lead_filters:
+            lead_rows = (
+                await session.execute(
+                    select(Lead.id, Lead.contact_name, Lead.company_name, Lead.name).where(
+                        Lead.organization_id == org_id, or_(*lead_filters)
+                    )
+                )
+            ).all()
+            for lid, contact_name, company_name, fallback_name in lead_rows:
+                labels_by_type["commercial.lead"][lid] = contact_name or company_name or fallback_name
+
+        opp_filters = []
+        if resolved_client_id is not None:
+            opp_filters.append(Opportunity.client_id == resolved_client_id)
+        if labels_by_type["commercial.lead"]:
+            opp_filters.append(Opportunity.lead_id.in_(labels_by_type["commercial.lead"].keys()))
+        if seed_opp_ids:
+            opp_filters.append(Opportunity.id.in_(seed_opp_ids))
+        if opp_filters:
+            opp_rows = (
+                await session.execute(
+                    select(Opportunity.id, Opportunity.name).where(
+                        Opportunity.organization_id == org_id, or_(*opp_filters)
+                    )
+                )
+            ).all()
+            for oid, name in opp_rows:
+                labels_by_type["commercial.opportunity"][oid] = name
+
+        contract_filters = []
+        if resolved_client_id is not None:
+            contract_filters.append(Contract.client_id == resolved_client_id)
+        if labels_by_type["commercial.opportunity"]:
+            contract_filters.append(Contract.opportunity_id.in_(labels_by_type["commercial.opportunity"].keys()))
+        if seed_contract_ids:
+            contract_filters.append(Contract.id.in_(seed_contract_ids))
+        if contract_filters:
+            contract_rows = (
+                await session.execute(
+                    select(Contract.id, Contract.contract_no).where(
+                        Contract.organization_id == org_id, or_(*contract_filters)
+                    )
+                )
+            ).all()
+            for cid, contract_no in contract_rows:
+                labels_by_type["commercial.contract"][cid] = contract_no
+
+        conditions = []
+        if resolved_client_id is not None:
+            conditions.append(
+                and_(
+                    Activity.subject_type.in_(("commercial.client", "client")),
+                    Activity.subject_id == resolved_client_id,
+                )
+            )
+        if labels_by_type["commercial.lead"]:
+            conditions.append(
+                and_(
+                    Activity.subject_type == "commercial.lead",
+                    Activity.subject_id.in_(labels_by_type["commercial.lead"].keys()),
+                )
+            )
+        if labels_by_type["commercial.opportunity"]:
+            conditions.append(
+                and_(
+                    Activity.subject_type == "commercial.opportunity",
+                    Activity.subject_id.in_(labels_by_type["commercial.opportunity"].keys()),
+                )
+            )
+        if labels_by_type["commercial.contract"]:
+            conditions.append(
+                and_(
+                    Activity.subject_type == "commercial.contract",
+                    Activity.subject_id.in_(labels_by_type["commercial.contract"].keys()),
+                )
+            )
+
+        if not conditions:
+            return PageResponse(data=[], page=PageMeta(next_cursor=None, has_more=False, limit=limit))
+
+        query = select(Activity).where(Activity.organization_id == org_id, or_(*conditions))
+        query = _apply_activity_cursor(query, cursor)
+        query = query.order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit + 1)
+        rows = list((await session.execute(query)).scalars().all())
+        has_more = len(rows) > limit
+        data_rows = rows[:limit]
+        next_cursor = _next_activity_cursor(data_rows, has_more)
+
+        items: list[ActivityHistoryItem] = []
+        for act in data_rows:
+            norm_type = "commercial.client" if act.subject_type == "client" else act.subject_type
+            label = labels_by_type.get(norm_type, {}).get(act.subject_id)
+            items.append(
+                ActivityHistoryItem(
+                    **format_activity_response(act).model_dump(),
+                    on=SubjectRef(type=norm_type, id=act.subject_id, label=label),
+                )
+            )
+
+        return PageResponse(
+            data=items,
+            page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+        )
+
+    @staticmethod
     async def log_activity(
         session: AsyncSession,
         org_id: uuid.UUID,
@@ -170,6 +385,9 @@ class ActivityService:
         one already done, and the follow-up task; the activity names that task as its source.
         """
         subject_type = await _ensure_subject_exists(session, org_id, payload.subject.type, payload.subject.id)
+        if payload.meeting_id is not None:
+            if await _find_meeting_activity(session, org_id, payload.meeting_id, subject_type, payload.subject.id):
+                raise MeetingAlreadyLoggedError(payload.meeting_id)
         tasks = ActivityTaskResult()
         if has_tasks(subject_type):
             about = ActivityForTask(
@@ -188,10 +406,19 @@ class ActivityService:
         activity.occurred_at = _naive_utc(payload.occurred_at)
         activity.summary = payload.summary
         activity.outcome = payload.outcome
+        activity.meeting_id = payload.meeting_id
         # The follow-up is kept on the activity: what to do next, and by when.
         if payload.follow_up:
             activity.next_action = payload.follow_up.title
             activity.follow_up_on = _naive_utc(payload.follow_up.due_at).date()
+        if payload.meeting_id is not None:
+            try:
+                async with session.begin_nested():
+                    await session.flush()
+            except IntegrityError as exc:
+                if await _find_meeting_activity(session, org_id, payload.meeting_id, subject_type, payload.subject.id):
+                    raise MeetingAlreadyLoggedError(payload.meeting_id) from exc
+                raise
         if subject_type == "commercial.lead":
             lead = await session.get(Lead, payload.subject.id)
             queue_linked_task_close(
@@ -240,25 +467,42 @@ class ActivityService:
 
 async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -> tuple[ActivityResponse, bool]:
     """
-    An activity another service logs from one of its records (a finished delivery task), once:
-    the same source again returns the activity already logged. The subject must be a lead,
-    opportunity or contract of the organization. Returns the activity and whether it is new.
+    An activity another service logs from one of its records (a finished delivery task or approved
+    meeting minutes). When `meeting_id` is set, an existing entry for that `(meeting_id, subject)`
+    is updated (`summary`, `outcome`) and returned as 200; otherwise created once per source.
     """
     subject_type = await _ensure_subject_exists(session, data.organization_id, data.subject.type, data.subject.id)
+
+    if data.meeting_id is not None:
+        existing_meeting = await _find_meeting_activity(
+            session, data.organization_id, data.meeting_id, subject_type, data.subject.id
+        )
+        if existing_meeting is not None:
+            existing_meeting.summary = data.summary
+            existing_meeting.outcome = data.outcome
+            await session.flush()
+            return format_activity_response(existing_meeting), False
+        source_type = "management.meeting"
+        source_id = _meeting_source_id(data.meeting_id, subject_type, data.subject.id)
+    else:
+        source_type = data.source.type
+        source_id = data.source.id
 
     async def logged() -> Optional[Activity]:
         found = await session.execute(
             select(Activity).where(
                 Activity.organization_id == data.organization_id,
-                Activity.source_type == data.source.type,
-                Activity.source_id == data.source.id,
+                Activity.source_type == source_type,
+                Activity.source_id == source_id,
             )
         )
         return found.scalars().first()
 
-    existing = await logged()
-    if existing is not None:
-        return format_activity_response(existing), False
+    if data.meeting_id is None:
+        existing = await logged()
+        if existing is not None:
+            return format_activity_response(existing), False
+
     activity = Activity(
         organization_id=data.organization_id,
         subject_type=subject_type,
@@ -268,13 +512,23 @@ async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -
         occurred_at=_naive_utc(data.occurred_at),
         summary=data.summary,
         outcome=data.outcome,
-        source_type=data.source.type,
-        source_id=data.source.id,
+        meeting_id=data.meeting_id,
+        source_type=source_type,
+        source_id=source_id,
     )
     try:
         async with session.begin_nested():
             session.add(activity)
     except IntegrityError:
+        if data.meeting_id is not None:
+            concurrent = await _find_meeting_activity(
+                session, data.organization_id, data.meeting_id, subject_type, data.subject.id
+            )
+            if concurrent is not None:
+                concurrent.summary = data.summary
+                concurrent.outcome = data.outcome
+                await session.flush()
+                return format_activity_response(concurrent), False
         # The same source logged at the same moment by another request: that one stands.
         existing = await logged()
         if existing is None:

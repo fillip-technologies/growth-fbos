@@ -111,6 +111,7 @@ TAX_ROUTES = [
     ("PUT", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_WRITE),
     ("GET", "/client-imports/format", permissions.CLIENT_IMPORT),
     ("POST", "/client-imports", permissions.CLIENT_IMPORT),
+    ("GET", f"/activities/history?client_id={SOME_ID}", "revenue.activity.read"),
 ]
 
 
