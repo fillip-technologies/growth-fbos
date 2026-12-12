@@ -9,7 +9,8 @@ Record-level rules live here on top of `management.meeting.*` permissions:
 """
 
 import base64
-from datetime import date, datetime, time, timezone
+import calendar
+from datetime import date, datetime, time, timedelta, timezone
 import logging
 from typing import Any, Optional
 import uuid
@@ -31,6 +32,7 @@ from exceptions import (
     MeetingDecisionNotFoundError,
     MeetingMinutesNotFoundError,
     MeetingNotFoundError,
+    MeetingSeriesNotFoundError,
     MinutesIncompleteError,
     MinutesLockedError,
     NotChairError,
@@ -68,6 +70,11 @@ from schemas.meeting import (
     MeetingDecisionResponse,
     MeetingDetailResponse,
     MeetingMinutesVersionResponse,
+    MeetingSeriesCreate,
+    MeetingSeriesCreateResponse,
+    MeetingSeriesNextInput,
+    MeetingSeriesResponse,
+    MeetingSeriesUpdate,
     MeetingSummaryResponse,
     MeetingUpdate,
     MinutesActionResponse,
@@ -1678,6 +1685,58 @@ async def update_own_action_item(
     return await _action_item_response(session, item, directory)
 
 
+async def _action_item_summary_rows(
+    session: AsyncSession,
+    rows: list[tuple[MeetingActionItem, Meeting]],
+    directory: Directory,
+) -> list[MeetingActionItemSummaryResponse]:
+    users = await directory.users([item.owner_user_id for item, _ in rows])
+    attendee_ids = [item.owner_attendee_id for item, _ in rows if item.owner_attendee_id is not None]
+    guests: dict[uuid.UUID, MeetingAttendee] = {}
+    if attendee_ids:
+        guests = {
+            row.id: row
+            for row in (
+                await session.execute(select(MeetingAttendee).where(MeetingAttendee.id.in_(attendee_ids)))
+            )
+            .scalars()
+            .all()
+        }
+
+    items: list[MeetingActionItemSummaryResponse] = []
+    for item, meeting in rows:
+        owner_ref = users.get(item.owner_user_id) if item.owner_user_id else None
+        owner_name = owner_ref.name if owner_ref else None
+        if owner_name is None and item.owner_attendee_id and item.owner_attendee_id in guests:
+            guest = guests[item.owner_attendee_id]
+            owner_name = guest.external_name or guest.external_email
+        items.append(
+            MeetingActionItemSummaryResponse(
+                id=item.id,
+                meeting_id=item.meeting_id,
+                agenda_item_id=item.agenda_item_id,
+                decision_id=item.decision_id,
+                description=item.description,
+                owner_user_id=item.owner_user_id,
+                owner=owner_ref,
+                owner_attendee_id=item.owner_attendee_id,
+                owner_name=owner_name,
+                due_on=item.due_on,
+                priority=item.priority,
+                status=item.status,
+                closure_note=item.closure_note,
+                delivery_task_id=item.delivery_task_id,
+                task_sync=item.task_sync,
+                created_at=_as_utc(item.created_at),
+                meeting_code=meeting.code,
+                meeting_title=meeting.title,
+                meeting_status=meeting.status,
+                meeting_starts_at=_as_utc(meeting.starts_at),
+            )
+        )
+    return items
+
+
 async def list_action_items(
     session: AsyncSession,
     actor: Actor,
@@ -1737,51 +1796,7 @@ async def list_action_items(
     has_more = len(rows) > limit
     rows = rows[:limit]
     next_cursor = encode_cursor({"offset": offset + limit}) if has_more and rows else None
-
-    users = await directory.users([item.owner_user_id for item, _ in rows])
-    attendee_ids = [item.owner_attendee_id for item, _ in rows if item.owner_attendee_id is not None]
-    guests: dict[uuid.UUID, MeetingAttendee] = {}
-    if attendee_ids:
-        guests = {
-            row.id: row
-            for row in (
-                await session.execute(select(MeetingAttendee).where(MeetingAttendee.id.in_(attendee_ids)))
-            )
-            .scalars()
-            .all()
-        }
-
-    items: list[MeetingActionItemSummaryResponse] = []
-    for item, meeting in rows:
-        owner_ref = users.get(item.owner_user_id) if item.owner_user_id else None
-        owner_name = owner_ref.name if owner_ref else None
-        if owner_name is None and item.owner_attendee_id and item.owner_attendee_id in guests:
-            guest = guests[item.owner_attendee_id]
-            owner_name = guest.external_name or guest.external_email
-        items.append(
-            MeetingActionItemSummaryResponse(
-                id=item.id,
-                meeting_id=item.meeting_id,
-                agenda_item_id=item.agenda_item_id,
-                decision_id=item.decision_id,
-                description=item.description,
-                owner_user_id=item.owner_user_id,
-                owner=owner_ref,
-                owner_attendee_id=item.owner_attendee_id,
-                owner_name=owner_name,
-                due_on=item.due_on,
-                priority=item.priority,
-                status=item.status,
-                closure_note=item.closure_note,
-                delivery_task_id=item.delivery_task_id,
-                task_sync=item.task_sync,
-                created_at=_as_utc(item.created_at),
-                meeting_code=meeting.code,
-                meeting_title=meeting.title,
-                meeting_status=meeting.status,
-                meeting_starts_at=_as_utc(meeting.starts_at),
-            )
-        )
+    items = await _action_item_summary_rows(session, [(item, m) for item, m in rows], directory)
     return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))
 
 
@@ -2422,3 +2437,449 @@ async def check_subject_access(
         organization_id=meeting.organization_id,
         label=f"{meeting.code}: {meeting.title}",
     )
+
+
+# --- Recurring series & matters arising (Group D) ----------------------------
+
+
+def _next_occurrence_window(series: MeetingSeries, prev_meeting: Meeting) -> tuple[datetime, datetime]:
+    prev_start = _as_utc(prev_meeting.starts_at)
+    prev_end = _as_utc(prev_meeting.ends_at)
+    duration = prev_end - prev_start
+    prev_date = prev_start.date()
+
+    if series.frequency == "weekly":
+        target_weekday = series.weekday if series.weekday is not None else prev_date.weekday()
+        week_start = prev_date - timedelta(days=prev_date.weekday())
+        next_date = week_start + timedelta(weeks=series.interval, days=target_weekday)
+    elif series.frequency == "monthly":
+        target_day = series.day_of_month if series.day_of_month is not None else prev_date.day
+        zero_month = (prev_date.year * 12 + (prev_date.month - 1)) + series.interval
+        next_year, next_month_zero = divmod(zero_month, 12)
+        next_month = next_month_zero + 1
+        last_day = calendar.monthrange(next_year, next_month)[1]
+        next_date = date(next_year, next_month, min(target_day, last_day))
+    else:
+        raise ValidationFailedError("frequency", f"Unsupported series frequency '{series.frequency}'.")
+
+    next_start = datetime.combine(next_date, prev_start.timetz())
+    return next_start, next_start + duration
+
+
+def _series_visibility_filter(actor: Actor):
+    return or_(
+        MeetingSeries.created_by == actor.user_id,
+        MeetingSeries.default_chair_user_id == actor.user_id,
+        MeetingSeries.default_minute_taker_user_id == actor.user_id,
+        exists(
+            select(1)
+            .select_from(Meeting)
+            .join(MeetingAttendee, MeetingAttendee.meeting_id == Meeting.id)
+            .where(
+                Meeting.series_id == MeetingSeries.id,
+                or_(
+                    Meeting.organizer_user_id == actor.user_id,
+                    Meeting.chair_user_id == actor.user_id,
+                    Meeting.minute_taker_user_id == actor.user_id,
+                    MeetingAttendee.user_id == actor.user_id,
+                ),
+            )
+        ),
+    )
+
+
+async def _load_visible_series(session: AsyncSession, actor: Actor, series_id: uuid.UUID) -> MeetingSeries:
+    series = await get_in_org(
+        session,
+        MeetingSeries,
+        series_id,
+        actor.organization_id,
+        MeetingSeriesNotFoundError(str(series_id)),
+    )
+    if actor.has(permissions.MEETING_MANAGE):
+        return series
+    visible = (
+        await session.execute(
+            select(MeetingSeries.id).where(MeetingSeries.id == series.id, _series_visibility_filter(actor))
+        )
+    ).scalar_one_or_none()
+    if visible is None:
+        raise MeetingSeriesNotFoundError(str(series_id))
+    return series
+
+
+async def _latest_series_meeting(session: AsyncSession, series_id: uuid.UUID) -> Optional[Meeting]:
+    latest = (
+        await session.execute(
+            select(Meeting)
+            .where(Meeting.series_id == series_id, Meeting.status != "cancelled")
+            .order_by(Meeting.starts_at.desc(), Meeting.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest is not None:
+        return latest
+    return (
+        await session.execute(
+            select(Meeting)
+            .where(Meeting.series_id == series_id)
+            .order_by(Meeting.starts_at.desc(), Meeting.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _build_series_responses(
+    session: AsyncSession, rows: list[MeetingSeries], directory: Directory
+) -> list[MeetingSeriesResponse]:
+    if not rows:
+        return []
+    series_ids = [s.id for s in rows]
+    counts: dict[uuid.UUID, int] = {
+        sid: count
+        for sid, count in (
+            await session.execute(
+                select(Meeting.series_id, func.count(Meeting.id))
+                .where(Meeting.series_id.in_(series_ids))
+                .group_by(Meeting.series_id)
+            )
+        ).all()
+    }
+    users = await directory.users(
+        [
+            uid
+            for s in rows
+            for uid in (s.default_chair_user_id, s.default_minute_taker_user_id, s.created_by)
+        ]
+    )
+    items: list[MeetingSeriesResponse] = []
+    for series in rows:
+        next_starts_at: Optional[datetime] = None
+        if series.is_active:
+            latest = await _latest_series_meeting(session, series.id)
+            if latest is not None:
+                cand_start, _ = _next_occurrence_window(series, latest)
+                if series.ends_on is None or cand_start.date() <= series.ends_on:
+                    next_starts_at = cand_start
+        items.append(
+            MeetingSeriesResponse(
+                id=series.id,
+                title=series.title,
+                kind=series.kind,
+                frequency=series.frequency,
+                interval=series.interval,
+                weekday=series.weekday,
+                day_of_month=series.day_of_month,
+                ends_on=series.ends_on,
+                default_chair_user_id=series.default_chair_user_id,
+                default_chair=users[series.default_chair_user_id],
+                default_minute_taker_user_id=series.default_minute_taker_user_id,
+                default_minute_taker=(
+                    users.get(series.default_minute_taker_user_id) if series.default_minute_taker_user_id else None
+                ),
+                default_attendees=[AttendeeInput.model_validate(a) for a in (series.default_attendees or [])],
+                is_active=series.is_active,
+                created_by=series.created_by,
+                creator=users[series.created_by],
+                meeting_count=counts.get(series.id, 0),
+                next_starts_at=next_starts_at,
+                created_at=_as_utc(series.created_at),
+                updated_at=_as_utc(series.updated_at),
+            )
+        )
+    return items
+
+
+async def list_series(
+    session: AsyncSession,
+    actor: Actor,
+    directory: Directory,
+    *,
+    is_active: Optional[bool] = None,
+    limit: int = 25,
+    cursor: Optional[str] = None,
+) -> PageResponse[MeetingSeriesResponse]:
+    query = select(MeetingSeries).where(MeetingSeries.organization_id == actor.organization_id)
+    if not actor.has(permissions.MEETING_MANAGE):
+        query = query.where(_series_visibility_filter(actor))
+    if is_active is not None:
+        query = query.where(MeetingSeries.is_active == is_active)
+
+    offset = 0
+    if cursor:
+        raw_offset = decode_cursor(cursor).get("offset")
+        if isinstance(raw_offset, int) and raw_offset >= 0:
+            offset = raw_offset
+
+    rows = list(
+        (
+            await session.execute(
+                query.order_by(MeetingSeries.created_at.desc(), MeetingSeries.id.desc())
+                .offset(offset)
+                .limit(limit + 1)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = encode_cursor({"offset": offset + limit}) if has_more and rows else None
+    items = await _build_series_responses(session, rows, directory)
+    return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))
+
+
+async def create_series(
+    session: AsyncSession,
+    actor: Actor,
+    payload: MeetingSeriesCreate,
+    directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
+) -> MeetingSeriesCreateResponse:
+    org_id = actor.organization_id
+    starts_at_utc = _as_utc(payload.starts_at)
+    ends_at_utc = _as_utc(payload.ends_at)
+    _canonical_attendees(payload.default_chair_user_id, payload.default_minute_taker_user_id, payload.default_attendees)
+
+    weekday = (
+        payload.weekday
+        if payload.weekday is not None
+        else (starts_at_utc.weekday() if payload.frequency == "weekly" else None)
+    )
+    day_of_month = (
+        payload.day_of_month
+        if payload.day_of_month is not None
+        else (starts_at_utc.day if payload.frequency == "monthly" else None)
+    )
+    series = MeetingSeries(
+        organization_id=org_id,
+        title=payload.title,
+        kind=payload.kind,
+        frequency=payload.frequency,
+        interval=payload.interval,
+        weekday=weekday,
+        day_of_month=day_of_month,
+        ends_on=payload.ends_on,
+        default_chair_user_id=payload.default_chair_user_id,
+        default_minute_taker_user_id=payload.default_minute_taker_user_id,
+        default_attendees=_series_attendees_json(payload.default_attendees),
+        is_active=True,
+        created_by=actor.user_id,
+    )
+    session.add(series)
+    await session.flush()
+
+    meeting_payload = MeetingCreate(
+        title=payload.title,
+        kind=payload.kind,
+        starts_at=starts_at_utc,
+        ends_at=ends_at_utc,
+        location=payload.location,
+        meeting_link=payload.meeting_link,
+        chair_user_id=payload.default_chair_user_id,
+        minute_taker_user_id=payload.default_minute_taker_user_id,
+        client_id=payload.client_id,
+        related_type=payload.related_type,
+        related_id=payload.related_id,
+        purpose=payload.purpose,
+        attendees=payload.default_attendees,
+        agenda=payload.agenda,
+    )
+    meeting = await _insert_meeting_with_code(
+        session,
+        org_id,
+        series.id,
+        meeting_payload,
+        starts_at_utc,
+        ends_at_utc,
+        actor.user_id,
+    )
+    attendees = await _apply_attendees(session, org_id, meeting, payload.default_attendees)
+    if payload.agenda:
+        await _apply_agenda(session, org_id, meeting, payload.agenda)
+
+    if communication_client is not None:
+        event_type = "management.meeting.scheduled.v1"
+        await communication_client.send_notification(
+            organization_id=org_id,
+            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            event_type=event_type,
+            title=f"Meeting scheduled: {meeting.title}",
+            body=f"{meeting.code} on {starts_at_utc:%d %b %Y %H:%M} UTC",
+            action_url=f"/meetings/{meeting.id}",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, "scheduled"),
+        )
+
+    first_detail = await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+    series_resp = (await _build_series_responses(session, [series], directory))[0]
+    return MeetingSeriesCreateResponse(**series_resp.model_dump(), first_meeting=first_detail)
+
+
+async def update_series(
+    session: AsyncSession,
+    actor: Actor,
+    series_id: uuid.UUID,
+    payload: MeetingSeriesUpdate,
+    directory: Directory,
+) -> MeetingSeriesResponse:
+    series = await _load_visible_series(session, actor, series_id)
+    if not actor.has(permissions.MEETING_MANAGE) and actor.user_id != series.created_by:
+        raise PermissionDeniedError(
+            permissions.MEETING_MANAGE,
+            "Only the series creator or a meeting manager may update this series.",
+        )
+
+    changes = payload.model_dump(exclude_unset=True)
+    next_freq = changes.get("frequency", series.frequency)
+    next_weekday = changes["weekday"] if "weekday" in changes else series.weekday
+    next_dom = changes["day_of_month"] if "day_of_month" in changes else series.day_of_month
+
+    if next_freq == "weekly":
+        if "day_of_month" in changes and changes["day_of_month"] is not None:
+            raise ValidationFailedError("day_of_month", "day_of_month is only valid for monthly series.")
+        if "frequency" in changes and "day_of_month" not in changes:
+            changes["day_of_month"] = None
+        next_dom = changes.get("day_of_month", None)
+    elif next_freq == "monthly":
+        if "weekday" in changes and changes["weekday"] is not None:
+            raise ValidationFailedError("weekday", "weekday is only valid for weekly series.")
+        if "frequency" in changes and "weekday" not in changes:
+            changes["weekday"] = None
+        next_weekday = changes.get("weekday", None)
+
+    next_chair = changes.get("default_chair_user_id", series.default_chair_user_id)
+    next_taker = changes.get("default_minute_taker_user_id", series.default_minute_taker_user_id)
+    if "default_attendees" in changes:
+        attendee_inputs = payload.default_attendees or []
+        _canonical_attendees(next_chair, next_taker, attendee_inputs)
+        changes["default_attendees"] = _series_attendees_json(attendee_inputs)
+    elif "default_chair_user_id" in changes or "default_minute_taker_user_id" in changes:
+        existing_inputs = [AttendeeInput.model_validate(a) for a in (series.default_attendees or [])]
+        _canonical_attendees(next_chair, next_taker, existing_inputs)
+
+    for field_name, value in changes.items():
+        setattr(series, field_name, value)
+    await session.flush()
+    return (await _build_series_responses(session, [series], directory))[0]
+
+
+async def create_next_series_meeting(
+    session: AsyncSession,
+    actor: Actor,
+    series_id: uuid.UUID,
+    payload: Optional[MeetingSeriesNextInput],
+    directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
+) -> MeetingDetailResponse:
+    series = await _load_visible_series(session, actor, series_id)
+    if not series.is_active:
+        raise InvalidStateTransitionError("meeting series", "inactive", "create next meeting for")
+
+    latest = await _latest_series_meeting(session, series.id)
+    if latest is None:
+        raise InvalidStateTransitionError("meeting series", "empty", "create next meeting for")
+
+    calc_start, calc_end = _next_occurrence_window(series, latest)
+    next_start = _as_utc(payload.starts_at) if payload and payload.starts_at is not None else calc_start
+    next_end = _as_utc(payload.ends_at) if payload and payload.ends_at is not None else (
+        calc_end if (payload is None or payload.starts_at is None) else next_start + (_as_utc(latest.ends_at) - _as_utc(latest.starts_at))
+    )
+    if next_end <= next_start:
+        raise ValidationFailedError("ends_at", "ends_at must be after starts_at.")
+    if series.ends_on is not None and next_start.date() > series.ends_on:
+        raise ValidationFailedError(
+            "ends_on",
+            f"Next occurrence {next_start.date().isoformat()} is past series end date {series.ends_on.isoformat()}.",
+        )
+
+    attendee_inputs = [AttendeeInput.model_validate(a) for a in (series.default_attendees or [])]
+    standing_items = list(
+        (
+            await session.execute(
+                select(MeetingAgendaItem)
+                .where(MeetingAgendaItem.meeting_id == latest.id, MeetingAgendaItem.standing.is_(True))
+                .order_by(MeetingAgendaItem.position.asc(), MeetingAgendaItem.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    agenda_inputs = [
+        AgendaItemInput(
+            title=item.title,
+            presenter_user_id=item.presenter_user_id,
+            duration_minutes=item.duration_minutes,
+            standing=True,
+        )
+        for item in standing_items
+    ]
+    meeting_payload = MeetingCreate(
+        title=series.title,
+        kind=series.kind,  # type: ignore[arg-type]
+        starts_at=next_start,
+        ends_at=next_end,
+        location=payload.location if payload and payload.location is not None else latest.location,
+        meeting_link=payload.meeting_link if payload and payload.meeting_link is not None else latest.meeting_link,
+        chair_user_id=series.default_chair_user_id,
+        minute_taker_user_id=series.default_minute_taker_user_id,
+        client_id=latest.client_id,
+        related_type=latest.related_type,  # type: ignore[arg-type]
+        related_id=latest.related_id,
+        purpose=latest.purpose,
+        attendees=attendee_inputs,
+        agenda=agenda_inputs,
+    )
+    meeting = await _insert_meeting_with_code(
+        session,
+        actor.organization_id,
+        series.id,
+        meeting_payload,
+        next_start,
+        next_end,
+        actor.user_id,
+    )
+    attendees = await _apply_attendees(session, actor.organization_id, meeting, attendee_inputs)
+    if agenda_inputs:
+        await _apply_agenda(session, actor.organization_id, meeting, agenda_inputs)
+
+    if communication_client is not None:
+        event_type = "management.meeting.scheduled.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            event_type=event_type,
+            title=f"Meeting scheduled: {meeting.title}",
+            body=f"{meeting.code} on {next_start:%d %b %Y %H:%M} UTC",
+            action_url=f"/meetings/{meeting.id}",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, "scheduled"),
+        )
+
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def list_matters_arising(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    directory: Directory,
+    *,
+    limit: int = 25,
+    cursor: Optional[str] = None,
+) -> PageResponse[MeetingActionItemSummaryResponse]:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    all_rows = await _load_matters_arising_rows(session, meeting)
+    offset = 0
+    if cursor:
+        raw_offset = decode_cursor(cursor).get("offset")
+        if isinstance(raw_offset, int) and raw_offset >= 0:
+            offset = raw_offset
+    slice_rows = all_rows[offset : offset + limit + 1]
+    has_more = len(slice_rows) > limit
+    page_rows = slice_rows[:limit]
+    next_cursor = encode_cursor({"offset": offset + limit}) if has_more and page_rows else None
+    items = await _action_item_summary_rows(session, page_rows, directory)
+    return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))

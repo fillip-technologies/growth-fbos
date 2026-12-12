@@ -485,3 +485,130 @@ class MeetingDetailResponse(MeetingSummaryResponse):
 
 class MinutesActionResponse(MeetingDetailResponse):
     pdf_stored: bool = True
+
+
+class MeetingSeriesCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=255)
+    kind: MeetingKind
+    frequency: SeriesFrequency
+    interval: int = Field(1, ge=1, le=12)
+    weekday: Optional[int] = Field(None, ge=0, le=6)
+    day_of_month: Optional[int] = Field(None, ge=1, le=31)
+    ends_on: Optional[date] = None
+    starts_at: datetime
+    ends_at: datetime
+    location: Optional[str] = Field(None, max_length=255)
+    meeting_link: Optional[str] = Field(None, max_length=500)
+    default_chair_user_id: uuid.UUID
+    default_minute_taker_user_id: Optional[uuid.UUID] = None
+    client_id: Optional[uuid.UUID] = None
+    related_type: Optional[RelatedType] = None
+    related_id: Optional[uuid.UUID] = None
+    purpose: Optional[str] = None
+    default_attendees: list[AttendeeInput] = Field(default_factory=list)
+    agenda: list[AgendaItemInput] = Field(default_factory=list)
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Title must not be blank.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_series(self) -> "MeetingSeriesCreate":
+        if self.starts_at.tzinfo is None or self.ends_at.tzinfo is None:
+            raise ValueError("starts_at and ends_at need a time zone offset.")
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at.")
+        if self.frequency == "weekly" and self.day_of_month is not None:
+            raise ValueError("day_of_month is only valid for monthly series.")
+        if self.frequency == "monthly" and self.weekday is not None:
+            raise ValueError("weekday is only valid for weekly series.")
+        if (self.related_type is None) != (self.related_id is None):
+            raise ValueError("related_type and related_id must both be provided or both omitted.")
+        if self.ends_on is not None and self.ends_on < self.starts_at.date():
+            raise ValueError("ends_on cannot be before the first meeting start date.")
+        return self
+
+
+class MeetingSeriesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    kind: Optional[MeetingKind] = None
+    frequency: Optional[SeriesFrequency] = None
+    interval: Optional[int] = Field(None, ge=1, le=12)
+    weekday: Optional[int] = Field(None, ge=0, le=6)
+    day_of_month: Optional[int] = Field(None, ge=1, le=31)
+    ends_on: Optional[date] = None
+    default_chair_user_id: Optional[uuid.UUID] = None
+    default_minute_taker_user_id: Optional[uuid.UUID] = None
+    default_attendees: Optional[list[AttendeeInput]] = None
+    is_active: Optional[bool] = None
+
+    @field_validator("title")
+    @classmethod
+    def _strip_title(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Title must not be blank.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_non_nulls(self) -> "MeetingSeriesUpdate":
+        for req in ("title", "kind", "frequency", "interval", "default_chair_user_id", "default_attendees", "is_active"):
+            if req in self.model_fields_set and getattr(self, req) is None:
+                raise ValueError(f"{req} cannot be null.")
+        return self
+
+
+class MeetingSeriesNextInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    starts_at: Optional[datetime] = None
+    ends_at: Optional[datetime] = None
+    location: Optional[str] = Field(None, max_length=255)
+    meeting_link: Optional[str] = Field(None, max_length=500)
+
+    @model_validator(mode="after")
+    def _validate_override_times(self) -> "MeetingSeriesNextInput":
+        if self.starts_at is not None and self.starts_at.tzinfo is None:
+            raise ValueError("starts_at needs a time zone offset.")
+        if self.ends_at is not None and self.ends_at.tzinfo is None:
+            raise ValueError("ends_at needs a time zone offset.")
+        if self.starts_at is not None and self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at.")
+        return self
+
+
+class MeetingSeriesResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    kind: str
+    frequency: str
+    interval: int
+    weekday: Optional[int] = None
+    day_of_month: Optional[int] = None
+    ends_on: Optional[date] = None
+    default_chair_user_id: uuid.UUID
+    default_chair: UserRef
+    default_minute_taker_user_id: Optional[uuid.UUID] = None
+    default_minute_taker: Optional[UserRef] = None
+    default_attendees: list[AttendeeInput]
+    is_active: bool
+    created_by: uuid.UUID
+    creator: UserRef
+    meeting_count: int = 0
+    next_starts_at: Optional[datetime] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class MeetingSeriesCreateResponse(MeetingSeriesResponse):
+    first_meeting: MeetingDetailResponse

@@ -1330,5 +1330,309 @@ async def test_send_minutes_email_and_upstream_client_behaviors(client_as, ident
     ]
 
 
+async def test_series_weekly_monthly_rules_standing_agenda_and_inactive_limits(client_as, identity):
+    creator, chair, taker, member, writer_other = (uuid.uuid4() for _ in range(5))
+    for uid, name in (
+        (creator, "Creator"),
+        (chair, "Chair"),
+        (taker, "Taker"),
+        (member, "Member"),
+        (writer_other, "Other"),
+    ):
+        identity.names[uid] = name
+
+    creator_client = client_as(creator, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    member_client = client_as(member, permissions.MEETING_READ)
+    other_client = client_as(writer_other, permissions.MEETING_READ, permissions.MEETING_WRITE)
+
+    # Monthly rule starting 2026-01-31 -> clamps Feb to 28th, snaps back to 31st in Mar, 30th in Apr
+    monthly = await ok(
+        await creator_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "Monthly Finance Sync",
+                "kind": "internal",
+                "frequency": "monthly",
+                "interval": 1,
+                "day_of_month": 31,
+                "starts_at": "2026-01-31T09:00:00+00:00",
+                "ends_at": "2026-01-31T10:30:00+00:00",
+                "location": "Finance Room",
+                "default_chair_user_id": str(chair),
+                "default_minute_taker_user_id": str(taker),
+                "related_type": "management.goal",
+                "related_id": str(uuid.uuid4()),
+                "default_attendees": [{"user_id": str(member)}],
+                "agenda": [
+                    {"title": "Cashflow Standing Check", "standing": True, "duration_minutes": 15},
+                    {"title": "One-off Q1 Budget", "standing": False},
+                ],
+            },
+        ),
+        201,
+    )
+    sid = monthly["id"]
+    first = monthly["first_meeting"]
+    assert first["series_id"] == sid
+    assert len(first["agenda"]) == 2
+    assert {a["user_id"] for a in first["attendees"] if a["user_id"]} == {str(chair), str(taker), str(member)}
+
+    # Add proceedings on standing item in first meeting to verify proceedings are NOT copied forward
+    taker_client = client_as(taker, permissions.MEETING_READ)
+    standing_id = first["agenda"][0]["id"]
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{first['id']}/agenda/{standing_id}/proceedings",
+            json={"proceedings": "January discussion"},
+        )
+    )
+
+    # Second meeting -> Feb 28 (non-leap 2026), only standing agenda copied, proceedings cleared, related preserved
+    m2 = await ok(await creator_client.post(f"{BASE}/meeting-series/{sid}/next"), 201)
+    assert m2["starts_at"].startswith("2026-02-28T09:00:00")
+    assert m2["ends_at"].startswith("2026-02-28T10:30:00")
+    assert [i["title"] for i in m2["agenda"]] == ["Cashflow Standing Check"]
+    assert m2["agenda"][0]["standing"] is True and m2["agenda"][0]["proceedings"] is None
+    assert m2["related_type"] == first["related_type"] and m2["related_id"] == first["related_id"]
+
+    # Third & fourth -> snaps back to Mar 31, then Apr 30
+    m3 = await ok(await creator_client.post(f"{BASE}/meeting-series/{sid}/next"), 201)
+    assert m3["starts_at"].startswith("2026-03-31T09:00:00")
+    m4 = await ok(await creator_client.post(f"{BASE}/meeting-series/{sid}/next"), 201)
+    assert m4["starts_at"].startswith("2026-04-30T09:00:00")
+
+    # Leap-year monthly Jan 31 2028 -> Feb 29 2028
+    leap_series = await ok(
+        await creator_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "Leap Sync",
+                "kind": "review",
+                "frequency": "monthly",
+                "interval": 1,
+                "day_of_month": 31,
+                "starts_at": "2028-01-31T14:00:00+00:00",
+                "ends_at": "2028-01-31T15:00:00+00:00",
+                "default_chair_user_id": str(chair),
+            },
+        ),
+        201,
+    )
+    leap_m2 = await ok(await creator_client.post(f"{BASE}/meeting-series/{leap_series['id']}/next"), 201)
+    assert leap_m2["starts_at"].startswith("2028-02-29T14:00:00")
+
+    # Weekly biweekly series with ends_on boundary & visibility checks
+    weekly = await ok(
+        await creator_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "Biweekly Ops",
+                "kind": "internal",
+                "frequency": "weekly",
+                "interval": 2,
+                "weekday": 2,  # Wednesday
+                "ends_on": "2026-03-20",
+                "starts_at": "2026-03-04T11:00:00+00:00",
+                "ends_at": "2026-03-04T12:00:00+00:00",
+                "default_chair_user_id": str(chair),
+            },
+        ),
+        201,
+    )
+    wid = weekly["id"]
+    w2 = await ok(await creator_client.post(f"{BASE}/meeting-series/{wid}/next"), 201)
+    assert w2["starts_at"].startswith("2026-03-18T11:00:00")
+    # Next occurrence (2026-04-01) exceeds ends_on -> 422
+    past_end = await creator_client.post(f"{BASE}/meeting-series/{wid}/next")
+    assert past_end.status_code == 422
+
+    # Visibility & creator-only PATCH on series
+    mem_list = await ok(await member_client.get(f"{BASE}/meeting-series"))
+    assert [s["id"] for s in mem_list["data"]] == [sid]
+    other_list = await ok(await other_client.get(f"{BASE}/meeting-series"))
+    assert other_list["data"] == []
+
+    # Non-creator writer who cannot see gets 404; deactivate by creator succeeds & blocks /next
+    assert (await other_client.patch(f"{BASE}/meeting-series/{sid}", json={"is_active": False})).status_code == 404
+    stopped = await ok(await creator_client.patch(f"{BASE}/meeting-series/{sid}", json={"is_active": False}))
+    assert stopped["is_active"] is False and stopped["next_starts_at"] is None
+    assert (await creator_client.post(f"{BASE}/meeting-series/{sid}/next")).status_code == 409
+
+
+async def test_matters_arising_and_related_record_filtering(client_as, identity):
+    organizer, chair, taker = (uuid.uuid4() for _ in range(3))
+    for uid, name in ((organizer, "Org"), (chair, "Chair"), (taker, "Taker")):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+
+    project_id = uuid.uuid4()
+    client_rec_id = uuid.uuid4()
+
+    # Series A: M1 (2 weeks ago), M2 (1 week ago), M3 (1 hour ago)
+    t1 = datetime.now(timezone.utc) - timedelta(days=14)
+    series_a = await ok(
+        await org_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "Project Steering",
+                "kind": "review",
+                "frequency": "weekly",
+                "interval": 1,
+                "starts_at": t1.isoformat(),
+                "ends_at": (t1 + timedelta(hours=1)).isoformat(),
+                "default_chair_user_id": str(chair),
+                "default_minute_taker_user_id": str(taker),
+                "related_type": "delivery.work_unit",
+                "related_id": str(project_id),
+            },
+        ),
+        201,
+    )
+    sa_id = series_a["id"]
+    m1 = series_a["first_meeting"]
+    m2 = await ok(
+        await org_client.post(
+            f"{BASE}/meeting-series/{sa_id}/next",
+            json={
+                "starts_at": (t1 + timedelta(days=7)).isoformat(),
+                "ends_at": (t1 + timedelta(days=7, hours=1)).isoformat(),
+            },
+        ),
+        201,
+    )
+    m3 = await ok(
+        await org_client.post(
+            f"{BASE}/meeting-series/{sa_id}/next",
+            json={
+                "starts_at": (t1 + timedelta(days=13)).isoformat(),
+                "ends_at": (t1 + timedelta(days=13, hours=1)).isoformat(),
+            },
+        ),
+        201,
+    )
+
+    # Unrelated series & standalone meeting with open action items (must NOT appear in Series A matters arising)
+    other_series = await ok(
+        await org_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "Client SteerCo",
+                "kind": "client",
+                "frequency": "weekly",
+                "interval": 1,
+                "starts_at": t1.isoformat(),
+                "ends_at": (t1 + timedelta(hours=1)).isoformat(),
+                "default_chair_user_id": str(chair),
+                "default_minute_taker_user_id": str(taker),
+                "related_type": "revenue.client",
+                "related_id": str(client_rec_id),
+            },
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{other_series['first_meeting']['id']}/action-items",
+            json={"description": "Other series open item", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+
+    # Add open, in_progress, done, and dropped items on M1; open item on M2 & M3
+    m1_open = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m1['id']}/action-items",
+            json={"description": "M1 still open", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+    m1_prog = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m1['id']}/action-items",
+            json={"description": "M1 in progress", "owner_user_id": str(taker)},
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{m1['id']}/action-items/{m1_prog['id']}",
+            json={"status": "in_progress"},
+        )
+    )
+    m1_done = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m1['id']}/action-items",
+            json={"description": "M1 done", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{m1['id']}/action-items/{m1_done['id']}",
+            json={"status": "done", "closure_note": "Finished"},
+        )
+    )
+    m1_drop = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m1['id']}/action-items",
+            json={"description": "M1 dropped", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{m1['id']}/action-items/{m1_drop['id']}",
+            json={"status": "dropped"},
+        )
+    )
+    m2_open = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m2['id']}/action-items",
+            json={"description": "M2 open", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{m3['id']}/action-items",
+            json={"description": "M3 own open", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+
+    # Matters arising for M2 = only M1's open + in_progress (excludes M1 done/dropped, M2, M3, other series)
+    ma_m2 = await ok(await taker_client.get(f"{BASE}/meetings/{m2['id']}/matters-arising"))
+    assert [i["id"] for i in ma_m2["data"]] == [m1_open["id"], m1_prog["id"]]
+
+    # Matters arising for M3 = M1's open + in_progress THEN M2's open (oldest first)
+    ma_m3 = await ok(await taker_client.get(f"{BASE}/meetings/{m3['id']}/matters-arising"))
+    assert [i["id"] for i in ma_m3["data"]] == [m1_open["id"], m1_prog["id"], m2_open["id"]]
+    assert ma_m3["data"][0]["meeting_code"] == m1["code"]
+
+    # Record link filtering on GET /meetings
+    by_proj = await ok(
+        await org_client.get(
+            f"{BASE}/meetings",
+            params={"related_type": "delivery.work_unit", "related_id": str(project_id)},
+        )
+    )
+    assert {m["id"] for m in by_proj["data"]} == {m1["id"], m2["id"], m3["id"]}
+    by_client = await ok(
+        await org_client.get(
+            f"{BASE}/meetings",
+            params={"related_type": "revenue.client", "related_id": str(client_rec_id)},
+        )
+    )
+    assert {m["id"] for m in by_client["data"]} == {other_series["first_meeting"]["id"]}
+    bad_rel = await org_client.post(
+        f"{BASE}/meetings",
+        json=_meeting_payload(chair, related_type="invalid.type", related_id=str(uuid.uuid4())),
+    )
+    assert bad_rel.status_code == 422
+
+
+
 
 

@@ -142,6 +142,11 @@ SOME_ID = uuid.uuid4()
         ("post", f"/meetings/{SOME_ID}/minutes/1/store-pdf", permissions.MEETING_READ),
         ("post", f"/meetings/{SOME_ID}/minutes/1/send", permissions.MEETING_READ),
         ("post", f"/meetings/{SOME_ID}/action-items/sync-tasks", permissions.MEETING_READ),
+        ("get", f"/meetings/{SOME_ID}/matters-arising", permissions.MEETING_READ),
+        ("get", "/meeting-series", permissions.MEETING_READ),
+        ("post", "/meeting-series", permissions.MEETING_WRITE),
+        ("patch", f"/meeting-series/{SOME_ID}", permissions.MEETING_WRITE),
+        ("post", f"/meeting-series/{SOME_ID}/next", permissions.MEETING_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required):

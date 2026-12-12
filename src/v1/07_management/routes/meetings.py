@@ -33,6 +33,11 @@ from schemas.meeting import (
     MeetingDecisionResponse,
     MeetingDetailResponse,
     MeetingKind,
+    MeetingSeriesCreate,
+    MeetingSeriesCreateResponse,
+    MeetingSeriesNextInput,
+    MeetingSeriesResponse,
+    MeetingSeriesUpdate,
     MeetingStatus,
     MeetingSummaryResponse,
     MeetingUpdate,
@@ -544,5 +549,85 @@ async def sync_action_items_tasks(
     delivery: Delivery,
 ) -> MeetingDetailResponse:
     meeting = await service.sync_action_items_tasks(session, actor, meeting_id, names, delivery)
+    await session.commit()
+    return meeting
+
+
+@router.get("/meetings/{meeting_id}/matters-arising", response_model=PageResponse[MeetingActionItemSummaryResponse], dependencies=[CAN_READ])
+async def list_matters_arising(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    limit: int = Limit,
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[MeetingActionItemSummaryResponse]:
+    return await service.list_matters_arising(session, actor, meeting_id, names, limit=limit, cursor=cursor)
+
+
+@router.get("/meeting-series", response_model=PageResponse[MeetingSeriesResponse], dependencies=[CAN_READ])
+async def list_series(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    is_active: Optional[bool] = Query(None),
+    limit: int = Limit,
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[MeetingSeriesResponse]:
+    return await service.list_series(session, actor, names, is_active=is_active, limit=limit, cursor=cursor)
+
+
+@router.post(
+    "/meeting-series",
+    response_model=MeetingSeriesCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def create_series(
+    payload: MeetingSeriesCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    communication: Communication,
+) -> MeetingSeriesCreateResponse:
+    series = await service.create_series(session, actor, payload, names, communication_client=communication)
+    await session.commit()
+    return series
+
+
+@router.patch(
+    "/meeting-series/{series_id}",
+    response_model=MeetingSeriesResponse,
+    dependencies=[CAN_EDIT],
+)
+async def update_series(
+    series_id: uuid.UUID,
+    payload: MeetingSeriesUpdate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingSeriesResponse:
+    series = await service.update_series(session, actor, series_id, payload, names)
+    await session.commit()
+    return series
+
+
+@router.post(
+    "/meeting-series/{series_id}/next",
+    response_model=MeetingDetailResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def create_next_series_meeting(
+    series_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    communication: Communication,
+    payload: Optional[MeetingSeriesNextInput] = Body(None),
+) -> MeetingDetailResponse:
+    meeting = await service.create_next_series_meeting(
+        session, actor, series_id, payload, names, communication_client=communication
+    )
     await session.commit()
     return meeting
