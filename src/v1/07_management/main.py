@@ -17,6 +17,7 @@ from services.delivery_client import DeliveryClient
 from services.delivery_cost_pull import run_forever as run_delivery_cost_pull
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.revenue_client import RevenueActivityClient
 from services.revenue_pull import run_forever as run_revenue_pull
 from services.source_clients import AbsenceClient, DeliveryCostClient, EffortClient, RevenueClient
 
@@ -46,6 +47,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
         app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
         app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)
+        app.state.revenue_activity_client = RevenueActivityClient(revenue_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.communication_client = CommunicationClient(communication_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)

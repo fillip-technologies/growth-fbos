@@ -13,6 +13,7 @@ from dependencies import (
     Documents,
     Identity,
     Names,
+    RevenueActivities,
     require_any_permission,
     require_permission,
 )
@@ -437,6 +438,7 @@ async def approve_minutes(
     documents: Documents,
     communication: Communication,
     delivery: Delivery,
+    revenue_activities: RevenueActivities,
 ) -> MinutesActionResponse:
     meeting = await service.approve_minutes(
         session,
@@ -446,6 +448,7 @@ async def approve_minutes(
         documents,
         communication_client=communication,
         delivery_client=delivery,
+        revenue_client=revenue_activities,
     )
     await session.commit()
     return meeting
@@ -561,6 +564,23 @@ async def sync_action_items_tasks(
     delivery: Delivery,
 ) -> MeetingDetailResponse:
     meeting = await service.sync_action_items_tasks(session, actor, meeting_id, names, delivery)
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/history/sync",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def sync_meeting_history(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    revenue_activities: RevenueActivities,
+) -> MeetingDetailResponse:
+    meeting = await service.sync_meeting_history(session, actor, meeting_id, names, revenue_activities)
     await session.commit()
     return meeting
 

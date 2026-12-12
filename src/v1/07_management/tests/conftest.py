@@ -22,6 +22,7 @@ from dependencies import (
     get_documents_client,
     get_effort_client,
     get_identity_client,
+    get_revenue_activity_client,
 )
 from exceptions import AuthServiceUnavailableError
 from main import app
@@ -316,6 +317,42 @@ class FakeDelivery:
         return (organization_id, link_key) in self.by_key
 
 
+class FakeRevenueActivities:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.fail_with: Optional[Exception] = None
+
+    async def log_meeting_activity(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        meeting_id: uuid.UUID,
+        occurred_at,
+        summary: str,
+        owner_user_id: uuid.UUID,
+        outcome: Optional[str] = None,
+    ) -> uuid.UUID:
+        if self.fail_with is not None:
+            raise self.fail_with
+        activity_id = uuid.uuid4()
+        self.calls.append(
+            {
+                "id": activity_id,
+                "organization_id": organization_id,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "meeting_id": meeting_id,
+                "occurred_at": occurred_at,
+                "summary": summary,
+                "owner_user_id": owner_user_id,
+                "outcome": outcome,
+            }
+        )
+        return activity_id
+
+
 @pytest.fixture(autouse=True)
 def _reset_timezone_cache():
     from services.local_time import clear_cache
@@ -360,6 +397,11 @@ def delivery() -> FakeDelivery:
     return FakeDelivery()
 
 
+@pytest.fixture
+def revenue_activities() -> FakeRevenueActivities:
+    return FakeRevenueActivities()
+
+
 @pytest_asyncio.fixture(scope="function")
 async def test_engine():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -397,7 +439,9 @@ async def _override_get_actor(
     return ADMIN
 
 
-def _wire(db_session, identity, control, absences, effort, documents, communication, delivery) -> None:
+def _wire(
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+) -> None:
     async def override_get_db():
         # As database.session.get_db does: a request that fails leaves nothing behind.
         try:
@@ -415,14 +459,15 @@ def _wire(db_session, identity, control, absences, effort, documents, communicat
     app.dependency_overrides[get_documents_client] = lambda: documents
     app.dependency_overrides[get_communication_client] = lambda: communication
     app.dependency_overrides[get_delivery_client] = lambda: delivery
+    app.dependency_overrides[get_revenue_activity_client] = lambda: revenue_activities
 
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(
-    db_session, identity, control, absences, effort, documents, communication, delivery
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """A client admin (superuser) acting in TEST_ORG_ID, or the organization in X-Organization-Id."""
-    _wire(db_session, identity, control, absences, effort, documents, communication, delivery)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
@@ -433,10 +478,10 @@ ClientAs = Callable[..., httpx.AsyncClient]
 
 @pytest_asyncio.fixture
 async def client_as(
-    db_session, identity, control, absences, effort, documents, communication, delivery
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
 ) -> AsyncGenerator[ClientAs, None]:
     """`client_as(user_id, *codes, own_only=())`: a client whose requests run as that user, holding just those codes."""
-    _wire(db_session, identity, control, absences, effort, documents, communication, delivery)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
     clients: list[httpx.AsyncClient] = []
 
     def as_user(user_id: uuid.UUID, *codes: str, own_only: tuple[str, ...] = ()) -> httpx.AsyncClient:

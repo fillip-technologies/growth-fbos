@@ -15,6 +15,7 @@ from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.resource_service import LedgerSources
+from services.revenue_client import RevenueActivityClient
 from services.source_clients import AbsenceClient, EffortClient
 
 
@@ -44,6 +45,10 @@ def get_communication_client(request: Request) -> CommunicationClient:
 
 def get_delivery_client(request: Request) -> DeliveryClient:
     return request.app.state.delivery_client
+
+
+def get_revenue_activity_client(request: Request) -> RevenueActivityClient:
+    return request.app.state.revenue_activity_client
 
 
 async def get_actor(
@@ -129,6 +134,7 @@ Control = Annotated[ControlClient, Depends(get_control_client)]
 Communication = Annotated[CommunicationClient, Depends(get_communication_client)]
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
+RevenueActivities = Annotated[RevenueActivityClient, Depends(get_revenue_activity_client)]
 Absences = Annotated[AbsenceClient, Depends(get_absence_client)]
 Effort = Annotated[EffortClient, Depends(get_effort_client)]
 Names = Annotated[Directory, Depends(get_directory)]
@@ -146,6 +152,7 @@ __all__ = [
     "Identity",
     "Names",
     "OrgId",
+    "RevenueActivities",
     "Sources",
     "UserId",
     "get_db",

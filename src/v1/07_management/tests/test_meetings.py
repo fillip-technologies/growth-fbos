@@ -2022,6 +2022,265 @@ async def test_meeting_people_returns_sorted_ids_and_names_or_503(client_as, ide
     assert down.json()["detail"]["code"] == "PEOPLE_DIRECTORY_UNAVAILABLE"
 
 
+async def test_related_type_revenue_client_syncs_and_validates_client_id(client_as, identity):
+    chair = uuid.uuid4()
+    organizer = uuid.uuid4()
+    identity.names[chair] = "Chair"
+    identity.names[organizer] = "Organizer"
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+
+    cid1, cid2 = uuid.uuid4(), uuid.uuid4()
+    # Auto-sets client_id when related_type is revenue.client and client_id is omitted
+    created = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(chair, related_type="revenue.client", related_id=str(cid1)),
+        ),
+        201,
+    )
+    assert created["client_id"] == str(cid1)
+
+    # Rejects mismatched client_id on create and patch
+    bad_create = await org_client.post(
+        f"{BASE}/meetings",
+        json=_meeting_payload(
+            chair, related_type="revenue.client", related_id=str(cid1), client_id=str(cid2)
+        ),
+    )
+    assert bad_create.status_code == 422
+
+    bad_patch = await org_client.patch(
+        f"{BASE}/meetings/{created['id']}",
+        json={"related_type": "revenue.client", "related_id": str(cid2)},
+    )
+    assert bad_patch.status_code == 422
+
+    # Accepts revenue.lead, revenue.opportunity, revenue.contract with client_id
+    for rtype in ("revenue.lead", "revenue.opportunity", "revenue.contract"):
+        rid = uuid.uuid4()
+        m = await ok(
+            await org_client.post(
+                f"{BASE}/meetings",
+                json=_meeting_payload(
+                    chair, related_type=rtype, related_id=str(rid), client_id=str(cid1)
+                ),
+            ),
+            201,
+        )
+        assert (m["related_type"], m["related_id"], m["client_id"]) == (rtype, str(rid), str(cid1))
+
+
+async def _prepare_for_approval(client_as, identity, *, chair, taker=None, organizer=None, **meeting_fields):
+    organizer = organizer or chair
+    taker = taker or chair
+    for uid, label in ((chair, "Chair"), (taker, "Taker"), (organizer, "Organizer")):
+        identity.names[uid] = label
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+    past = datetime(2025, 10, 10, 9, 0, tzinfo=timezone.utc)
+    created = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                minute_taker_user_id=str(taker),
+                starts_at=past,
+                ends_at=(past + timedelta(hours=1)).isoformat(),
+                agenda=[{"title": "Review"}],
+                **meeting_fields,
+            ),
+        ),
+        201,
+    )
+    mid = created["id"]
+    a1 = created["agenda"][0]["id"]
+    chair_att = next(att for att in created["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await taker_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "OK"}))
+    return mid, chair_client, taker_client
+
+
+async def test_approve_minutes_syncs_sales_and_client_history_and_handles_v2(
+    client_as, identity, documents, communication, delivery, revenue_activities
+):
+    from exceptions import UpstreamServiceUnavailableError
+
+    chair, taker, member = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    identity.names[member] = "Member"
+    opp_id, cust_id, proj_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+
+    # 1. Meeting linked to opportunity of customer X -> two calls (opportunity, client), capped at 5 decisions
+    mid, chair_client, taker_client = await _prepare_for_approval(
+        client_as,
+        identity,
+        chair=chair,
+        taker=taker,
+        title="Opp QBR",
+        related_type="revenue.opportunity",
+        related_id=str(opp_id),
+        client_id=str(cust_id),
+    )
+    for i in range(6):
+        await ok(
+            await taker_client.post(f"{BASE}/meetings/{mid}/decisions", json={"text": f"Decision {i + 1}"}),
+            201,
+        )
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    approved = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved["history_sync"] == "done"
+    assert [(c["subject_type"], c["subject_id"]) for c in revenue_activities.calls] == [
+        ("revenue.opportunity", opp_id),
+        ("revenue.client", cust_id),
+    ]
+    summary = revenue_activities.calls[0]["summary"]
+    assert summary.startswith("Minutes v1 approved: Opp QBR\n- Decision 1")
+    assert "Decision 5" in summary and "Decision 6" not in summary
+    assert revenue_activities.calls[0]["owner_user_id"] == chair
+    assert revenue_activities.calls[0]["meeting_id"] == uuid.UUID(mid)
+
+    # Reopen and approve v2 -> calls again with v2 summary
+    revenue_activities.calls.clear()
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Add follow-up"}))
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    approved_v2 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved_v2["history_sync"] == "done"
+    assert len(revenue_activities.calls) == 2
+    assert revenue_activities.calls[0]["summary"].startswith("Minutes v2 approved: Opp QBR")
+
+    # 2. Meeting on a project with client_id -> one call (customer only)
+    revenue_activities.calls.clear()
+    proj_mid, proj_chair, proj_taker = await _prepare_for_approval(
+        client_as,
+        identity,
+        chair=chair,
+        taker=taker,
+        title="Project Sync",
+        related_type="delivery.work_unit",
+        related_id=str(proj_id),
+        client_id=str(cust_id),
+    )
+    await ok(await proj_taker.post(f"{BASE}/meetings/{proj_mid}/minutes/submit"))
+    proj_approved = await ok(await proj_chair.post(f"{BASE}/meetings/{proj_mid}/minutes/approve"))
+    assert proj_approved["history_sync"] == "done"
+    assert [(c["subject_type"], c["subject_id"]) for c in revenue_activities.calls] == [("revenue.client", cust_id)]
+
+    # 3. Meeting with no sales link and no client_id -> zero calls, history_sync remains "none"
+    revenue_activities.calls.clear()
+    int_mid, int_chair, int_taker = await _prepare_for_approval(
+        client_as, identity, chair=chair, taker=taker, title="Internal Sync"
+    )
+    await ok(await int_taker.post(f"{BASE}/meetings/{int_mid}/minutes/submit"))
+    int_approved = await ok(await int_chair.post(f"{BASE}/meetings/{int_mid}/minutes/approve"))
+    assert int_approved["history_sync"] == "none"
+    assert revenue_activities.calls == []
+
+    # 4. Revenue failure -> approval succeeds with history_sync: "failed"; retry endpoint fixes it
+    revenue_activities.calls.clear()
+    revenue_activities.fail_with = UpstreamServiceUnavailableError("revenue")
+    fail_mid, fail_chair, fail_taker = await _prepare_for_approval(
+        client_as,
+        identity,
+        chair=chair,
+        taker=taker,
+        title="Retry Sync Meeting",
+        related_type="revenue.contract",
+        related_id=str(uuid.uuid4()),
+        client_id=str(cust_id),
+        attendees=[{"user_id": str(member)}],
+    )
+    # Non-approved meeting rejects history retry (409)
+    pre_sync = await fail_chair.post(f"{BASE}/meetings/{fail_mid}/history/sync")
+    assert pre_sync.status_code == 409
+
+    await ok(await fail_taker.post(f"{BASE}/meetings/{fail_mid}/minutes/submit"))
+    failed_app = await ok(await fail_chair.post(f"{BASE}/meetings/{fail_mid}/minutes/approve"))
+    assert failed_app["status"] == "approved"
+    assert failed_app["history_sync"] == "failed"
+
+    # Regular member attendee gets 403; outsider gets 404; minute-taker succeeds
+    member_client = client_as(member, permissions.MEETING_READ)
+    assert (await member_client.post(f"{BASE}/meetings/{fail_mid}/history/sync")).status_code == 403
+    stranger = uuid.uuid4()
+    identity.names[stranger] = "Stranger"
+    stranger_client = client_as(stranger, permissions.MEETING_READ)
+    assert (await stranger_client.post(f"{BASE}/meetings/{fail_mid}/history/sync")).status_code == 404
+
+    revenue_activities.fail_with = None
+    retried = await ok(await fail_taker.post(f"{BASE}/meetings/{fail_mid}/history/sync"))
+    assert retried["history_sync"] == "done"
+    assert len(revenue_activities.calls) == 2
+
+
+async def test_revenue_activity_client_http_contract():
+    import json
+    import httpx
+    from services.revenue_client import RevenueActivityClient
+    from exceptions import UpstreamServiceUnavailableError
+
+    seen: list[tuple[str, str, dict, str]] = []
+    client_id = uuid.uuid4()
+    meeting_id = uuid.uuid4()
+    owner_id = uuid.uuid4()
+    when = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.method,
+                request.url.path,
+                json.loads(request.content.decode()),
+                request.headers.get("X-FBOS-Internal-Token", ""),
+            )
+        )
+        return httpx.Response(201, json={"id": str(uuid.uuid4())})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://revenue:8000"
+    ) as http:
+        client = RevenueActivityClient(http, "sec-tok")
+        res = await client.log_meeting_activity(
+            organization_id=TEST_ORG_ID,
+            subject_type="revenue.client",
+            subject_id=client_id,
+            meeting_id=meeting_id,
+            occurred_at=when,
+            summary="Minutes v1 approved: Review",
+            owner_user_id=owner_id,
+            outcome="Minutes v1 approved",
+        )
+    assert res is not None
+    method, path, body, tok = seen[0]
+    assert (method, path, tok) == ("POST", "/api/revenue/v1/internal/activities", "sec-tok")
+    assert body["activity_type"] == "meeting"
+    assert body["meeting_id"] == str(meeting_id)
+    assert body["source"] == {
+        "type": "management.meeting",
+        "id": str(uuid.uuid5(meeting_id, f"revenue.client:{client_id}")),
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(503)), base_url="http://revenue:8000"
+    ) as bad_http:
+        bad_client = RevenueActivityClient(bad_http, "sec-tok")
+        with pytest.raises(UpstreamServiceUnavailableError):
+            await bad_client.log_meeting_activity(
+                organization_id=TEST_ORG_ID,
+                subject_type="revenue.client",
+                subject_id=client_id,
+                meeting_id=meeting_id,
+                occurred_at=when,
+                summary="Down",
+                owner_user_id=owner_id,
+            )
+
+
+
 
 
 

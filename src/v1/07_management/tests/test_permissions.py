@@ -143,6 +143,7 @@ SOME_ID = uuid.uuid4()
         ("post", f"/meetings/{SOME_ID}/minutes/1/store-pdf", permissions.MEETING_READ),
         ("post", f"/meetings/{SOME_ID}/minutes/1/send", permissions.MEETING_READ),
         ("post", f"/meetings/{SOME_ID}/action-items/sync-tasks", permissions.MEETING_READ),
+        ("post", f"/meetings/{SOME_ID}/history/sync", permissions.MEETING_READ),
         ("get", f"/meetings/{SOME_ID}/matters-arising", permissions.MEETING_READ),
         ("get", "/meeting-series", permissions.MEETING_READ),
         ("post", "/meeting-series", permissions.MEETING_WRITE),

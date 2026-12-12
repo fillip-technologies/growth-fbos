@@ -94,6 +94,7 @@ from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.local_time import format_zone_label, to_local, zone_named
+from services.revenue_client import RevenueActivityClient
 
 logger = logging.getLogger(__name__)
 FORMER_MEMBER = "Former member"
@@ -767,6 +768,7 @@ async def build_meeting_detail(
         cancel_reason=meeting.cancel_reason,
         other_business=meeting.other_business,
         review_note=meeting.review_note,
+        history_sync=meeting.history_sync,
         attendees=attendee_items,
         agenda=agenda_items,
         decisions=decision_items,
@@ -1197,8 +1199,14 @@ async def update_meeting(
 
     new_related_type = changes.get("related_type", meeting.related_type)
     new_related_id = changes.get("related_id", meeting.related_id)
+    new_client_id = changes.get("client_id", meeting.client_id)
     if (new_related_type is None) != (new_related_id is None):
         raise ValidationFailedError("related_type", "related_type and related_id must both be set or both cleared.")
+    if new_related_type == "revenue.client":
+        if new_client_id is None:
+            changes["client_id"] = new_related_id
+        elif new_client_id != new_related_id:
+            raise ValidationFailedError("client_id", "client_id must match related_id when related_type is 'revenue.client'.")
 
     if "starts_at" in changes and changes["starts_at"] is not None:
         changes["starts_at"] = new_starts
@@ -2208,6 +2216,66 @@ async def submit_minutes(
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
+SALES_HISTORY_RELATED_TYPES = frozenset(
+    {"revenue.client", "revenue.lead", "revenue.opportunity", "revenue.contract"}
+)
+
+
+def _history_targets(meeting: Meeting) -> list[tuple[str, uuid.UUID]]:
+    targets: list[tuple[str, uuid.UUID]] = []
+    if meeting.related_type in SALES_HISTORY_RELATED_TYPES and meeting.related_id is not None:
+        targets.append((meeting.related_type, meeting.related_id))
+    if meeting.client_id is not None:
+        client_target = ("revenue.client", meeting.client_id)
+        if client_target not in targets:
+            targets.append(client_target)
+    return targets
+
+
+def _history_summary(meeting: Meeting, version: int, snapshot: dict[str, Any]) -> str:
+    lines = [f"Minutes v{version} approved: {meeting.title}"]
+    for d in (snapshot.get("decisions") or [])[:5]:
+        text = (d.get("text") or "").strip()
+        if text:
+            lines.append(f"- {text}")
+    return "\n".join(lines)[:2000]
+
+
+async def _sync_meeting_history(
+    meeting: Meeting,
+    *,
+    version: int,
+    snapshot: dict[str, Any],
+    revenue_client: Optional[RevenueActivityClient],
+) -> None:
+    targets = _history_targets(meeting)
+    if not targets:
+        meeting.history_sync = "none"
+        return
+    if revenue_client is None:
+        meeting.history_sync = "failed"
+        return
+    summary = _history_summary(meeting, version, snapshot)
+    outcome = f"Minutes v{version} approved"
+    occurred_at = _as_utc(meeting.starts_at)
+    try:
+        for subject_type, subject_id in targets:
+            await revenue_client.log_meeting_activity(
+                organization_id=meeting.organization_id,
+                subject_type=subject_type,
+                subject_id=subject_id,
+                meeting_id=meeting.id,
+                occurred_at=occurred_at,
+                summary=summary,
+                owner_user_id=meeting.chair_user_id,
+                outcome=outcome,
+            )
+        meeting.history_sync = "done"
+    except (ManagementServiceError, httpx.HTTPError) as exc:
+        logger.warning("Failed syncing approved minutes to Revenue for %s v%s: %s", meeting.id, version, exc)
+        meeting.history_sync = "failed"
+
+
 async def approve_minutes(
     session: AsyncSession,
     actor: Actor,
@@ -2216,6 +2284,7 @@ async def approve_minutes(
     documents_client: DocumentsClient,
     communication_client: Optional[CommunicationClient] = None,
     delivery_client: Optional[DeliveryClient] = None,
+    revenue_client: Optional[RevenueActivityClient] = None,
 ) -> MinutesActionResponse:
     meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
     if actor.user_id != meeting.chair_user_id:
@@ -2272,6 +2341,14 @@ async def approve_minutes(
     if delivery_client is not None:
         await _sync_action_items_to_delivery(session, meeting, delivery_client, zone=zone)
         await session.flush()
+
+    await _sync_meeting_history(
+        meeting,
+        version=next_version,
+        snapshot=snapshot,
+        revenue_client=revenue_client,
+    )
+    await session.flush()
 
     if communication_client is not None:
         event_type = "management.meeting.minutes_approved.v1"
@@ -2510,6 +2587,48 @@ async def sync_action_items_tasks(
 
     zone = await directory.timezone()
     await _sync_action_items_to_delivery(session, meeting, delivery_client, zone=zone)
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def sync_meeting_history(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    directory: Directory,
+    revenue_client: RevenueActivityClient,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if not actor.has(permissions.MEETING_MANAGE) and actor.user_id not in {
+        meeting.chair_user_id,
+        meeting.minute_taker_user_id,
+    }:
+        raise PermissionDeniedError(
+            permissions.MEETING_MANAGE,
+            "Only the chair, minute-taker, or a meeting manager may sync minutes to customer history.",
+        )
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status != "approved" or meeting.current_minutes_version <= 0:
+        raise InvalidStateTransitionError("meeting", meeting.status, "sync history for")
+
+    minutes = (
+        await session.execute(
+            select(MeetingMinutes).where(
+                MeetingMinutes.meeting_id == meeting.id,
+                MeetingMinutes.version == meeting.current_minutes_version,
+            )
+        )
+    ).scalar_one_or_none()
+    if minutes is None:
+        raise MeetingMinutesNotFoundError(str(meeting.current_minutes_version))
+
+    await _sync_meeting_history(
+        meeting,
+        version=minutes.version,
+        snapshot=minutes.snapshot,
+        revenue_client=revenue_client,
+    )
     await session.flush()
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 

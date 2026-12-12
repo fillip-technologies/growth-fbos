@@ -15,7 +15,15 @@ MeetingStatus = Literal["scheduled", "held", "minutes_review", "approved", "canc
 AttendeeRole = Literal["chair", "minute_taker", "member", "guest"]
 AttendanceStatus = Literal["invited", "present", "absent", "apologies"]
 SeriesFrequency = Literal["weekly", "monthly"]
-RelatedType = Literal["revenue.client", "delivery.work_unit", "management.goal", "management.initiative"]
+RelatedType = Literal[
+    "revenue.client",
+    "revenue.lead",
+    "revenue.opportunity",
+    "revenue.contract",
+    "delivery.work_unit",
+    "management.goal",
+    "management.initiative",
+]
 ActionPriority = Literal["p1", "p2", "p3", "p4"]
 ActionStatus = Literal["open", "in_progress", "done", "dropped"]
 MineFilter = Literal["needs_approval", "action_items"]
@@ -153,6 +161,11 @@ class MeetingCreate(BaseModel):
             raise ValueError("ends_at must be after starts_at.")
         if (self.related_type is None) != (self.related_id is None):
             raise ValueError("related_type and related_id must both be provided or both omitted.")
+        if self.related_type == "revenue.client":
+            if self.client_id is None:
+                self.client_id = self.related_id
+            elif self.client_id != self.related_id:
+                raise ValueError("client_id must match related_id when related_type is 'revenue.client'.")
         if self.repeat and self.repeat.ends_on and self.repeat.ends_on < self.starts_at.date():
             raise ValueError("repeat.ends_on cannot be before the meeting start date.")
         return self
@@ -473,6 +486,7 @@ class MeetingDetailResponse(MeetingSummaryResponse):
     cancel_reason: Optional[str] = None
     other_business: Optional[str] = None
     review_note: Optional[str] = None
+    history_sync: str = "none"
     attendees: list[MeetingAttendeeResponse]
     agenda: list[MeetingAgendaItemResponse]
     decisions: list[MeetingDecisionResponse]
@@ -530,6 +544,11 @@ class MeetingSeriesCreate(BaseModel):
             raise ValueError("weekday is only valid for weekly series.")
         if (self.related_type is None) != (self.related_id is None):
             raise ValueError("related_type and related_id must both be provided or both omitted.")
+        if self.related_type == "revenue.client":
+            if self.client_id is None:
+                self.client_id = self.related_id
+            elif self.client_id != self.related_id:
+                raise ValueError("client_id must match related_id when related_type is 'revenue.client'.")
         if self.ends_on is not None and self.ends_on < self.starts_at.date():
             raise ValueError("ends_on cannot be before the first meeting start date.")
         return self
