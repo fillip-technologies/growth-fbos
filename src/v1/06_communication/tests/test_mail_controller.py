@@ -204,6 +204,23 @@ async def test_5_crlf_header_injection_is_refused(async_client, mail_env):
     )
     assert bad_mail.status_code == 422
 
+    for bad_attachment in (
+        {"file_name": "quote\r\nBcc: evil@example.com.pdf", "mime_type": "application/pdf"},
+        {"file_name": "quote.pdf", "mime_type": "application/pdf\nX-Injected: 1"},
+    ):
+        bad_attach_mail = await async_client.post(
+            f"{BASE}/mails",
+            json={
+                "mail_account_id": acc["id"],
+                "to": ["buyer@client.example"],
+                "subject": "Hello",
+                "text": "Hi",
+                "attachments": [{**bad_attachment, "content_base64": base64.b64encode(b"ok").decode()}],
+            },
+        )
+        assert bad_attach_mail.status_code == 422
+    assert mail_env.sent == []
+
 
 async def test_6_duplicate_name_rejected_in_same_org_but_allowed_in_other_org(async_client, mail_env):
     _act_as(permissions.MAIL_ACCOUNT_MANAGE)

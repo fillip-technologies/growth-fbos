@@ -20,12 +20,23 @@ def _check_addresses(addresses: list[str]) -> list[str]:
     return cleaned
 
 
+def _no_crlf(value: str) -> str:
+    if "\r" in value or "\n" in value:
+        raise ValueError("must not contain line breaks")
+    return value
+
+
 class EmailAttachment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file_name: str = Field(..., min_length=1, max_length=255)
     mime_type: str = Field("application/octet-stream", max_length=255)
     content_base64: str
+
+    @field_validator("file_name", "mime_type")
+    @classmethod
+    def _header_safe(cls, value: str) -> str:
+        return _no_crlf(value)
 
 
 class EmailContent(BaseModel):
@@ -55,9 +66,7 @@ class EmailContent(BaseModel):
     @field_validator("subject")
     @classmethod
     def _subject_no_crlf(cls, value: str) -> str:
-        if "\r" in value or "\n" in value:
-            raise ValueError("must not contain line breaks")
-        return value
+        return _no_crlf(value)
 
 
 class EmailCreate(EmailContent):
