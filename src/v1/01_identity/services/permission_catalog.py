@@ -252,6 +252,22 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("insight.policy.manage", "insight", "Create, revise, publish and retire company policies and SOPs"),
     ("insight.compliance.read", "insight", "View company risk register, compliance calendar and internal audit findings"),
     ("insight.compliance.manage", "insight", "Manage enterprise risks, compliance evidence and internal audits"),
+    # Communication: SMTP mail accounts and sending email
+    (
+        "communication.mail_account.manage",
+        "communication",
+        "Set up the company's SMTP mail accounts, test them and choose who may send from each",
+    ),
+    (
+        "communication.mail.send",
+        "communication",
+        "Send email from the mail accounts assigned to you, and see the email you sent",
+    ),
+    (
+        "communication.mail_log.read",
+        "communication",
+        "See every email sent from the company's mail accounts, by anyone",
+    ),
 ]
 
 ADMIN_ROLE_CODE = "admin"
@@ -301,6 +317,8 @@ SENSITIVE_READ_CODES = {
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
+    # Communication: reading the organization's sent-email log exposes other people's email.
+    "communication.mail_log.read",
 }
 
 
@@ -311,6 +329,7 @@ MEMBER_ACTION_CODES = {
     "delivery.task.personal",
     "insight.policy.acknowledge",
     "assets.infra.request",
+    "communication.mail.send",
 }
 
 

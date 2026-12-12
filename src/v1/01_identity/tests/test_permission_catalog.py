@@ -150,6 +150,20 @@ def test_ad_campaign_read_joins_member_and_manage_stays_out():
     assert "revenue.campaign.manage" not in member_codes
 
 
+def test_mail_send_joins_member_and_mail_admin_codes_stay_out():
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    member_codes = set(permission_catalog.member_permission_codes(catalog_codes))
+    for code in (
+        "communication.mail_account.manage",
+        "communication.mail.send",
+        "communication.mail_log.read",
+    ):
+        assert code in catalog_codes
+    assert "communication.mail.send" in member_codes
+    assert "communication.mail_account.manage" not in member_codes
+    assert "communication.mail_log.read" not in member_codes
+
+
 @pytest.mark.asyncio
 async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(async_client, db_session, monkeypatch):
     """A custom HR role with `people.employee.manage` picks up the job description codes, and so do its holders."""
