@@ -56,16 +56,13 @@ async def test_every_code_used_by_a_route_is_a_management_code():
             name = getattr(dep.dependency, "__name__", "")
             if name.startswith("require_management_"):
                 used.add("management." + ".".join(name.removeprefix("require_management_").rsplit("_", 1)))
+            elif name.startswith("require_any_of_"):
+                for part in name.removeprefix("require_any_of_").split("_or_"):
+                    if part.startswith("management_"):
+                        used.add("management." + ".".join(part.removeprefix("management_").rsplit("_", 1)))
     assert used <= permissions.ALL
-    # Every code guards something (cost.read and allocation.override are checked in the service layer;
-    # meeting routes are added in step 3).
-    assert permissions.ALL - used <= {
-        permissions.COST_READ,
-        permissions.ALLOCATION_OVERRIDE,
-        permissions.MEETING_READ,
-        permissions.MEETING_WRITE,
-        permissions.MEETING_MANAGE,
-    }
+    # Every code guards something (cost.read and allocation.override are checked in the service layer).
+    assert permissions.ALL - used <= {permissions.COST_READ, permissions.ALLOCATION_OVERRIDE}
 
 
 SOME_ID = uuid.uuid4()
@@ -118,10 +115,19 @@ SOME_ID = uuid.uuid4()
         ("get", "/allocations", permissions.ALLOCATION_READ),
         ("get", "/summaries/health?from=2030-01-01&to=2030-01-31", permissions.SUMMARY_READ),
         ("post", "/allocations", permissions.ALLOCATION_MANAGE),
+        ("get", "/meetings", permissions.MEETING_READ),
+        ("post", "/meetings", permissions.MEETING_WRITE),
+        ("get", f"/meetings/{SOME_ID}", permissions.MEETING_READ),
+        ("patch", f"/meetings/{SOME_ID}", permissions.MEETING_WRITE),
+        ("post", f"/meetings/{SOME_ID}/cancel", permissions.MEETING_WRITE),
+        ("put", f"/meetings/{SOME_ID}/attendees", permissions.MEETING_WRITE),
+        ("put", f"/meetings/{SOME_ID}/agenda", permissions.MEETING_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required):
-    res = await client_as(uuid.uuid4()).request(method.upper(), f"{BASE}{path}", json={} if method == "post" else None)
+    res = await client_as(uuid.uuid4()).request(
+        method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch", "put") else None
+    )
     assert res.status_code == 403, res.text
     assert res.json()["detail"]["meta"]["required_permission"] == required
 

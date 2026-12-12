@@ -225,6 +225,26 @@ class CorrectiveActionNotFoundError(ManagementServiceError):
         super().__init__(*_not_found("CORRECTIVE_ACTION_NOT_FOUND", "Corrective action", action_id))
 
 
+class MeetingNotFoundError(ManagementServiceError):
+    def __init__(self, meeting_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_NOT_FOUND", "Meeting", meeting_id))
+
+
+class MeetingSeriesNotFoundError(ManagementServiceError):
+    def __init__(self, series_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_SERIES_NOT_FOUND", "Meeting series", series_id))
+
+
+class MeetingAttendeeNotFoundError(ManagementServiceError):
+    def __init__(self, attendee_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_ATTENDEE_NOT_FOUND", "Meeting attendee", attendee_id))
+
+
+class MeetingAgendaItemNotFoundError(ManagementServiceError):
+    def __init__(self, item_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_AGENDA_ITEM_NOT_FOUND", "Agenda item", item_id))
+
+
 # --- Referenced in a request body but missing (422) ---------------------------
 
 
@@ -349,3 +369,48 @@ class DuplicateBudgetCodeError(ManagementServiceError):
 class DuplicateKPICodeError(ManagementServiceError):
     def __init__(self, code: str) -> None:
         super().__init__(*_duplicate("DUPLICATE_KPI_CODE", "KPI definition", code))
+
+
+# --- Meetings & Minutes -------------------------------------------------------
+
+
+class MeetingCancelledError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MEETING_CANCELLED",
+            "Cancelled meetings are read-only.",
+        )
+
+
+class MinutesLockedError(ManagementServiceError):
+    def __init__(self, current_status: str) -> None:
+        message = (
+            "Minutes are approved and locked."
+            if current_status == "approved"
+            else "Minutes are waiting for chair review and cannot be edited."
+        )
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MINUTES_LOCKED",
+            message,
+            meta={"current_status": current_status},
+        )
+
+
+class NotMinuteTakerError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_MINUTE_TAKER",
+            "Only the meeting's minute-taker or chair may record minutes.",
+        )
+
+
+class NotChairError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_CHAIR",
+            "Only the meeting's chair may perform this action.",
+        )

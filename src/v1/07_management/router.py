@@ -4,6 +4,7 @@ from routes.allocations import router as allocations_router
 from routes.budgets import router as budgets_router
 from routes.internal import router as internal_router
 from routes.kpis import router as kpis_router
+from routes.meetings import router as meetings_router
 from routes.planning import router as planning_router
 from routes.resources import router as resources_router
 from routes.scenarios import router as scenarios_router
@@ -17,6 +18,7 @@ for module_router in (
     scenarios_router,
     resources_router,
     allocations_router,
+    meetings_router,
     summaries_router,
     internal_router,
 ):
