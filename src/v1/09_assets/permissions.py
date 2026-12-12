@@ -12,6 +12,10 @@ SETUP_MANAGE = "assets.setup.manage"
 
 CREDENTIAL_REVEAL = "assets.credential.reveal"
 
+VAULT_READ = "assets.vault.read"
+VAULT_WRITE = "assets.vault.write"
+VAULT_MANAGE = "assets.vault.manage"
+
 INFRA_READ = "assets.infra.read"
 INFRA_REQUEST = "assets.infra.request"
 INFRA_WRITE = "assets.infra.write"

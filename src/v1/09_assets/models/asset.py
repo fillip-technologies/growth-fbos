@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import (
@@ -15,6 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -302,7 +303,8 @@ class LicenseSeat(Base):
 
 class Credential(Base):
     """
-    Digital secret, service account, API token, or SSH key metadata linked to an asset or vendor.
+    Digital secret, service account, API token, or SSH key metadata linked to an asset,
+    customer, project, or the organization itself.
     """
 
     __tablename__ = "credentials"
@@ -315,13 +317,35 @@ class Credential(Base):
     vendor_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("vendor_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    scope: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="company", server_default="company", index=True
+    )
+    client_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(String(50), nullable=False)
-    secret_ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    username: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    secret_ref: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    current_version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     rotation_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     last_rotated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CredentialGrant(Base):
@@ -330,6 +354,9 @@ class CredentialGrant(Base):
     """
 
     __tablename__ = "credential_grants"
+    __table_args__ = (
+        UniqueConstraint("credential_id", "principal_type", "principal_id", name="uq_credential_grants_cred_principal"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     credential_id: Mapped[uuid.UUID] = mapped_column(
@@ -337,9 +364,70 @@ class CredentialGrant(Base):
     )
     principal_type: Mapped[str] = mapped_column(String(50), nullable=False)
     principal_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
-    level: Mapped[str] = mapped_column(String(50), nullable=False, default="read")
+    level: Mapped[str] = mapped_column(String(50), nullable=False, default="view")
     granted_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     valid_to: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
+class CredentialVersion(Base):
+    """
+    Encrypted payload version for a vault secret. Plaintext is never stored at rest.
+    """
+
+    __tablename__ = "credential_versions"
+    __table_args__ = (UniqueConstraint("credential_id", "version", name="uq_credential_versions_cred_ver"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    credential_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("credentials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ciphertext: Mapped[str] = mapped_column(Text().with_variant(mysql.MEDIUMTEXT(), "mysql"), nullable=False)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
+class VaultKey(Base):
+    """
+    Per-organization Fernet data encryption key, wrapped by the environment master MultiFernet.
+    """
+
+    __tablename__ = "vault_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, unique=True, index=True)
+    wrapped_key: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    rotated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CredentialAccessEvent(Base):
+    """
+    Immutable audit log of vault secret mutations, sharing changes, and value reveals.
+    """
+
+    __tablename__ = "credential_access_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    credential_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("credentials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    detail: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False, index=True
+    )
 
 
 class VendorContract(Base):

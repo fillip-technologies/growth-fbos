@@ -340,3 +340,139 @@ class ItTicketNotFoundError(HTTPException):
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "IT_TICKET_NOT_FOUND", "message": message, "status": 404},
         )
+
+
+class VaultUnavailableError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "VAULT_UNAVAILABLE",
+                "message": "Secrets vault encryption is not configured or unavailable.",
+                "status": 503,
+            },
+        )
+
+
+class VaultIntegrityError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "VAULT_INTEGRITY_ERROR",
+                "message": "Stored secret could not be verified.",
+                "status": 500,
+            },
+        )
+
+
+class VaultLookupUnavailableError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "VAULT_LOOKUP_UNAVAILABLE",
+                "message": "Required customer or project lookup is temporarily unavailable.",
+                "status": 503,
+            },
+        )
+
+
+class VaultSecretNotFoundError(HTTPException):
+    def __init__(self, message: str = "Secret not found") -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "VAULT_SECRET_NOT_FOUND", "message": message, "status": 404},
+        )
+
+
+class VaultGrantExistsError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "VAULT_GRANT_EXISTS",
+                "message": "Access has already been granted to this recipient.",
+                "status": 409,
+            },
+        )
+
+
+class VaultLastManagerError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "VAULT_LAST_MANAGER",
+                "message": "Cannot remove the last manager of this secret.",
+                "status": 409,
+            },
+        )
+
+
+class VaultSelfGrantError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "VAULT_SELF_GRANT",
+                "message": "Use a break-glass reveal instead",
+                "status": 403,
+            },
+        )
+
+
+class VaultInvalidScopeError(HTTPException):
+    def __init__(self, message: str = "Invalid secret scope or target reference.") -> None:
+        super().__init__(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "VAULT_INVALID_SCOPE", "message": message, "status": 422},
+        )
+
+
+class VaultClientNotFoundError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "VAULT_CLIENT_NOT_FOUND",
+                "message": "Customer was not found in this organization.",
+                "status": 422,
+            },
+        )
+
+
+class VaultProjectNotFoundError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "VAULT_PROJECT_NOT_FOUND",
+                "message": "Project was not found in this organization.",
+                "status": 422,
+            },
+        )
+
+
+class VaultReasonRequiredError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "VAULT_REASON_REQUIRED",
+                "message": "A reason of 10 to 500 characters is required for break-glass reveal.",
+                "status": 422,
+            },
+        )
+
+
+class VaultRevealLimitError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "VAULT_REVEAL_LIMIT",
+                "message": "Reveal rate limit reached. Try again later.",
+                "status": 429,
+            },
+        )
