@@ -410,6 +410,18 @@ class VaultLastManagerError(HTTPException):
         )
 
 
+class VaultSelfGrantError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "VAULT_SELF_GRANT",
+                "message": "Use a break-glass reveal instead",
+                "status": 403,
+            },
+        )
+
+
 class VaultInvalidScopeError(HTTPException):
     def __init__(self, message: str = "Invalid secret scope or target reference.") -> None:
         super().__init__(

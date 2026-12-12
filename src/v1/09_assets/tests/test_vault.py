@@ -406,6 +406,7 @@ async def test_grant_levels_versioning_and_unknown_legacy_level(vault_env):
 async def test_org_unit_project_team_and_expired_grants(vault_env):
     alice_client = vault_env["as_actor"](_actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE))
     delivery: FakeDelivery = vault_env["delivery"]
+    db: AsyncSession = vault_env["db"]
     proj_id = uuid.uuid4()
     delivery.add_project(TEST_ORG_ID, proj_id, "Apollo")
 
@@ -422,13 +423,38 @@ async def test_org_unit_project_team_and_expired_grants(vault_env):
         )
     ).status_code == 201
 
-    past = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-    assert (
-        await alice_client.post(
-            f"{BASE}/secrets/{exp_secret['id']}/grants",
-            json={"principal_type": "user", "principal_id": str(BOB), "level": "view", "valid_to": past},
+    past_dt = datetime.now(timezone.utc) - timedelta(hours=1)
+    # R7: past valid_to is rejected at grant creation time
+    past_res = await alice_client.post(
+        f"{BASE}/secrets/{exp_secret['id']}/grants",
+        json={"principal_type": "user", "principal_id": str(BOB), "level": "view", "valid_to": past_dt.isoformat()},
+    )
+    assert past_res.status_code == 422 and past_res.json()["detail"]["code"] == "VALIDATION_ERROR"
+
+    # Future valid_to is accepted
+    future_res = await alice_client.post(
+        f"{BASE}/secrets/{org_secret['id']}/grants",
+        json={
+            "principal_type": "user",
+            "principal_id": str(CAROL),
+            "level": "view",
+            "valid_to": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat(),
+        },
+    )
+    assert future_res.status_code == 201
+
+    # Seed an already-expired grant directly to verify runtime expiry filtering
+    db.add(
+        CredentialGrant(
+            credential_id=uuid.UUID(exp_secret["id"]),
+            principal_type="user",
+            principal_id=BOB,
+            level="view",
+            granted_by=ALICE,
+            valid_to=past_dt,
         )
-    ).status_code == 201
+    )
+    await db.commit()
 
     # Bob in UNIT_ENG (not UNIT_OPS), not on Apollo, expired grant on exp_secret -> sees nothing
     bob_eng = vault_env["as_actor"](
@@ -751,3 +777,196 @@ async def test_missing_or_wrong_master_key_returns_503_on_api_routes(vault_env, 
     monkeypatch.setattr(settings, "vault_master_keys", Fernet.generate_key().decode("ascii"))
     res_wrong = await alice_client.post(f"{BASE}/secrets/{sid}/reveals", json={})
     assert res_wrong.status_code == 503 and res_wrong.json()["detail"]["code"] == "VAULT_UNAVAILABLE"
+
+
+async def test_self_grant_blocked_for_vault_manage_without_manage_grant(vault_env):
+    delivery: FakeDelivery = vault_env["delivery"]
+    proj_id = uuid.uuid4()
+    delivery.add_project(TEST_ORG_ID, proj_id, "Phoenix")
+    delivery.add_member(TEST_ORG_ID, BOB, proj_id)
+
+    alice_client = vault_env["as_actor"](
+        _actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, member_unit_ids=frozenset({UNIT_ENG}))
+    )
+    co_sec = await _create_secret(alice_client, name="Company Key")
+    proj_sec = await _create_secret(
+        alice_client, name="Project Key", scope="project", work_unit_id=str(proj_id)
+    )
+
+    # Bob holds vault.manage permission with no manage grant on the secret
+    bob_mgr = vault_env["as_actor"](
+        _actor(
+            BOB,
+            permissions.VAULT_READ,
+            permissions.VAULT_MANAGE,
+            name="Bob Manager",
+            member_unit_ids=frozenset({UNIT_OPS}),
+        )
+    )
+
+    # 1. Self user grant -> 403 VAULT_SELF_GRANT
+    res_user = await bob_mgr.post(
+        f"{BASE}/secrets/{co_sec['id']}/grants",
+        json={"principal_type": "user", "principal_id": str(BOB), "level": "manage"},
+    )
+    assert res_user.status_code == 403 and res_user.json()["detail"]["code"] == "VAULT_SELF_GRANT"
+
+    # 2. Self org_unit grant -> 403 VAULT_SELF_GRANT
+    res_unit = await bob_mgr.post(
+        f"{BASE}/secrets/{co_sec['id']}/grants",
+        json={"principal_type": "org_unit", "principal_id": str(UNIT_OPS), "level": "view"},
+    )
+    assert res_unit.status_code == 403 and res_unit.json()["detail"]["code"] == "VAULT_SELF_GRANT"
+
+    # 3. Self project_team grant when Bob is on the project -> 403 VAULT_SELF_GRANT
+    res_proj = await bob_mgr.post(
+        f"{BASE}/secrets/{proj_sec['id']}/grants",
+        json={"principal_type": "project_team", "principal_id": str(proj_id), "level": "view"},
+    )
+    assert res_proj.status_code == 403 and res_proj.json()["detail"]["code"] == "VAULT_SELF_GRANT"
+
+    # 4. Delivery unreachable on project_team grant -> fails closed with 503 VAULT_LOOKUP_UNAVAILABLE
+    delivery.unavailable = True
+    res_proj_down = await bob_mgr.post(
+        f"{BASE}/secrets/{proj_sec['id']}/grants",
+        json={"principal_type": "project_team", "principal_id": str(proj_id), "level": "view"},
+    )
+    assert res_proj_down.status_code == 503 and res_proj_down.json()["detail"]["code"] == "VAULT_LOOKUP_UNAVAILABLE"
+    delivery.unavailable = False
+
+    # Even if Bob has a view grant (via UNIT_OPS after Alice grants it) + vault.manage, still cannot self-grant
+    alice_client = vault_env["as_actor"](
+        _actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, member_unit_ids=frozenset({UNIT_ENG}))
+    )
+    assert (
+        await alice_client.post(
+            f"{BASE}/secrets/{co_sec['id']}/grants",
+            json={"principal_type": "org_unit", "principal_id": str(UNIT_OPS), "level": "view"},
+        )
+    ).status_code == 201
+    bob_mgr = vault_env["as_actor"](
+        _actor(
+            BOB,
+            permissions.VAULT_READ,
+            permissions.VAULT_MANAGE,
+            name="Bob Manager",
+            member_unit_ids=frozenset({UNIT_OPS}),
+        )
+    )
+    res_escalate = await bob_mgr.post(
+        f"{BASE}/secrets/{co_sec['id']}/grants",
+        json={"principal_type": "user", "principal_id": str(BOB), "level": "manage"},
+    )
+    assert res_escalate.status_code == 403 and res_escalate.json()["detail"]["code"] == "VAULT_SELF_GRANT"
+
+    # Bob CAN grant another user or an unrelated unit
+    assert (
+        await bob_mgr.post(
+            f"{BASE}/secrets/{co_sec['id']}/grants",
+            json={"principal_type": "user", "principal_id": str(CAROL), "level": "view"},
+        )
+    ).status_code == 201
+
+    # Alice (who holds a manage grant) MAY add her own org_unit
+    alice_client = vault_env["as_actor"](
+        _actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, member_unit_ids=frozenset({UNIT_ENG}))
+    )
+    own_unit_res = await alice_client.post(
+        f"{BASE}/secrets/{co_sec['id']}/grants",
+        json={"principal_type": "org_unit", "principal_id": str(UNIT_ENG), "level": "edit"},
+    )
+    assert own_unit_res.status_code == 201
+
+    # Client admin (level is always manage) is unaffected and can add their own unit
+    admin_client = vault_env["as_actor"](
+        _actor(
+            ADMIN_USER,
+            permissions.VAULT_READ,
+            permissions.VAULT_WRITE,
+            permissions.VAULT_MANAGE,
+            user_type="client_admin",
+            is_superuser=True,
+            member_unit_ids=frozenset({UNIT_ENG}),
+        )
+    )
+    admin_self_res = await admin_client.post(
+        f"{BASE}/secrets/{proj_sec['id']}/grants",
+        json={"principal_type": "org_unit", "principal_id": str(UNIT_ENG), "level": "view"},
+    )
+    assert admin_self_res.status_code == 201
+
+
+async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
+    alice_client = vault_env["as_actor"](_actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, name="Alice"))
+    secret_val = "".join(["sharing-secret", "-never-in-notif"])
+    created = await _create_secret(alice_client, name="GitHub Deploy Key", secret=secret_val)
+    sid = created["id"]
+
+    sent_notifications: list[dict] = []
+
+    def capture_notify(request: httpx.Request) -> httpx.Response:
+        sent_notifications.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(201, json={"id": str(uuid.uuid4())})
+
+    notif_http = httpx.AsyncClient(transport=httpx.MockTransport(capture_notify), base_url="http://comm.test")
+    notification_client.start(notif_http, "tok")
+    try:
+        # Bob (vault.manage without a manage grant) adds and removes Carol's grant -> notifies Alice
+        bob_mgr = vault_env["as_actor"](
+            _actor(BOB, permissions.VAULT_READ, permissions.VAULT_MANAGE, name="Bob Security")
+        )
+        added = await bob_mgr.post(
+            f"{BASE}/secrets/{sid}/grants",
+            json={"principal_type": "user", "principal_id": str(CAROL), "level": "edit"},
+        )
+        assert added.status_code == 201
+        grant_id = added.json()["id"]
+        await notification_client.drain()
+
+        assert len(sent_notifications) == 1
+        n_add = sent_notifications[0]
+        assert n_add["recipient_user_ids"] == [str(ALICE)]
+        assert n_add["title"] == "Sharing changed on GitHub Deploy Key"
+        assert "Bob Security" in n_add["body"]
+        assert "user" in n_add["body"]
+        assert "edit" in n_add["body"]
+        assert secret_val not in json.dumps(n_add)
+
+        assert (await bob_mgr.delete(f"{BASE}/secrets/{sid}/grants/{grant_id}")).status_code == 204
+        await notification_client.drain()
+        assert len(sent_notifications) == 2
+        n_rem = sent_notifications[1]
+        assert n_rem["recipient_user_ids"] == [str(ALICE)]
+        assert n_rem["title"] == "Sharing changed on GitHub Deploy Key"
+        assert "Bob Security" in n_rem["body"]
+        assert "user" in n_rem["body"]
+        assert "edit" in n_rem["body"]
+        assert secret_val not in json.dumps(n_rem)
+
+        # Manage-grant holder (Alice) and client_admin changing grants do NOT send sharing notifications
+        alice_client = vault_env["as_actor"](
+            _actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, name="Alice")
+        )
+        dave_grant = await alice_client.post(
+            f"{BASE}/secrets/{sid}/grants",
+            json={"principal_type": "user", "principal_id": str(DAVE), "level": "view"},
+        )
+        assert dave_grant.status_code == 201
+        admin_client = vault_env["as_actor"](
+            _actor(
+                ADMIN_USER,
+                permissions.VAULT_READ,
+                permissions.VAULT_WRITE,
+                permissions.VAULT_MANAGE,
+                user_type="client_admin",
+                name="Admin",
+                is_superuser=True,
+            )
+        )
+        assert (await admin_client.delete(f"{BASE}/secrets/{sid}/grants/{dave_grant.json()['id']}")).status_code == 204
+        await notification_client.drain()
+        assert len(sent_notifications) == 2
+    finally:
+        notification_client.stop()
+        await notification_client.drain()
+        await notif_http.aclose()

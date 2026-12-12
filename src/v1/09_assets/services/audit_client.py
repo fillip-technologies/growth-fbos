@@ -3,8 +3,9 @@ Recording actions in the audit trail, through insight's /internal/audit-events (
 
 Fire-and-forget, like notifications: called after the change is committed, sent in the background
 with a short timeout, and a failure is only logged, so it never fails the person's action. Does
-nothing until started (AUDIT_ENABLED), and in tests. The same small file is in each service that
-records; keep the copies alike.
+nothing until started (AUDIT_ENABLED), and in tests. Matches `10_people/services/audit_client.py`
+(including `stage()` for transaction-bound post-commit sending), differing from `01_identity` and
+`04_control` which only call `record()` directly.
 """
 
 import asyncio

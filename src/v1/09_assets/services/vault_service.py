@@ -22,6 +22,7 @@ from exceptions import (
     VaultReasonRequiredError,
     VaultRevealLimitError,
     VaultSecretNotFoundError,
+    VaultSelfGrantError,
 )
 from models.asset import (
     Credential,
@@ -69,12 +70,17 @@ def _is_active_grant(grant: CredentialGrant, now: datetime) -> bool:
 
 
 async def _fetch_project_memberships(
-    actor: Actor, delivery: DeliveryClient
+    actor: Actor,
+    delivery: DeliveryClient,
+    *,
+    fail_closed: bool = False,
 ) -> frozenset[uuid.UUID]:
-    """Fetch the caller's Delivery project memberships at most once per request; fail empty if down."""
+    """Fetch the caller's Delivery project memberships at most once per request."""
     try:
         return await delivery.work_unit_memberships(actor.organization_id, actor.user_id)
     except VaultLookupUnavailableError:
+        if fail_closed:
+            raise
         logger.warning(
             "Delivery unreachable while resolving project_team grants for org %s user %s; treating memberships as empty",
             actor.organization_id,
@@ -180,6 +186,24 @@ async def _resolve_secret_access(
 def _require_manage_access(my_level: Optional[GrantLevel], actor: Actor) -> None:
     if my_level != "manage" and not actor.has(permissions.VAULT_MANAGE):
         raise PermissionDeniedError(permissions.VAULT_MANAGE)
+
+
+def _active_user_manager_ids(
+    grants: list[CredentialGrant],
+    now: datetime,
+    *,
+    exclude_user_id: Optional[uuid.UUID] = None,
+    exclude_grant_id: Optional[uuid.UUID] = None,
+) -> list[uuid.UUID]:
+    return [
+        g.principal_id
+        for g in grants
+        if g.id != exclude_grant_id
+        and g.principal_type == "user"
+        and g.level == "manage"
+        and _is_active_grant(g, now)
+        and g.principal_id != exclude_user_id
+    ]
 
 
 def _record_event(
@@ -730,14 +754,7 @@ async def reveal_secret(
     await session.commit()
 
     if is_break_glass:
-        manager_user_ids = [
-            g.principal_id
-            for g in grants
-            if g.principal_type == "user"
-            and g.level == "manage"
-            and _is_active_grant(g, now)
-            and g.principal_id != actor.user_id
-        ]
+        manager_user_ids = _active_user_manager_ids(grants, now, exclude_user_id=actor.user_id)
         if manager_user_ids:
             notification_client.notify(
                 actor.organization_id,
@@ -814,6 +831,21 @@ async def add_grant(
                 "project_team grants are only allowed on project secrets and must match the secret's project."
             )
 
+    if my_level != "manage":
+        if payload.principal_type == "user" and payload.principal_id == actor.user_id:
+            raise VaultSelfGrantError()
+        if payload.principal_type == "org_unit" and payload.principal_id in actor.member_unit_ids:
+            raise VaultSelfGrantError()
+        if payload.principal_type == "project_team":
+            project_ids = await _fetch_project_memberships(actor, delivery, fail_closed=True)
+            if payload.principal_id in project_ids:
+                raise VaultSelfGrantError()
+
+    now = datetime.now(timezone.utc)
+    valid_to = _as_utc(payload.valid_to) if payload.valid_to is not None else None
+    if valid_to is not None and valid_to <= now:
+        raise ValidationFailedError("valid_to", "Expiration must be in the future.")
+
     duplicate = any(
         g.principal_type == payload.principal_type and g.principal_id == payload.principal_id
         for g in grants
@@ -821,8 +853,6 @@ async def add_grant(
     if duplicate:
         raise VaultGrantExistsError()
 
-    now = datetime.now(timezone.utc)
-    valid_to = _as_utc(payload.valid_to) if payload.valid_to is not None else None
     grant = CredentialGrant(
         credential_id=row.id,
         principal_type=payload.principal_type,
@@ -848,6 +878,22 @@ async def add_grant(
     )
     await session.commit()
     await session.refresh(grant)
+
+    if my_level != "manage":
+        manager_user_ids = _active_user_manager_ids(grants, now, exclude_user_id=actor.user_id)
+        if manager_user_ids:
+            notification_client.notify(
+                actor.organization_id,
+                manager_user_ids,
+                event_type="assets.vault.sharing_changed",
+                title=f"Sharing changed on {row.name}",
+                body=f"{actor.name} added {payload.level} access ({payload.principal_type}) on {row.name}.",
+                action_url=f"/vault?secret={row.id}",
+                subject_type="assets.credential",
+                subject_id=row.id,
+                skip_user_id=actor.user_id,
+            )
+
     return VaultGrantResponse.model_validate(grant)
 
 
@@ -886,6 +932,26 @@ async def remove_grant(
     )
     await session.delete(target)
     await session.commit()
+
+    if my_level != "manage":
+        manager_user_ids = _active_user_manager_ids(
+            grants,
+            now,
+            exclude_user_id=actor.user_id,
+            exclude_grant_id=target.id,
+        )
+        if manager_user_ids:
+            notification_client.notify(
+                actor.organization_id,
+                manager_user_ids,
+                event_type="assets.vault.sharing_changed",
+                title=f"Sharing changed on {row.name}",
+                body=f"{actor.name} removed {target.level} access ({target.principal_type}) on {row.name}.",
+                action_url=f"/vault?secret={row.id}",
+                subject_type="assets.credential",
+                subject_id=row.id,
+                skip_user_id=actor.user_id,
+            )
 
 
 async def list_access_events(
