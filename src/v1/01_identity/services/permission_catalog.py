@@ -166,6 +166,21 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("assets.infra.request", "assets", "Raise internal IT help-desk tickets"),
     ("assets.infra.write", "assets", "Manage domains, SSL certificates, hosting, servers and resolve IT tickets"),
     ("assets.summary.read", "assets", "View company-wide software and asset costs (CEO Command Center)"),
+    (
+        "assets.vault.read",
+        "assets",
+        "Open the vault and see and reveal the secrets that are shared with you",
+    ),
+    (
+        "assets.vault.write",
+        "assets",
+        "Add secrets to the vault and change the ones you can edit",
+    ),
+    (
+        "assets.vault.manage",
+        "assets",
+        "See every secret in the vault (without values), manage who can see each one, read access logs, and do logged break-glass reveals",
+    ),
     # Management (planning, KPIs and scorecards, budgets, scenarios, resources and capacity)
     ("management.fiscal_year.read", "management", "View fiscal years"),
     ("management.fiscal_year.manage", "management", "Create, change and close fiscal years"),
