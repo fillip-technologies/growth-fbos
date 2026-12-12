@@ -14,9 +14,24 @@ import uuid
 
 import httpx
 
-from exceptions import AuthServiceUnavailableError, CommunicationServiceError
+from exceptions import (
+    AuthServiceUnavailableError,
+    CommunicationServiceError,
+    PeopleDirectoryUnavailableError,
+)
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
+NAMES_CHUNK_SIZE = 200
+
+
+@dataclass(frozen=True)
+class Person:
+    """An active person in the organization, as identity names them."""
+
+    id: uuid.UUID
+    name: str
 
 
 @dataclass(frozen=True)
@@ -66,6 +81,54 @@ class IdentityClient:
             is_superuser=body["is_superuser"],
             permissions=frozenset(body["permissions"]),
         )
+
+    async def people(
+        self,
+        organization_id: uuid.UUID,
+        user_id: Optional[uuid.UUID] = None,
+    ) -> tuple[list[Person], bool]:
+        """Active people of the organization (or one person when `user_id` is given) and `has_more`."""
+        params = {"organization_id": str(organization_id)}
+        if user_id is not None:
+            params["user_id"] = str(user_id)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(PEOPLE_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleDirectoryUnavailableError() from exc
+
+        if response.status_code >= 400:
+            raise PeopleDirectoryUnavailableError()
+        try:
+            body = response.json()
+            people = [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in body["data"]]
+            has_more = bool(body.get("has_more", False))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PeopleDirectoryUnavailableError() from exc
+        return people, has_more
+
+    async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Names of these users of the organization, active or not (chunked in batches of 200)."""
+        unique_ids = list(dict.fromkeys(user_ids))
+        if not unique_ids:
+            return {}
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        names: dict[uuid.UUID, str] = {}
+        for start in range(0, len(unique_ids), NAMES_CHUNK_SIZE):
+            chunk = unique_ids[start : start + NAMES_CHUNK_SIZE]
+            params = [("organization_id", str(organization_id)), *(("user_id", str(uid)) for uid in chunk)]
+            try:
+                response = await self._http.get(PEOPLE_NAMES_PATH, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+            if response.status_code >= 400:
+                raise PeopleDirectoryUnavailableError()
+            try:
+                for p in response.json()["data"]:
+                    names[uuid.UUID(p["id"])] = p["name"]
+            except (ValueError, KeyError, TypeError) as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+        return names
 
 
 def _relayed_error(response: httpx.Response) -> Optional[CommunicationServiceError]:

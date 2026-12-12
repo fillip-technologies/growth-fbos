@@ -33,5 +33,8 @@ class Settings(BaseSettings):
     mail_from_address: str = ""
     mail_from_name: str = "FBOS"
 
+    # Fernet key (urlsafe base64, 32 bytes) for encrypting stored SMTP account passwords.
+    field_encryption_key: str = ""
+
 
 settings = Settings()

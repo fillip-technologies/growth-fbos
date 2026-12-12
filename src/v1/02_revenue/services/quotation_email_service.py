@@ -43,7 +43,7 @@ async def build_draft(session: AsyncSession, org_id: uuid.UUID, actor: Actor, qu
         f"Regards,\n{actor.name}"
     )
     return QuotationEmailDraft(
-        sender=await customer_email.sender(),
+        sender=await customer_email.sender(actor),
         contacts=contacts,
         to=[primary.email] if primary else [],
         subject=f"Quotation {quote.quote_no} rev {quote.revision_no}{about} - {client.name}",
@@ -87,7 +87,7 @@ async def send(
     attached = [{"file_name": name, "mime_type": "application/pdf", "content_base64": base64.b64encode(pdf.content).decode("ascii")}] + attached
     files = [EmailedFile(document_id=pdf.document_id, file_name=name, size_bytes=len(pdf.content))] + files
 
-    sent = await customer_email.deliver(data, attached)
+    sent = await customer_email.deliver(data, attached, actor, "revenue.quotation")
 
     await quotation_events.record(
         session, org_id, quote, "emailed", actor.user_id,

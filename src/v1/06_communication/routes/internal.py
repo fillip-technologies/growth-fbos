@@ -1,4 +1,7 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 import services.mail_service as mail_service
 import services.notification_service as service
@@ -34,12 +37,22 @@ async def create_notification(
 
 
 @router.get("/email-sender", response_model=EmailSender)
-async def get_email_sender() -> EmailSender:
-    """The address emails go out from, and whether sending is set up at all."""
-    return mail_service.sender()
+async def get_email_sender(
+    session: DatabaseSession,
+    organization_id: Optional[uuid.UUID] = Query(None),
+    user_id: Optional[uuid.UUID] = Query(None),
+    can_use_any: bool = Query(False),
+) -> EmailSender:
+    """The address emails go out from, usable accounts for the caller, and whether sending is set up."""
+    return await mail_service.sender(
+        session=session,
+        organization_id=organization_id,
+        user_id=user_id,
+        can_use_any=can_use_any,
+    )
 
 
 @router.post("/emails", response_model=EmailSent, status_code=status.HTTP_201_CREATED)
-async def send_email(payload: EmailCreate) -> EmailSent:
+async def send_email(payload: EmailCreate, session: DatabaseSession) -> EmailSent:
     """Send one email now. Answers only once the mail server has accepted it."""
-    return await mail_service.send_email(payload)
+    return await mail_service.send_email(payload, session=session)

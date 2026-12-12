@@ -116,7 +116,7 @@ async def build_draft(session: AsyncSession, org_id: uuid.UUID, actor: Actor, pr
         f"Regards,\n{actor.name}"
     )
     return ProposalEmailDraft(
-        sender=await customer_email.sender(),
+        sender=await customer_email.sender(actor),
         contacts=contacts,
         to=[primary.email] if primary else [],
         subject=f"Proposal {proposal_service.label(proposal)}: {proposal.title} - {client.name}",
@@ -149,7 +149,7 @@ async def send(
     if marks_sent:
         await proposal_service.mark_sent(session, org_id, proposal, actor.user_id, timeline=None)
 
-    sent = await customer_email.deliver(data, attached)
+    sent = await customer_email.deliver(data, attached, actor, "revenue.proposal")
 
     await proposal_service.record(
         session, org_id, proposal, "emailed", actor.user_id,

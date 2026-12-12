@@ -6,6 +6,7 @@ mail left, and the quotation is only marked sent once it has.
 """
 
 from typing import Any, Optional
+import uuid
 
 import httpx
 
@@ -29,14 +30,33 @@ class MailClient:
     def stop(self) -> None:
         self._http = None
 
-    async def sender(self) -> dict[str, Any]:
-        """{address, name, enabled}: who the customer will see the mail come from."""
+    async def sender(
+        self,
+        organization_id: Optional[uuid.UUID] = None,
+        user_id: Optional[uuid.UUID] = None,
+        can_use_any: bool = False,
+    ) -> dict[str, Any]:
+        """{address, name, enabled, accounts, default_account_id}: who the customer will see the mail come from."""
+        fallback: dict[str, Any] = {
+            "address": None,
+            "name": "",
+            "enabled": False,
+            "accounts": [],
+            "default_account_id": None,
+        }
         if self._http is None:
-            return {"address": None, "name": "", "enabled": False}
+            return fallback
+        params: dict[str, Any] = {}
+        if organization_id is not None:
+            params["organization_id"] = str(organization_id)
+        if user_id is not None:
+            params["user_id"] = str(user_id)
+        if organization_id is not None or can_use_any:
+            params["can_use_any"] = can_use_any
         try:
-            response = await self._request("GET", SENDER_PATH)
+            response = await self._request("GET", SENDER_PATH, params=params or None)
         except RevenueServiceError:
-            return {"address": None, "name": "", "enabled": False}
+            return fallback
         return response.json()
 
     async def send(self, email: dict[str, Any]) -> dict[str, Any]:

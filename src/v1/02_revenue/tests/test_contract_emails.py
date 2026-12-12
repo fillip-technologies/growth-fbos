@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from models.activity import Activity
 from models.client import ClientContact
+from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_documents import _contract
 from tests.test_quotation_emails import _email, _file, outbox, quotation_files  # noqa: F401 (fixtures)
 from tests.test_sales_flow import BASE
@@ -95,3 +96,19 @@ async def test_creating_signing_and_activating_are_on_the_timeline(async_client,
     assert contract_lines == ["created", "signed_copy", "activated"]
     opportunity_lines = [a.outcome for a in await _timeline(db_session, "commercial.opportunity", contract["opportunity_id"])]
     assert opportunity_lines[-3:] == ["created", "signed_copy", "activated"]
+
+
+async def test_contract_email_carries_mail_controller_fields(async_client, db_session, outbox, quotation_files):
+    contract = await _contract_with_contact(async_client, db_session)
+    account_id = str(uuid.uuid4())
+    res = await async_client.post(
+        f"{BASE}/contracts/{contract['id']}/emails",
+        json=_email(subject="Our contract", mail_account_id=account_id),
+    )
+    assert res.status_code == 201, res.json()
+    sent = outbox[-1]
+    assert sent["organization_id"] == str(TEST_ORG_ID)
+    assert sent["user_id"] == str(TEST_USER_ID)
+    assert sent["mail_account_id"] == account_id
+    assert sent["source"] == "revenue.contract"
+    assert sent["can_use_any"] is True

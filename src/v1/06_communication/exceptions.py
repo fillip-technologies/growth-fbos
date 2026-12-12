@@ -97,9 +97,88 @@ class MailSendFailedError(CommunicationServiceError):
     """502: The mail server refused the message or could not be reached."""
 
     def __init__(self, reason: str) -> None:
+        self.reason = reason
         super().__init__(
             status.HTTP_502_BAD_GATEWAY,
             "MAIL_SEND_FAILED",
             "The mail server did not accept the email. Nothing was sent.",
             meta={"reason": reason[:300]},
+        )
+
+
+class EncryptionUnavailableError(CommunicationServiceError):
+    """503: Mail account passwords cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ENCRYPTION_UNAVAILABLE",
+            "Mail account passwords can't be saved or used right now. Ask an administrator to set up field encryption.",
+        )
+
+
+class PeopleDirectoryUnavailableError(CommunicationServiceError):
+    """503: Identity could not be reached to load people or names."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_DIRECTORY_UNAVAILABLE",
+            "The list of people can't be loaded right now. Try again shortly.",
+        )
+
+
+class MailAccountNotFoundError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "MAIL_ACCOUNT_NOT_FOUND", "Mail account not found")
+
+
+class MailMessageNotFoundError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "MAIL_NOT_FOUND", "Email not found")
+
+
+class MailAccountNameTakenError(CommunicationServiceError):
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MAIL_ACCOUNT_NAME_TAKEN",
+            f"A mail account with name '{name}' already exists in this organization.",
+            meta={"name": name},
+        )
+
+
+class MailAccountPausedError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MAIL_ACCOUNT_PAUSED",
+            "This mail account is paused.",
+        )
+
+
+class MailAccountNotAssignedError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "MAIL_ACCOUNT_NOT_ASSIGNED",
+            "You may not send from this mail account.",
+        )
+
+
+class MailHostNotAllowedError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MAIL_HOST_NOT_ALLOWED",
+            "The SMTP server must be a public host name or address.",
+        )
+
+
+class MailAccountRequiredError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MAIL_ACCOUNT_REQUIRED",
+            "No mail account is set up for this company. Ask an administrator to add one in Mail accounts and make it the default. Nothing was sent.",
         )

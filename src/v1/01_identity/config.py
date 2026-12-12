@@ -105,6 +105,8 @@ class Settings(BaseSettings):
     task_outbox_interval_seconds: float = 5.0
 
     # Mail (SMTP)
+    communication_service_url: str = ""
+    communication_timeout_seconds: float = 45.0
     mail_enabled: bool = False  # explicit opt-in so tests/dev never send real mail
     mail_mailer: str = "smtp"
     mail_host: str = ""
