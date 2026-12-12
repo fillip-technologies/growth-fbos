@@ -340,3 +340,39 @@ class ItTicketNotFoundError(HTTPException):
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "IT_TICKET_NOT_FOUND", "message": message, "status": 404},
         )
+
+
+class VaultUnavailableError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "VAULT_UNAVAILABLE",
+                "message": "Secrets vault encryption is not configured or unavailable.",
+                "status": 503,
+            },
+        )
+
+
+class VaultIntegrityError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "VAULT_INTEGRITY_ERROR",
+                "message": "Stored secret could not be verified.",
+                "status": 500,
+            },
+        )
+
+
+class VaultLookupUnavailableError(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "VAULT_LOOKUP_UNAVAILABLE",
+                "message": "Required customer or project lookup is temporarily unavailable.",
+                "status": 503,
+            },
+        )

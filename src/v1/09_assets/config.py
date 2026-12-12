@@ -41,9 +41,26 @@ class Settings(BaseSettings):
     identity_timeout_seconds: float = 5.0
 
     delivery_service_url: str = "http://localhost:8003"
+    revenue_service_url: str = "http://localhost:8002"
+    lookup_timeout_seconds: float = 5.0
     control_service_url: str = "http://localhost:8004"
     documents_service_url: str = "http://localhost:8005"
     communication_service_url: str = "http://localhost:8006"
+
+    # Secrets vault encryption & rate limiting
+    # Comma-separated Fernet keys; the first is the primary, others decrypt old wraps during rotation.
+    vault_master_keys: str = ""
+    vault_reveal_limit: int = 30
+    vault_reveal_window_minutes: int = 10
+
+    # In-app notifications go to the communication service's /internal/notifications.
+    notifications_enabled: bool = False
+    notification_timeout_seconds: float = 3.0
+
+    # Vault mutations and reveals go in the audit trail through insight's /internal/audit-events.
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://localhost:8008"
 
 
 @lru_cache

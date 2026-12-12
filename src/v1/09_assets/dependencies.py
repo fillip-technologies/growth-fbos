@@ -8,11 +8,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from services.delivery_client import DeliveryClient
 from services.identity_client import Actor, IdentityClient
+from services.revenue_client import RevenueClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_delivery_client(request: Request) -> DeliveryClient:
+    return getattr(request.app.state, "delivery_client", None) or DeliveryClient(None, "")
+
+
+def get_revenue_client(request: Request) -> RevenueClient:
+    return getattr(request.app.state, "revenue_client", None) or RevenueClient(None, "")
 
 
 async def get_actor(
@@ -64,6 +74,8 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 
 
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
+Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
+Revenue = Annotated[RevenueClient, Depends(get_revenue_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 
@@ -87,6 +99,10 @@ __all__ = [
     "UserId",
     "get_db",
     "get_actor",
+    "get_delivery_client",
+    "get_revenue_client",
+    "Delivery",
+    "Revenue",
     "require_permission",
     "require_any_permission",
     "verify_internal_caller",
