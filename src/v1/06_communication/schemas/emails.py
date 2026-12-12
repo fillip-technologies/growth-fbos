@@ -1,4 +1,5 @@
 import re
+import uuid
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -27,8 +28,8 @@ class EmailAttachment(BaseModel):
     content_base64: str
 
 
-class EmailCreate(BaseModel):
-    """One email to send now (POST /internal/emails)."""
+class EmailContent(BaseModel):
+    """Shared outbound email body, recipients and attachments."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -51,11 +52,45 @@ class EmailCreate(BaseModel):
     def _reply_to(cls, value: Optional[str]) -> Optional[str]:
         return _check_addresses([value])[0] if value else None
 
+    @field_validator("subject")
+    @classmethod
+    def _subject_no_crlf(cls, value: str) -> str:
+        if "\r" in value or "\n" in value:
+            raise ValueError("must not contain line breaks")
+        return value
+
+
+class EmailCreate(EmailContent):
+    """One email to send now (POST /internal/emails)."""
+
+    organization_id: Optional[uuid.UUID] = None
+    user_id: Optional[uuid.UUID] = None
+    mail_account_id: Optional[uuid.UUID] = None
+    source: str = Field("internal", max_length=50)
+    can_use_any: bool = False
+
+
+class MailSend(EmailContent):
+    """One email composed by a user through a Mail Controller account (POST /mails)."""
+
+    mail_account_id: uuid.UUID
+
+
+class MailAccountOption(BaseModel):
+    id: uuid.UUID
+    name: str
+    from_name: str
+    from_address: str
+    reply_to: Optional[str] = None
+    is_default: bool = False
+
 
 class EmailSender(BaseModel):
     address: Optional[str] = None
     name: str
     enabled: bool
+    accounts: list[MailAccountOption] = Field(default_factory=list)
+    default_account_id: Optional[uuid.UUID] = None
 
 
 class EmailSent(BaseModel):
@@ -63,3 +98,4 @@ class EmailSent(BaseModel):
     from_address: str
     from_name: str
     recipients: int
+    mail_account_id: Optional[uuid.UUID] = None

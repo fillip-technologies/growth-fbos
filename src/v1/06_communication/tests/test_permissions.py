@@ -1,0 +1,96 @@
+"""Every public communication route is guarded unless explicitly personal/open, and mail routes enforce permissions."""
+
+from pathlib import Path
+import re
+import uuid
+
+from fastapi.routing import APIRoute, iter_route_contexts
+import pytest
+
+from main import app
+import permissions
+
+pytestmark = pytest.mark.asyncio
+
+BASE = "/api/communication/v1"
+SOME_ID = uuid.uuid4()
+
+# /health and personal inbox/preferences routes that operate solely on the signed-in caller's own items.
+OPEN_PATHS = {
+    "/health",
+    *(
+        f"{prefix}{path}"
+        for prefix in ("/v1", "/api/communication/v1")
+        for path in (
+            "/inbox",
+            "/inbox/unread-count",
+            "/inbox/read-all",
+            "/inbox/{item_id}/read",
+            "/inbox/{item_id}/unread",
+            "/inbox/{item_id}/archive",
+            "/preferences",
+            "/device-tokens",
+        )
+    ),
+}
+
+
+def _api_routes() -> list:
+    return [c for c in iter_route_contexts(app.routes) if isinstance(c.original_route, APIRoute)]
+
+
+def _dependency_names(route: APIRoute) -> list[str]:
+    names, pending = [], list(route.dependant.dependencies)
+    while pending:
+        dep = pending.pop()
+        names.append(getattr(dep.call, "__name__", ""))
+        pending.extend(dep.dependencies)
+    return names
+
+
+async def test_routes_are_found():
+    assert len(_api_routes()) >= 30
+
+
+async def test_every_route_is_guarded_unless_meant_to_be_open():
+    unguarded = []
+    for route_ctx in _api_routes():
+        path = route_ctx.path
+        if path.startswith("/internal/") or path in OPEN_PATHS:
+            continue
+        names = _dependency_names(route_ctx.original_route)
+        if not any(name.startswith("require_") for name in names):
+            unguarded.append(f"{sorted(route_ctx.methods)} {path}")
+    assert sorted(unguarded) == []
+
+
+async def test_every_communication_code_is_in_identitys_catalog():
+    catalog_path = Path(__file__).resolve().parents[2] / "01_identity" / "services" / "permission_catalog.py"
+    source = catalog_path.read_text(encoding="utf-8")
+    codes = {value for name, value in vars(permissions).items() if name.isupper() and isinstance(value, str)}
+    listed = set(re.findall(r'"(communication\.[a-z_]+\.[a-z_]+)"', source))
+    assert codes and codes <= listed
+
+
+MAIL_ROUTES = [
+    ("GET", "/mail-accounts/assignable-users"),
+    ("GET", "/mail-accounts/mine"),
+    ("GET", "/mail-accounts"),
+    ("POST", "/mail-accounts"),
+    ("GET", f"/mail-accounts/{SOME_ID}"),
+    ("PATCH", f"/mail-accounts/{SOME_ID}"),
+    ("DELETE", f"/mail-accounts/{SOME_ID}"),
+    ("PUT", f"/mail-accounts/{SOME_ID}/users"),
+    ("POST", f"/mail-accounts/{SOME_ID}/test"),
+    ("POST", "/mails"),
+    ("GET", "/mails"),
+    ("GET", f"/mails/{SOME_ID}"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), MAIL_ROUTES, ids=[f"{m} {p}" for m, p in MAIL_ROUTES])
+async def test_mail_routes_refuse_employee_without_permissions(async_client, method: str, path: str):
+    body = {} if method in ("POST", "PATCH", "PUT") else None
+    res = await async_client.request(method, f"{BASE}{path}", json=body)
+    assert res.status_code == 403, res.text
+    assert res.json()["detail"]["code"] == "PERMISSION_DENIED"

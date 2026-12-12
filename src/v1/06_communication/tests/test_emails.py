@@ -17,7 +17,7 @@ def smtp(monkeypatch: pytest.MonkeyPatch) -> list[tuple[EmailMessage, list[str]]
     monkeypatch.setattr(settings, "mail_from_address", "sales@acme.test")
     monkeypatch.setattr(settings, "mail_from_name", "Acme Sales")
     sent: list[tuple[EmailMessage, list[str]]] = []
-    monkeypatch.setattr(mail_service, "_deliver", lambda msg, recipients: sent.append((msg, recipients)))
+    monkeypatch.setattr(mail_service, "_deliver", lambda msg, recipients, config: sent.append((msg, recipients)))
     return sent
 
 
@@ -38,7 +38,13 @@ def _email(**overrides) -> dict:
 async def test_sender_reports_from_address(async_client, smtp):
     response = await async_client.get("/internal/email-sender")
     assert response.status_code == 200
-    assert response.json() == {"address": "sales@acme.test", "name": "Acme Sales", "enabled": True}
+    assert response.json() == {
+        "address": "sales@acme.test",
+        "name": "Acme Sales",
+        "enabled": True,
+        "accounts": [],
+        "default_account_id": None,
+    }
 
 
 async def test_sends_with_attachment_and_keeps_bcc_out_of_headers(async_client, smtp):
@@ -71,7 +77,7 @@ async def test_not_configured(async_client, monkeypatch):
 
 
 async def test_mail_server_refusal_is_reported(async_client, smtp, monkeypatch):
-    def refuse(msg, recipients):
+    def refuse(msg, recipients, config):
         raise smtplib.SMTPRecipientsRefused({"buyer@client.test": (550, b"no such user")})
 
     monkeypatch.setattr(mail_service, "_deliver", refuse)

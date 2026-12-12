@@ -1,11 +1,9 @@
 import asyncio
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import secrets
-import socket
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,11 +24,11 @@ from schemas.webhooks import (
     WebhookTestResponse,
 )
 from services.pagination import paginate_by_id
+from services.public_hosts import looks_public, resolves_to_public
 
 log = logging.getLogger("communication.webhooks")
 
 WEBHOOK_TIMEOUT_SECONDS = 5.0
-_BLOCKED_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254"}
 
 
 def mask_secret(secret: str) -> str:
@@ -38,45 +36,11 @@ def mask_secret(secret: str) -> str:
     return f"whsec_••••{tail}"
 
 
-def _ip_literal(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    try:
-        return ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        return None
-
-
-def _looks_public(host: str) -> bool:
-    """
-    What can be told without a lookup: an address must be a public one, and a name must have a dot
-    (a bare name like `identity` is another service on the internal network).
-    """
-    if not host or host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
-        return False
-    ip = _ip_literal(host)
-    if ip is not None:
-        return ip.is_global
-    return "." in host.strip(".")
-
-
-async def _resolves_to_public(host: str) -> bool:
-    """Every address the name points to right now is a public one (checked again at each send)."""
-    if not _looks_public(host):
-        return False
-    if _ip_literal(host) is not None:
-        return True
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
-        return False
-    addresses = {info[4][0] for info in infos}
-    return bool(addresses) and all((_ip_literal(a) or ipaddress.ip_address("0.0.0.0")).is_global for a in addresses)
-
-
 def _validate_url(url: str) -> str:
     cleaned = url.strip()
     parsed = urlparse(cleaned)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or not _looks_public(host):
+    if parsed.scheme not in {"http", "https"} or not looks_public(host):
         raise ValidationFailedError(
             [{"field": "url", "code": "invalid_url", "message": "Provide a public http:// or https:// webhook URL."}]
         )
@@ -114,7 +78,7 @@ async def _post_webhook(
     raw_body: bytes,
     headers: dict[str, str],
 ) -> tuple[bool, Optional[int], Optional[str]]:
-    if not await _resolves_to_public((urlparse(url).hostname or "").lower()):
+    if not await resolves_to_public((urlparse(url).hostname or "").lower()):
         return False, None, "The webhook URL does not point to a public address."
     try:
         async with httpx.AsyncClient(timeout=WEBHOOK_TIMEOUT_SECONDS, follow_redirects=False) as client:
