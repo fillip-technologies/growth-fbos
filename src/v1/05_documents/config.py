@@ -24,6 +24,7 @@ class Settings(BaseSettings):
         "revenue": "http://localhost:8002/api/revenue/v1",
         "delivery": "http://localhost:8003/api/delivery/v1",
         "inventory": "http://localhost:3000/api/inventory/v1",
+        "management": "http://localhost:8007/api/management/v1",
         "insight": "http://localhost:8008/api/insight/v1",
         "people": "http://localhost:8010/api/people/v1",
         "finance": "http://localhost:8011/api/finance/v1",

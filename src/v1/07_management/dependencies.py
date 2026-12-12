@@ -10,6 +10,7 @@ from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.common import Directory
 from services.control_client import ControlClient
+from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.resource_service import LedgerSources
 from services.source_clients import AbsenceClient, EffortClient
@@ -29,6 +30,10 @@ def get_absence_client(request: Request) -> AbsenceClient:
 
 def get_effort_client(request: Request) -> EffortClient:
     return request.app.state.effort_client
+
+
+def get_documents_client(request: Request) -> DocumentsClient:
+    return request.app.state.documents_client
 
 
 async def get_actor(
@@ -111,6 +116,7 @@ OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 Control = Annotated[ControlClient, Depends(get_control_client)]
+Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 Absences = Annotated[AbsenceClient, Depends(get_absence_client)]
 Effort = Annotated[EffortClient, Depends(get_effort_client)]
 Names = Annotated[Directory, Depends(get_directory)]
@@ -121,6 +127,7 @@ __all__ = [
     "Control",
     "CurrentActor",
     "DatabaseSession",
+    "Documents",
     "Effort",
     "Identity",
     "Names",

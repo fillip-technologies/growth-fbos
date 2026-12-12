@@ -12,8 +12,9 @@ from database.session import dispose_engine, engine
 from router import router
 from services.capacity_worker import run_forever
 from services.control_client import ControlClient
-from services.identity_client import IdentityClient
 from services.delivery_cost_pull import run_forever as run_delivery_cost_pull
+from services.documents_client import DocumentsClient
+from services.identity_client import IdentityClient
 from services.revenue_pull import run_forever as run_revenue_pull
 from services.source_clients import AbsenceClient, DeliveryCostClient, EffortClient, RevenueClient
 
@@ -32,13 +33,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.delivery_service_url, timeout=settings.source_timeout_seconds
     ) as delivery_http, httpx.AsyncClient(
         base_url=settings.revenue_service_url, timeout=settings.source_timeout_seconds
-    ) as revenue_http:
+    ) as revenue_http, httpx.AsyncClient(
+        base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
+    ) as documents_http:
         app.state.identity_client = IdentityClient(identity_http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
         app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
         app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)
+        app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         pull = asyncio.create_task(run_revenue_pull(app.state.revenue_client)) if settings.revenue_pull_enabled else None
         cost_pull = (
             asyncio.create_task(run_delivery_cost_pull(app.state.delivery_cost_client))

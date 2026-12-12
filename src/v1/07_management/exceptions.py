@@ -255,6 +255,16 @@ class MeetingActionItemNotFoundError(ManagementServiceError):
         super().__init__(*_not_found("MEETING_ACTION_ITEM_NOT_FOUND", "Meeting action item", item_id))
 
 
+class MeetingMinutesNotFoundError(ManagementServiceError):
+    def __init__(self, version: Optional[str] = None) -> None:
+        super().__init__(*_not_found("MEETING_MINUTES_NOT_FOUND", "Meeting minutes", version))
+
+
+class SubjectNotFoundError(ManagementServiceError):
+    def __init__(self, subject: Optional[str] = None) -> None:
+        super().__init__(*_not_found("SUBJECT_NOT_FOUND", "Subject", subject))
+
+
 # --- Referenced in a request body but missing (422) ---------------------------
 
 
@@ -433,4 +443,34 @@ class NotChairError(ManagementServiceError):
             status.HTTP_403_FORBIDDEN,
             "NOT_CHAIR",
             "Only the meeting's chair may perform this action.",
+        )
+
+
+class MinutesIncompleteError(ManagementServiceError):
+    def __init__(self, *, missing_attendance: bool, missing_agenda_items: list[dict]) -> None:
+        missing: list[str] = []
+        if missing_attendance:
+            missing.append("attendance")
+        if missing_agenda_items:
+            missing.append("proceedings")
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MINUTES_INCOMPLETE",
+            "Minutes cannot be submitted until attendance and proceedings are complete.",
+            meta={
+                "missing": missing,
+                "missing_attendance": missing_attendance,
+                "missing_agenda_item_ids": [item["id"] for item in missing_agenda_items],
+                "missing_agenda_items": missing_agenda_items,
+            },
+        )
+
+
+class SubjectLockedError(ManagementServiceError):
+    def __init__(self, subject_type: str, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SUBJECT_LOCKED",
+            f"'{subject_type}' is '{current_status}' and cannot take new attachments.",
+            meta={"subject_type": subject_type, "status": current_status},
         )

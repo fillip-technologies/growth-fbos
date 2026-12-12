@@ -10,6 +10,9 @@ python-dotenv>=1.0.1
 # HTTP Client (for inter-service calls)
 httpx>=0.27.0
 
+# Minutes PDF generation (needs Pango: see the Dockerfile)
+weasyprint>=70.0,<71
+
 # Database
 sqlalchemy[asyncio]>=2.0.28
 greenlet>=3.0.0

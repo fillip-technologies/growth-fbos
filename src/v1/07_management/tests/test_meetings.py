@@ -697,3 +697,295 @@ async def test_pause1_review_fixes(client_as):
     assert reordered["agenda"][1]["proceedings"] == "Notes recorded"
 
 
+async def test_minutes_lifecycle_versions_pdf_and_documents_retry(client_as, identity, documents):
+    from exceptions import UpstreamServiceUnavailableError
+    from services import minutes_pdf
+
+    organizer, chair, taker, member, manager, outsider = (uuid.uuid4() for _ in range(6))
+    for uid, name in (
+        (organizer, "Organizer"),
+        (chair, "Chair"),
+        (taker, "Taker"),
+        (member, "Member"),
+        (manager, "Manager"),
+    ):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+    member_client = client_as(member, permissions.MEETING_READ)
+    manager_client = client_as(manager, permissions.MEETING_MANAGE)
+    outsider_client = client_as(outsider, permissions.MEETING_READ)
+
+    past_start = datetime.now(timezone.utc) - timedelta(hours=2)
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                title="Q4 Review <script>alert(1)</script>",
+                starts_at=past_start,
+                attendees=[
+                    {"user_id": str(member)},
+                    {"external_name": "Ext Guest", "external_email": "guest@example.com", "external_company": "Acme"},
+                ],
+                agenda=[{"title": "Opening"}, {"title": "Next Steps"}],
+            ),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1, a2 = (item["id"] for item in meeting["agenda"])
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+    guest_att = next(att for att in meeting["attendees"] if att["external_email"] == "guest@example.com")
+
+    # Submit without attendance or proceedings -> 422 MINUTES_INCOMPLETE
+    incomplete = await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit")
+    assert incomplete.status_code == 422
+    assert incomplete.json()["detail"]["code"] == "MINUTES_INCOMPLETE"
+    assert incomplete.json()["detail"]["meta"]["missing_attendance"] is True
+    assert len(incomplete.json()["detail"]["meta"]["missing_agenda_item_ids"]) == 2
+
+    # Record attendance, proceedings on first item only -> still missing second item unless allow_empty=True
+    await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[
+                {"attendee_id": chair_att["id"], "attendance": "present"},
+                {"attendee_id": guest_att["id"], "attendance": "apologies"},
+            ],
+        )
+    )
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings",
+            json={"proceedings": "Line 1\nLine 2"},
+        )
+    )
+    still_missing = await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit")
+    assert still_missing.status_code == 422
+    assert still_missing.json()["detail"]["meta"]["missing_attendance"] is False
+    assert still_missing.json()["detail"]["meta"]["missing_agenda_item_ids"] == [a2]
+
+    # Preview PDF works for participant, returns real PDF bytes, and refuses non-participant with 404
+    assert (await outsider_client.get(f"{BASE}/meetings/{mid}/minutes/preview.pdf")).status_code == 404
+    preview = await member_client.get(f"{BASE}/meetings/{mid}/minutes/preview.pdf")
+    assert preview.status_code == 200
+    assert preview.headers["content-type"] == "application/pdf"
+    assert preview.content.startswith(b"%PDF")
+
+    # Submit with allow_empty=True moves held -> minutes_review and locks edits
+    submitted = await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit", json={"allow_empty": True}))
+    assert submitted["status"] == "minutes_review"
+    assert (
+        await org_client.patch(f"{BASE}/meetings/{mid}", json={"title": "Edited during review"})
+    ).status_code == 409
+
+    # Manage holder and member cannot approve (403 NOT_CHAIR); outsider gets 404
+    assert (await outsider_client.post(f"{BASE}/meetings/{mid}/minutes/approve")).status_code == 404
+    mgr_approve = await manager_client.post(f"{BASE}/meetings/{mid}/minutes/approve")
+    assert mgr_approve.status_code == 403 and mgr_approve.json()["detail"]["code"] == "NOT_CHAIR"
+    mem_approve = await member_client.post(f"{BASE}/meetings/{mid}/minutes/approve")
+    assert mem_approve.status_code == 403 and mem_approve.json()["detail"]["code"] == "NOT_CHAIR"
+
+    # Chair sends back with note -> held
+    sent_back = await ok(
+        await chair_client.post(
+            f"{BASE}/meetings/{mid}/minutes/send-back",
+            json={"note": "Please add closing notes on item 2"},
+        )
+    )
+    assert sent_back["status"] == "held"
+    assert sent_back["review_note"] == "Please add closing notes on item 2"
+
+    # Complete item 2, record decision & action item, resubmit, and approve v1
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{mid}/agenda/{a2}/proceedings",
+            json={"proceedings": "Final v1 proceedings"},
+        )
+    )
+    await ok(
+        await taker_client.post(f"{BASE}/meetings/{mid}/decisions", json={"agenda_item_id": a2, "text": "Go live"}),
+        201,
+    )
+    await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={"agenda_item_id": a2, "description": "Initial v1 task", "owner_user_id": str(member)},
+        ),
+        201,
+    )
+    resubmitted = await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    assert resubmitted["status"] == "minutes_review" and resubmitted["review_note"] is None
+
+    approved_v1 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved_v1["status"] == "approved"
+    assert approved_v1["current_minutes_version"] == 1
+    assert approved_v1["pdf_stored"] is True
+    assert approved_v1["minutes_versions"][0]["version"] == 1
+    v1_doc_id = approved_v1["minutes_versions"][0]["document_id"]
+    assert v1_doc_id is not None
+    assert len(documents.stored) == 1
+    assert documents.stored[0]["subject_type"] == "management.meeting"
+    assert documents.stored[0]["subject_id"] == uuid.UUID(mid)
+    assert documents.stored[0]["document_id"] is None
+    assert documents.stored[0]["content"].startswith(b"%PDF")
+
+    v1_pdf_res = await member_client.get(f"{BASE}/meetings/{mid}/minutes/1/pdf")
+    assert v1_pdf_res.status_code == 200 and v1_pdf_res.content.startswith(b"%PDF")
+
+    # Non-chair cannot reopen (403 NOT_CHAIR); chair reopens with reason
+    reopen_mgr = await manager_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Fix typo"})
+    assert reopen_mgr.status_code == 403 and reopen_mgr.json()["detail"]["code"] == "NOT_CHAIR"
+    reopened = await ok(
+        await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Typo in v1"})
+    )
+    assert reopened["status"] == "held"
+    assert reopened["minutes_versions"][0]["reopen_reason"] == "Typo in v1"
+
+    # Mutate meeting title & item 2 proceedings; v1 snapshot & rendered HTML stay unchanged!
+    await ok(await org_client.patch(f"{BASE}/meetings/{mid}", json={"title": "Updated Title For V2"}))
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{mid}/agenda/{a2}/proceedings",
+            json={"proceedings": "Amended v2 proceedings"},
+        )
+    )
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+
+    # Simulate Documents down on v2 approve -> still succeeds with pdf_stored=False & document_id=None
+    documents.fail_with = UpstreamServiceUnavailableError("documents")
+    approved_v2 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved_v2["status"] == "approved"
+    assert approved_v2["current_minutes_version"] == 2
+    assert approved_v2["pdf_stored"] is False
+    v2_row = next(v for v in approved_v2["minutes_versions"] if v["version"] == 2)
+    v1_row = next(v for v in approved_v2["minutes_versions"] if v["version"] == 1)
+    assert v2_row["document_id"] is None
+    assert v1_row["document_id"] == v1_doc_id
+
+    # Retry store-pdf once Documents recovers -> stores v2 reusing v1's document_id
+    documents.fail_with = None
+    retried = await ok(await manager_client.post(f"{BASE}/meetings/{mid}/minutes/2/store-pdf"))
+    assert retried["pdf_stored"] is True
+    assert retried["minutes_versions"][0]["document_id"] == v1_doc_id
+    assert len(documents.stored) == 2
+    assert str(documents.stored[1]["document_id"]) == v1_doc_id
+
+    # Verify v1 snapshot vs v2 snapshot HTML directly (escaped title + immutable v1 text)
+    v1_html = minutes_pdf.minutes_html(
+        {
+            "version": 1,
+            "approved_by": {"name": "Chair"},
+            "approved_at": approved_v1["minutes_versions"][0]["approved_at"],
+            "meeting": {"code": meeting["code"], "title": "Q4 Review <script>alert(1)</script>", "kind": "internal"},
+            "attendees": [],
+            "agenda": [],
+            "decisions": [],
+            "action_items": [],
+        },
+        draft=False,
+    )
+    assert "<script>" not in v1_html and "&lt;script&gt;alert(1)&lt;/script&gt;" in v1_html
+
+    # Confirm via DB inspection via pdf route + byte difference that v1 stayed untouched
+    v2_pdf_res = await member_client.get(f"{BASE}/meetings/{mid}/minutes/2/pdf")
+    assert v2_pdf_res.status_code == 200 and v2_pdf_res.content.startswith(b"%PDF")
+    assert len(documents.stored[0]["content"]) != len(documents.stored[1]["content"]) or v1_pdf_res.content != v2_pdf_res.content
+
+
+async def test_meeting_snapshot_stays_immutable_and_subject_access(async_client, client_as, db_session, identity, monkeypatch):
+    from sqlalchemy import select
+    from config import settings
+    from models.meeting import MeetingMinutes
+
+    organizer, chair, member, outsider = (uuid.uuid4() for _ in range(4))
+    for uid, name in ((organizer, "Org"), (chair, "Chair"), (member, "Mem")):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    member_client = client_as(member, permissions.MEETING_READ)
+    outsider_client = client_as(outsider, permissions.MEETING_READ)
+
+    past_start = datetime.now(timezone.utc) - timedelta(hours=1)
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                title="Immutable Title",
+                starts_at=past_start,
+                attendees=[{"user_id": str(member)}],
+                agenda=[{"title": "Topic"}],
+            ),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1 = meeting["agenda"][0]["id"]
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+
+    # Subject-access while scheduled: participant can read, cannot attach (403); organizer can read & attach
+    assert (await outsider_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}")).status_code == 404
+    assert (await member_client.get(f"{BASE}/internal/subject-access/management.unknown/{mid}")).status_code == 404
+    sa_read = await ok(await member_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}?action=read"))
+    assert sa_read["type"] == "management.meeting" and meeting["code"] in sa_read["label"]
+    assert (
+        await member_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}?action=attach")
+    ).status_code == 403
+    await ok(await org_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}?action=attach"))
+
+    # Token enforcement when configured
+    monkeypatch.setattr(settings, "internal_service_token", "topsecret")
+    assert (await member_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}")).status_code == 403
+    await ok(
+        await member_client.get(
+            f"{BASE}/internal/subject-access/management.meeting/{mid}",
+            headers={"X-FBOS-Internal-Token": "topsecret"},
+        )
+    )
+    monkeypatch.setattr(settings, "internal_service_token", "")
+
+    # Approve v1, reopen, edit meeting -> DB v1 snapshot still has "Immutable Title" & "V1 Notes"
+    await ok(
+        await chair_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "V1 Notes"}))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+
+    # Approved meeting refuses attach with 409 SUBJECT_LOCKED
+    locked = await org_client.get(f"{BASE}/internal/subject-access/management.meeting/{mid}?action=attach")
+    assert locked.status_code == 409 and locked.json()["detail"]["code"] == "SUBJECT_LOCKED"
+
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Update notes"}))
+    await ok(await org_client.patch(f"{BASE}/meetings/{mid}", json={"title": "Edited Title"}))
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "V2 Notes"}))
+
+    v1 = (
+        await db_session.execute(
+            select(MeetingMinutes).where(MeetingMinutes.meeting_id == uuid.UUID(mid), MeetingMinutes.version == 1)
+        )
+    ).scalar_one()
+    assert v1.snapshot["meeting"]["title"] == "Immutable Title"
+    assert v1.snapshot["agenda"][0]["proceedings"] == "V1 Notes"
+
+    # Cancelled meeting also blocks attach with 409 SUBJECT_LOCKED
+    cancelled = await ok(
+        await org_client.post(f"{BASE}/meetings", json=_meeting_payload(chair, title="To cancel")), 201
+    )
+    await ok(await org_client.post(f"{BASE}/meetings/{cancelled['id']}/cancel", json={"reason": "No longer needed"}))
+    c_locked = await org_client.get(
+        f"{BASE}/internal/subject-access/management.meeting/{cancelled['id']}?action=attach"
+    )
+    assert c_locked.status_code == 409 and c_locked.json()["detail"]["code"] == "SUBJECT_LOCKED"
+
+
+

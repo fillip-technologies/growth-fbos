@@ -17,6 +17,7 @@ from dependencies import (
     get_absence_client,
     get_actor,
     get_control_client,
+    get_documents_client,
     get_effort_client,
     get_identity_client,
 )
@@ -113,6 +114,48 @@ class FakeEffort:
         return self.rows
 
 
+class FakeDocuments:
+    def __init__(self) -> None:
+        self.stored: list[dict] = []
+        self.fail_with: Optional[Exception] = None
+
+    async def store_service_document(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        owner_user_id: uuid.UUID,
+        file_name: str,
+        content: bytes,
+        title: str,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        category_code: str = "report",
+        mime_type: str = "application/pdf",
+        document_id: Optional[uuid.UUID] = None,
+        change_note: Optional[str] = None,
+    ) -> uuid.UUID:
+        if self.fail_with is not None:
+            raise self.fail_with
+        doc_id = document_id or uuid.uuid4()
+        self.stored.append(
+            {
+                "id": doc_id,
+                "organization_id": organization_id,
+                "owner_user_id": owner_user_id,
+                "file_name": file_name,
+                "content": content,
+                "title": title,
+                "subject_type": subject_type,
+                "subject_id": subject_id,
+                "category_code": category_code,
+                "mime_type": mime_type,
+                "document_id": document_id,
+                "change_note": change_note,
+            }
+        )
+        return doc_id
+
+
 @pytest.fixture
 def identity() -> FakeIdentity:
     return FakeIdentity()
@@ -131,6 +174,11 @@ def absences() -> FakeAbsences:
 @pytest.fixture
 def effort() -> FakeEffort:
     return FakeEffort()
+
+
+@pytest.fixture
+def documents() -> FakeDocuments:
+    return FakeDocuments()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -170,7 +218,7 @@ async def _override_get_actor(
     return ADMIN
 
 
-def _wire(db_session, identity, control, absences, effort) -> None:
+def _wire(db_session, identity, control, absences, effort, documents) -> None:
     async def override_get_db():
         # As database.session.get_db does: a request that fails leaves nothing behind.
         try:
@@ -185,12 +233,15 @@ def _wire(db_session, identity, control, absences, effort) -> None:
     app.dependency_overrides[get_control_client] = lambda: control
     app.dependency_overrides[get_absence_client] = lambda: absences
     app.dependency_overrides[get_effort_client] = lambda: effort
+    app.dependency_overrides[get_documents_client] = lambda: documents
 
 
 @pytest_asyncio.fixture(scope="function")
-async def async_client(db_session, identity, control, absences, effort) -> AsyncGenerator[httpx.AsyncClient, None]:
+async def async_client(
+    db_session, identity, control, absences, effort, documents
+) -> AsyncGenerator[httpx.AsyncClient, None]:
     """A client admin (superuser) acting in TEST_ORG_ID, or the organization in X-Organization-Id."""
-    _wire(db_session, identity, control, absences, effort)
+    _wire(db_session, identity, control, absences, effort, documents)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
@@ -200,9 +251,9 @@ ClientAs = Callable[..., httpx.AsyncClient]
 
 
 @pytest_asyncio.fixture
-async def client_as(db_session, identity, control, absences, effort) -> AsyncGenerator[ClientAs, None]:
+async def client_as(db_session, identity, control, absences, effort, documents) -> AsyncGenerator[ClientAs, None]:
     """`client_as(user_id, *codes, own_only=())`: a client whose requests run as that user, holding just those codes."""
-    _wire(db_session, identity, control, absences, effort)
+    _wire(db_session, identity, control, absences, effort, documents)
     clients: list[httpx.AsyncClient] = []
 
     def as_user(user_id: uuid.UUID, *codes: str, own_only: tuple[str, ...] = ()) -> httpx.AsyncClient:

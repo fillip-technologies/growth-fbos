@@ -415,6 +415,40 @@ class MeetingSummaryResponse(BaseModel):
     updated_at: datetime
 
 
+class MinutesSubmit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allow_empty: bool = False
+
+
+class MinutesSendBack(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(..., min_length=1)
+
+    @field_validator("note")
+    @classmethod
+    def _strip_note(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Review note must not be blank.")
+        return cleaned
+
+
+class MinutesReopen(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(..., min_length=1)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Reopen reason must not be blank.")
+        return cleaned
+
+
 class MeetingDetailResponse(MeetingSummaryResponse):
     cancel_reason: Optional[str] = None
     other_business: Optional[str] = None
@@ -427,3 +461,7 @@ class MeetingDetailResponse(MeetingSummaryResponse):
     can_edit: bool
     can_take_minutes: bool
     can_approve: bool
+
+
+class MinutesActionResponse(MeetingDetailResponse):
+    pdf_stored: bool = True

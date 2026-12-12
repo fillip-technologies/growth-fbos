@@ -1,13 +1,14 @@
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 
 import permissions
 import services.meeting_service as service
 from dependencies import (
     CurrentActor,
     DatabaseSession,
+    Documents,
     Names,
     require_any_permission,
     require_permission,
@@ -34,6 +35,10 @@ from schemas.meeting import (
     MeetingSummaryResponse,
     MeetingUpdate,
     MineFilter,
+    MinutesActionResponse,
+    MinutesReopen,
+    MinutesSendBack,
+    MinutesSubmit,
     OtherBusinessUpdate,
     ProceedingsUpdate,
 )
@@ -44,6 +49,9 @@ CAN_READ = Depends(require_any_permission(permissions.MEETING_READ, permissions.
 CAN_WRITE = Depends(require_permission(permissions.MEETING_WRITE))
 CAN_EDIT = Depends(require_any_permission(permissions.MEETING_WRITE, permissions.MEETING_MANAGE))
 CAN_TAKE_MINUTES = Depends(require_any_permission(permissions.MEETING_READ, permissions.MEETING_MANAGE))
+CAN_APPROVE_OR_MANAGE = Depends(
+    require_any_permission(permissions.MEETING_READ, permissions.MEETING_WRITE, permissions.MEETING_MANAGE)
+)
 
 Limit = Query(25, ge=1, le=100)
 
@@ -346,3 +354,121 @@ async def list_action_items(
         limit=limit,
         cursor=cursor,
     )
+
+
+@router.get("/meetings/{meeting_id}/minutes/preview.pdf", dependencies=[CAN_READ])
+async def preview_minutes_pdf(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> Response:
+    pdf_bytes, filename = await service.preview_minutes_pdf(session, actor, meeting_id, names)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/submit",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def submit_minutes(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    payload: Optional[MinutesSubmit] = Body(None),
+) -> MeetingDetailResponse:
+    meeting = await service.submit_minutes(
+        session, actor, meeting_id, names, allow_empty=bool(payload and payload.allow_empty)
+    )
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/approve",
+    response_model=MinutesActionResponse,
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def approve_minutes(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    documents: Documents,
+) -> MinutesActionResponse:
+    meeting = await service.approve_minutes(session, actor, meeting_id, names, documents)
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/send-back",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def send_back_minutes(
+    meeting_id: uuid.UUID,
+    payload: MinutesSendBack,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingDetailResponse:
+    meeting = await service.send_back_minutes(session, actor, meeting_id, payload, names)
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/reopen",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def reopen_minutes(
+    meeting_id: uuid.UUID,
+    payload: MinutesReopen,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+) -> MeetingDetailResponse:
+    meeting = await service.reopen_minutes(session, actor, meeting_id, payload, names)
+    await session.commit()
+    return meeting
+
+
+@router.get("/meetings/{meeting_id}/minutes/{version}/pdf", dependencies=[CAN_READ])
+async def get_version_minutes_pdf(
+    meeting_id: uuid.UUID,
+    version: int,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    pdf_bytes, filename = await service.get_version_minutes_pdf(session, actor, meeting_id, version)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/{version}/store-pdf",
+    response_model=MinutesActionResponse,
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def store_version_pdf(
+    meeting_id: uuid.UUID,
+    version: int,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    documents: Documents,
+) -> MinutesActionResponse:
+    meeting = await service.store_version_pdf(session, actor, meeting_id, version, names, documents)
+    await session.commit()
+    return meeting

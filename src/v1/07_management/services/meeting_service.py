@@ -9,9 +9,11 @@ Record-level rules live here on top of `management.meeting.*` permissions:
 """
 
 from datetime import date, datetime, time, timezone
-from typing import Optional
+import logging
+from typing import Any, Optional
 import uuid
 
+import httpx
 from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,14 +22,20 @@ import permissions
 from exceptions import (
     AgendaItemHasMinutesError,
     InvalidStateTransitionError,
+    ManagementServiceError,
     MeetingActionItemNotFoundError,
     MeetingAgendaItemNotFoundError,
     MeetingCancelledError,
     MeetingDecisionNotFoundError,
+    MeetingMinutesNotFoundError,
     MeetingNotFoundError,
+    MinutesIncompleteError,
     MinutesLockedError,
+    NotChairError,
     NotMinuteTakerError,
     PermissionDeniedError,
+    SubjectLockedError,
+    SubjectNotFoundError,
     ValidationFailedError,
 )
 from models.meeting import (
@@ -60,11 +68,19 @@ from schemas.meeting import (
     MeetingMinutesVersionResponse,
     MeetingSummaryResponse,
     MeetingUpdate,
+    MinutesActionResponse,
+    MinutesReopen,
+    MinutesSendBack,
     OtherBusinessUpdate,
     ProceedingsUpdate,
 )
+from schemas.subject_access import SubjectAccessResponse
+from services import minutes_pdf
 from services.common import Directory, get_in_org
+from services.documents_client import DocumentsClient
 from services.identity_client import Actor
+
+logger = logging.getLogger(__name__)
 
 EDITABLE_STATUSES = frozenset({"scheduled", "held"})
 LOCKED_STATUSES = frozenset({"minutes_review", "approved"})
@@ -1565,3 +1581,489 @@ async def list_action_items(
             )
         )
     return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))
+
+
+# --- Minutes flow, snapshot & PDF (Group C + subject-access) -----------------
+
+
+def _action_owner_name(
+    item: MeetingActionItem,
+    users: dict[uuid.UUID, UserRef],
+    attendee_by_id: dict[uuid.UUID, MeetingAttendee],
+) -> Optional[str]:
+    if item.owner_user_id and item.owner_user_id in users:
+        return users[item.owner_user_id].name
+    if item.owner_attendee_id and item.owner_attendee_id in attendee_by_id:
+        guest = attendee_by_id[item.owner_attendee_id]
+        return guest.external_name or guest.external_email
+    return None
+
+
+async def _load_matters_arising_rows(
+    session: AsyncSession, meeting: Meeting
+) -> list[tuple[MeetingActionItem, Meeting]]:
+    if meeting.series_id is None:
+        return []
+    current_start = _as_utc(meeting.starts_at)
+    current_created = _as_utc(meeting.created_at)
+    rows = (
+        await session.execute(
+            select(MeetingActionItem, Meeting)
+            .join(Meeting, Meeting.id == MeetingActionItem.meeting_id)
+            .where(
+                Meeting.organization_id == meeting.organization_id,
+                Meeting.series_id == meeting.series_id,
+                Meeting.status != "cancelled",
+                Meeting.id != meeting.id,
+                MeetingActionItem.status.in_(("open", "in_progress")),
+                or_(
+                    Meeting.starts_at < current_start,
+                    (Meeting.starts_at == current_start) & (Meeting.created_at < current_created),
+                ),
+            )
+            .order_by(Meeting.starts_at.asc(), MeetingActionItem.created_at.asc(), MeetingActionItem.id.asc())
+        )
+    ).all()
+    return [(item, prior) for item, prior in rows]
+
+
+async def _build_minutes_snapshot(
+    session: AsyncSession,
+    meeting: Meeting,
+    directory: Directory,
+    *,
+    attendees: Optional[list[MeetingAttendee]] = None,
+    version: Optional[int] = None,
+    approved_by_user_id: Optional[uuid.UUID] = None,
+    approved_at: Optional[datetime] = None,
+) -> dict[str, Any]:
+    attendee_rows = attendees if attendees is not None else await _load_attendees(session, meeting.id)
+    agenda_rows = list(
+        (
+            await session.execute(
+                select(MeetingAgendaItem)
+                .where(MeetingAgendaItem.meeting_id == meeting.id)
+                .order_by(MeetingAgendaItem.position.asc(), MeetingAgendaItem.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    decision_rows = list(
+        (
+            await session.execute(
+                select(MeetingDecision)
+                .where(MeetingDecision.meeting_id == meeting.id)
+                .order_by(MeetingDecision.position.asc(), MeetingDecision.created_at.asc(), MeetingDecision.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    action_rows = list(
+        (
+            await session.execute(
+                select(MeetingActionItem)
+                .where(MeetingActionItem.meeting_id == meeting.id)
+                .order_by(MeetingActionItem.created_at.asc(), MeetingActionItem.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    matters_rows = await _load_matters_arising_rows(session, meeting)
+    prior_attendee_ids = [
+        item.owner_attendee_id for item, _ in matters_rows if item.owner_attendee_id is not None
+    ]
+    prior_attendees: dict[uuid.UUID, MeetingAttendee] = {}
+    if prior_attendee_ids:
+        prior_attendees = {
+            row.id: row
+            for row in (
+                await session.execute(select(MeetingAttendee).where(MeetingAttendee.id.in_(prior_attendee_ids)))
+            )
+            .scalars()
+            .all()
+        }
+
+    user_ids: list[Optional[uuid.UUID]] = [
+        meeting.chair_user_id,
+        meeting.minute_taker_user_id,
+        meeting.organizer_user_id,
+        approved_by_user_id,
+        *(row.user_id for row in attendee_rows),
+        *(row.presenter_user_id for row in agenda_rows),
+        *(row.owner_user_id for row in action_rows),
+        *(item.owner_user_id for item, _ in matters_rows),
+    ]
+    users = await directory.users(user_ids)
+    attendee_by_id = {row.id: row for row in attendee_rows}
+
+    def user_json(uid: Optional[uuid.UUID]) -> Optional[dict[str, str]]:
+        if uid is None:
+            return None
+        ref = users.get(uid)
+        return {"id": str(uid), "name": ref.name if ref else str(uid)}
+
+    return {
+        "version": version,
+        "approved_by": user_json(approved_by_user_id),
+        "approved_at": _as_utc(approved_at).isoformat() if approved_at else None,
+        "meeting": {
+            "id": str(meeting.id),
+            "code": meeting.code,
+            "title": meeting.title,
+            "kind": meeting.kind,
+            "starts_at": _as_utc(meeting.starts_at).isoformat(),
+            "ends_at": _as_utc(meeting.ends_at).isoformat(),
+            "location": meeting.location,
+            "meeting_link": meeting.meeting_link,
+            "chair": user_json(meeting.chair_user_id),
+            "minute_taker": user_json(meeting.minute_taker_user_id),
+            "organizer": user_json(meeting.organizer_user_id),
+            "purpose": meeting.purpose,
+            "other_business": meeting.other_business,
+        },
+        "attendees": [
+            {
+                "id": str(row.id),
+                "user_id": str(row.user_id) if row.user_id else None,
+                "name": users[row.user_id].name if row.user_id and row.user_id in users else None,
+                "external_name": row.external_name,
+                "external_email": row.external_email,
+                "external_company": row.external_company,
+                "role": row.role,
+                "attendance": row.attendance,
+            }
+            for row in attendee_rows
+        ],
+        "matters_arising": [
+            {
+                "id": str(item.id),
+                "meeting_id": str(prior.id),
+                "meeting_code": prior.code,
+                "meeting_title": prior.title,
+                "meeting_starts_at": _as_utc(prior.starts_at).isoformat(),
+                "description": item.description,
+                "owner_user_id": str(item.owner_user_id) if item.owner_user_id else None,
+                "owner_attendee_id": str(item.owner_attendee_id) if item.owner_attendee_id else None,
+                "owner_name": _action_owner_name(item, users, prior_attendees),
+                "due_on": item.due_on.isoformat() if item.due_on else None,
+                "priority": item.priority,
+                "status": item.status,
+            }
+            for item, prior in matters_rows
+        ],
+        "agenda": [
+            {
+                "id": str(row.id),
+                "position": row.position,
+                "title": row.title,
+                "presenter_user_id": str(row.presenter_user_id) if row.presenter_user_id else None,
+                "presenter": user_json(row.presenter_user_id),
+                "duration_minutes": row.duration_minutes,
+                "standing": row.standing,
+                "proceedings": row.proceedings,
+            }
+            for row in agenda_rows
+        ],
+        "decisions": [
+            {
+                "id": str(row.id),
+                "agenda_item_id": str(row.agenda_item_id) if row.agenda_item_id else None,
+                "text": row.text,
+                "position": row.position,
+            }
+            for row in decision_rows
+        ],
+        "action_items": [
+            {
+                "id": str(row.id),
+                "agenda_item_id": str(row.agenda_item_id) if row.agenda_item_id else None,
+                "decision_id": str(row.decision_id) if row.decision_id else None,
+                "description": row.description,
+                "owner_user_id": str(row.owner_user_id) if row.owner_user_id else None,
+                "owner_attendee_id": str(row.owner_attendee_id) if row.owner_attendee_id else None,
+                "owner_name": _action_owner_name(row, users, attendee_by_id),
+                "due_on": row.due_on.isoformat() if row.due_on else None,
+                "priority": row.priority,
+                "status": row.status,
+            }
+            for row in action_rows
+        ],
+    }
+
+
+async def _latest_document_id(session: AsyncSession, meeting_id: uuid.UUID) -> Optional[uuid.UUID]:
+    return (
+        await session.execute(
+            select(MeetingMinutes.document_id)
+            .where(MeetingMinutes.meeting_id == meeting_id, MeetingMinutes.document_id.is_not(None))
+            .order_by(MeetingMinutes.version.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _store_minutes_document(
+    documents_client: DocumentsClient,
+    *,
+    organization_id: uuid.UUID,
+    meeting: Meeting,
+    version: int,
+    snapshot: dict[str, Any],
+    approved_at: datetime,
+    existing_doc_id: Optional[uuid.UUID],
+) -> uuid.UUID:
+    html = minutes_pdf.minutes_html(snapshot, draft=False, generated_on=_as_utc(approved_at).date())
+    pdf_bytes = await minutes_pdf.to_pdf(html)
+    return await documents_client.store_service_document(
+        organization_id=organization_id,
+        owner_user_id=meeting.chair_user_id,
+        file_name=f"{meeting.code}-minutes-v{version}.pdf",
+        content=pdf_bytes,
+        title=f"{meeting.code} Minutes v{version} - {meeting.title}",
+        subject_type="management.meeting",
+        subject_id=meeting.id,
+        category_code="report",
+        document_id=existing_doc_id,
+        change_note=f"Minutes v{version} approved",
+    )
+
+
+async def preview_minutes_pdf(
+    session: AsyncSession, actor: Actor, meeting_id: uuid.UUID, directory: Directory
+) -> tuple[bytes, str]:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    snapshot = await _build_minutes_snapshot(session, meeting, directory, attendees=attendees)
+    html = minutes_pdf.minutes_html(snapshot, draft=True)
+    pdf_bytes = await minutes_pdf.to_pdf(html)
+    return pdf_bytes, f"{meeting.code}-minutes-draft.pdf"
+
+
+async def submit_minutes(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    directory: Directory,
+    *,
+    allow_empty: bool = False,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    _require_may_take_minutes(actor, meeting)
+    agenda_rows = list(
+        (
+            await session.execute(
+                select(MeetingAgendaItem)
+                .where(MeetingAgendaItem.meeting_id == meeting.id)
+                .order_by(MeetingAgendaItem.position.asc(), MeetingAgendaItem.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    missing_attendance = not any(att.attendance == "present" for att in attendees)
+    missing_agenda_items = [
+        {"id": str(item.id), "title": item.title}
+        for item in agenda_rows
+        if not (item.proceedings and item.proceedings.strip())
+    ]
+    if missing_attendance or (missing_agenda_items and not allow_empty):
+        raise MinutesIncompleteError(
+            missing_attendance=missing_attendance,
+            missing_agenda_items=[] if allow_empty else missing_agenda_items,
+        )
+    meeting.status = "minutes_review"
+    meeting.review_note = None
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def approve_minutes(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    directory: Directory,
+    documents_client: DocumentsClient,
+) -> MinutesActionResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if actor.user_id != meeting.chair_user_id:
+        raise NotChairError()
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status != "minutes_review":
+        raise InvalidStateTransitionError("meeting", meeting.status, "approve minutes for")
+
+    next_version = meeting.current_minutes_version + 1
+    approved_at = _utcnow()
+    prev_doc_id = await _latest_document_id(session, meeting.id)
+    snapshot = await _build_minutes_snapshot(
+        session,
+        meeting,
+        directory,
+        attendees=attendees,
+        version=next_version,
+        approved_by_user_id=actor.user_id,
+        approved_at=approved_at,
+    )
+    minutes = MeetingMinutes(
+        organization_id=actor.organization_id,
+        meeting_id=meeting.id,
+        version=next_version,
+        snapshot=snapshot,
+        approved_by=actor.user_id,
+        approved_at=approved_at,
+    )
+    session.add(minutes)
+    meeting.status = "approved"
+    meeting.current_minutes_version = next_version
+    meeting.review_note = None
+    await session.flush()
+
+    pdf_stored = False
+    try:
+        minutes.document_id = await _store_minutes_document(
+            documents_client,
+            organization_id=actor.organization_id,
+            meeting=meeting,
+            version=next_version,
+            snapshot=snapshot,
+            approved_at=approved_at,
+            existing_doc_id=prev_doc_id,
+        )
+        await session.flush()
+        pdf_stored = True
+    except (ManagementServiceError, httpx.HTTPError, OSError) as exc:
+        logger.warning("Failed storing minutes PDF in Documents for %s v%s: %s", meeting.id, next_version, exc)
+
+    detail = await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+    return MinutesActionResponse(**detail.model_dump(), pdf_stored=pdf_stored)
+
+
+async def send_back_minutes(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    payload: MinutesSendBack,
+    directory: Directory,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if actor.user_id != meeting.chair_user_id:
+        raise NotChairError()
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status != "minutes_review":
+        raise InvalidStateTransitionError("meeting", meeting.status, "send back minutes for")
+    meeting.status = "held"
+    meeting.review_note = payload.note
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def reopen_minutes(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    payload: MinutesReopen,
+    directory: Directory,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if actor.user_id != meeting.chair_user_id:
+        raise NotChairError()
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status != "approved":
+        raise InvalidStateTransitionError("meeting", meeting.status, "reopen minutes for")
+
+    latest = (
+        await session.execute(
+            select(MeetingMinutes)
+            .where(MeetingMinutes.meeting_id == meeting.id, MeetingMinutes.version == meeting.current_minutes_version)
+        )
+    ).scalar_one_or_none()
+    if latest is not None:
+        latest.reopen_reason = payload.reason
+
+    meeting.status = "held"
+    meeting.review_note = None
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def get_version_minutes_pdf(
+    session: AsyncSession, actor: Actor, meeting_id: uuid.UUID, version: int
+) -> tuple[bytes, str]:
+    meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
+    minutes = (
+        await session.execute(
+            select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting.id, MeetingMinutes.version == version)
+        )
+    ).scalar_one_or_none()
+    if minutes is None:
+        raise MeetingMinutesNotFoundError(str(version))
+    html = minutes_pdf.minutes_html(minutes.snapshot, draft=False)
+    pdf_bytes = await minutes_pdf.to_pdf(html)
+    return pdf_bytes, f"{meeting.code}-minutes-v{version}.pdf"
+
+
+async def store_version_pdf(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    version: int,
+    directory: Directory,
+    documents_client: DocumentsClient,
+) -> MinutesActionResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if not actor.has(permissions.MEETING_MANAGE) and actor.user_id != meeting.chair_user_id:
+        raise NotChairError()
+    minutes = (
+        await session.execute(
+            select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting.id, MeetingMinutes.version == version)
+        )
+    ).scalar_one_or_none()
+    if minutes is None:
+        raise MeetingMinutesNotFoundError(str(version))
+
+    existing_doc_id = minutes.document_id or await _latest_document_id(session, meeting.id)
+    minutes.document_id = await _store_minutes_document(
+        documents_client,
+        organization_id=actor.organization_id,
+        meeting=meeting,
+        version=version,
+        snapshot=minutes.snapshot,
+        approved_at=minutes.approved_at,
+        existing_doc_id=existing_doc_id,
+    )
+    await session.flush()
+    detail = await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+    return MinutesActionResponse(**detail.model_dump(), pdf_stored=True)
+
+
+async def check_subject_access(
+    session: AsyncSession,
+    actor: Actor,
+    subject_type: str,
+    subject_id: uuid.UUID,
+    action: str,
+) -> SubjectAccessResponse:
+    if subject_type != "management.meeting":
+        raise SubjectNotFoundError(subject_type)
+    meeting, attendees = await _load_visible_meeting(session, actor, subject_id)
+    if action == "attach":
+        if not actor.has(permissions.MEETING_MANAGE) and not (
+            actor.has(permissions.MEETING_WRITE)
+            and actor.user_id in {meeting.organizer_user_id, meeting.chair_user_id}
+        ):
+            raise PermissionDeniedError(
+                permissions.MEETING_MANAGE,
+                "Only the organizer, chair, or a meeting manager may attach files to this meeting.",
+            )
+        if meeting.status == "cancelled" or meeting.status in LOCKED_STATUSES:
+            raise SubjectLockedError("management.meeting", meeting.status)
+    return SubjectAccessResponse(
+        type="management.meeting",
+        id=meeting.id,
+        organization_id=meeting.organization_id,
+        label=f"{meeting.code}: {meeting.title}",
+    )
