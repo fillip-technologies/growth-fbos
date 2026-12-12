@@ -66,6 +66,11 @@ COST_READ = "management.cost.read"
 # The business summary (CEO Command Center): business health from the scorecard, budget vs actual.
 SUMMARY_READ = "management.summary.read"
 
+# Meetings
+MEETING_READ = "management.meeting.read"
+MEETING_WRITE = "management.meeting.write"
+MEETING_MANAGE = "management.meeting.manage"
+
 ALL = frozenset(
     value for name, value in dict(globals()).items() if name.isupper() and isinstance(value, str)
 )

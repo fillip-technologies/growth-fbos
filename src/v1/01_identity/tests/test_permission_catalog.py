@@ -178,6 +178,20 @@ def test_vault_read_joins_member_and_write_manage_stay_out():
     assert "assets.vault.manage" not in member_codes
 
 
+def test_meeting_read_joins_member_and_write_manage_stay_out():
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    member_codes = set(permission_catalog.member_permission_codes(catalog_codes))
+    for code in (
+        "management.meeting.read",
+        "management.meeting.write",
+        "management.meeting.manage",
+    ):
+        assert code in catalog_codes
+    assert "management.meeting.read" in member_codes
+    assert "management.meeting.write" not in member_codes
+    assert "management.meeting.manage" not in member_codes
+
+
 @pytest.mark.asyncio
 async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(async_client, db_session, monkeypatch):
     """A custom HR role with `people.employee.manage` picks up the job description codes, and so do its holders."""

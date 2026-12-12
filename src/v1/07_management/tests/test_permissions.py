@@ -57,8 +57,15 @@ async def test_every_code_used_by_a_route_is_a_management_code():
             if name.startswith("require_management_"):
                 used.add("management." + ".".join(name.removeprefix("require_management_").rsplit("_", 1)))
     assert used <= permissions.ALL
-    # Every code guards something (cost.read and allocation.override are checked in the service layer).
-    assert permissions.ALL - used <= {permissions.COST_READ, permissions.ALLOCATION_OVERRIDE}
+    # Every code guards something (cost.read and allocation.override are checked in the service layer;
+    # meeting routes are added in step 3).
+    assert permissions.ALL - used <= {
+        permissions.COST_READ,
+        permissions.ALLOCATION_OVERRIDE,
+        permissions.MEETING_READ,
+        permissions.MEETING_WRITE,
+        permissions.MEETING_MANAGE,
+    }
 
 
 SOME_ID = uuid.uuid4()
