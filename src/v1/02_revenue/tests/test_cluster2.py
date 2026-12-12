@@ -331,7 +331,17 @@ async def test_quotation_and_contract_workflow(async_client: httpx.AsyncClient, 
 
 
 async def test_crm_activities(async_client: httpx.AsyncClient):
-    subject_id = str(uuid.uuid4())
+    lead_res = await async_client.post(
+        "/api/revenue/v1/leads",
+        json={
+            "vertical_id": str(uuid.uuid4()),
+            "contact_name": "CTO Prospect",
+            "consent": {"given": True, "text": "I agree to be contacted about my enquiry.", "channel": "web"},
+            "owner_user_id": str(TEST_USER_ID),
+        },
+    )
+    assert lead_res.status_code == 201
+    subject_id = lead_res.json()["id"]
     act_payload = {
         "subject": {"type": "commercial.lead", "id": subject_id},
         "activity_type": "call",

@@ -61,6 +61,50 @@ def _naive_utc(moment: datetime) -> datetime:
     return moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
 
 
+def _decode_activity_cursor(cursor: Optional[str]) -> tuple[Optional[datetime], Optional[uuid.UUID]]:
+    if not cursor:
+        return None, None
+    data = decode_cursor(cursor)
+    if not data.get("occurred_at") or not data.get("id"):
+        return None, None
+    try:
+        return _naive_utc(datetime.fromisoformat(str(data["occurred_at"]))), uuid.UUID(str(data["id"]))
+    except (TypeError, ValueError):
+        return None, None
+
+
+def _apply_activity_cursor(query, cursor: Optional[str]):
+    occurred_at, last_id = _decode_activity_cursor(cursor)
+    if occurred_at is not None and last_id is not None:
+        query = query.where(
+            (Activity.occurred_at < occurred_at)
+            | ((Activity.occurred_at == occurred_at) & (Activity.id < last_id))
+        )
+    return query
+
+
+def _next_activity_cursor(data_rows: list[Activity], has_more: bool) -> Optional[str]:
+    if not has_more or not data_rows:
+        return None
+    last = data_rows[-1]
+    return encode_cursor({"occurred_at": last.occurred_at.isoformat(), "id": str(last.id)})
+
+
+async def _ensure_subject_exists(
+    session: AsyncSession, org_id: uuid.UUID, raw_subject_type: str, subject_id: uuid.UUID
+) -> str:
+    subject_type = _TIMELINE_SUBJECTS.get(raw_subject_type, raw_subject_type)
+    if subject_type not in _RECORDS:
+        raise SubjectTypeUnsupportedError(raw_subject_type)
+    model, not_found = _RECORDS[subject_type]
+    record = (
+        await session.execute(select(model.id).where(model.id == subject_id, model.organization_id == org_id))
+    ).first()
+    if record is None:
+        raise not_found(str(subject_id))
+    return subject_type
+
+
 # Other services name revenue's records `revenue.*`; activities keep the timeline's `commercial.*`.
 _TIMELINE_SUBJECTS = {
     "revenue.lead": "commercial.lead",
@@ -94,21 +138,14 @@ class ActivityService:
         if owner_user_id:
             query = query.where(Activity.owner_user_id == owner_user_id)
 
-        if cursor:
-            c_data = decode_cursor(cursor)
-            if "last_id" in c_data:
-                query = query.where(Activity.id > uuid.UUID(c_data["last_id"]))
-
-        query = query.order_by(Activity.id.asc()).limit(limit + 1)
+        query = _apply_activity_cursor(query, cursor)
+        query = query.order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit + 1)
         res = await session.execute(query)
         rows = list(res.scalars().all())
 
         has_more = len(rows) > limit
         data_rows = rows[:limit]
-
-        next_cursor = None
-        if has_more and data_rows:
-            next_cursor = encode_cursor({"last_id": str(data_rows[-1].id)})
+        next_cursor = _next_activity_cursor(data_rows, has_more)
 
         return PageResponse(
             data=[format_activity_response(act) for act in data_rows],
@@ -128,10 +165,11 @@ class ActivityService:
         task first (services/activity_tasks.py): one of the caller's tasks it finishes, or a new
         one already done, and the follow-up task; the activity names that task as its source.
         """
+        subject_type = await _ensure_subject_exists(session, org_id, payload.subject.type, payload.subject.id)
         tasks = ActivityTaskResult()
-        if has_tasks(payload.subject.type):
+        if has_tasks(subject_type):
             about = ActivityForTask(
-                subject_type=payload.subject.type,
+                subject_type=subject_type,
                 subject_id=payload.subject.id,
                 activity_type=payload.activity_type,
                 title=activity_title(payload.activity_type, summary_line(payload.summary)),
@@ -140,7 +178,7 @@ class ActivityService:
                 follow_up_title=payload.follow_up.title if payload.follow_up else None,
             )
             tasks = await tasks_for_activity(delivery, org_id, about, payload.task)
-        activity = await activity_row(session, org_id, payload.subject.type, payload.subject.id, tasks)
+        activity = await activity_row(session, org_id, subject_type, payload.subject.id, tasks)
         activity.activity_type = payload.activity_type
         activity.owner_user_id = user_id
         activity.occurred_at = _naive_utc(payload.occurred_at)
@@ -150,7 +188,7 @@ class ActivityService:
         if payload.follow_up:
             activity.next_action = payload.follow_up.title
             activity.follow_up_on = _naive_utc(payload.follow_up.due_at).date()
-        if payload.subject.type in ("revenue.lead", "lead"):
+        if subject_type == "commercial.lead":
             lead = await session.get(Lead, payload.subject.id)
             queue_linked_task_close(
                 session,
@@ -202,15 +240,7 @@ async def log_from_source(session: AsyncSession, data: InternalActivityCreate) -
     the same source again returns the activity already logged. The subject must be a lead,
     opportunity or contract of the organization. Returns the activity and whether it is new.
     """
-    subject_type = _TIMELINE_SUBJECTS.get(data.subject.type, data.subject.type)
-    if subject_type not in _RECORDS:
-        raise SubjectTypeUnsupportedError(data.subject.type)
-    model, not_found = _RECORDS[subject_type]
-    record = (
-        await session.execute(select(model.id).where(model.id == data.subject.id, model.organization_id == data.organization_id))
-    ).first()
-    if record is None:
-        raise not_found(str(data.subject.id))
+    subject_type = await _ensure_subject_exists(session, data.organization_id, data.subject.type, data.subject.id)
 
     async def logged() -> Optional[Activity]:
         found = await session.execute(

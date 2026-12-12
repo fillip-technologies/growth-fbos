@@ -12,6 +12,9 @@ from sqlalchemy import select
 
 from exceptions import DeliveryServiceUnavailableError, RevenueServiceError
 from models.activity import Activity
+from models.client import Client
+from models.contract import Contract
+from models.opportunity import Opportunity
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_lead_ownership import _call, _lead
 
@@ -138,8 +141,54 @@ def _activity(subject_type: str, subject_id: str, **fields) -> dict:
     }
 
 
-async def test_a_meeting_on_an_opportunity_is_recorded_as_a_done_meeting_task(async_client, fake_delivery):
-    opportunity_id = str(uuid.uuid4())
+async def _create_opportunity(db_session, *, code_suffix: str = "1") -> str:
+    client = Client(
+        organization_id=TEST_ORG_ID,
+        code=f"CL-CT-{code_suffix}",
+        name="Task Test Client",
+        client_type="company",
+        owner_user_id=TEST_USER_ID,
+    )
+    db_session.add(client)
+    await db_session.flush()
+    opp = Opportunity(
+        organization_id=TEST_ORG_ID,
+        client_id=client.id,
+        name="Task Test Opp",
+        status="qualification",
+        owner_user_id=TEST_USER_ID,
+    )
+    db_session.add(opp)
+    await db_session.commit()
+    return str(opp.id)
+
+
+async def _create_contract(db_session, *, contract_no: str = "CT-TASK-1") -> str:
+    client = Client(
+        organization_id=TEST_ORG_ID,
+        code=f"CL-{contract_no}",
+        name="Contract Task Client",
+        client_type="company",
+        owner_user_id=TEST_USER_ID,
+    )
+    db_session.add(client)
+    await db_session.flush()
+    contract = Contract(
+        organization_id=TEST_ORG_ID,
+        client_id=client.id,
+        contract_no=contract_no,
+        contract_type="retainer",
+        status="active",
+        start_date=date(2026, 1, 1),
+        total_value=1000,
+    )
+    db_session.add(contract)
+    await db_session.commit()
+    return str(contract.id)
+
+
+async def test_a_meeting_on_an_opportunity_is_recorded_as_a_done_meeting_task(async_client, fake_delivery, db_session):
+    opportunity_id = await _create_opportunity(db_session, code_suffix="opp1")
     res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.opportunity", opportunity_id))
     assert res.status_code == 201, res.text
     [asked] = fake_delivery.recorded
@@ -150,11 +199,13 @@ async def test_a_meeting_on_an_opportunity_is_recorded_as_a_done_meeting_task(as
     assert body["task"]["status"] == "done" and body["source"] == {"type": "task.task", "id": body["task"]["id"]}
 
 
-async def test_an_activitys_follow_up_becomes_a_follow_up_task(async_client, fake_delivery):
+async def test_an_activitys_follow_up_becomes_a_follow_up_task(async_client, fake_delivery, db_session):
+    contract_id = await _create_contract(db_session)
     res = await async_client.post(f"{BASE}/activities", json=_activity(
-        "commercial.contract", str(uuid.uuid4()), activity_type="email",
+        "commercial.contract", contract_id, activity_type="email",
         follow_up={"title": "Chase the signed copy", "due_at": "2026-11-25T12:00:00Z"},
     ))
+    assert res.status_code == 201, res.text
     completion = fake_delivery.recorded[0]["completion"]
     assert completion.follow_up_title == "Chase the signed copy"
     assert res.json()["follow_up_task"]["title"] == "Chase the signed copy"
@@ -162,11 +213,12 @@ async def test_an_activitys_follow_up_becomes_a_follow_up_task(async_client, fak
 
 
 async def test_an_activity_can_finish_a_task_or_keep_none(async_client, fake_delivery):
-    lead_id = str(uuid.uuid4())
+    lead_id = (await _lead(async_client))["id"]
     planned = uuid.uuid4()
     res = await async_client.post(f"{BASE}/activities", json=_activity(
         "commercial.lead", lead_id, activity_type="whatsapp", task={"mode": "complete", "task_id": str(planned)},
     ))
+    assert res.status_code == 201, res.text
     assert res.json()["task"]["id"] == str(planned) and fake_delivery.completed[0]["task_id"] == planned
 
     res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.lead", lead_id, task={"mode": "none"}))
@@ -174,16 +226,17 @@ async def test_an_activity_can_finish_a_task_or_keep_none(async_client, fake_del
     assert fake_delivery.recorded == []
 
 
-async def test_records_delivery_keeps_no_tasks_about_log_without_one(async_client, fake_delivery):
-    res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.client", str(uuid.uuid4())))
-    assert res.status_code == 201, res.text
-    assert (fake_delivery.recorded, res.json()["task"]) == ([], None)
+async def test_unsupported_subject_is_refused_before_asking_delivery(async_client, fake_delivery):
+    res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.banana", str(uuid.uuid4())))
+    assert res.status_code == 422
+    assert res.json()["detail"]["code"] == "SUBJECT_TYPE_UNSUPPORTED"
+    assert fake_delivery.recorded == []
 
 
 async def test_when_delivery_refuses_the_activity_is_not_saved(async_client, fake_delivery, db_session):
     fake_delivery.refusal = DeliveryServiceUnavailableError()
-    opportunity_id = uuid.uuid4()
-    res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.opportunity", str(opportunity_id)))
+    opportunity_id = await _create_opportunity(db_session, code_suffix="opp2")
+    res = await async_client.post(f"{BASE}/activities", json=_activity("commercial.opportunity", opportunity_id))
     assert res.status_code == 503
-    rows = (await db_session.execute(select(Activity).where(Activity.subject_id == opportunity_id))).scalars().all()
+    rows = (await db_session.execute(select(Activity).where(Activity.subject_id == uuid.UUID(opportunity_id)))).scalars().all()
     assert rows == []
