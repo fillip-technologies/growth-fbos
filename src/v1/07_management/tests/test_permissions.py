@@ -136,9 +136,8 @@ SOME_ID = uuid.uuid4()
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required):
-    res = await client_as(uuid.uuid4()).request(
-        method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch", "put") else None
-    )
+    body = [] if path.endswith("/attendance") else ({} if method in ("post", "patch", "put") else None)
+    res = await client_as(uuid.uuid4()).request(method.upper(), f"{BASE}{path}", json=body)
     assert res.status_code == 403, res.text
     assert res.json()["detail"]["meta"]["required_permission"] == required
 

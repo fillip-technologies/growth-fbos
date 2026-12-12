@@ -393,6 +393,16 @@ class MeetingCancelledError(ManagementServiceError):
         )
 
 
+class AgendaItemHasMinutesError(ManagementServiceError):
+    def __init__(self, item_ids: list) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AGENDA_ITEM_HAS_MINUTES",
+            "Cannot remove agenda items that already have proceedings, decisions, or action items.",
+            meta={"agenda_item_ids": [str(item_id) for item_id in item_ids]},
+        )
+
+
 class MinutesLockedError(ManagementServiceError):
     def __init__(self, current_status: str) -> None:
         message = (

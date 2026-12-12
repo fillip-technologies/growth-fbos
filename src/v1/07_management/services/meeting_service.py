@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import permissions
 from exceptions import (
+    AgendaItemHasMinutesError,
     InvalidStateTransitionError,
     MeetingActionItemNotFoundError,
     MeetingAgendaItemNotFoundError,
@@ -403,15 +404,50 @@ async def _apply_agenda(
     )
     by_id = {item.id: item for item in existing}
     seen_ids: set[uuid.UUID] = set()
-
-    for pos, entry in enumerate(items, start=1):
+    for entry in items:
         if entry.id is not None:
             if entry.id in seen_ids:
                 raise ValidationFailedError("items", f"Duplicate agenda item id '{entry.id}'.")
-            current = by_id.get(entry.id)
-            if current is None:
+            if entry.id not in by_id:
                 raise ValidationFailedError("items", f"Agenda item '{entry.id}' does not belong to this meeting.")
             seen_ids.add(entry.id)
+
+    removed_ids = [item.id for item in existing if item.id not in seen_ids]
+    if removed_ids:
+        decision_item_ids = set(
+            (
+                await session.execute(
+                    select(MeetingDecision.agenda_item_id).where(MeetingDecision.agenda_item_id.in_(removed_ids))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        action_item_ids = set(
+            (
+                await session.execute(
+                    select(MeetingActionItem.agenda_item_id).where(MeetingActionItem.agenda_item_id.in_(removed_ids))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        blocked_ids = [
+            item.id
+            for item in existing
+            if item.id in removed_ids
+            and (
+                (item.proceedings is not None and item.proceedings.strip() != "")
+                or item.id in decision_item_ids
+                or item.id in action_item_ids
+            )
+        ]
+        if blocked_ids:
+            raise AgendaItemHasMinutesError(blocked_ids)
+
+    for pos, entry in enumerate(items, start=1):
+        if entry.id is not None:
+            current = by_id[entry.id]
             current.position = pos
             current.title = entry.title
             current.presenter_user_id = entry.presenter_user_id
@@ -430,25 +466,9 @@ async def _apply_agenda(
                 )
             )
 
-    removed_ids = [item.id for item in existing if item.id not in seen_ids]
-    if removed_ids:
-        linked_decisions = (
-            await session.execute(
-                select(MeetingDecision).where(MeetingDecision.agenda_item_id.in_(removed_ids))
-            )
-        ).scalars().all()
-        for decision in linked_decisions:
-            decision.agenda_item_id = None
-        linked_actions = (
-            await session.execute(
-                select(MeetingActionItem).where(MeetingActionItem.agenda_item_id.in_(removed_ids))
-            )
-        ).scalars().all()
-        for action in linked_actions:
-            action.agenda_item_id = None
-        for item in existing:
-            if item.id in removed_ids:
-                await session.delete(item)
+    for item in existing:
+        if item.id in removed_ids:
+            await session.delete(item)
 
     await session.flush()
     return list(
@@ -842,6 +862,48 @@ async def list_meetings(
     return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))
 
 
+async def _insert_meeting_with_code(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    series_id: Optional[uuid.UUID],
+    payload: MeetingCreate,
+    starts_at_utc: datetime,
+    ends_at_utc: datetime,
+    organizer_user_id: uuid.UUID,
+) -> Meeting:
+    for attempt in range(2):
+        code = await _next_meeting_code(session, org_id)
+        candidate = Meeting(
+            organization_id=org_id,
+            code=code,
+            series_id=series_id,
+            title=payload.title,
+            kind=payload.kind,
+            status="scheduled",
+            starts_at=starts_at_utc,
+            ends_at=ends_at_utc,
+            location=payload.location,
+            meeting_link=payload.meeting_link,
+            chair_user_id=payload.chair_user_id,
+            minute_taker_user_id=payload.minute_taker_user_id,
+            organizer_user_id=organizer_user_id,
+            client_id=payload.client_id,
+            related_type=payload.related_type,
+            related_id=payload.related_id,
+            purpose=payload.purpose,
+            current_minutes_version=0,
+        )
+        try:
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+            return candidate
+        except IntegrityError:
+            if attempt == 1:
+                raise
+    raise RuntimeError("Meeting creation loop exited unexpectedly.")
+
+
 async def create_meeting(
     session: AsyncSession,
     actor: Actor,
@@ -887,39 +949,15 @@ async def create_meeting(
         await session.flush()
         series_id = series.id
 
-    meeting: Optional[Meeting] = None
-    for attempt in range(2):
-        code = await _next_meeting_code(session, org_id)
-        candidate = Meeting(
-            organization_id=org_id,
-            code=code,
-            series_id=series_id,
-            title=payload.title,
-            kind=payload.kind,
-            status="scheduled",
-            starts_at=starts_at_utc,
-            ends_at=ends_at_utc,
-            location=payload.location,
-            meeting_link=payload.meeting_link,
-            chair_user_id=payload.chair_user_id,
-            minute_taker_user_id=payload.minute_taker_user_id,
-            organizer_user_id=actor.user_id,
-            client_id=payload.client_id,
-            related_type=payload.related_type,
-            related_id=payload.related_id,
-            purpose=payload.purpose,
-            current_minutes_version=0,
-        )
-        try:
-            async with session.begin_nested():
-                session.add(candidate)
-                await session.flush()
-            meeting = candidate
-            break
-        except IntegrityError:
-            if attempt == 1:
-                raise
-    assert meeting is not None
+    meeting = await _insert_meeting_with_code(
+        session,
+        org_id,
+        series_id,
+        payload,
+        starts_at_utc,
+        ends_at_utc,
+        actor.user_id,
+    )
 
     attendees = await _apply_attendees(session, org_id, meeting, payload.attendees)
     if payload.agenda:
@@ -971,9 +1009,6 @@ async def update_meeting(
         changes["starts_at"] = new_starts
     if "ends_at" in changes and changes["ends_at"] is not None:
         changes["ends_at"] = new_ends
-
-    if "chair_user_id" in changes and changes["chair_user_id"] is None:
-        raise ValidationFailedError("chair_user_id", "chair_user_id cannot be null.")
 
     leadership_changed = (
         "chair_user_id" in changes or "minute_taker_user_id" in changes

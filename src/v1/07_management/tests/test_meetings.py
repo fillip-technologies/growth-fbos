@@ -549,7 +549,7 @@ async def test_decisions_action_items_and_approved_lock(client_as, db_session, i
         writer.patch(f"{BASE}/meetings/{meeting['id']}", json={"title": "Locked"}),
         writer.put(f"{BASE}/meetings/{meeting['id']}/attendees", json={"attendees": []}),
         writer.put(f"{BASE}/meetings/{meeting['id']}/agenda", json={"items": []}),
-        taker_client.put(f"{BASE}/meetings/{meeting['id']}/attendance", json={"items": []}),
+        taker_client.put(f"{BASE}/meetings/{meeting['id']}/attendance", json=[]),
         taker_client.patch(f"{BASE}/meetings/{meeting['id']}/agenda/{agenda_id}/proceedings", json={"proceedings": "x"}),
         taker_client.patch(f"{BASE}/meetings/{meeting['id']}/other-business", json={"other_business": "x"}),
         taker_client.post(f"{BASE}/meetings/{meeting['id']}/decisions", json={"text": "x"}),
@@ -607,4 +607,93 @@ async def test_decisions_action_items_and_approved_lock(client_as, db_session, i
     assert refreshed["decisions"] == []
     assert [a["id"] for a in refreshed["action_items"]] == [internal_action["id"]]
     assert refreshed["action_items"][0]["decision_id"] is None
+
+
+async def test_pause1_review_fixes(client_as):
+    organizer, chair, taker = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    past_start = datetime.now(timezone.utc) - timedelta(hours=2)
+    writer = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+
+    meeting = await ok(
+        await writer.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                starts_at=past_start,
+                agenda=[{"title": "With Proceedings"}, {"title": "With Decision"}, {"title": "With Action"}],
+            ),
+        ),
+        201,
+    )
+    a1, a2, a3 = (item["id"] for item in meeting["agenda"])
+
+    # 1. PATCH /meetings/{id} with null on required fields returns 422 (never 500)
+    for field in ("title", "kind", "starts_at", "ends_at", "chair_user_id"):
+        res = await writer.patch(f"{BASE}/meetings/{meeting['id']}", json={field: None})
+        assert res.status_code == 422, f"{field}: {res.text}"
+
+    # 2. PUT /meetings/{id}/attendance refuses object wrappers and accepts only a list
+    bad_att = await taker_client.put(
+        f"{BASE}/meetings/{meeting['id']}/attendance",
+        json={"items": [{"attendee_id": meeting["attendees"][0]["id"], "attendance": "present"}]},
+    )
+    assert bad_att.status_code == 422
+
+    good_att = await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{meeting['id']}/attendance",
+            json=[{"attendee_id": meeting["attendees"][0]["id"], "attendance": "present"}],
+        )
+    )
+    assert good_att["attendees"][0]["attendance"] == "present"
+
+    # 3. PUT /meetings/{id}/agenda refuses deleting items with proceedings, decisions, or action items
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{meeting['id']}/agenda/{a1}/proceedings",
+            json={"proceedings": "Notes recorded"},
+        )
+    )
+    await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{meeting['id']}/decisions",
+            json={"agenda_item_id": a2, "text": "Decided"},
+        ),
+        201,
+    )
+    await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{meeting['id']}/action-items",
+            json={"agenda_item_id": a3, "description": "Follow up", "owner_user_id": str(chair)},
+        ),
+        201,
+    )
+
+    # Removing any of them fails with 409 AGENDA_ITEM_HAS_MINUTES naming the blocked ids
+    blocked_res = await writer.put(
+        f"{BASE}/meetings/{meeting['id']}/agenda",
+        json={"items": [{"id": a1, "title": "With Proceedings"}]},
+    )
+    assert blocked_res.status_code == 409
+    assert blocked_res.json()["detail"]["code"] == "AGENDA_ITEM_HAS_MINUTES"
+    assert set(blocked_res.json()["detail"]["meta"]["agenda_item_ids"]) == {a2, a3}
+
+    # Reordering and renaming them all stays allowed
+    reordered = await ok(
+        await writer.put(
+            f"{BASE}/meetings/{meeting['id']}/agenda",
+            json={
+                "items": [
+                    {"id": a3, "title": "Renamed Action"},
+                    {"id": a1, "title": "Renamed Proceedings"},
+                    {"id": a2, "title": "Renamed Decision"},
+                ]
+            },
+        )
+    )
+    assert [i["id"] for i in reordered["agenda"]] == [a3, a1, a2]
+    assert reordered["agenda"][1]["proceedings"] == "Notes recorded"
+
 

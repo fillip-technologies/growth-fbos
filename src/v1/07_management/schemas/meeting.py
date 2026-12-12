@@ -186,6 +186,9 @@ class MeetingUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _validate_times(self) -> "MeetingUpdate":
+        for required_field in ("title", "kind", "starts_at", "ends_at", "chair_user_id"):
+            if required_field in self.model_fields_set and getattr(self, required_field) is None:
+                raise ValueError(f"{required_field} cannot be null.")
         if self.starts_at is not None and self.starts_at.tzinfo is None:
             raise ValueError("starts_at needs a time zone offset.")
         if self.ends_at is not None and self.ends_at.tzinfo is None:
@@ -206,24 +209,6 @@ class AttendanceItem(BaseModel):
 
     attendee_id: uuid.UUID
     attendance: AttendanceStatus
-
-
-class AttendanceSet(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    items: Optional[list[AttendanceItem]] = None
-    attendees: Optional[list[AttendanceItem]] = None
-
-    @model_validator(mode="after")
-    def _one_list(self) -> "AttendanceSet":
-        if self.items is not None and self.attendees is not None:
-            raise ValueError("Provide either items or attendees, not both.")
-        if self.items is None and self.attendees is None:
-            raise ValueError("Provide items.")
-        return self
-
-    def entries(self) -> list[AttendanceItem]:
-        return self.items if self.items is not None else (self.attendees or [])
 
 
 class ProceedingsUpdate(BaseModel):

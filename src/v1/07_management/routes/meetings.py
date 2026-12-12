@@ -1,5 +1,5 @@
 import uuid
-from typing import Optional, Union
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
@@ -20,7 +20,6 @@ from schemas.meeting import (
     ActionStatus,
     AgendaSet,
     AttendanceItem,
-    AttendanceSet,
     AttendeesSet,
     DecisionCreate,
     DecisionUpdate,
@@ -162,13 +161,12 @@ async def set_agenda(
 @router.put("/meetings/{meeting_id}/attendance", response_model=MeetingDetailResponse, dependencies=[CAN_TAKE_MINUTES])
 async def set_attendance(
     meeting_id: uuid.UUID,
-    payload: Union[AttendanceSet, list[AttendanceItem]],
+    payload: list[AttendanceItem],
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
 ) -> MeetingDetailResponse:
-    entries = payload if isinstance(payload, list) else payload.entries()
-    meeting = await service.set_attendance(session, actor, meeting_id, entries, names)
+    meeting = await service.set_attendance(session, actor, meeting_id, payload, names)
     await session.commit()
     return meeting
 
