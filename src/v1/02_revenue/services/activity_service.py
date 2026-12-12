@@ -7,12 +7,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    ClientNotFoundError,
     ContractNotFoundError,
     LeadNotFoundError,
     OpportunityNotFoundError,
     SubjectTypeUnsupportedError,
 )
 from models.activity import Activity
+from models.client import Client
 from models.contract import Contract
 from models.lead import Lead
 from models.opportunity import Opportunity
@@ -110,11 +112,13 @@ _TIMELINE_SUBJECTS = {
     "revenue.lead": "commercial.lead",
     "revenue.opportunity": "commercial.opportunity",
     "revenue.contract": "commercial.contract",
+    "revenue.client": "commercial.client",
 }
 _RECORDS = {
     "commercial.lead": (Lead, LeadNotFoundError),
     "commercial.opportunity": (Opportunity, OpportunityNotFoundError),
     "commercial.contract": (Contract, ContractNotFoundError),
+    "commercial.client": (Client, ClientNotFoundError),
 }
 
 

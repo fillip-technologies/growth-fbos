@@ -1,6 +1,6 @@
 """
 Sales tasks on revenue's timelines, for organizations with the `revenue_activities` setting on: a
-finished task about a lead, opportunity or contract is logged as an activity on that record's
+finished task about a lead, opportunity, contract or customer is logged as an activity on that record's
 timeline, so nobody logs the same call twice. The row goes out through the outbox (to revenue's
 /internal/activities, services/outbox_worker.py), once per task.
 
@@ -19,7 +19,7 @@ from models.task_template import TaskType
 from services.settings import revenue_activities
 from services.task_profiles import as_utc, load_profile
 
-REVENUE_SUBJECTS = ("revenue.lead", "revenue.opportunity", "revenue.contract")
+REVENUE_SUBJECTS = ("revenue.lead", "revenue.opportunity", "revenue.contract", "revenue.client")
 # Task type codes that are an activity of the same name in revenue.
 _SAME_KIND = {"call", "email", "meeting", "whatsapp", "site_visit"}
 

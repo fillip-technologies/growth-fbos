@@ -162,3 +162,40 @@ async def test_a_revenue_without_the_route_is_tried_again_and_a_refusal_is_final
 
     await run(sessions, LeadGone())
     assert (await stored(sessions, no_such_lead)).status == "failed"
+
+
+async def test_revenue_client_subject_is_accepted_and_logged_on_completion(async_client, db_session):
+    await switch_on(async_client)
+    customer_subject = {"type": "revenue.client", "id": str(uuid.uuid4())}
+
+    rec_res = await async_client.post(
+        f"{BASE}/internal/tasks",
+        json={
+            "title": "Call with Acme",
+            "task_type_code": "call",
+            "subject": customer_subject,
+            "completion": {"note": "Discussed Q1 rollout"},
+        },
+    )
+    assert rec_res.status_code == 201, rec_res.text
+    assert rec_res.json()["task"]["status"] == "done"
+
+    call = await create_task(
+        async_client,
+        title="Customer onboarding sync",
+        task_type_code="meeting",
+        subject=customer_subject,
+        assignee_user_id=str(TEST_USER_ID),
+    )
+    call = await ok(await async_client.post(f"{BASE}/tasks/{call['id']}/start", headers=if_match(call)))
+    done = await ok(
+        await async_client.post(
+            f"{BASE}/tasks/{call['id']}/submit",
+            json={"outcome": "held_nurture", "note": "Signed off"},
+            headers=if_match(call),
+        )
+    )
+    rows = await activities(db_session)
+    # The /internal/tasks recording above + this submitted meeting both queue outbox events for revenue.client.
+    assert any(r.payload["subject"] == customer_subject and r.payload["source"]["id"] == done["id"] for r in rows)
+

@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from models.activity import Activity
+from models.client import Client
 from models.lead import Lead
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_sales_flow import BASE, CONSENT
@@ -122,3 +123,49 @@ async def test_log_activity_rejects_other_org_lead_and_unsupported_subject_befor
     )
     assert ok_rev.status_code == 201, ok_rev.text
     assert ok_rev.json()["subject"]["type"] == "commercial.lead"
+
+
+async def test_log_activity_on_customer_validates_client_and_records_delivery_task(
+    async_client, db_session, fake_delivery
+):
+    missing_res = await async_client.post(
+        f"{BASE}/activities",
+        json={
+            "subject": {"type": "commercial.client", "id": str(uuid.uuid4())},
+            "activity_type": "call",
+            "occurred_at": datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc).isoformat(),
+            "summary": "Unknown customer call",
+        },
+    )
+    assert missing_res.status_code == 404
+    assert missing_res.json()["detail"]["code"] == "CLIENT_NOT_FOUND"
+    assert fake_delivery.recorded == []
+
+    customer = Client(
+        organization_id=TEST_ORG_ID,
+        code="CL-HIST-1",
+        name="Acme Customer",
+        client_type="company",
+        owner_user_id=TEST_USER_ID,
+    )
+    db_session.add(customer)
+    await db_session.commit()
+
+    res = await async_client.post(
+        f"{BASE}/activities",
+        json={
+            "subject": {"type": "commercial.client", "id": str(customer.id)},
+            "activity_type": "call",
+            "occurred_at": datetime(2026, 12, 2, 10, 30, tzinfo=timezone.utc).isoformat(),
+            "summary": "Quarterly check-in with Acme",
+            "task": {"mode": "record"},
+        },
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    [asked] = fake_delivery.recorded
+    assert (asked["subject"].type, asked["subject"].id) == ("revenue.client", customer.id)
+    assert body["subject"]["type"] == "commercial.client"
+    assert body["task"]["status"] == "done"
+    assert body["source"] == {"type": "task.task", "id": body["task"]["id"]}
+
