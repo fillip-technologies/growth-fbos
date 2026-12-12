@@ -11,11 +11,12 @@ from dependencies import (
     DatabaseSession,
     Delivery,
     Documents,
+    Identity,
     Names,
     require_any_permission,
     require_permission,
 )
-from schemas.common import PageResponse
+from schemas.common import ListResponse, PageResponse
 from schemas.meeting import (
     ActionItemCreate,
     ActionItemOwnerUpdate,
@@ -33,6 +34,7 @@ from schemas.meeting import (
     MeetingDecisionResponse,
     MeetingDetailResponse,
     MeetingKind,
+    MeetingPersonResponse,
     MeetingSeriesCreate,
     MeetingSeriesCreateResponse,
     MeetingSeriesNextInput,
@@ -62,6 +64,16 @@ CAN_APPROVE_OR_MANAGE = Depends(
 )
 
 Limit = Query(25, ge=1, le=100)
+
+
+@router.get(
+    "/meeting-people",
+    response_model=ListResponse[MeetingPersonResponse],
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def list_meeting_people(actor: CurrentActor, identity: Identity) -> ListResponse[MeetingPersonResponse]:
+    """Active people in the organization (ids and names only) for meeting pickers."""
+    return ListResponse(data=await service.list_meeting_people(identity, actor.organization_id))
 
 
 @router.get("/meetings", response_model=PageResponse[MeetingSummaryResponse], dependencies=[CAN_READ])

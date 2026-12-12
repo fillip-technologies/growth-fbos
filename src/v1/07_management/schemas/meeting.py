@@ -612,3 +612,9 @@ class MeetingSeriesResponse(BaseModel):
 
 class MeetingSeriesCreateResponse(MeetingSeriesResponse):
     first_meeting: MeetingDetailResponse
+
+
+class MeetingPersonResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+

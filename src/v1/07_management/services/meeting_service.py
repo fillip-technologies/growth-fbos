@@ -72,6 +72,7 @@ from schemas.meeting import (
     MeetingDecisionResponse,
     MeetingDetailResponse,
     MeetingMinutesVersionResponse,
+    MeetingPersonResponse,
     MeetingSeriesCreate,
     MeetingSeriesCreateResponse,
     MeetingSeriesNextInput,
@@ -91,7 +92,7 @@ from services.common import Directory, get_in_org
 from services.communication_client import CommunicationClient
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
-from services.identity_client import Actor
+from services.identity_client import Actor, IdentityClient
 from services.local_time import format_zone_label, to_local, zone_named
 
 logger = logging.getLogger(__name__)
@@ -2997,3 +2998,16 @@ async def list_matters_arising(
     next_cursor = encode_cursor({"offset": offset + limit}) if has_more and page_rows else None
     items = await _action_item_summary_rows(session, page_rows, directory)
     return PageResponse(data=items, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))
+
+
+async def list_meeting_people(identity: IdentityClient, organization_id: uuid.UUID) -> list[MeetingPersonResponse]:
+    """Active people in the organization (ids and names only) for meeting pickers."""
+    try:
+        names_map = await identity.people_names(organization_id)
+    except ManagementServiceError as exc:
+        logger.warning("People directory unavailable for meeting-people org=%s: %s", organization_id, exc.detail)
+        raise PeopleDirectoryUnavailableError() from exc
+    return [
+        MeetingPersonResponse(id=uid, name=name)
+        for uid, name in sorted(names_map.items(), key=lambda item: (item[1].lower(), str(item[0])))
+    ]

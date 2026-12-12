@@ -115,6 +115,7 @@ SOME_ID = uuid.uuid4()
         ("get", "/allocations", permissions.ALLOCATION_READ),
         ("get", "/summaries/health?from=2030-01-01&to=2030-01-31", permissions.SUMMARY_READ),
         ("post", "/allocations", permissions.ALLOCATION_MANAGE),
+        ("get", "/meeting-people", permissions.MEETING_READ),
         ("get", "/meetings", permissions.MEETING_READ),
         ("post", "/meetings", permissions.MEETING_WRITE),
         ("get", f"/meetings/{SOME_ID}", permissions.MEETING_READ),
@@ -274,3 +275,12 @@ async def test_booking_past_capacity_needs_the_override_permission(async_client,
     assert res.status_code == 403 and res.json()["detail"]["meta"]["required_permission"] == permissions.ALLOCATION_OVERRIDE
     overrider = client_as(uuid.uuid4(), permissions.ALLOCATION_MANAGE, permissions.ALLOCATION_OVERRIDE)
     await ok(await overrider.post(f"{BASE}/allocations", json=body), 201)
+
+
+async def test_meeting_people_allows_read_write_or_manage(client_as):
+    for code in (permissions.MEETING_READ, permissions.MEETING_WRITE, permissions.MEETING_MANAGE):
+        res = await client_as(uuid.uuid4(), code).get(f"{BASE}/meeting-people")
+        assert res.status_code == 200, (code, res.text)
+    denied = await client_as(uuid.uuid4(), permissions.GOAL_READ).get(f"{BASE}/meeting-people")
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["meta"]["required_permission"] == permissions.MEETING_READ

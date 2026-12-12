@@ -2004,6 +2004,25 @@ async def test_pause2_rerendered_pdfs_match_approval_date_across_store_download_
     assert seen_dates == [date(2025, 11, 10), date(2025, 11, 10), date(2025, 11, 10)]
 
 
+async def test_meeting_people_returns_sorted_ids_and_names_or_503(client_as, identity):
+    zoe, amy = uuid.uuid4(), uuid.uuid4()
+    identity.names = {zoe: "Zoe Patel", amy: "Amy Rao"}
+
+    writer = client_as(uuid.uuid4(), permissions.MEETING_WRITE)
+    res = await ok(await writer.get(f"{BASE}/meeting-people"))
+    assert res["data"] == [
+        {"id": str(amy), "name": "Amy Rao"},
+        {"id": str(zoe), "name": "Zoe Patel"},
+    ]
+    assert all(set(row.keys()) == {"id", "name"} for row in res["data"])
+
+    identity.people_down = True
+    down = await writer.get(f"{BASE}/meeting-people")
+    assert down.status_code == 503
+    assert down.json()["detail"]["code"] == "PEOPLE_DIRECTORY_UNAVAILABLE"
+
+
+
 
 
 
