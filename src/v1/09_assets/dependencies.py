@@ -18,10 +18,12 @@ def get_identity_client(request: Request) -> IdentityClient:
 
 
 def get_delivery_client(request: Request) -> DeliveryClient:
+    # Falls back to an offline client when FastAPI lifespan hasn't run (e.g. ASGITransport tests).
     return getattr(request.app.state, "delivery_client", None) or DeliveryClient(None, "")
 
 
 def get_revenue_client(request: Request) -> RevenueClient:
+    # Falls back to an offline client when FastAPI lifespan hasn't run (e.g. ASGITransport tests).
     return getattr(request.app.state, "revenue_client", None) or RevenueClient(None, "")
 
 

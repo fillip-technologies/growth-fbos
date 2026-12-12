@@ -57,7 +57,7 @@ async def test_missing_or_invalid_master_key_returns_503(db_session, monkeypatch
     assert exc_bad.value.detail["code"] == "VAULT_UNAVAILABLE"
 
 
-async def test_wrong_master_key_raises_integrity_error_without_leaking_details(db_session, monkeypatch):
+async def test_wrong_master_key_raises_unavailable_without_leaking_details(db_session, monkeypatch):
     key_a = _gen_key()
     key_b = _gen_key()
     monkeypatch.setattr(settings, "vault_master_keys", key_a)
@@ -69,11 +69,11 @@ async def test_wrong_master_key_raises_integrity_error_without_leaking_details(d
     await db_session.commit()
 
     monkeypatch.setattr(settings, "vault_master_keys", key_b)
-    with pytest.raises(VaultIntegrityError) as exc_info:
+    with pytest.raises(VaultUnavailableError) as exc_info:
         await vault_crypto.decrypt_payload(db_session, org_id, cred_id, 1, token)
 
-    assert exc_info.value.status_code == 500
-    assert exc_info.value.detail["code"] == "VAULT_INTEGRITY_ERROR"
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail["code"] == "VAULT_UNAVAILABLE"
     rendered = f"{exc_info.value.detail} {exc_info.value}"
     assert key_a not in rendered
     assert key_b not in rendered

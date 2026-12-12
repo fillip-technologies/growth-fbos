@@ -92,8 +92,12 @@ async def _get_data_fernet(
 
     try:
         raw_data_key = master.decrypt(row.wrapped_key.encode("ascii"))
+    except (InvalidToken, UnicodeEncodeError):
+        # Wrong or rotated-out master key in VAULT_MASTER_KEYS is a configuration issue (503).
+        raise VaultUnavailableError() from None
+    try:
         data_fernet = Fernet(raw_data_key)
-    except (InvalidToken, ValueError, UnicodeEncodeError):
+    except ValueError:
         raise VaultIntegrityError() from None
 
     cache[cache_key] = data_fernet
@@ -150,7 +154,7 @@ async def rewrap_all(session: AsyncSession) -> int:
         try:
             rotated = master.rotate(row.wrapped_key.encode("ascii")).decode("ascii")
         except (InvalidToken, UnicodeEncodeError):
-            raise VaultIntegrityError() from None
+            raise VaultUnavailableError() from None
         row.wrapped_key = rotated
         row.rotated_at = now
         count += 1
