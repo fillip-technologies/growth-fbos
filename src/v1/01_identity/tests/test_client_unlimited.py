@@ -173,7 +173,7 @@ async def test_client_me_reports_unlimited(async_client, db_session):
 async def test_welcome_email_says_no_expiry(monkeypatch):
     sent = {}
 
-    async def capture(to, subject, text, html_body=None):
+    async def capture(to, subject, text, html_body=None, **kwargs):
         sent["text"] = text
         return True
 

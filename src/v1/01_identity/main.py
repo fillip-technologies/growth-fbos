@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -19,6 +19,7 @@ from schemas.auth import JwksResponse
 from services.auth_cache import auth_cache
 from services.audit_client import audit_client
 from services.auth_service import auth_service
+from services.communication_mail_client import communication_mail_client
 from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
 from services.outbox_tasks import run_forever as run_task_outbox_forever
 from services.rbac_service import rbac_service
@@ -97,11 +98,21 @@ async def lifespan(app: FastAPI):
     await warm_pool()
     await _log_vertical_scoped_assignments()
     await auth_cache.connect(settings.redis_url)
-    async with httpx.AsyncClient(
-        base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
-    ) as insight_http, httpx.AsyncClient(
-        base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
-    ) as delivery_http:
+    async with AsyncExitStack() as stack:
+        insight_http = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds)
+        )
+        delivery_http = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds)
+        )
+        if settings.communication_service_url:
+            comm_http = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=settings.communication_service_url,
+                    timeout=settings.communication_timeout_seconds,
+                )
+            )
+            communication_mail_client.start(comm_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "identity")
         task_outbox_task = (
@@ -113,13 +124,16 @@ async def lifespan(app: FastAPI):
         )
         if task_outbox_task is not None:
             task_outbox_task.add_done_callback(log_task_outbox_stop)
-        yield
-        if task_outbox_task is not None:
-            task_outbox_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task_outbox_task
-        audit_client.stop()
-        await audit_client.drain()
+        try:
+            yield
+        finally:
+            if task_outbox_task is not None:
+                task_outbox_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task_outbox_task
+            communication_mail_client.stop()
+            audit_client.stop()
+            await audit_client.drain()
     await auth_cache.close()
     await dispose_engine()
 

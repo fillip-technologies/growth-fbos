@@ -548,7 +548,7 @@ async def test_client_creation_email_content_and_base_url(db_session, monkeypatc
 
     sent = []
 
-    async def fake_send(to, subject, text, html_body=None):
+    async def fake_send(to, subject, text, html_body=None, **kwargs):
         sent.append((to, subject, text, html_body))
         return True
 

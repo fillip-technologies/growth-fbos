@@ -1026,6 +1026,7 @@ class AuthService:
                 "identity.password.reset_requested.v1",
                 {
                     "user_id": str(target_user.id),
+                    "organization_id": str(target_user.organization_id),
                     "email": target_user.email,
                     "token": token,
                 },

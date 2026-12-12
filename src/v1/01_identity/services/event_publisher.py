@@ -48,7 +48,7 @@ class EventPublisher:
         if event.event_type == "identity.user.invited.v1" and data.get("invitation_token") and data.get("email"):
             coro = email_service.send_invitation(data)
         elif event.event_type == "identity.password.reset_requested.v1" and data.get("token") and data.get("email"):
-            coro = email_service.send_password_reset(data["email"], data["token"])
+            coro = email_service.send_password_reset(data["email"], data["token"], data.get("organization_id"))
         if coro is None:
             return
         task = asyncio.get_running_loop().create_task(coro)

@@ -10,6 +10,7 @@ import ssl
 from typing import Optional
 
 from config import settings
+from services.communication_mail_client import communication_mail_client
 
 logger = logging.getLogger("identity.email")
 
@@ -30,8 +31,40 @@ class EmailService:
             smtp.login(settings.mail_username, settings.mail_password)
             smtp.send_message(msg)
 
-    async def send(self, to: str, subject: str, text: str, html_body: Optional[str] = None) -> bool:
-        if not (settings.mail_enabled and settings.mail_host and settings.mail_username):
+    async def send(
+        self,
+        to: str,
+        subject: str,
+        text: str,
+        html_body: Optional[str] = None,
+        organization_id: Optional[str] = None,
+        source: str = "identity",
+    ) -> bool:
+        if not settings.mail_enabled:
+            logger.info("Mail disabled; skipping '%s' to %s", subject, to)
+            return False
+
+        if organization_id is not None:
+            outcome = await communication_mail_client.send(
+                {
+                    "to": [to],
+                    "subject": subject,
+                    "text": text,
+                    "html": html_body,
+                    "organization_id": str(organization_id),
+                    "source": source,
+                    "can_use_any": False,
+                    "log_body": False,
+                }
+            )
+            if outcome == "sent":
+                return True
+            if outcome == "no_account":
+                logger.info("No default mail account for organization %s; using server mail", organization_id)
+            elif outcome == "failed":
+                logger.warning("Company mail failed for organization %s; using server mail", organization_id)
+
+        if not (settings.mail_host and settings.mail_username):
             logger.info("Mail disabled or not configured; skipping '%s' to %s", subject, to)
             return False
         msg = EmailMessage()
@@ -130,9 +163,21 @@ class EmailService:
         text_lines = [f"{title}", "", re.sub(r"<[^>]+>", " ", intro.replace("<br>", "\n")).strip(), ""]
         text_lines += [f"{k}: {v}" for k, v in rows]
         text_lines += ["", f"Activate your account: {link}", "", footer]
-        return await self.send(to, subject, "\n".join(text_lines), body)
+        return await self.send(
+            to,
+            subject,
+            "\n".join(text_lines),
+            body,
+            organization_id=data.get("organization_id"),
+            source="identity.invitation",
+        )
 
-    async def send_password_reset(self, to: str, token: str) -> bool:
+    async def send_password_reset(
+        self,
+        to: str,
+        token: str,
+        organization_id: Optional[str] = None,
+    ) -> bool:
         link = self._url("/reset-password", token)
         footer = "This link expires in 30 minutes. If you did not request this, you can ignore this email."
         body = self._layout(
@@ -144,7 +189,14 @@ class EmailService:
             footer,
         )
         text = f"Reset your FBOS password\n\nAccount: {to}\nReset link: {link}\n\n{footer}"
-        return await self.send(to, "Reset your FBOS password", text, body)
+        return await self.send(
+            to,
+            "Reset your FBOS password",
+            text,
+            body,
+            organization_id=organization_id,
+            source="identity.password_reset",
+        )
 
 
 email_service = EmailService()
