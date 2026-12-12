@@ -581,8 +581,21 @@ async def test_18_internal_endpoints_with_org_and_accounts(async_client, db_sess
     )
     assert bad.status_code == 422
 
-    # With organization_id and no default account -> .env fallback and MailMessage logged
-    env_sent = await async_client.post(
+    # With organization_id and no accounts -> email-sender never reports .env and internal email is refused
+    empty_sender = await async_client.get(
+        "/internal/email-sender",
+        params={"organization_id": str(TEST_ORG_ID), "user_id": str(OTHER_USER_ID), "can_use_any": False},
+    )
+    assert empty_sender.status_code == 200
+    assert empty_sender.json() == {
+        "address": None,
+        "name": "",
+        "enabled": False,
+        "accounts": [],
+        "default_account_id": None,
+    }
+
+    no_default_res = await async_client.post(
         "/internal/emails",
         json={
             "organization_id": str(TEST_ORG_ID),
@@ -594,9 +607,10 @@ async def test_18_internal_endpoints_with_org_and_accounts(async_client, db_sess
             "html": "<p>Rich</p>",
         },
     )
-    assert env_sent.status_code == 201, env_sent.text
-    assert env_sent.json()["mail_account_id"] is None
-    assert mail_env.sent[-1][2].host == "smtp.env.example"
+    assert no_default_res.status_code == 422
+    assert no_default_res.json()["detail"]["code"] == "MAIL_ACCOUNT_REQUIRED"
+    assert mail_env.sent == []
+    assert (await db_session.execute(select(MailMessage))).scalars().all() == []
 
     # Create default account and a second assigned-only account
     _act_as(permissions.MAIL_ACCOUNT_MANAGE)
@@ -664,12 +678,11 @@ async def test_18_internal_endpoints_with_org_and_accounts(async_client, db_sess
     assert refused.status_code == 403
     assert refused.json()["detail"]["code"] == "MAIL_ACCOUNT_NOT_ASSIGNED"
 
-    # Verify log rows for internal calls (one .env + one default)
+    # Verify log row for the default account call
     logs = (await db_session.execute(select(MailMessage))).scalars().all()
-    by_source = {row.source: row for row in logs}
-    assert set(by_source) == {"revenue.quotation", "revenue.contract"}
-    assert by_source["revenue.quotation"].mail_account_id is None
-    assert by_source["revenue.contract"].mail_account_id == uuid.UUID(default_acc["id"])
+    assert len(logs) == 1
+    assert logs[0].source == "revenue.contract"
+    assert logs[0].mail_account_id == uuid.UUID(default_acc["id"])
 
 
 async def test_19_additional_edge_cases_and_identity_client_chunking(
@@ -706,13 +719,14 @@ async def test_19_additional_edge_cases_and_identity_client_chunking(
     mail_env.resolves_public = True
 
     # Missing encryption key at send time -> 503 ENCRYPTION_UNAVAILABLE and no MailMessage written.
-    monkeypatch.setattr(settings, "field_encryption_key", "")
-    no_key = await async_client.post(
-        f"{BASE}/mails",
-        json={"mail_account_id": acc["id"], "to": ["a@example.com"], "subject": "Hi", "text": "Body"},
-    )
-    assert no_key.status_code == 503
-    assert no_key.json()["detail"]["code"] == "ENCRYPTION_UNAVAILABLE"
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "field_encryption_key", "")
+        no_key = await async_client.post(
+            f"{BASE}/mails",
+            json={"mail_account_id": acc["id"], "to": ["a@example.com"], "subject": "Hi", "text": "Body"},
+        )
+        assert no_key.status_code == 503
+        assert no_key.json()["detail"]["code"] == "ENCRYPTION_UNAVAILABLE"
     assert (await db_session.execute(select(MailMessage))).scalars().all() == []
 
     # Invalid base64 attachment -> 422.
@@ -729,14 +743,14 @@ async def test_19_additional_edge_cases_and_identity_client_chunking(
     assert bad_b64.status_code == 422
 
     # Internal email with organization_id and SMTP failure commits failed MailMessage before 502.
-    monkeypatch.setattr(settings, "mail_host", "smtp.env.example")
-    monkeypatch.setattr(settings, "mail_from_address", "noreply@env.example")
     mail_env.deliver_error = smtplib.SMTPException("relay denied")
     internal_fail = await async_client.post(
         "/internal/emails",
         json={
             "organization_id": str(TEST_ORG_ID),
             "user_id": str(TEST_USER_ID),
+            "mail_account_id": acc["id"],
+            "can_use_any": True,
             "source": "revenue.proposal",
             "to": ["buyer@example.com"],
             "subject": "Proposal",

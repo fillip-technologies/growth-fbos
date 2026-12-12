@@ -173,3 +173,12 @@ class MailHostNotAllowedError(CommunicationServiceError):
             "MAIL_HOST_NOT_ALLOWED",
             "The SMTP server must be a public host name or address.",
         )
+
+
+class MailAccountRequiredError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "MAIL_ACCOUNT_REQUIRED",
+            "No mail account is set up for this company. Ask an administrator to add one in Mail accounts and make it the default. Nothing was sent.",
+        )

@@ -26,6 +26,7 @@ from exceptions import (
     MailAccountNotAssignedError,
     MailAccountNotFoundError,
     MailAccountPausedError,
+    MailAccountRequiredError,
     MailHostNotAllowedError,
     MailNotConfiguredError,
     MailSendFailedError,
@@ -241,8 +242,8 @@ async def sender(
     can_use_any: bool = False,
 ) -> EmailSender:
     """The address mail goes out from and the usable organization accounts when `organization_id` is given."""
-    env_address, env_name, env_enabled = _env_sender()
     if organization_id is None or session is None:
+        env_address, env_name, env_enabled = _env_sender()
         return EmailSender(address=env_address, name=env_name, enabled=env_enabled)
 
     active_accounts = (
@@ -273,12 +274,12 @@ async def sender(
         else [acc for acc in active_accounts if acc.is_default or acc.id in assigned_ids]
     )
     options = [account_to_option(acc) for acc in usable]
-    address = default_account.from_address if default_account else env_address
-    name = default_account.from_name if default_account else env_name
+    address = default_account.from_address if default_account else None
+    name = default_account.from_name if default_account else ""
     return EmailSender(
         address=address,
         name=name,
-        enabled=bool(options) or env_enabled,
+        enabled=bool(options),
         accounts=options,
         default_account_id=default_account.id if default_account else None,
     )
@@ -351,17 +352,12 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
         raise RuntimeError("Database session is required when organization_id is provided")
 
     account = await _resolve_internal_account(session, email)
-    if account is not None:
-        if not await public_hosts.resolves_to_public(account.host):
-            raise MailHostNotAllowedError()
-        config = config_for_account(account)
-        from_name, from_address, reply_to_default = account.from_name, account.from_address, account.reply_to
-    else:
-        env_address, env_name, env_enabled = _env_sender()
-        if not env_enabled or not env_address:
-            raise MailNotConfiguredError()
-        config = env_config()
-        from_name, from_address, reply_to_default = env_name, env_address, None
+    if account is None:
+        raise MailAccountRequiredError()
+    if not await public_hosts.resolves_to_public(account.host):
+        raise MailHostNotAllowedError()
+    config = config_for_account(account)
+    from_name, from_address, reply_to_default = account.from_name, account.from_address, account.reply_to
 
     decoded, attachments_meta = decode_attachments(email.attachments)
     recipients_count = len([*email.to, *email.cc, *email.bcc])
@@ -380,7 +376,7 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
         session.add(
             MailMessage(
                 organization_id=email.organization_id,
-                mail_account_id=account.id if account else None,
+                mail_account_id=account.id,
                 sent_by_user_id=email.user_id,
                 source=email.source,
                 from_name=from_name,
@@ -404,7 +400,7 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
     session.add(
         MailMessage(
             organization_id=email.organization_id,
-            mail_account_id=account.id if account else None,
+            mail_account_id=account.id,
             sent_by_user_id=email.user_id,
             source=email.source,
             from_name=from_name,
