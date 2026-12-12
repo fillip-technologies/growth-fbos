@@ -1,12 +1,12 @@
 """Meetings, attendees, agenda, visibility, and lifecycle."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import uuid
 
 import pytest
 
 import permissions
 from models.meeting import Meeting, MeetingAgendaItem
-from tests.conftest import BASE, TEST_USER_ID
+from tests.conftest import BASE, TEST_ORG_ID, TEST_USER_ID
 from tests.helpers import ok
 
 pytestmark = pytest.mark.asyncio
@@ -1144,24 +1144,25 @@ async def test_notifications_and_delivery_task_sync_lifecycle(client_as, identit
     assert by_id[ai_fail["id"]]["delivery_task_id"] is not None
     assert len(delivery.upserts) == upserts_before_retry + 1
 
-    # Reopen, edit owner/due_on on ai_ok, delete ai_fail, add ai_new, then submit + approve v2
+    # Reopen, edit owner/due_on on ai_ok (closes old key + resets generation), delete ai_fail, add ai_new, submit + approve v2
     await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Adjust actions"}))
 
-    await ok(
+    edited_ok = await ok(
         await taker_client.patch(
             f"{BASE}/meetings/{mid}/action-items/{ai_ok['id']}",
             json={"owner_user_id": str(new_owner), "due_on": "2030-06-01"},
         )
     )
-    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_ok['id']}"
-    assert delivery.upserts[-1]["assignee_user_id"] == new_owner
-    assert delivery.upserts[-1]["due_at"].isoformat() == "2030-06-01T23:59:59+00:00"
+    assert edited_ok["delivery_task_id"] is None and edited_ok["task_sync"] == "none"
+    assert [c["link_key"] for c in delivery.closed] == [f"management.meeting_action:{ai_ok['id']}"]
 
     assert (
         await taker_client.delete(f"{BASE}/meetings/{mid}/action-items/{ai_fail['id']}")
     ).status_code == 204
-    assert len(delivery.closed) == 1
-    assert delivery.closed[0]["link_key"] == f"management.meeting_action:{ai_fail['id']}"
+    assert [c["link_key"] for c in delivery.closed] == [
+        f"management.meeting_action:{ai_ok['id']}",
+        f"management.meeting_action:{ai_fail['id']}",
+    ]
 
     ai_new = await ok(
         await taker_client.post(
@@ -1175,9 +1176,14 @@ async def test_notifications_and_delivery_task_sync_lifecycle(client_as, identit
     await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
     approved_v2 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
     assert approved_v2["current_minutes_version"] == 2
-    # Only ai_new is synced; ai_ok already had delivery_task_id so not duplicated
+    # ai_ok gets a fresh generation key (:1) with updated owner/due; ai_new gets gen 0
     new_upserts = delivery.upserts[upserts_before_v2:]
-    assert [u["link_key"] for u in new_upserts] == [f"management.meeting_action:{ai_new['id']}"]
+    assert [u["link_key"] for u in new_upserts] == [
+        f"management.meeting_action:{ai_ok['id']}:1",
+        f"management.meeting_action:{ai_new['id']}",
+    ]
+    assert new_upserts[0]["assignee_user_id"] == new_owner
+    assert new_upserts[0]["due_at"].isoformat() == "2030-06-01T23:59:59+00:00"
 
     # Cancelled notification check on a scheduled meeting
     to_cancel = await ok(
@@ -1631,6 +1637,372 @@ async def test_matters_arising_and_related_record_filtering(client_as, identity)
         json=_meeting_payload(chair, related_type="invalid.type", related_id=str(uuid.uuid4())),
     )
     assert bad_rel.status_code == 422
+
+
+async def test_pause2_company_timezone_in_pdf_notifications_email_and_series(
+    client_as, identity, communication, caplog
+):
+    from services import minutes_pdf
+
+    organizer, chair, taker, member = (uuid.uuid4() for _ in range(4))
+    for uid, name in ((organizer, "Org"), (chair, "Chair"), (taker, "Taker"), (member, "Mem")):
+        identity.names[uid] = name
+    identity.timezones[TEST_ORG_ID] = "Asia/Kolkata"
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+
+    # 2026-03-31T21:30:00Z == 2026-04-01 03:00 IST (1st of April, a 30-day month)
+    start_utc = datetime(2026, 3, 31, 21, 30, tzinfo=timezone.utc)
+    end_utc = datetime(2026, 3, 31, 22, 30, tzinfo=timezone.utc)
+    series = await ok(
+        await org_client.post(
+            f"{BASE}/meeting-series",
+            json={
+                "title": "IST Early Morning Monthly",
+                "kind": "internal",
+                "frequency": "monthly",
+                "interval": 1,
+                "starts_at": start_utc.isoformat(),
+                "ends_at": end_utc.isoformat(),
+                "default_chair_user_id": str(chair),
+                "default_minute_taker_user_id": str(taker),
+                "default_attendees": [{"user_id": str(member)}],
+                "agenda": [{"title": "Status", "standing": True}],
+            },
+        ),
+        201,
+    )
+    assert series["day_of_month"] == 1
+    first = series["first_meeting"]
+    mid = first["id"]
+    a1 = first["agenda"][0]["id"]
+
+    # Notification shows local IST date/time (01 Apr 2026 03:00 IST), not UTC previous day!
+    assert "01 Apr 2026 03:00 IST" in communication.notifications[0]["body"]
+
+    # Series next dates stay on the 1st in IST for 3 consecutive months (Apr -> May -> Jun -> Jul)
+    m2 = await ok(await org_client.post(f"{BASE}/meeting-series/{series['id']}/next"), 201)
+    m3 = await ok(await org_client.post(f"{BASE}/meeting-series/{series['id']}/next"), 201)
+    m4 = await ok(await org_client.post(f"{BASE}/meeting-series/{series['id']}/next"), 201)
+    assert m2["starts_at"].startswith("2026-04-30T21:30:00")  # May 1 03:00 IST
+    assert m3["starts_at"].startswith("2026-05-31T21:30:00")  # Jun 1 03:00 IST (30-day month)
+    assert m4["starts_at"].startswith("2026-06-30T21:30:00")  # Jul 1 03:00 IST (after 30-day month)
+
+    # Approve first meeting and verify snapshot timezone, rendered HTML, and email subject date
+    chair_att = next(att for att in first["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await taker_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "Notes"}))
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+
+    await ok(
+        await chair_client.post(
+            f"{BASE}/meetings/{mid}/minutes/1/send",
+            json={"extra_emails": ["ext@acme.test"]},
+        )
+    )
+    assert communication.emails[-1]["subject"] == "Minutes: IST Early Morning Monthly (01 Apr 2026)"
+
+    # Verify fallback to Asia/Kolkata with warning when Identity cannot answer timezone
+    from services.local_time import clear_cache, organization_zone
+
+    clear_cache()
+    identity.down = True
+    with caplog.at_level("WARNING", logger="management.local_time"):
+        zone = await organization_zone(identity, TEST_ORG_ID)
+    assert zone.key == "Asia/Kolkata"
+    assert any("falling back" in rec.message.lower() or "using asia/kolkata" in rec.message.lower() for rec in caplog.records)
+    identity.down = False
+
+    # Verify minutes HTML uses snapshot's stored timezone cleanly even across zones
+    html = minutes_pdf.minutes_html(
+        {
+            "version": 1,
+            "timezone": "Asia/Kolkata",
+            "approved_by": {"id": str(chair), "name": "Chair"},
+            "approved_at": "2026-03-31T22:00:00+00:00",
+            "meeting": {
+                "code": "MTG-2026-0001",
+                "title": "Early Sync",
+                "kind": "internal",
+                "starts_at": start_utc.isoformat(),
+                "ends_at": end_utc.isoformat(),
+                "chair": {"id": str(chair), "name": "Chair"},
+                "minute_taker": {"id": str(taker), "name": "Taker"},
+            },
+            "attendees": [],
+            "agenda": [],
+            "decisions": [],
+            "action_items": [],
+        },
+        draft=False,
+    )
+    assert "01 Apr 2026" in html
+    assert "03:00–04:00 IST" in html
+    assert "on 01 Apr 2026" in html
+
+
+async def test_pause2_people_directory_unavailable_and_former_member(client_as, db_session, identity):
+    from sqlalchemy import select
+    from models.meeting import MeetingMinutes
+    from services import minutes_pdf
+
+    organizer, chair, former_uid = (uuid.uuid4() for _ in range(3))
+    identity.names[organizer] = "Org"
+    identity.names[chair] = "Chair"
+    identity.names[former_uid] = "Leaving Person"
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+
+    past_start = datetime.now(timezone.utc) - timedelta(hours=2)
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                title="Departure Check",
+                starts_at=past_start,
+                attendees=[{"user_id": str(former_uid)}],
+                agenda=[{"title": "Handover", "presenter_user_id": str(former_uid)}],
+            ),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1 = meeting["agenda"][0]["id"]
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await chair_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "Done"}))
+    await ok(
+        await chair_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={"agenda_item_id": a1, "description": "Wrap up", "owner_user_id": str(former_uid)},
+        ),
+        201,
+    )
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+
+    # When Identity people endpoint is down -> 503 PEOPLE_DIRECTORY_UNAVAILABLE, zero DB mutations
+    identity.people_down = True
+    failed = await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve")
+    assert failed.status_code == 503 and failed.json()["detail"]["code"] == "PEOPLE_DIRECTORY_UNAVAILABLE"
+    after_fail = await ok(await chair_client.get(f"{BASE}/meetings/{mid}"))
+    assert after_fail["status"] == "minutes_review" and after_fail["current_minutes_version"] == 0
+    assert (
+        await db_session.execute(select(MeetingMinutes).where(MeetingMinutes.meeting_id == uuid.UUID(mid)))
+    ).scalars().all() == []
+
+    # Identity recovers, but former_uid left the organization (missing from /internal/people)
+    identity.people_down = False
+    del identity.names[former_uid]
+
+    approved = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved["status"] == "approved"
+    v1 = (
+        await db_session.execute(select(MeetingMinutes).where(MeetingMinutes.meeting_id == uuid.UUID(mid)))
+    ).scalar_one()
+    former_att_snap = next(a for a in v1.snapshot["attendees"] if a["user_id"] == str(former_uid))
+    assert former_att_snap["name"] == "Former member"
+    assert v1.snapshot["agenda"][0]["presenter"]["name"] == "Former member"
+    assert v1.snapshot["action_items"][0]["owner_name"] == "Former member"
+    rendered = minutes_pdf.minutes_html(v1.snapshot, draft=False)
+    assert str(former_uid) not in rendered
+    assert "Former member" in rendered
+
+
+async def test_pause2_action_item_task_generation_reassign_and_retry(client_as, db_session, identity, delivery):
+    from exceptions import UpstreamServiceUnavailableError
+    from sqlalchemy import select
+    from models.meeting import MeetingActionItem
+
+    organizer, chair, owner1, owner2 = (uuid.uuid4() for _ in range(4))
+    for uid, name in ((organizer, "Org"), (chair, "Chair"), (owner1, "Owner1"), (owner2, "Owner2")):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    past_start = datetime.now(timezone.utc) - timedelta(hours=2)
+
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(chair, starts_at=past_start, agenda=[{"title": "Tasks"}]),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1 = meeting["agenda"][0]["id"]
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await chair_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "Notes"}))
+    ai = await ok(
+        await chair_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={"agenda_item_id": a1, "description": "Migrate DB", "owner_user_id": str(owner1)},
+        ),
+        201,
+    )
+    ai_id = ai["id"]
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+
+    # Approval v1 -> generation 0 key
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_id}"
+
+    # Reopen + reassign owner -> closes gen 0, increments generation to 1, clears delivery_task_id
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Wrong owner"}))
+    delivery.closed.clear()
+    reassigned = await ok(
+        await chair_client.patch(
+            f"{BASE}/meetings/{mid}/action-items/{ai_id}",
+            json={"owner_user_id": str(owner2)},
+        )
+    )
+    assert reassigned["delivery_task_id"] is None and reassigned["task_sync"] == "none"
+    assert len(delivery.closed) == 1
+    assert delivery.closed[0]["link_key"] == f"management.meeting_action:{ai_id}"
+    assert meeting["code"] in delivery.closed[0]["note"]
+
+    # Approval v2 -> creates gen 1 key with owner2
+    upserts_before_v2 = len(delivery.upserts)
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert len(delivery.upserts) == upserts_before_v2 + 1
+    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_id}:1"
+    assert delivery.upserts[-1]["assignee_user_id"] == owner2
+
+    # Second reopen + due_on change while Delivery is healthy -> closes :1, uses generation 2 on v3 approve
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Extend date"}))
+    delivery.closed.clear()
+    await ok(
+        await chair_client.patch(
+            f"{BASE}/meetings/{mid}/action-items/{ai_id}",
+            json={"due_on": "2030-07-01"},
+        )
+    )
+    assert delivery.closed[-1]["link_key"] == f"management.meeting_action:{ai_id}:1"
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_id}:2"
+    assert delivery.upserts[-1]["due_at"].isoformat() == "2030-07-01T23:59:59+00:00"
+
+    # Third reopen + reassign while Delivery is DOWN -> close fails cleanly, change kept, task_sync=failed
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Retry failure path"}))
+    delivery.closed.clear()
+    delivery.fail_with = UpstreamServiceUnavailableError("delivery")
+    failed_edit = await ok(
+        await chair_client.patch(
+            f"{BASE}/meetings/{mid}/action-items/{ai_id}",
+            json={"owner_user_id": str(owner1)},
+        )
+    )
+    assert failed_edit["owner_user_id"] == str(owner1)
+    assert failed_edit["delivery_task_id"] is None
+    assert failed_edit["task_sync"] == "failed"
+
+    db_item = (
+        await db_session.execute(select(MeetingActionItem).where(MeetingActionItem.id == uuid.UUID(ai_id)))
+    ).scalar_one()
+    assert db_item.task_generation == 3
+    assert db_item.stale_task_link_key == f"management.meeting_action:{ai_id}:2"
+
+    # Re-approve still down, then Delivery recovers -> sync-tasks closes stale :2 AND creates :3
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+
+    delivery.fail_with = None
+    retried = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/action-items/sync-tasks"))
+    assert retried["action_items"][0]["task_sync"] == "created"
+    assert retried["action_items"][0]["delivery_task_id"] is not None
+    assert [c["link_key"] for c in delivery.closed] == [f"management.meeting_action:{ai_id}:2"]
+    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_id}:3"
+    await db_session.refresh(db_item)
+    assert db_item.stale_task_link_key is None
+
+
+async def test_pause2_rerendered_pdfs_match_approval_date_across_store_download_and_send(
+    client_as, db_session, identity, documents, communication, monkeypatch
+):
+    from sqlalchemy import select
+    from models.meeting import MeetingMinutes
+    from services import minutes_pdf
+
+    organizer, chair = (uuid.uuid4() for _ in range(2))
+    identity.names[organizer] = "Org"
+    identity.names[chair] = "Chair"
+    identity.timezones[TEST_ORG_ID] = "Asia/Kolkata"
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    past_start = datetime(2025, 11, 5, 10, 0, tzinfo=timezone.utc)
+
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                title="Determinism Check",
+                starts_at=past_start,
+                ends_at=(past_start + timedelta(hours=1)).isoformat(),
+                agenda=[{"title": "Check"}],
+            ),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1 = meeting["agenda"][0]["id"]
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await chair_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "OK"}))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+
+    # Backdate approved_at in DB to 2025-11-10 UTC (= 10 Nov 2025 IST) and capture generated_on passed to minutes_html
+    row = (
+        await db_session.execute(select(MeetingMinutes).where(MeetingMinutes.meeting_id == uuid.UUID(mid)))
+    ).scalar_one()
+    row.approved_at = datetime(2025, 11, 10, 12, 0, tzinfo=timezone.utc)
+    await db_session.commit()
+
+    seen_dates: list[Optional[date]] = []
+    orig_html = minutes_pdf.minutes_html
+
+    def capture_html(snapshot, *, draft: bool, generated_on=None):
+        seen_dates.append(generated_on)
+        return orig_html(snapshot, draft=draft, generated_on=generated_on)
+
+    monkeypatch.setattr(minutes_pdf, "minutes_html", capture_html)
+
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/1/store-pdf"))
+    pdf_dl = await chair_client.get(f"{BASE}/meetings/{mid}/minutes/1/pdf")
+    assert pdf_dl.status_code == 200
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/1/send", json={"extra_emails": ["x@y.test"]}))
+
+    assert seen_dates == [date(2025, 11, 10), date(2025, 11, 10), date(2025, 11, 10)]
+
 
 
 

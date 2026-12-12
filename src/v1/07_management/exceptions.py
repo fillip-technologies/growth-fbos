@@ -483,3 +483,12 @@ class EmailNotConfiguredError(ManagementServiceError):
             "EMAIL_NOT_CONFIGURED",
             "Organization email sending is not configured.",
         )
+
+
+class PeopleDirectoryUnavailableError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_DIRECTORY_UNAVAILABLE",
+            "Could not look up participant names right now. Try again in a minute.",
+        )

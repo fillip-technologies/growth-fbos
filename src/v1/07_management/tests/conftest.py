@@ -47,13 +47,20 @@ class FakeIdentity:
         self.employees_by_id: dict[uuid.UUID, Employee] = {}
         self.holidays: list[dict] = []
         self.weekly_hours = {day: NINE_TO_FIVE for day in ("mon", "tue", "wed", "thu", "fri")}
+        self.timezones: dict[uuid.UUID, str] = {TEST_ORG_ID: "Asia/Kolkata"}
         self.has_calendar = True
         self.down = False
+        self.people_down = False
 
     async def people_names(self, organization_id: uuid.UUID) -> dict[uuid.UUID, str]:
-        if self.down:
+        if self.down or self.people_down:
             raise AuthServiceUnavailableError()
         return dict(self.names)
+
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        return dict(self.timezones)
 
     async def unit_name(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> Optional[str]:
         return self.units.get(unit_id)
@@ -307,6 +314,15 @@ class FakeDelivery:
             }
         )
         return (organization_id, link_key) in self.by_key
+
+
+@pytest.fixture(autouse=True)
+def _reset_timezone_cache():
+    from services.local_time import clear_cache
+
+    clear_cache()
+    yield
+    clear_cache()
 
 
 @pytest.fixture

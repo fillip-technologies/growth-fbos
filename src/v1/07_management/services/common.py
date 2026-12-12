@@ -3,6 +3,7 @@
 from datetime import date
 import logging
 from typing import Iterable, Optional, TypeVar
+from zoneinfo import ZoneInfo
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,6 +61,7 @@ class Directory:
         self._organization_id = organization_id
         self._people: Optional[dict[uuid.UUID, str]] = None
         self._units: dict[uuid.UUID, Optional[str]] = {}
+        self.unavailable: bool = False
 
     async def user(self, user_id: Optional[uuid.UUID]) -> Optional[UserRef]:
         if user_id is None:
@@ -67,10 +69,17 @@ class Directory:
         if self._people is None:
             try:
                 self._people = await self._identity.people_names(self._organization_id)
+                self.unavailable = False
             except ManagementServiceError as exc:
                 logger.info("People names unavailable: %s", exc.detail)
                 self._people = {}
+                self.unavailable = True
         return UserRef(id=user_id, name=self._people.get(user_id))
+
+    async def timezone(self) -> ZoneInfo:
+        from services.local_time import organization_zone
+
+        return await organization_zone(self._identity, self._organization_id)
 
     async def users(self, user_ids: Iterable[Optional[uuid.UUID]]) -> dict[uuid.UUID, UserRef]:
         refs = {}

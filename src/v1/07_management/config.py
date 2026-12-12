@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     communication_service_url: str = "http://communication:8000"
     communication_timeout_seconds: float = 5.0
 
+    # Organization time zone fallback when Identity cannot answer (same default as Identity).
+    default_timezone: str = "Asia/Kolkata"
+    timezone_cache_seconds: int = 600
+
     # Rebuilds the capacity ledger (resource x day) in the background. Run it on ONE server only.
     capacity_worker_enabled: bool = False
     capacity_worker_interval_seconds: int = 3600

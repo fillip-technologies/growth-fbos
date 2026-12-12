@@ -11,6 +11,8 @@ from typing import Any, Optional
 
 from anyio import to_thread
 
+from services.local_time import format_zone_label, zone_named
+
 STYLE = """
 @page {
   size: A4;
@@ -158,13 +160,17 @@ def minutes_html(snapshot: dict[str, Any], *, draft: bool, generated_on: Optiona
     decisions = snapshot.get("decisions") or []
     action_items = snapshot.get("action_items") or []
 
+    zone = zone_named(snapshot.get("timezone"))
     starts_at = _parse_dt(meeting.get("starts_at"))
     ends_at = _parse_dt(meeting.get("ends_at"))
-    date_str = f"{starts_at:%d %b %Y}" if starts_at else "—"
-    if starts_at and ends_at:
-        time_str = f"{starts_at:%H:%M}–{ends_at:%H:%M} UTC"
-    elif starts_at:
-        time_str = f"{starts_at:%H:%M} UTC"
+    starts_local = starts_at.astimezone(zone) if starts_at else None
+    ends_local = ends_at.astimezone(zone) if ends_at else None
+    zone_label = format_zone_label(starts_local, zone) if starts_local else (zone.key or "IST")
+    date_str = f"{starts_local:%d %b %Y}" if starts_local else "—"
+    if starts_local and ends_local:
+        time_str = f"{starts_local:%H:%M}–{ends_local:%H:%M} {zone_label}"
+    elif starts_local:
+        time_str = f"{starts_local:%H:%M} {zone_label}"
     else:
         time_str = "—"
 
@@ -172,12 +178,13 @@ def minutes_html(snapshot: dict[str, Any], *, draft: bool, generated_on: Optiona
     version = snapshot.get("version")
     approved_by = (snapshot.get("approved_by") or {}).get("name") or (snapshot.get("approved_by") or {}).get("id") or ""
     approved_at = _parse_dt(snapshot.get("approved_at"))
+    approved_local = approved_at.astimezone(zone) if approved_at else None
 
     if draft:
         approval_line = '<div class="approved-line muted">Draft minutes (not yet approved)</div>'
     else:
         ver_label = f"Version {version} · " if version else ""
-        date_label = f" on {approved_at:%d %b %Y}" if approved_at else ""
+        date_label = f" on {approved_local:%d %b %Y}" if approved_local else ""
         approval_line = f'<div class="approved-line">{escape(ver_label)}Approved by {escape(str(approved_by))}{escape(date_label)}</div>'
 
     chair = (meeting.get("chair") or {}).get("name") or (meeting.get("chair") or {}).get("id") or "—"
@@ -191,7 +198,7 @@ def minutes_html(snapshot: dict[str, Any], *, draft: bool, generated_on: Optiona
         else '<p class="muted">None recorded.</p>'
     )
 
-    gen_date = generated_on or datetime.now(timezone.utc).date()
+    gen_date = generated_on or datetime.now(timezone.utc).astimezone(zone).date()
     css = STYLE.replace("__GENERATED_ON__", f"{gen_date:%d %b %Y}")
     watermark = '<div class="draft">DRAFT</div>' if draft else ""
 

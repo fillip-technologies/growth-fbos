@@ -206,6 +206,8 @@ class MeetingActionItem(Base):
     closure_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     delivery_task_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     task_sync: Mapped[str] = mapped_column(String(20), nullable=False, default="none", server_default="none")
+    task_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    stale_task_link_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
     )

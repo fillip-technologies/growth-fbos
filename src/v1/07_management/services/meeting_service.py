@@ -13,6 +13,7 @@ import calendar
 from datetime import date, datetime, time, timedelta, timezone
 import logging
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 import uuid
 
 import httpx
@@ -37,6 +38,7 @@ from exceptions import (
     MinutesLockedError,
     NotChairError,
     NotMinuteTakerError,
+    PeopleDirectoryUnavailableError,
     PermissionDeniedError,
     SubjectLockedError,
     SubjectNotFoundError,
@@ -90,8 +92,10 @@ from services.communication_client import CommunicationClient
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor
+from services.local_time import format_zone_label, to_local, zone_named
 
 logger = logging.getLogger(__name__)
+FORMER_MEMBER = "Former member"
 
 EDITABLE_STATUSES = frozenset({"scheduled", "held"})
 LOCKED_STATUSES = frozenset({"minutes_review", "approved"})
@@ -935,6 +939,17 @@ def _notification_event_id(event_type: str, meeting_id: uuid.UUID, version_or_st
     return uuid.uuid5(uuid.NAMESPACE_URL, f"{event_type}:{meeting_id}:{version_or_stamp}")
 
 
+def _action_link_key(item_id: uuid.UUID, generation: int = 0) -> str:
+    if generation <= 0:
+        return f"management.meeting_action:{item_id}"
+    return f"management.meeting_action:{item_id}:{generation}"
+
+
+def _format_local_when(dt: datetime, zone: ZoneInfo) -> str:
+    local_dt = to_local(_as_utc(dt), zone)
+    return f"{local_dt:%d %b %Y %H:%M} {format_zone_label(local_dt, zone)}"
+
+
 def _internal_user_ids(attendees: list[MeetingAttendee], *, exclude: Optional[uuid.UUID] = None) -> list[uuid.UUID]:
     return [att.user_id for att in attendees if att.user_id is not None and att.user_id != exclude]
 
@@ -947,6 +962,7 @@ async def _upsert_action_linked_task(
     *,
     decision_map: Optional[dict[uuid.UUID, str]] = None,
     created_by: uuid.UUID,
+    zone: Optional[ZoneInfo] = None,
 ) -> Optional[uuid.UUID]:
     dec_text: Optional[str] = None
     if item.decision_id is not None:
@@ -955,7 +971,9 @@ async def _upsert_action_linked_task(
         else:
             decision = await session.get(MeetingDecision, item.decision_id)
             dec_text = decision.text if decision is not None else None
-    date_str = _as_utc(meeting.starts_at).date().isoformat()
+    starts_utc = _as_utc(meeting.starts_at)
+    local_date = to_local(starts_utc, zone).date() if zone else starts_utc.date()
+    date_str = local_date.isoformat()
     desc_parts = [f"Meeting: {meeting.code} - {meeting.title} ({date_str})"]
     if dec_text:
         desc_parts.append(f"Decision: {dec_text}")
@@ -964,7 +982,7 @@ async def _upsert_action_linked_task(
     due_at = datetime.combine(item.due_on, time(23, 59, 59), tzinfo=timezone.utc) if item.due_on else None
     return await delivery_client.upsert_linked_task(
         organization_id=meeting.organization_id,
-        link_key=f"management.meeting_action:{item.id}",
+        link_key=_action_link_key(item.id, item.task_generation),
         title=item.description[:255],
         subject_type="management.meeting",
         subject_id=meeting.id,
@@ -980,6 +998,8 @@ async def _sync_action_items_to_delivery(
     session: AsyncSession,
     meeting: Meeting,
     delivery_client: DeliveryClient,
+    *,
+    zone: Optional[ZoneInfo] = None,
 ) -> None:
     action_rows = list(
         (
@@ -1006,10 +1026,33 @@ async def _sync_action_items_to_delivery(
             .all()
         }
     for item in action_rows:
+        if item.stale_task_link_key:
+            try:
+                await delivery_client.close_linked_task(
+                    organization_id=meeting.organization_id,
+                    link_key=item.stale_task_link_key,
+                    outcome="cancelled",
+                    actor_user_id=meeting.chair_user_id,
+                    note=f"Reassigned in meeting minutes {meeting.code}",
+                )
+            except (ManagementServiceError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "Failed closing stale linked task %s for action item %s: %s",
+                    item.stale_task_link_key,
+                    item.id,
+                    exc,
+                )
+                item.task_sync = "failed"
+                continue
+            item.stale_task_link_key = None
+
         if item.owner_attendee_id is not None:
             item.task_sync = "not_applicable"
             continue
-        if item.owner_user_id is None or item.delivery_task_id is not None or item.status == "dropped":
+        if item.owner_user_id is None:
+            item.task_sync = "none"
+            continue
+        if item.delivery_task_id is not None or item.status == "dropped":
             continue
         try:
             task_id = await _upsert_action_linked_task(
@@ -1019,6 +1062,7 @@ async def _sync_action_items_to_delivery(
                 item,
                 decision_map=decision_map,
                 created_by=meeting.chair_user_id,
+                zone=zone,
             )
         except (ManagementServiceError, httpx.HTTPError) as exc:
             logger.warning("Failed syncing action item %s to Delivery: %s", item.id, exc)
@@ -1041,6 +1085,8 @@ async def create_meeting(
     org_id = actor.organization_id
     starts_at_utc = _as_utc(payload.starts_at)
     ends_at_utc = _as_utc(payload.ends_at)
+    zone = await directory.timezone()
+    starts_local = to_local(starts_at_utc, zone)
 
     # Validate attendees early before creating series or meeting rows.
     _canonical_attendees(payload.chair_user_id, payload.minute_taker_user_id, payload.attendees)
@@ -1051,12 +1097,12 @@ async def create_meeting(
         weekday = (
             repeat.weekday
             if repeat.weekday is not None
-            else (starts_at_utc.weekday() if repeat.frequency == "weekly" else None)
+            else (starts_local.weekday() if repeat.frequency == "weekly" else None)
         )
         day_of_month = (
             repeat.day_of_month
             if repeat.day_of_month is not None
-            else (starts_at_utc.day if repeat.frequency == "monthly" else None)
+            else (starts_local.day if repeat.frequency == "monthly" else None)
         )
         series = MeetingSeries(
             organization_id=org_id,
@@ -1098,7 +1144,7 @@ async def create_meeting(
             recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
-            body=f"{meeting.code} on {starts_at_utc:%d %b %Y %H:%M} UTC",
+            body=f"{meeting.code} on {_format_local_when(starts_at_utc, zone)}",
             action_url=f"/meetings/{meeting.id}",
             subject_type="management.meeting",
             subject_id=meeting.id,
@@ -1179,13 +1225,14 @@ async def update_meeting(
 
     attendees = await _load_attendees(session, meeting.id)
     if time_or_place_changed and communication_client is not None:
+        zone = await directory.timezone()
         event_type = "management.meeting.updated.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
             recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
             event_type=event_type,
             title=f"Meeting updated: {meeting.title}",
-            body=f"{meeting.code} rescheduled or moved to {new_starts:%d %b %Y %H:%M} UTC",
+            body=f"{meeting.code} rescheduled or moved to {_format_local_when(new_starts, zone)}",
             action_url=f"/meetings/{meeting.id}",
             subject_type="management.meeting",
             subject_id=meeting.id,
@@ -1549,6 +1596,8 @@ async def update_action_item(
     if item is None or item.meeting_id != meeting.id:
         raise MeetingActionItemNotFoundError(str(item_id))
 
+    had_delivery_task = item.delivery_task_id is not None
+    old_link_key = _action_link_key(item.id, item.task_generation)
     old_owner_user_id = item.owner_user_id
     old_owner_attendee_id = item.owner_attendee_id
     old_due_on = item.due_on
@@ -1586,25 +1635,37 @@ async def update_action_item(
     for field_name, value in changes.items():
         setattr(item, field_name, value)
     _promote_to_held_if_scheduled(meeting)
-    await session.flush()
 
     owner_or_due_changed = (
         item.owner_user_id != old_owner_user_id
         or item.owner_attendee_id != old_owner_attendee_id
         or item.due_on != old_due_on
     )
-    if delivery_client is not None and item.delivery_task_id is not None and owner_or_due_changed:
-        try:
-            await _upsert_action_linked_task(
-                session,
-                delivery_client,
-                meeting,
-                item,
-                created_by=actor.user_id,
-            )
-        except (ManagementServiceError, httpx.HTTPError) as exc:
-            logger.warning("Failed refreshing linked task for action item %s: %s", item.id, exc)
+    if had_delivery_task and owner_or_due_changed:
+        item.task_generation += 1
+        item.delivery_task_id = None
+        target_sync = "not_applicable" if item.owner_attendee_id is not None else "none"
+        if delivery_client is not None:
+            try:
+                await delivery_client.close_linked_task(
+                    organization_id=actor.organization_id,
+                    link_key=old_link_key,
+                    outcome="cancelled",
+                    actor_user_id=actor.user_id,
+                    note=f"Reassigned in meeting minutes {meeting.code}",
+                )
+            except (ManagementServiceError, httpx.HTTPError) as exc:
+                logger.warning("Failed closing old linked task %s for action item %s: %s", old_link_key, item.id, exc)
+                item.stale_task_link_key = old_link_key
+                item.task_sync = "failed"
+            else:
+                item.stale_task_link_key = None
+                item.task_sync = target_sync
+        else:
+            item.stale_task_link_key = old_link_key
+            item.task_sync = "failed"
 
+    await session.flush()
     return await _action_item_response(session, item, directory)
 
 
@@ -1622,23 +1683,30 @@ async def delete_action_item(
     if item is None or item.meeting_id != meeting.id:
         raise MeetingActionItemNotFoundError(str(item_id))
 
-    had_delivery_task = item.delivery_task_id is not None
-    deleted_item_id = item.id
+    keys_to_close: list[str] = []
+    if item.stale_task_link_key:
+        keys_to_close.append(item.stale_task_link_key)
+    if item.delivery_task_id is not None:
+        current_key = _action_link_key(item.id, item.task_generation)
+        if current_key not in keys_to_close:
+            keys_to_close.append(current_key)
+
     await session.delete(item)
     _promote_to_held_if_scheduled(meeting)
     await session.flush()
 
-    if delivery_client is not None and had_delivery_task:
-        try:
-            await delivery_client.close_linked_task(
-                organization_id=actor.organization_id,
-                link_key=f"management.meeting_action:{deleted_item_id}",
-                outcome="cancelled",
-                actor_user_id=actor.user_id,
-                note=f"Action item deleted from reopened meeting {meeting.code}",
-            )
-        except (ManagementServiceError, httpx.HTTPError) as exc:
-            logger.warning("Failed closing linked task for deleted action item %s: %s", deleted_item_id, exc)
+    if delivery_client is not None:
+        for link_key in keys_to_close:
+            try:
+                await delivery_client.close_linked_task(
+                    organization_id=actor.organization_id,
+                    link_key=link_key,
+                    outcome="cancelled",
+                    actor_user_id=actor.user_id,
+                    note=f"Action item deleted from reopened meeting {meeting.code}",
+                )
+            except (ManagementServiceError, httpx.HTTPError) as exc:
+                logger.warning("Failed closing linked task %s for deleted action item %s: %s", link_key, item_id, exc)
 
 
 async def update_own_action_item(
@@ -1807,9 +1875,12 @@ def _action_owner_name(
     item: MeetingActionItem,
     users: dict[uuid.UUID, UserRef],
     attendee_by_id: dict[uuid.UUID, MeetingAttendee],
+    *,
+    fallback_internal: Optional[str] = None,
 ) -> Optional[str]:
-    if item.owner_user_id and item.owner_user_id in users:
-        return users[item.owner_user_id].name
+    if item.owner_user_id is not None:
+        ref = users.get(item.owner_user_id)
+        return ref.name if ref and ref.name else fallback_internal
     if item.owner_attendee_id and item.owner_attendee_id in attendee_by_id:
         guest = attendee_by_id[item.owner_attendee_id]
         return guest.external_name or guest.external_email
@@ -1853,6 +1924,7 @@ async def _build_minutes_snapshot(
     version: Optional[int] = None,
     approved_by_user_id: Optional[uuid.UUID] = None,
     approved_at: Optional[datetime] = None,
+    require_directory: bool = False,
 ) -> dict[str, Any]:
     attendee_rows = attendees if attendees is not None else await _load_attendees(session, meeting.id)
     agenda_rows = list(
@@ -1914,16 +1986,22 @@ async def _build_minutes_snapshot(
         *(item.owner_user_id for item, _ in matters_rows),
     ]
     users = await directory.users(user_ids)
+    if require_directory and directory.unavailable:
+        raise PeopleDirectoryUnavailableError()
+    zone = await directory.timezone()
+    fallback_name = FORMER_MEMBER if not directory.unavailable else None
     attendee_by_id = {row.id: row for row in attendee_rows}
 
     def user_json(uid: Optional[uuid.UUID]) -> Optional[dict[str, str]]:
         if uid is None:
             return None
         ref = users.get(uid)
-        return {"id": str(uid), "name": ref.name if ref else str(uid)}
+        display = ref.name if ref and ref.name else (fallback_name or str(uid))
+        return {"id": str(uid), "name": display}
 
     return {
         "version": version,
+        "timezone": zone.key or str(zone),
         "approved_by": user_json(approved_by_user_id),
         "approved_at": _as_utc(approved_at).isoformat() if approved_at else None,
         "meeting": {
@@ -1945,7 +2023,11 @@ async def _build_minutes_snapshot(
             {
                 "id": str(row.id),
                 "user_id": str(row.user_id) if row.user_id else None,
-                "name": users[row.user_id].name if row.user_id and row.user_id in users else None,
+                "name": (
+                    users[row.user_id].name
+                    if row.user_id and row.user_id in users and users[row.user_id].name
+                    else (fallback_name if row.user_id else None)
+                ),
                 "external_name": row.external_name,
                 "external_email": row.external_email,
                 "external_company": row.external_company,
@@ -1964,7 +2046,7 @@ async def _build_minutes_snapshot(
                 "description": item.description,
                 "owner_user_id": str(item.owner_user_id) if item.owner_user_id else None,
                 "owner_attendee_id": str(item.owner_attendee_id) if item.owner_attendee_id else None,
-                "owner_name": _action_owner_name(item, users, prior_attendees),
+                "owner_name": _action_owner_name(item, users, prior_attendees, fallback_internal=fallback_name),
                 "due_on": item.due_on.isoformat() if item.due_on else None,
                 "priority": item.priority,
                 "status": item.status,
@@ -2001,7 +2083,7 @@ async def _build_minutes_snapshot(
                 "description": row.description,
                 "owner_user_id": str(row.owner_user_id) if row.owner_user_id else None,
                 "owner_attendee_id": str(row.owner_attendee_id) if row.owner_attendee_id else None,
-                "owner_name": _action_owner_name(row, users, attendee_by_id),
+                "owner_name": _action_owner_name(row, users, attendee_by_id, fallback_internal=fallback_name),
                 "due_on": row.due_on.isoformat() if row.due_on else None,
                 "priority": row.priority,
                 "status": row.status,
@@ -2022,6 +2104,11 @@ async def _latest_document_id(session: AsyncSession, meeting_id: uuid.UUID) -> O
     ).scalar_one_or_none()
 
 
+def _snapshot_generated_date(snapshot: dict[str, Any], approved_at: datetime) -> date:
+    zone = zone_named(snapshot.get("timezone"))
+    return to_local(_as_utc(approved_at), zone).date()
+
+
 async def _store_minutes_document(
     documents_client: DocumentsClient,
     *,
@@ -2032,7 +2119,11 @@ async def _store_minutes_document(
     approved_at: datetime,
     existing_doc_id: Optional[uuid.UUID],
 ) -> uuid.UUID:
-    html = minutes_pdf.minutes_html(snapshot, draft=False, generated_on=_as_utc(approved_at).date())
+    html = minutes_pdf.minutes_html(
+        snapshot,
+        draft=False,
+        generated_on=_snapshot_generated_date(snapshot, approved_at),
+    )
     pdf_bytes = await minutes_pdf.to_pdf(html)
     return await documents_client.store_service_document(
         organization_id=organization_id,
@@ -2144,7 +2235,9 @@ async def approve_minutes(
         version=next_version,
         approved_by_user_id=actor.user_id,
         approved_at=approved_at,
+        require_directory=True,
     )
+    zone = zone_named(snapshot.get("timezone"))
     minutes = MeetingMinutes(
         organization_id=actor.organization_id,
         meeting_id=meeting.id,
@@ -2176,7 +2269,7 @@ async def approve_minutes(
         logger.warning("Failed storing minutes PDF in Documents for %s v%s: %s", meeting.id, next_version, exc)
 
     if delivery_client is not None:
-        await _sync_action_items_to_delivery(session, meeting, delivery_client)
+        await _sync_action_items_to_delivery(session, meeting, delivery_client, zone=zone)
         await session.flush()
 
     if communication_client is not None:
@@ -2276,7 +2369,11 @@ async def get_version_minutes_pdf(
     ).scalar_one_or_none()
     if minutes is None:
         raise MeetingMinutesNotFoundError(str(version))
-    html = minutes_pdf.minutes_html(minutes.snapshot, draft=False)
+    html = minutes_pdf.minutes_html(
+        minutes.snapshot,
+        draft=False,
+        generated_on=_snapshot_generated_date(minutes.snapshot, minutes.approved_at),
+    )
     pdf_bytes = await minutes_pdf.to_pdf(html)
     return pdf_bytes, f"{meeting.code}-minutes-v{version}.pdf"
 
@@ -2358,9 +2455,14 @@ async def send_minutes_email(
     if not recipients:
         raise ValidationFailedError("extra_emails", "No external guests or recipient emails specified.")
 
-    html = minutes_pdf.minutes_html(minutes.snapshot, draft=False)
+    html = minutes_pdf.minutes_html(
+        minutes.snapshot,
+        draft=False,
+        generated_on=_snapshot_generated_date(minutes.snapshot, minutes.approved_at),
+    )
     pdf_bytes = await minutes_pdf.to_pdf(html)
-    date_label = f"{_as_utc(meeting.starts_at):%d %b %Y}"
+    zone = zone_named(minutes.snapshot.get("timezone"))
+    date_label = f"{to_local(_as_utc(meeting.starts_at), zone):%d %b %Y}"
     await communication_client.send_email(
         organization_id=actor.organization_id,
         user_id=actor.user_id,
@@ -2405,7 +2507,8 @@ async def sync_action_items_tasks(
     if meeting.status != "approved":
         raise InvalidStateTransitionError("meeting", meeting.status, "sync action items for")
 
-    await _sync_action_items_to_delivery(session, meeting, delivery_client)
+    zone = await directory.timezone()
+    await _sync_action_items_to_delivery(session, meeting, delivery_client, zone=zone)
     await session.flush()
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
@@ -2442,11 +2545,14 @@ async def check_subject_access(
 # --- Recurring series & matters arising (Group D) ----------------------------
 
 
-def _next_occurrence_window(series: MeetingSeries, prev_meeting: Meeting) -> tuple[datetime, datetime]:
-    prev_start = _as_utc(prev_meeting.starts_at)
-    prev_end = _as_utc(prev_meeting.ends_at)
-    duration = prev_end - prev_start
-    prev_date = prev_start.date()
+def _next_occurrence_window(
+    series: MeetingSeries, prev_meeting: Meeting, zone: ZoneInfo
+) -> tuple[datetime, datetime]:
+    prev_start_utc = _as_utc(prev_meeting.starts_at)
+    prev_end_utc = _as_utc(prev_meeting.ends_at)
+    duration = prev_end_utc - prev_start_utc
+    prev_start_local = to_local(prev_start_utc, zone)
+    prev_date = prev_start_local.date()
 
     if series.frequency == "weekly":
         target_weekday = series.weekday if series.weekday is not None else prev_date.weekday()
@@ -2462,8 +2568,9 @@ def _next_occurrence_window(series: MeetingSeries, prev_meeting: Meeting) -> tup
     else:
         raise ValidationFailedError("frequency", f"Unsupported series frequency '{series.frequency}'.")
 
-    next_start = datetime.combine(next_date, prev_start.timetz())
-    return next_start, next_start + duration
+    next_start_local = datetime.combine(next_date, prev_start_local.time(), tzinfo=zone)
+    next_start_utc = next_start_local.astimezone(timezone.utc)
+    return next_start_utc, next_start_utc + duration
 
 
 def _series_visibility_filter(actor: Actor):
@@ -2552,14 +2659,15 @@ async def _build_series_responses(
             for uid in (s.default_chair_user_id, s.default_minute_taker_user_id, s.created_by)
         ]
     )
+    zone = await directory.timezone()
     items: list[MeetingSeriesResponse] = []
     for series in rows:
         next_starts_at: Optional[datetime] = None
         if series.is_active:
             latest = await _latest_series_meeting(session, series.id)
             if latest is not None:
-                cand_start, _ = _next_occurrence_window(series, latest)
-                if series.ends_on is None or cand_start.date() <= series.ends_on:
+                cand_start, _ = _next_occurrence_window(series, latest, zone)
+                if series.ends_on is None or to_local(cand_start, zone).date() <= series.ends_on:
                     next_starts_at = cand_start
         items.append(
             MeetingSeriesResponse(
@@ -2639,17 +2747,19 @@ async def create_series(
     org_id = actor.organization_id
     starts_at_utc = _as_utc(payload.starts_at)
     ends_at_utc = _as_utc(payload.ends_at)
+    zone = await directory.timezone()
+    starts_local = to_local(starts_at_utc, zone)
     _canonical_attendees(payload.default_chair_user_id, payload.default_minute_taker_user_id, payload.default_attendees)
 
     weekday = (
         payload.weekday
         if payload.weekday is not None
-        else (starts_at_utc.weekday() if payload.frequency == "weekly" else None)
+        else (starts_local.weekday() if payload.frequency == "weekly" else None)
     )
     day_of_month = (
         payload.day_of_month
         if payload.day_of_month is not None
-        else (starts_at_utc.day if payload.frequency == "monthly" else None)
+        else (starts_local.day if payload.frequency == "monthly" else None)
     )
     series = MeetingSeries(
         organization_id=org_id,
@@ -2705,7 +2815,7 @@ async def create_series(
             recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
-            body=f"{meeting.code} on {starts_at_utc:%d %b %Y %H:%M} UTC",
+            body=f"{meeting.code} on {_format_local_when(starts_at_utc, zone)}",
             action_url=f"/meetings/{meeting.id}",
             subject_type="management.meeting",
             subject_id=meeting.id,
@@ -2781,17 +2891,19 @@ async def create_next_series_meeting(
     if latest is None:
         raise InvalidStateTransitionError("meeting series", "empty", "create next meeting for")
 
-    calc_start, calc_end = _next_occurrence_window(series, latest)
+    zone = await directory.timezone()
+    calc_start, calc_end = _next_occurrence_window(series, latest, zone)
     next_start = _as_utc(payload.starts_at) if payload and payload.starts_at is not None else calc_start
     next_end = _as_utc(payload.ends_at) if payload and payload.ends_at is not None else (
         calc_end if (payload is None or payload.starts_at is None) else next_start + (_as_utc(latest.ends_at) - _as_utc(latest.starts_at))
     )
     if next_end <= next_start:
         raise ValidationFailedError("ends_at", "ends_at must be after starts_at.")
-    if series.ends_on is not None and next_start.date() > series.ends_on:
+    next_local_date = to_local(next_start, zone).date()
+    if series.ends_on is not None and next_local_date > series.ends_on:
         raise ValidationFailedError(
             "ends_on",
-            f"Next occurrence {next_start.date().isoformat()} is past series end date {series.ends_on.isoformat()}.",
+            f"Next occurrence {next_local_date.isoformat()} is past series end date {series.ends_on.isoformat()}.",
         )
 
     attendee_inputs = [AttendeeInput.model_validate(a) for a in (series.default_attendees or [])]
@@ -2815,21 +2927,23 @@ async def create_next_series_meeting(
         )
         for item in standing_items
     ]
-    meeting_payload = MeetingCreate(
-        title=series.title,
-        kind=series.kind,  # type: ignore[arg-type]
-        starts_at=next_start,
-        ends_at=next_end,
-        location=payload.location if payload and payload.location is not None else latest.location,
-        meeting_link=payload.meeting_link if payload and payload.meeting_link is not None else latest.meeting_link,
-        chair_user_id=series.default_chair_user_id,
-        minute_taker_user_id=series.default_minute_taker_user_id,
-        client_id=latest.client_id,
-        related_type=latest.related_type,  # type: ignore[arg-type]
-        related_id=latest.related_id,
-        purpose=latest.purpose,
-        attendees=attendee_inputs,
-        agenda=agenda_inputs,
+    meeting_payload = MeetingCreate.model_validate(
+        {
+            "title": series.title,
+            "kind": series.kind,
+            "starts_at": next_start,
+            "ends_at": next_end,
+            "location": payload.location if payload and payload.location is not None else latest.location,
+            "meeting_link": payload.meeting_link if payload and payload.meeting_link is not None else latest.meeting_link,
+            "chair_user_id": series.default_chair_user_id,
+            "minute_taker_user_id": series.default_minute_taker_user_id,
+            "client_id": latest.client_id,
+            "related_type": latest.related_type,
+            "related_id": latest.related_id,
+            "purpose": latest.purpose,
+            "attendees": attendee_inputs,
+            "agenda": agenda_inputs,
+        }
     )
     meeting = await _insert_meeting_with_code(
         session,
@@ -2851,7 +2965,7 @@ async def create_next_series_meeting(
             recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
-            body=f"{meeting.code} on {next_start:%d %b %Y %H:%M} UTC",
+            body=f"{meeting.code} on {_format_local_when(next_start, zone)}",
             action_url=f"/meetings/{meeting.id}",
             subject_type="management.meeting",
             subject_id=meeting.id,
