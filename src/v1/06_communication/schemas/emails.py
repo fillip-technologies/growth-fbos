@@ -77,6 +77,7 @@ class EmailCreate(EmailContent):
     mail_account_id: Optional[uuid.UUID] = None
     source: str = Field("internal", max_length=50)
     can_use_any: bool = False
+    log_body: bool = True
 
 
 class MailSend(EmailContent):

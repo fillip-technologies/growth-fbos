@@ -781,3 +781,62 @@ async def test_19_additional_edge_cases_and_identity_client_chunking(
         assert len(names) == 250
         with pytest.raises(PeopleDirectoryUnavailableError):
             await client.people(TEST_ORG_ID)
+
+
+async def test_20_internal_email_log_body_false_omits_sensitive_body(async_client, db_session, mail_env):
+    _act_as(permissions.MAIL_ACCOUNT_MANAGE)
+    acc = (
+        await async_client.post(
+            f"{BASE}/mail-accounts",
+            json=_account_payload(name="Identity Mail", is_default=True, host="smtp.default.example"),
+        )
+    ).json()
+
+    sent_secret = "inv_secret_token_alpha"
+    res_ok = await async_client.post(
+        "/internal/emails",
+        json={
+            "organization_id": str(TEST_ORG_ID),
+            "source": "identity.invitation",
+            "to": ["invitee@example.com"],
+            "subject": "Welcome to Acme",
+            "text": f"Activate using {sent_secret}",
+            "html": f"<p>Activate using {sent_secret}</p>",
+            "can_use_any": False,
+            "log_body": False,
+        },
+    )
+    assert res_ok.status_code == 201, res_ok.text
+    # Actual outbound message is unchanged and still carries the link.
+    msg_sent = mail_env.sent[-1][0]
+    assert sent_secret in msg_sent.as_string()
+
+    fail_secret = "prt_secret_token_beta"
+    mail_env.deliver_error = smtplib.SMTPException("relay denied")
+    res_fail = await async_client.post(
+        "/internal/emails",
+        json={
+            "organization_id": str(TEST_ORG_ID),
+            "source": "identity.password_reset",
+            "to": ["user@example.com"],
+            "subject": "Reset your FBOS password",
+            "text": f"Reset using {fail_secret}",
+            "html": f"<p>Reset using {fail_secret}</p>",
+            "can_use_any": False,
+            "log_body": False,
+        },
+    )
+    assert res_fail.status_code == 502
+
+    rows = (await db_session.execute(select(MailMessage))).scalars().all()
+    by_status = {row.status: row for row in rows}
+    assert set(by_status) == {"sent", "failed"}
+
+    placeholder = "[Not stored: this email contains a private sign-in link.]"
+    for row in rows:
+        assert row.body_text == placeholder
+        assert row.body_html is None
+        assert sent_secret not in row.body_text and fail_secret not in row.body_text
+    assert by_status["sent"].to_addresses == ["invitee@example.com"]
+    assert by_status["failed"].to_addresses == ["user@example.com"]
+    assert by_status["failed"].error_message is not None

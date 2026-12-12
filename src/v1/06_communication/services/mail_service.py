@@ -47,6 +47,7 @@ import services.public_hosts as public_hosts
 logger = logging.getLogger("communication.mail")
 
 MAX_MAIL_ATTACHMENT_BYTES = 15 * 1024 * 1024
+PRIVATE_BODY_PLACEHOLDER = "[Not stored: this email contains a private sign-in link.]"
 
 
 @dataclass(frozen=True)
@@ -362,6 +363,8 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
     decoded, attachments_meta = decode_attachments(email.attachments)
     recipients_count = len([*email.to, *email.cc, *email.bcc])
     effective_reply_to = email.reply_to or reply_to_default
+    logged_text = email.text if email.log_body else PRIVATE_BODY_PLACEHOLDER
+    logged_html = email.html if email.log_body else None
 
     try:
         message_id = await deliver(
@@ -386,8 +389,8 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
                 cc_addresses=list(email.cc),
                 bcc_addresses=list(email.bcc),
                 subject=email.subject,
-                body_text=email.text,
-                body_html=email.html,
+                body_text=logged_text,
+                body_html=logged_html,
                 attachments_meta=attachments_meta,
                 message_id=None,
                 status="failed",
@@ -410,8 +413,8 @@ async def send_email(email: EmailCreate, session: Optional[AsyncSession] = None)
             cc_addresses=list(email.cc),
             bcc_addresses=list(email.bcc),
             subject=email.subject,
-            body_text=email.text,
-            body_html=email.html,
+            body_text=logged_text,
+            body_html=logged_html,
             attachments_meta=attachments_meta,
             message_id=message_id,
             status="sent",
