@@ -31,6 +31,7 @@ class CustomerEmailCreate(BaseModel):
     subject: str = Field(..., min_length=1, max_length=255)
     message: str = Field(..., min_length=1, max_length=20000)
     document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    mail_account_id: Optional[uuid.UUID] = None
 
     @field_validator("to", "cc", "bcc")
     @classmethod
@@ -38,10 +39,20 @@ class CustomerEmailCreate(BaseModel):
         return _clean_addresses(value)
 
 
+class SenderAccount(BaseModel):
+    id: uuid.UUID
+    name: str
+    from_name: str
+    from_address: str
+    is_default: bool = False
+
+
 class EmailSenderInfo(BaseModel):
     address: Optional[str] = None
     name: str = ""
     enabled: bool = False
+    accounts: list[SenderAccount] = Field(default_factory=list)
+    default_account_id: Optional[uuid.UUID] = None
 
 
 class EmailContact(BaseModel):

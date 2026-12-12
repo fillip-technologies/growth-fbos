@@ -11,6 +11,7 @@ from models.activity import Activity
 from models.client import ClientContact
 from models.opportunity import Opportunity
 from services.mail_client import mail_client
+from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_quotation_emails import outbox  # noqa: F401  (fixture)
 from tests.test_sales_flow import BASE, _offering, _qualified_lead
 
@@ -272,3 +273,22 @@ async def test_documents_may_attach_to_an_open_proposal_only(async_client, db_se
     await async_client.post(f"{BASE}/proposals/{sent['id']}/accept", json={}, headers=_if_match(sent))
     closed = await async_client.get(url)
     assert closed.status_code == 409
+
+
+async def test_proposal_email_carries_mail_controller_fields(async_client, db_session, outbox, fake_documents):
+    qualified = await _opportunity_with_contact(async_client, db_session)
+    proposal = await _with_services(async_client, qualified["opportunity"]["id"])
+    account_id = str(uuid.uuid4())
+
+    res = await async_client.post(
+        f"{BASE}/proposals/{proposal['id']}/emails",
+        json=_email(mail_account_id=account_id),
+        headers=_if_match(proposal),
+    )
+    assert res.status_code == 201, res.json()
+    sent = outbox[-1]
+    assert sent["organization_id"] == str(TEST_ORG_ID)
+    assert sent["user_id"] == str(TEST_USER_ID)
+    assert sent["mail_account_id"] == account_id
+    assert sent["source"] == "revenue.proposal"
+    assert sent["can_use_any"] is True

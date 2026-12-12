@@ -41,7 +41,7 @@ async def build_draft(session: AsyncSession, org_id: uuid.UUID, actor: Actor, co
         body = f"Please find attached a copy of our contract {contract.contract_no}{about}."
     message = f"{customer_email.greeting(primary)}\n\n{body}\n\nLet us know if you have any questions.\n\nRegards,\n{actor.name}"
     return CustomerEmailDraft(
-        sender=await customer_email.sender(),
+        sender=await customer_email.sender(actor),
         contacts=contacts,
         to=[primary.email] if primary else [],
         subject=f"Contract {contract.contract_no}{about} - {client.name}",
@@ -67,7 +67,7 @@ async def send(
     attached, files = await customer_email.attachments(
         documents, authorization, org_id, SubjectRef("revenue.contract", contract_id), data.document_ids
     )
-    sent = await customer_email.deliver(data, attached)
+    sent = await customer_email.deliver(data, attached, actor, "revenue.contract")
     queue_linked_task(
         session,
         org_id,

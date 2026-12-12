@@ -21,7 +21,14 @@ from models.lead import Lead
 from models.opportunity import Opportunity
 from schemas.customer_email import CustomerEmailCreate, EmailContact, EmailedFile, EmailSenderInfo
 from services.documents_client import DocumentsClient, SubjectRef
+from services.identity_client import Actor
 from services.mail_client import mail_client
+
+MAIL_ACCOUNT_MANAGE_PERMISSION = "communication.mail_account.manage"
+
+
+def can_use_any_mail_account(actor: Actor) -> bool:
+    return actor.has(MAIL_ACCOUNT_MANAGE_PERMISSION)
 
 
 def money(amount: object, currency: str) -> str:
@@ -72,8 +79,14 @@ def greeting(contact: EmailContact | None) -> str:
     return f"Dear {contact.name}," if contact else "Dear Sir/Madam,"
 
 
-async def sender() -> EmailSenderInfo:
-    return EmailSenderInfo(**await mail_client.sender())
+async def sender(actor: Actor) -> EmailSenderInfo:
+    return EmailSenderInfo(
+        **await mail_client.sender(
+            actor.organization_id,
+            actor.user_id,
+            can_use_any_mail_account(actor),
+        )
+    )
 
 
 async def attachments(
@@ -123,7 +136,7 @@ def _html(message: str) -> str:
     return f'<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;max-width:640px">{paragraphs}</div>'
 
 
-async def deliver(data: CustomerEmailCreate, attached: list[dict]) -> dict:
+async def deliver(data: CustomerEmailCreate, attached: list[dict], actor: Actor, source: str) -> dict:
     """Hands the email to communication; returns the sender it went out as. Raises if it didn't leave."""
     return await mail_client.send(
         {
@@ -134,6 +147,11 @@ async def deliver(data: CustomerEmailCreate, attached: list[dict]) -> dict:
             "text": data.message,
             "html": _html(data.message),
             "attachments": attached,
+            "organization_id": str(actor.organization_id),
+            "user_id": str(actor.user_id),
+            "mail_account_id": str(data.mail_account_id) if data.mail_account_id else None,
+            "source": source,
+            "can_use_any": can_use_any_mail_account(actor),
         }
     )
 

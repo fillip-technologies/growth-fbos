@@ -7,11 +7,13 @@ import httpx
 import pytest
 from sqlalchemy import delete, select
 
-from exceptions import MailUnavailableError
+from exceptions import MailUnavailableError, RevenueServiceError
 from models.activity import Activity
 from models.client import ClientContact
-from services.mail_client import mail_client
-from tests.conftest import TEST_USER_ID
+from services import customer_email
+from services.identity_client import Actor
+from services.mail_client import MailClient, mail_client
+from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_sales_flow import ADDRESS, BASE, CONSENT, _act, _qualified_lead, _quotation, _worked_lead
 
 pytestmark = pytest.mark.asyncio
@@ -26,8 +28,14 @@ def outbox(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         sent.append(email)
         return {"message_id": "<1@acme.test>", "from_address": "sales@acme.test", "from_name": "Acme", "recipients": 1}
 
-    async def sender() -> dict:
-        return {"address": "sales@acme.test", "name": "Acme", "enabled": True}
+    async def sender(organization_id=None, user_id=None, can_use_any=False) -> dict:
+        return {
+            "address": "sales@acme.test",
+            "name": "Acme",
+            "enabled": True,
+            "accounts": [],
+            "default_account_id": None,
+        }
 
     monkeypatch.setattr(mail_client, "send", send)
     monkeypatch.setattr(mail_client, "sender", sender)
@@ -80,7 +88,13 @@ async def test_draft_offers_contacts_and_sender(async_client, db_session, outbox
 
     assert res.status_code == 200, res.json()
     draft = res.json()
-    assert draft["sender"] == {"address": "sales@acme.test", "name": "Acme", "enabled": True}
+    assert draft["sender"] == {
+        "address": "sales@acme.test",
+        "name": "Acme",
+        "enabled": True,
+        "accounts": [],
+        "default_account_id": None,
+    }
     assert draft["to"] == ["asha@client.test"]
     assert draft["contacts"][0]["name"] == "Asha Rao"
     assert quote["quote_no"] in draft["subject"]
@@ -260,3 +274,100 @@ async def test_quotation_with_changes_requested_can_be_emailed_again(async_clien
     assert res.status_code == 201, res.json()
     assert res.json()["quotation"]["status"] == "changes_requested"
     assert res.json()["quotation"]["version"] == changed.json()["version"]
+
+
+async def test_draft_sender_accounts_and_send_carries_mail_controller_fields(
+    async_client, db_session, outbox, quotation_files, monkeypatch
+):
+    _, quote = await _quote_with_contact(async_client, db_session)
+    account_id = str(uuid.uuid4())
+    sender_calls: list[tuple] = []
+
+    async def sender_with_accounts(organization_id=None, user_id=None, can_use_any=False) -> dict:
+        sender_calls.append((organization_id, user_id, can_use_any))
+        return {
+            "address": "sales@acme.test",
+            "name": "Acme",
+            "enabled": True,
+            "default_account_id": account_id,
+            "accounts": [
+                {
+                    "id": account_id,
+                    "name": "Sales Desk",
+                    "from_name": "Acme Sales",
+                    "from_address": "sales@acme.test",
+                    "is_default": True,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(mail_client, "sender", sender_with_accounts)
+    draft_res = await async_client.get(f"{BASE}/quotations/{quote['id']}/email-draft")
+    assert draft_res.status_code == 200, draft_res.json()
+    assert sender_calls == [(TEST_ORG_ID, TEST_USER_ID, True)]
+    assert draft_res.json()["sender"]["default_account_id"] == account_id
+    assert draft_res.json()["sender"]["accounts"] == [
+        {
+            "id": account_id,
+            "name": "Sales Desk",
+            "from_name": "Acme Sales",
+            "from_address": "sales@acme.test",
+            "is_default": True,
+        }
+    ]
+
+    send_res = await async_client.post(
+        f"{BASE}/quotations/{quote['id']}/emails",
+        json=_email(mail_account_id=account_id),
+        headers={"If-Match": f'"{quote["version"]}"'},
+    )
+    assert send_res.status_code == 201, send_res.json()
+    sent = outbox[-1]
+    assert sent["organization_id"] == str(TEST_ORG_ID)
+    assert sent["user_id"] == str(TEST_USER_ID)
+    assert sent["mail_account_id"] == account_id
+    assert sent["source"] == "revenue.quotation"
+    assert sent["can_use_any"] is True
+
+
+@pytest.mark.parametrize(
+    ("status_code", "code"),
+    [
+        (403, "MAIL_ACCOUNT_NOT_ASSIGNED"),
+        (404, "MAIL_ACCOUNT_NOT_FOUND"),
+        (422, "MAIL_ACCOUNT_PAUSED"),
+    ],
+)
+async def test_mail_client_relays_communication_account_errors(status_code: int, code: str):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code,
+            json={"detail": {"code": code, "message": "Problem", "status": status_code}},
+        )
+
+    client = MailClient()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://comm") as http:
+        client.start(http, "secret")
+        with pytest.raises(RevenueServiceError) as exc_info:
+            await client.send({"to": ["a@b.test"], "subject": "Hi", "text": "Hi"})
+    assert exc_info.value.status_code == status_code
+    assert exc_info.value.code == code
+
+
+async def test_can_use_any_mail_account_checks_manage_permission():
+    plain_member = Actor(
+        user_id=TEST_USER_ID,
+        organization_id=TEST_ORG_ID,
+        user_type="employee",
+        name="Member",
+        permissions=frozenset({"communication.mail.send"}),
+    )
+    mail_manager = Actor(
+        user_id=TEST_USER_ID,
+        organization_id=TEST_ORG_ID,
+        user_type="employee",
+        name="Manager",
+        permissions=frozenset({"communication.mail_account.manage"}),
+    )
+    assert customer_email.can_use_any_mail_account(plain_member) is False
+    assert customer_email.can_use_any_mail_account(mail_manager) is True
