@@ -988,4 +988,347 @@ async def test_meeting_snapshot_stays_immutable_and_subject_access(async_client,
     assert c_locked.status_code == 409 and c_locked.json()["detail"]["code"] == "SUBJECT_LOCKED"
 
 
+async def test_notifications_and_delivery_task_sync_lifecycle(client_as, identity, communication, delivery):
+    organizer, chair, taker, member, new_owner = (uuid.uuid4() for _ in range(5))
+    for uid, name in (
+        (organizer, "Organizer"),
+        (chair, "Chair"),
+        (taker, "Taker"),
+        (member, "Member"),
+        (new_owner, "New Owner"),
+    ):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    taker_client = client_as(taker, permissions.MEETING_READ)
+
+    past_start = datetime.now(timezone.utc) - timedelta(hours=3)
+    created = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                taker,
+                title="Sprint Sync",
+                starts_at=past_start,
+                ends_at=(past_start + timedelta(hours=1)).isoformat(),
+                attendees=[
+                    {"user_id": str(organizer)},
+                    {"user_id": str(member)},
+                    {"user_id": str(new_owner)},
+                    {"external_name": "Client", "external_email": "client@acme.test"},
+                ],
+                agenda=[{"title": "Review"}],
+            ),
+        ),
+        201,
+    )
+    mid = created["id"]
+    a1 = created["agenda"][0]["id"]
+    chair_att = next(att for att in created["attendees"] if att["user_id"] == str(chair))
+    guest_att = next(att for att in created["attendees"] if att["external_email"] == "client@acme.test")
+
+    # scheduled notification excludes creator
+    assert [n["event_type"] for n in communication.notifications] == ["management.meeting.scheduled.v1"]
+    sched = communication.notifications[0]
+    assert uuid.UUID(str(organizer)) not in sched["recipient_user_ids"]
+    assert set(sched["recipient_user_ids"]) == {chair, taker, member, new_owner}
+    assert sched["action_url"] == f"/meetings/{mid}"
+    assert sched["source_event_id"] is not None
+
+    # Updating title only does NOT notify; updating location DOES notify (excluding editor)
+    await ok(await org_client.patch(f"{BASE}/meetings/{mid}", json={"title": "Sprint Sync Renamed"}))
+    assert len(communication.notifications) == 1
+    await ok(await org_client.patch(f"{BASE}/meetings/{mid}", json={"location": "Boardroom B"}))
+    assert communication.notifications[-1]["event_type"] == "management.meeting.updated.v1"
+    assert organizer not in communication.notifications[-1]["recipient_user_ids"]
+
+    # Record attendance, proceedings, decision, 3 action items (2 internal, 1 guest)
+    await ok(
+        await taker_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(
+        await taker_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "All discussed"})
+    )
+    decision = await ok(
+        await taker_client.post(f"{BASE}/meetings/{mid}/decisions", json={"agenda_item_id": a1, "text": "Ship v2"}),
+        201,
+    )
+    ai_ok = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={
+                "agenda_item_id": a1,
+                "decision_id": decision["id"],
+                "description": "Deploy backend",
+                "owner_user_id": str(member),
+                "due_on": "2030-05-15",
+                "priority": "p1",
+            },
+        ),
+        201,
+    )
+    ai_fail = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={
+                "agenda_item_id": a1,
+                "description": "Write release notes",
+                "owner_user_id": str(taker),
+            },
+        ),
+        201,
+    )
+    ai_guest = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={
+                "agenda_item_id": a1,
+                "description": "Sign acceptance",
+                "owner_attendee_id": guest_att["id"],
+            },
+        ),
+        201,
+    )
+    assert ai_guest["task_sync"] == "not_applicable"
+
+    # Submit -> send back -> submit
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    assert communication.notifications[-1]["event_type"] == "management.meeting.minutes_submitted.v1"
+    assert communication.notifications[-1]["recipient_user_ids"] == [chair]
+    assert communication.notifications[-1]["action_url"] == f"/meetings/{mid}?tab=minutes"
+
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/send-back", json={"note": "Check spelling"}))
+    assert communication.notifications[-1]["event_type"] == "management.meeting.minutes_sent_back.v1"
+    assert communication.notifications[-1]["recipient_user_ids"] == [taker]
+
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+
+    # Make Delivery fail ONLY on ai_fail, succeed on ai_ok
+    delivery.fail_keys.add(f"management.meeting_action:{ai_fail['id']}")
+    approved = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved["status"] == "approved"
+    by_id = {item["id"]: item for item in approved["action_items"]}
+    assert by_id[ai_ok["id"]]["task_sync"] == "created"
+    assert by_id[ai_ok["id"]]["delivery_task_id"] is not None
+    assert by_id[ai_fail["id"]]["task_sync"] == "failed"
+    assert by_id[ai_fail["id"]]["delivery_task_id"] is None
+    assert by_id[ai_guest["id"]]["task_sync"] == "not_applicable"
+
+    # Inspect upsert payload sent for ai_ok
+    upsert_ok = next(u for u in delivery.upserts if u["link_key"] == f"management.meeting_action:{ai_ok['id']}")
+    assert "Ship v2" in upsert_ok["description"]
+    assert "Sprint Sync Renamed" in upsert_ok["description"]
+    assert upsert_ok["priority"] == "p1"
+    assert upsert_ok["assignee_user_id"] == member
+    assert upsert_ok["due_at"].isoformat() == "2030-05-15T23:59:59+00:00"
+    assert upsert_ok["created_by"] == chair
+
+    # Approval notification goes to ALL internal attendees with version-based source_event_id
+    app_notif = communication.notifications[-1]
+    assert app_notif["event_type"] == "management.meeting.minutes_approved.v1"
+    assert set(app_notif["recipient_user_ids"]) == {organizer, chair, taker, member, new_owner}
+    expected_ev_id = uuid.uuid5(uuid.NAMESPACE_URL, f"management.meeting.minutes_approved.v1:{mid}:1")
+    assert app_notif["source_event_id"] == expected_ev_id
+
+    # Retry sync-tasks after clearing failure -> fixes ai_fail without re-calling ai_ok
+    delivery.fail_keys.clear()
+    upserts_before_retry = len(delivery.upserts)
+    synced = await ok(await taker_client.post(f"{BASE}/meetings/{mid}/action-items/sync-tasks"))
+    by_id = {item["id"]: item for item in synced["action_items"]}
+    assert by_id[ai_fail["id"]]["task_sync"] == "created"
+    assert by_id[ai_fail["id"]]["delivery_task_id"] is not None
+    assert len(delivery.upserts) == upserts_before_retry + 1
+
+    # Reopen, edit owner/due_on on ai_ok, delete ai_fail, add ai_new, then submit + approve v2
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/reopen", json={"reason": "Adjust actions"}))
+
+    await ok(
+        await taker_client.patch(
+            f"{BASE}/meetings/{mid}/action-items/{ai_ok['id']}",
+            json={"owner_user_id": str(new_owner), "due_on": "2030-06-01"},
+        )
+    )
+    assert delivery.upserts[-1]["link_key"] == f"management.meeting_action:{ai_ok['id']}"
+    assert delivery.upserts[-1]["assignee_user_id"] == new_owner
+    assert delivery.upserts[-1]["due_at"].isoformat() == "2030-06-01T23:59:59+00:00"
+
+    assert (
+        await taker_client.delete(f"{BASE}/meetings/{mid}/action-items/{ai_fail['id']}")
+    ).status_code == 204
+    assert len(delivery.closed) == 1
+    assert delivery.closed[0]["link_key"] == f"management.meeting_action:{ai_fail['id']}"
+
+    ai_new = await ok(
+        await taker_client.post(
+            f"{BASE}/meetings/{mid}/action-items",
+            json={"agenda_item_id": a1, "description": "New follow-up", "owner_user_id": str(member)},
+        ),
+        201,
+    )
+
+    upserts_before_v2 = len(delivery.upserts)
+    await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    approved_v2 = await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+    assert approved_v2["current_minutes_version"] == 2
+    # Only ai_new is synced; ai_ok already had delivery_task_id so not duplicated
+    new_upserts = delivery.upserts[upserts_before_v2:]
+    assert [u["link_key"] for u in new_upserts] == [f"management.meeting_action:{ai_new['id']}"]
+
+    # Cancelled notification check on a scheduled meeting
+    to_cancel = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(chair, attendees=[{"user_id": str(member)}]),
+        ),
+        201,
+    )
+    communication.notifications.clear()
+    await ok(await org_client.post(f"{BASE}/meetings/{to_cancel['id']}/cancel", json={"reason": "Conflict"}))
+    assert len(communication.notifications) == 1
+    assert communication.notifications[0]["event_type"] == "management.meeting.cancelled.v1"
+    assert set(communication.notifications[0]["recipient_user_ids"]) == {chair, member}
+
+
+async def test_send_minutes_email_and_upstream_client_behaviors(client_as, identity, communication):
+    import base64
+
+    import httpx
+
+    from exceptions import EmailNotConfiguredError
+    from services.communication_client import CommunicationClient
+    from services.delivery_client import DeliveryClient
+
+    organizer, chair, member = (uuid.uuid4() for _ in range(3))
+    for uid, name in ((organizer, "Org"), (chair, "Chair"), (member, "Member")):
+        identity.names[uid] = name
+
+    org_client = client_as(organizer, permissions.MEETING_READ, permissions.MEETING_WRITE)
+    chair_client = client_as(chair, permissions.MEETING_READ)
+    member_client = client_as(member, permissions.MEETING_READ)
+
+    past_start = datetime.now(timezone.utc) - timedelta(hours=2)
+    meeting = await ok(
+        await org_client.post(
+            f"{BASE}/meetings",
+            json=_meeting_payload(
+                chair,
+                title="Board Catchup",
+                starts_at=past_start,
+                attendees=[
+                    {"user_id": str(member)},
+                    {"external_name": "Guest One", "external_email": "Guest1@Acme.test"},
+                ],
+                agenda=[{"title": "Intro"}],
+            ),
+        ),
+        201,
+    )
+    mid = meeting["id"]
+    a1 = meeting["agenda"][0]["id"]
+    chair_att = next(att for att in meeting["attendees"] if att["user_id"] == str(chair))
+    await ok(
+        await chair_client.put(
+            f"{BASE}/meetings/{mid}/attendance",
+            json=[{"attendee_id": chair_att["id"], "attendance": "present"}],
+        )
+    )
+    await ok(await chair_client.patch(f"{BASE}/meetings/{mid}/agenda/{a1}/proceedings", json={"proceedings": "Notes"}))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
+    await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/approve"))
+
+    # Plain member cannot email (403)
+    assert (await member_client.post(f"{BASE}/meetings/{mid}/minutes/1/send", json={})).status_code == 403
+
+    # Email not configured in Communication -> 409 EMAIL_NOT_CONFIGURED
+    communication.email_enabled = False
+    not_cfg = await chair_client.post(f"{BASE}/meetings/{mid}/minutes/1/send", json={})
+    assert not_cfg.status_code == 409 and not_cfg.json()["detail"]["code"] == "EMAIL_NOT_CONFIGURED"
+
+    # Configure email -> chair sends to external guest + deduplicated extra email with PDF attached
+    communication.email_enabled = True
+    sent = await ok(
+        await org_client.post(
+            f"{BASE}/meetings/{mid}/minutes/1/send",
+            json={"extra_emails": ["observer@partner.test", "guest1@acme.test"]},
+        )
+    )
+    assert sent["minutes_versions"][0]["sent_at"] is not None
+    assert sent["minutes_versions"][0]["sent_to"] == ["guest1@acme.test", "observer@partner.test"]
+    assert len(communication.emails) == 1
+    mail = communication.emails[0]
+    assert mail["to"] == ["guest1@acme.test", "observer@partner.test"]
+    assert mail["subject"].startswith("Minutes: Board Catchup (")
+    assert len(mail["attachments"]) == 1
+    assert mail["attachments"][0]["mime_type"] == "application/pdf"
+    assert base64.b64decode(mail["attachments"][0]["content_base64"]).startswith(b"%PDF")
+
+    # Direct client tests against MockTransport (paths, headers, and error mapping)
+    seen_paths: list[str] = []
+
+    def comm_handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        assert request.headers["X-FBOS-Internal-Token"] == "tok"
+        if request.url.path == "/internal/notifications":
+            return httpx.Response(500, json={"error": "boom"})
+        if request.url.path == "/internal/emails":
+            return httpx.Response(422, json={"detail": {"code": "MAIL_ACCOUNT_REQUIRED", "message": "No account"}})
+        return httpx.Response(200, json={"enabled": False})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(comm_handler), base_url="http://comm") as http:
+        comm = CommunicationClient(http, "tok")
+        # Must not raise even on 500
+        await comm.send_notification(
+            organization_id=uuid.uuid4(),
+            recipient_user_ids=[uuid.uuid4()],
+            event_type="management.meeting.scheduled.v1",
+            title="Test",
+        )
+        with pytest.raises(EmailNotConfiguredError):
+            await comm.send_email(
+                organization_id=uuid.uuid4(),
+                user_id=uuid.uuid4(),
+                to=["a@b.com"],
+                subject="Subj",
+                text="Body",
+                attachments=[],
+            )
+    assert seen_paths == ["/internal/notifications", "/internal/emails"]
+
+    deliv_paths: list[str] = []
+
+    def deliv_handler(request: httpx.Request) -> httpx.Response:
+        deliv_paths.append(request.url.path)
+        assert request.headers["X-FBOS-Internal-Token"] == "tok"
+        if request.url.path.endswith("/close"):
+            return httpx.Response(200, json={"closed": True, "already_closed": False, "link_key": "k"})
+        return httpx.Response(200, json={"created": True, "skipped": False, "link_key": "k", "task_id": str(uuid.uuid4())})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(deliv_handler), base_url="http://delivery") as http:
+        deliv = DeliveryClient(http, "tok")
+        tid = await deliv.upsert_linked_task(
+            organization_id=uuid.uuid4(),
+            link_key="k",
+            title="Task",
+            subject_type="management.meeting",
+            subject_id=uuid.uuid4(),
+            assignee_user_id=uuid.uuid4(),
+            due_at=None,
+            description="Desc",
+            priority="p3",
+            created_by=uuid.uuid4(),
+        )
+        assert tid is not None
+        assert await deliv.close_linked_task(organization_id=uuid.uuid4(), link_key="k") is True
+    assert deliv_paths == [
+        "/api/delivery/v1/internal/linked-tasks",
+        "/api/delivery/v1/internal/linked-tasks/close",
+    ]
+
+
+
 

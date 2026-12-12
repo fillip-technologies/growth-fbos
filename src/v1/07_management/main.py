@@ -11,7 +11,9 @@ from database.base import Base
 from database.session import dispose_engine, engine
 from router import router
 from services.capacity_worker import run_forever
+from services.communication_client import CommunicationClient
 from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
 from services.delivery_cost_pull import run_forever as run_delivery_cost_pull
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
@@ -35,7 +37,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.revenue_service_url, timeout=settings.source_timeout_seconds
     ) as revenue_http, httpx.AsyncClient(
         base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
-    ) as documents_http:
+    ) as documents_http, httpx.AsyncClient(
+        base_url=settings.communication_service_url, timeout=settings.communication_timeout_seconds
+    ) as communication_http:
         app.state.identity_client = IdentityClient(identity_http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
@@ -43,6 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
         app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
+        app.state.communication_client = CommunicationClient(communication_http, settings.internal_service_token)
+        app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         pull = asyncio.create_task(run_revenue_pull(app.state.revenue_client)) if settings.revenue_pull_enabled else None
         cost_pull = (
             asyncio.create_task(run_delivery_cost_pull(app.state.delivery_cost_client))

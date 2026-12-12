@@ -6,8 +6,10 @@ from fastapi import APIRouter, Body, Depends, Query, Response, status
 import permissions
 import services.meeting_service as service
 from dependencies import (
+    Communication,
     CurrentActor,
     DatabaseSession,
+    Delivery,
     Documents,
     Names,
     require_any_permission,
@@ -38,6 +40,7 @@ from schemas.meeting import (
     MinutesActionResponse,
     MinutesReopen,
     MinutesSendBack,
+    MinutesSendEmail,
     MinutesSubmit,
     OtherBusinessUpdate,
     ProceedingsUpdate,
@@ -95,9 +98,13 @@ async def list_meetings(
 
 @router.post("/meetings", response_model=MeetingDetailResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
 async def create_meeting(
-    payload: MeetingCreate, session: DatabaseSession, actor: CurrentActor, names: Names
+    payload: MeetingCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    communication: Communication,
 ) -> MeetingDetailResponse:
-    meeting = await service.create_meeting(session, actor, payload, names)
+    meeting = await service.create_meeting(session, actor, payload, names, communication)
     await session.commit()
     return meeting
 
@@ -118,8 +125,9 @@ async def update_meeting(
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
+    communication: Communication,
 ) -> MeetingDetailResponse:
-    meeting = await service.update_meeting(session, actor, meeting_id, payload, names)
+    meeting = await service.update_meeting(session, actor, meeting_id, payload, names, communication)
     await session.commit()
     return meeting
 
@@ -131,8 +139,9 @@ async def cancel_meeting(
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
+    communication: Communication,
 ) -> MeetingDetailResponse:
-    meeting = await service.cancel_meeting(session, actor, meeting_id, payload, names)
+    meeting = await service.cancel_meeting(session, actor, meeting_id, payload, names, communication)
     await session.commit()
     return meeting
 
@@ -290,8 +299,9 @@ async def update_action_item(
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
+    delivery: Delivery,
 ) -> MeetingActionItemResponse:
-    item = await service.update_action_item(session, actor, meeting_id, item_id, payload, names)
+    item = await service.update_action_item(session, actor, meeting_id, item_id, payload, names, delivery)
     await session.commit()
     return item
 
@@ -306,8 +316,9 @@ async def delete_action_item(
     item_id: uuid.UUID,
     session: DatabaseSession,
     actor: CurrentActor,
+    delivery: Delivery,
 ) -> Response:
-    await service.delete_action_item(session, actor, meeting_id, item_id)
+    await service.delete_action_item(session, actor, meeting_id, item_id, delivery)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -381,10 +392,16 @@ async def submit_minutes(
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
+    communication: Communication,
     payload: Optional[MinutesSubmit] = Body(None),
 ) -> MeetingDetailResponse:
     meeting = await service.submit_minutes(
-        session, actor, meeting_id, names, allow_empty=bool(payload and payload.allow_empty)
+        session,
+        actor,
+        meeting_id,
+        names,
+        allow_empty=bool(payload and payload.allow_empty),
+        communication_client=communication,
     )
     await session.commit()
     return meeting
@@ -401,8 +418,18 @@ async def approve_minutes(
     actor: CurrentActor,
     names: Names,
     documents: Documents,
+    communication: Communication,
+    delivery: Delivery,
 ) -> MinutesActionResponse:
-    meeting = await service.approve_minutes(session, actor, meeting_id, names, documents)
+    meeting = await service.approve_minutes(
+        session,
+        actor,
+        meeting_id,
+        names,
+        documents,
+        communication_client=communication,
+        delivery_client=delivery,
+    )
     await session.commit()
     return meeting
 
@@ -418,8 +445,11 @@ async def send_back_minutes(
     session: DatabaseSession,
     actor: CurrentActor,
     names: Names,
+    communication: Communication,
 ) -> MeetingDetailResponse:
-    meeting = await service.send_back_minutes(session, actor, meeting_id, payload, names)
+    meeting = await service.send_back_minutes(
+        session, actor, meeting_id, payload, names, communication_client=communication
+    )
     await session.commit()
     return meeting
 
@@ -470,5 +500,49 @@ async def store_version_pdf(
     documents: Documents,
 ) -> MinutesActionResponse:
     meeting = await service.store_version_pdf(session, actor, meeting_id, version, names, documents)
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/minutes/{version}/send",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_APPROVE_OR_MANAGE],
+)
+async def send_minutes_email(
+    meeting_id: uuid.UUID,
+    version: int,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    communication: Communication,
+    payload: Optional[MinutesSendEmail] = Body(None),
+) -> MeetingDetailResponse:
+    meeting = await service.send_minutes_email(
+        session,
+        actor,
+        meeting_id,
+        version,
+        payload.extra_emails if payload else [],
+        names,
+        communication,
+    )
+    await session.commit()
+    return meeting
+
+
+@router.post(
+    "/meetings/{meeting_id}/action-items/sync-tasks",
+    response_model=MeetingDetailResponse,
+    dependencies=[CAN_TAKE_MINUTES],
+)
+async def sync_action_items_tasks(
+    meeting_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    delivery: Delivery,
+) -> MeetingDetailResponse:
+    meeting = await service.sync_action_items_tasks(session, actor, meeting_id, names, delivery)
     await session.commit()
     return meeting

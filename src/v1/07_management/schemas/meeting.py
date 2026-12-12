@@ -449,6 +449,26 @@ class MinutesReopen(BaseModel):
         return cleaned
 
 
+class MinutesSendEmail(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    extra_emails: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("extra_emails")
+    @classmethod
+    def _validate_extra_emails(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            addr = raw.strip().lower()
+            if not EMAIL_PATTERN.match(addr):
+                raise ValueError(f"Invalid email address '{raw}'.")
+            if addr not in seen:
+                seen.add(addr)
+                cleaned.append(addr)
+        return cleaned
+
+
 class MeetingDetailResponse(MeetingSummaryResponse):
     cancel_reason: Optional[str] = None
     other_business: Optional[str] = None

@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     documents_service_url: str = "http://documents:8000"
     documents_timeout_seconds: float = 10.0
 
+    # Communication sends in-app notifications and minutes emails.
+    communication_service_url: str = "http://communication:8000"
+    communication_timeout_seconds: float = 5.0
+
     # Rebuilds the capacity ledger (resource x day) in the background. Run it on ONE server only.
     capacity_worker_enabled: bool = False
     capacity_worker_interval_seconds: int = 3600

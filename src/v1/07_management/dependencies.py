@@ -9,7 +9,9 @@ from config import settings
 from database.session import get_db
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.common import Directory
+from services.communication_client import CommunicationClient
 from services.control_client import ControlClient
+from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.resource_service import LedgerSources
@@ -34,6 +36,14 @@ def get_effort_client(request: Request) -> EffortClient:
 
 def get_documents_client(request: Request) -> DocumentsClient:
     return request.app.state.documents_client
+
+
+def get_communication_client(request: Request) -> CommunicationClient:
+    return request.app.state.communication_client
+
+
+def get_delivery_client(request: Request) -> DeliveryClient:
+    return request.app.state.delivery_client
 
 
 async def get_actor(
@@ -116,6 +126,8 @@ OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 Control = Annotated[ControlClient, Depends(get_control_client)]
+Communication = Annotated[CommunicationClient, Depends(get_communication_client)]
+Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 Absences = Annotated[AbsenceClient, Depends(get_absence_client)]
 Effort = Annotated[EffortClient, Depends(get_effort_client)]
@@ -124,9 +136,11 @@ Sources = Annotated[LedgerSources, Depends(get_ledger_sources)]
 
 __all__ = [
     "Absences",
+    "Communication",
     "Control",
     "CurrentActor",
     "DatabaseSession",
+    "Delivery",
     "Documents",
     "Effort",
     "Identity",

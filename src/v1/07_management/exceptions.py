@@ -474,3 +474,12 @@ class SubjectLockedError(ManagementServiceError):
             f"'{subject_type}' is '{current_status}' and cannot take new attachments.",
             meta={"subject_type": subject_type, "status": current_status},
         )
+
+
+class EmailNotConfiguredError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "EMAIL_NOT_CONFIGURED",
+            "Organization email sending is not configured.",
+        )

@@ -8,6 +8,7 @@ Record-level rules live here on top of `management.meeting.*` permissions:
 - Chair-only approval stays exclusively with `chair_user_id`, even against `meeting.manage`.
 """
 
+import base64
 from datetime import date, datetime, time, timezone
 import logging
 from typing import Any, Optional
@@ -21,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import permissions
 from exceptions import (
     AgendaItemHasMinutesError,
+    EmailNotConfiguredError,
     InvalidStateTransitionError,
     ManagementServiceError,
     MeetingActionItemNotFoundError,
@@ -77,6 +79,8 @@ from schemas.meeting import (
 from schemas.subject_access import SubjectAccessResponse
 from services import minutes_pdf
 from services.common import Directory, get_in_org
+from services.communication_client import CommunicationClient
+from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor
 
@@ -920,11 +924,112 @@ async def _insert_meeting_with_code(
     raise RuntimeError("Meeting creation loop exited unexpectedly.")
 
 
+def _notification_event_id(event_type: str, meeting_id: uuid.UUID, version_or_stamp: Any) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"{event_type}:{meeting_id}:{version_or_stamp}")
+
+
+def _internal_user_ids(attendees: list[MeetingAttendee], *, exclude: Optional[uuid.UUID] = None) -> list[uuid.UUID]:
+    return [att.user_id for att in attendees if att.user_id is not None and att.user_id != exclude]
+
+
+async def _upsert_action_linked_task(
+    session: AsyncSession,
+    delivery_client: DeliveryClient,
+    meeting: Meeting,
+    item: MeetingActionItem,
+    *,
+    decision_map: Optional[dict[uuid.UUID, str]] = None,
+    created_by: uuid.UUID,
+) -> Optional[uuid.UUID]:
+    dec_text: Optional[str] = None
+    if item.decision_id is not None:
+        if decision_map is not None:
+            dec_text = decision_map.get(item.decision_id)
+        else:
+            decision = await session.get(MeetingDecision, item.decision_id)
+            dec_text = decision.text if decision is not None else None
+    date_str = _as_utc(meeting.starts_at).date().isoformat()
+    desc_parts = [f"Meeting: {meeting.code} - {meeting.title} ({date_str})"]
+    if dec_text:
+        desc_parts.append(f"Decision: {dec_text}")
+    if item.description:
+        desc_parts.append(f"Action: {item.description}")
+    due_at = datetime.combine(item.due_on, time(23, 59, 59), tzinfo=timezone.utc) if item.due_on else None
+    return await delivery_client.upsert_linked_task(
+        organization_id=meeting.organization_id,
+        link_key=f"management.meeting_action:{item.id}",
+        title=item.description[:255],
+        subject_type="management.meeting",
+        subject_id=meeting.id,
+        assignee_user_id=item.owner_user_id,
+        due_at=due_at,
+        description="\n".join(desc_parts),
+        priority=item.priority,
+        created_by=created_by,
+    )
+
+
+async def _sync_action_items_to_delivery(
+    session: AsyncSession,
+    meeting: Meeting,
+    delivery_client: DeliveryClient,
+) -> None:
+    action_rows = list(
+        (
+            await session.execute(
+                select(MeetingActionItem)
+                .where(MeetingActionItem.meeting_id == meeting.id)
+                .order_by(MeetingActionItem.created_at.asc(), MeetingActionItem.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not action_rows:
+        return
+    decision_ids = [item.decision_id for item in action_rows if item.decision_id is not None]
+    decision_map: dict[uuid.UUID, str] = {}
+    if decision_ids:
+        decision_map = {
+            row.id: row.text
+            for row in (
+                await session.execute(select(MeetingDecision).where(MeetingDecision.id.in_(decision_ids)))
+            )
+            .scalars()
+            .all()
+        }
+    for item in action_rows:
+        if item.owner_attendee_id is not None:
+            item.task_sync = "not_applicable"
+            continue
+        if item.owner_user_id is None or item.delivery_task_id is not None or item.status == "dropped":
+            continue
+        try:
+            task_id = await _upsert_action_linked_task(
+                session,
+                delivery_client,
+                meeting,
+                item,
+                decision_map=decision_map,
+                created_by=meeting.chair_user_id,
+            )
+        except (ManagementServiceError, httpx.HTTPError) as exc:
+            logger.warning("Failed syncing action item %s to Delivery: %s", item.id, exc)
+            item.task_sync = "failed"
+            continue
+        if task_id is not None:
+            item.delivery_task_id = task_id
+            item.task_sync = "created"
+        else:
+            item.task_sync = "failed"
+
+
 async def create_meeting(
     session: AsyncSession,
     actor: Actor,
     payload: MeetingCreate,
     directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
 ) -> MeetingDetailResponse:
     org_id = actor.organization_id
     starts_at_utc = _as_utc(payload.starts_at)
@@ -979,6 +1084,20 @@ async def create_meeting(
     if payload.agenda:
         await _apply_agenda(session, org_id, meeting, payload.agenda)
 
+    if communication_client is not None:
+        event_type = "management.meeting.scheduled.v1"
+        await communication_client.send_notification(
+            organization_id=org_id,
+            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            event_type=event_type,
+            title=f"Meeting scheduled: {meeting.title}",
+            body=f"{meeting.code} on {starts_at_utc:%d %b %Y %H:%M} UTC",
+            action_url=f"/meetings/{meeting.id}",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, "scheduled"),
+        )
+
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
@@ -1006,13 +1125,19 @@ async def update_meeting(
     meeting_id: uuid.UUID,
     payload: MeetingUpdate,
     directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
 ) -> MeetingDetailResponse:
     meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
     _require_may_edit(actor, meeting)
 
+    old_starts = _as_utc(meeting.starts_at)
+    old_ends = _as_utc(meeting.ends_at)
+    old_location = meeting.location
+    old_link = meeting.meeting_link
+
     changes = payload.model_dump(exclude_unset=True)
-    new_starts = _as_utc(changes["starts_at"]) if changes.get("starts_at") is not None else _as_utc(meeting.starts_at)
-    new_ends = _as_utc(changes["ends_at"]) if changes.get("ends_at") is not None else _as_utc(meeting.ends_at)
+    new_starts = _as_utc(changes["starts_at"]) if changes.get("starts_at") is not None else old_starts
+    new_ends = _as_utc(changes["ends_at"]) if changes.get("ends_at") is not None else old_ends
     if new_ends <= new_starts:
         raise ValidationFailedError("ends_at", "ends_at must be after starts_at.")
 
@@ -1031,12 +1156,36 @@ async def update_meeting(
     )
     for field_name, value in changes.items():
         setattr(meeting, field_name, value)
+    time_or_place_changed = (
+        new_starts != old_starts
+        or new_ends != old_ends
+        or meeting.location != old_location
+        or meeting.meeting_link != old_link
+    )
+    stamp = _utcnow()
+    if time_or_place_changed:
+        meeting.updated_at = stamp
     await session.flush()
 
     if leadership_changed:
         await _reconcile_leadership_attendees(session, actor.organization_id, meeting)
 
-    return await build_meeting_detail(session, actor, meeting, directory)
+    attendees = await _load_attendees(session, meeting.id)
+    if time_or_place_changed and communication_client is not None:
+        event_type = "management.meeting.updated.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            event_type=event_type,
+            title=f"Meeting updated: {meeting.title}",
+            body=f"{meeting.code} rescheduled or moved to {new_starts:%d %b %Y %H:%M} UTC",
+            action_url=f"/meetings/{meeting.id}",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, stamp.isoformat()),
+        )
+
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
 async def cancel_meeting(
@@ -1045,6 +1194,7 @@ async def cancel_meeting(
     meeting_id: uuid.UUID,
     payload: MeetingCancel,
     directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
 ) -> MeetingDetailResponse:
     meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
 
@@ -1065,7 +1215,21 @@ async def cancel_meeting(
     meeting.status = "cancelled"
     meeting.cancel_reason = payload.reason.strip() if payload.reason and payload.reason.strip() else None
     await session.flush()
-    return await build_meeting_detail(session, actor, meeting, directory)
+    attendees = await _load_attendees(session, meeting.id)
+    if communication_client is not None:
+        event_type = "management.meeting.cancelled.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            event_type=event_type,
+            title=f"Meeting cancelled: {meeting.title}",
+            body=meeting.cancel_reason or f"{meeting.code} has been cancelled.",
+            action_url=f"/meetings/{meeting.id}",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, "cancelled"),
+        )
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
 async def set_attendees(
@@ -1369,6 +1533,7 @@ async def update_action_item(
     item_id: uuid.UUID,
     payload: ActionItemUpdate,
     directory: Directory,
+    delivery_client: Optional[DeliveryClient] = None,
 ) -> MeetingActionItemResponse:
     meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
     _require_may_take_minutes(actor, meeting)
@@ -1376,6 +1541,10 @@ async def update_action_item(
     item = await session.get(MeetingActionItem, item_id)
     if item is None or item.meeting_id != meeting.id:
         raise MeetingActionItemNotFoundError(str(item_id))
+
+    old_owner_user_id = item.owner_user_id
+    old_owner_attendee_id = item.owner_attendee_id
+    old_due_on = item.due_on
 
     changes = payload.model_dump(exclude_unset=True)
     if "agenda_item_id" in changes:
@@ -1411,6 +1580,24 @@ async def update_action_item(
         setattr(item, field_name, value)
     _promote_to_held_if_scheduled(meeting)
     await session.flush()
+
+    owner_or_due_changed = (
+        item.owner_user_id != old_owner_user_id
+        or item.owner_attendee_id != old_owner_attendee_id
+        or item.due_on != old_due_on
+    )
+    if delivery_client is not None and item.delivery_task_id is not None and owner_or_due_changed:
+        try:
+            await _upsert_action_linked_task(
+                session,
+                delivery_client,
+                meeting,
+                item,
+                created_by=actor.user_id,
+            )
+        except (ManagementServiceError, httpx.HTTPError) as exc:
+            logger.warning("Failed refreshing linked task for action item %s: %s", item.id, exc)
+
     return await _action_item_response(session, item, directory)
 
 
@@ -1419,6 +1606,7 @@ async def delete_action_item(
     actor: Actor,
     meeting_id: uuid.UUID,
     item_id: uuid.UUID,
+    delivery_client: Optional[DeliveryClient] = None,
 ) -> None:
     meeting, _ = await _load_visible_meeting(session, actor, meeting_id)
     _require_may_take_minutes(actor, meeting)
@@ -1427,9 +1615,23 @@ async def delete_action_item(
     if item is None or item.meeting_id != meeting.id:
         raise MeetingActionItemNotFoundError(str(item_id))
 
+    had_delivery_task = item.delivery_task_id is not None
+    deleted_item_id = item.id
     await session.delete(item)
     _promote_to_held_if_scheduled(meeting)
     await session.flush()
+
+    if delivery_client is not None and had_delivery_task:
+        try:
+            await delivery_client.close_linked_task(
+                organization_id=actor.organization_id,
+                link_key=f"management.meeting_action:{deleted_item_id}",
+                outcome="cancelled",
+                actor_user_id=actor.user_id,
+                note=f"Action item deleted from reopened meeting {meeting.code}",
+            )
+        except (ManagementServiceError, httpx.HTTPError) as exc:
+            logger.warning("Failed closing linked task for deleted action item %s: %s", deleted_item_id, exc)
 
 
 async def update_own_action_item(
@@ -1848,6 +2050,7 @@ async def submit_minutes(
     directory: Directory,
     *,
     allow_empty: bool = False,
+    communication_client: Optional[CommunicationClient] = None,
 ) -> MeetingDetailResponse:
     meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
     _require_may_take_minutes(actor, meeting)
@@ -1873,9 +2076,28 @@ async def submit_minutes(
             missing_attendance=missing_attendance,
             missing_agenda_items=[] if allow_empty else missing_agenda_items,
         )
+    stamp = _utcnow()
     meeting.status = "minutes_review"
     meeting.review_note = None
+    meeting.updated_at = stamp
     await session.flush()
+
+    if communication_client is not None:
+        event_type = "management.meeting.minutes_submitted.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=[meeting.chair_user_id],
+            event_type=event_type,
+            title=f"Minutes submitted for review: {meeting.title}",
+            body=f"{meeting.code} minutes are ready for chair review.",
+            action_url=f"/meetings/{meeting.id}?tab=minutes",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(
+                event_type, meeting.id, f"v{meeting.current_minutes_version}:{stamp.isoformat()}"
+            ),
+        )
+
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
@@ -1885,6 +2107,8 @@ async def approve_minutes(
     meeting_id: uuid.UUID,
     directory: Directory,
     documents_client: DocumentsClient,
+    communication_client: Optional[CommunicationClient] = None,
+    delivery_client: Optional[DeliveryClient] = None,
 ) -> MinutesActionResponse:
     meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
     if actor.user_id != meeting.chair_user_id:
@@ -1936,6 +2160,24 @@ async def approve_minutes(
     except (ManagementServiceError, httpx.HTTPError, OSError) as exc:
         logger.warning("Failed storing minutes PDF in Documents for %s v%s: %s", meeting.id, next_version, exc)
 
+    if delivery_client is not None:
+        await _sync_action_items_to_delivery(session, meeting, delivery_client)
+        await session.flush()
+
+    if communication_client is not None:
+        event_type = "management.meeting.minutes_approved.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=_internal_user_ids(attendees),
+            event_type=event_type,
+            title=f"Minutes approved: {meeting.title}",
+            body=f"{meeting.code} minutes (v{next_version}) were approved.",
+            action_url=f"/meetings/{meeting.id}?tab=minutes",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, next_version),
+        )
+
     detail = await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
     return MinutesActionResponse(**detail.model_dump(), pdf_stored=pdf_stored)
 
@@ -1946,6 +2188,7 @@ async def send_back_minutes(
     meeting_id: uuid.UUID,
     payload: MinutesSendBack,
     directory: Directory,
+    communication_client: Optional[CommunicationClient] = None,
 ) -> MeetingDetailResponse:
     meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
     if actor.user_id != meeting.chair_user_id:
@@ -1954,9 +2197,26 @@ async def send_back_minutes(
         raise MeetingCancelledError()
     if meeting.status != "minutes_review":
         raise InvalidStateTransitionError("meeting", meeting.status, "send back minutes for")
+    stamp = _utcnow()
     meeting.status = "held"
     meeting.review_note = payload.note
+    meeting.updated_at = stamp
     await session.flush()
+
+    if communication_client is not None and meeting.minute_taker_user_id is not None:
+        event_type = "management.meeting.minutes_sent_back.v1"
+        await communication_client.send_notification(
+            organization_id=actor.organization_id,
+            recipient_user_ids=[meeting.minute_taker_user_id],
+            event_type=event_type,
+            title=f"Minutes sent back: {meeting.title}",
+            body=payload.note,
+            action_url=f"/meetings/{meeting.id}?tab=minutes",
+            subject_type="management.meeting",
+            subject_id=meeting.id,
+            source_event_id=_notification_event_id(event_type, meeting.id, stamp.isoformat()),
+        )
+
     return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
@@ -2038,6 +2298,101 @@ async def store_version_pdf(
     await session.flush()
     detail = await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
     return MinutesActionResponse(**detail.model_dump(), pdf_stored=True)
+
+
+async def send_minutes_email(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    version: int,
+    extra_emails: list[str],
+    directory: Directory,
+    communication_client: CommunicationClient,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if actor.user_id not in {meeting.chair_user_id, meeting.organizer_user_id}:
+        raise PermissionDeniedError(
+            permissions.MEETING_WRITE,
+            "Only the meeting chair or organizer may email approved minutes.",
+        )
+    minutes = (
+        await session.execute(
+            select(MeetingMinutes).where(MeetingMinutes.meeting_id == meeting.id, MeetingMinutes.version == version)
+        )
+    ).scalar_one_or_none()
+    if minutes is None:
+        raise MeetingMinutesNotFoundError(str(version))
+
+    sender = await communication_client.email_sender(organization_id=actor.organization_id, user_id=actor.user_id)
+    if not sender.get("enabled"):
+        raise EmailNotConfiguredError()
+
+    recipients: list[str] = []
+    seen: set[str] = set()
+    for att in attendees:
+        if att.external_email:
+            addr = att.external_email.strip().lower()
+            if addr and addr not in seen:
+                seen.add(addr)
+                recipients.append(addr)
+    for addr in extra_emails:
+        cleaned = addr.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            recipients.append(cleaned)
+    if not recipients:
+        raise ValidationFailedError("extra_emails", "No external guests or recipient emails specified.")
+
+    html = minutes_pdf.minutes_html(minutes.snapshot, draft=False)
+    pdf_bytes = await minutes_pdf.to_pdf(html)
+    date_label = f"{_as_utc(meeting.starts_at):%d %b %Y}"
+    await communication_client.send_email(
+        organization_id=actor.organization_id,
+        user_id=actor.user_id,
+        to=recipients,
+        subject=f"Minutes: {meeting.title} ({date_label})",
+        text=(
+            f"Please find attached the approved minutes (version {version}) for "
+            f"{meeting.code}: {meeting.title} ({date_label}).\n"
+        ),
+        attachments=[
+            {
+                "file_name": f"{meeting.code}-minutes-v{version}.pdf",
+                "mime_type": "application/pdf",
+                "content_base64": base64.b64encode(pdf_bytes).decode("ascii"),
+            }
+        ],
+    )
+    minutes.sent_at = _utcnow()
+    minutes.sent_to = recipients
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
+
+
+async def sync_action_items_tasks(
+    session: AsyncSession,
+    actor: Actor,
+    meeting_id: uuid.UUID,
+    directory: Directory,
+    delivery_client: DeliveryClient,
+) -> MeetingDetailResponse:
+    meeting, attendees = await _load_visible_meeting(session, actor, meeting_id)
+    if not actor.has(permissions.MEETING_MANAGE) and actor.user_id not in {
+        meeting.chair_user_id,
+        meeting.minute_taker_user_id,
+    }:
+        raise PermissionDeniedError(
+            permissions.MEETING_MANAGE,
+            "Only the chair, minute-taker, or a meeting manager may sync action items to Delivery.",
+        )
+    if meeting.status == "cancelled":
+        raise MeetingCancelledError()
+    if meeting.status != "approved":
+        raise InvalidStateTransitionError("meeting", meeting.status, "sync action items for")
+
+    await _sync_action_items_to_delivery(session, meeting, delivery_client)
+    await session.flush()
+    return await build_meeting_detail(session, actor, meeting, directory, attendees=attendees)
 
 
 async def check_subject_access(
