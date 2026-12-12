@@ -933,34 +933,32 @@ async def remove_grant(
     await session.delete(target)
     await session.commit()
 
+    recipient_ids_list: list[uuid.UUID] = []
     if my_level != "manage":
-        recipient_ids = list(
-            dict.fromkeys(
-                _active_user_manager_ids(
-                    grants,
-                    now,
-                    exclude_user_id=actor.user_id,
-                    exclude_grant_id=target.id,
-                )
-                + (
-                    [target.principal_id]
-                    if target.principal_type == "user" and target.principal_id != actor.user_id
-                    else []
-                )
+        recipient_ids_list.extend(
+            _active_user_manager_ids(
+                grants,
+                now,
+                exclude_user_id=actor.user_id,
+                exclude_grant_id=target.id,
             )
         )
-        if recipient_ids:
-            notification_client.notify(
-                actor.organization_id,
-                recipient_ids,
-                event_type="assets.vault.sharing_changed",
-                title=f"Sharing changed on {row.name}",
-                body=f"{actor.name} removed {target.level} access ({target.principal_type}) on {row.name}.",
-                action_url=f"/vault?secret={row.id}",
-                subject_type="assets.credential",
-                subject_id=row.id,
-                skip_user_id=actor.user_id,
-            )
+    if target.principal_type == "user" and target.principal_id != actor.user_id:
+        recipient_ids_list.append(target.principal_id)
+
+    recipient_ids = list(dict.fromkeys(recipient_ids_list))
+    if recipient_ids:
+        notification_client.notify(
+            actor.organization_id,
+            recipient_ids,
+            event_type="assets.vault.sharing_changed",
+            title=f"Sharing changed on {row.name}",
+            body=f"{actor.name} removed {target.level} access ({target.principal_type}) on {row.name}.",
+            action_url=f"/vault?secret={row.id}",
+            subject_type="assets.credential",
+            subject_id=row.id,
+            skip_user_id=actor.user_id,
+        )
 
 
 async def list_access_events(

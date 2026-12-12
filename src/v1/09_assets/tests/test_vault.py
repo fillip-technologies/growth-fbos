@@ -943,7 +943,8 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         assert "edit" in n_rem["body"]
         assert secret_val not in json.dumps(n_rem)
 
-        # Manage-grant holder (Alice) and client_admin changing grants do NOT send sharing notifications
+        # Manage-grant holder (Alice) and client_admin adding grants or removing non-user grants
+        # do NOT notify; removing a user grant notifies that removed user only (not other managers)
         alice_client = vault_env["as_actor"](
             _actor(ALICE, permissions.VAULT_READ, permissions.VAULT_WRITE, name="Alice")
         )
@@ -952,6 +953,14 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
             json={"principal_type": "user", "principal_id": str(DAVE), "level": "view"},
         )
         assert dave_grant.status_code == 201
+        unit_ops_grant = await alice_client.post(
+            f"{BASE}/secrets/{sid}/grants",
+            json={"principal_type": "org_unit", "principal_id": str(UNIT_OPS), "level": "view"},
+        )
+        assert unit_ops_grant.status_code == 201
+        await notification_client.drain()
+        assert len(sent_notifications) == 2
+
         admin_client = vault_env["as_actor"](
             _actor(
                 ADMIN_USER,
@@ -963,31 +972,46 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
                 is_superuser=True,
             )
         )
-        assert (await admin_client.delete(f"{BASE}/secrets/{sid}/grants/{dave_grant.json()['id']}")).status_code == 204
+        assert (await admin_client.delete(f"{BASE}/secrets/{sid}/grants/{unit_ops_grant.json()['id']}")).status_code == 204
         await notification_client.drain()
         assert len(sent_notifications) == 2
 
-        # R8: When an org_unit holds the only other manage grant, removing the creator's user grant
-        # still notifies the removed user.
+        assert (await admin_client.delete(f"{BASE}/secrets/{sid}/grants/{dave_grant.json()['id']}")).status_code == 204
+        await notification_client.drain()
+        assert len(sent_notifications) == 3
+        n_dave = sent_notifications[2]
+        assert n_dave["recipient_user_ids"] == [str(DAVE)]
+        assert n_dave["title"] == "Sharing changed on GitHub Deploy Key"
+        assert "Admin" in n_dave["body"]
+        assert "view" in n_dave["body"]
+        assert secret_val not in json.dumps(n_dave)
+
+        # R8: When an org_unit holds the only other manage grant, a member of that unit (who has
+        # manage level via org_unit) removing the creator's user grant still notifies the creator.
         unit_mgr_grant = await admin_client.post(
             f"{BASE}/secrets/{sid}/grants",
             json={"principal_type": "org_unit", "principal_id": str(UNIT_ENG), "level": "manage"},
         )
         assert unit_mgr_grant.status_code == 201
-        bob_mgr = vault_env["as_actor"](
-            _actor(BOB, permissions.VAULT_READ, permissions.VAULT_MANAGE, name="Bob Security")
+        carol_unit_mgr = vault_env["as_actor"](
+            _actor(
+                CAROL,
+                permissions.VAULT_READ,
+                name="Carol Unit Manager",
+                member_unit_ids=frozenset({UNIT_ENG}),
+            )
         )
-        alice_grants = (await bob_mgr.get(f"{BASE}/secrets/{sid}/grants")).json()
+        alice_grants = (await carol_unit_mgr.get(f"{BASE}/secrets/{sid}/grants")).json()
         alice_grant_id = next(
             g["id"] for g in alice_grants if g["principal_type"] == "user" and g["principal_id"] == str(ALICE)
         )
-        assert (await bob_mgr.delete(f"{BASE}/secrets/{sid}/grants/{alice_grant_id}")).status_code == 204
+        assert (await carol_unit_mgr.delete(f"{BASE}/secrets/{sid}/grants/{alice_grant_id}")).status_code == 204
         await notification_client.drain()
-        assert len(sent_notifications) == 3
-        n_creator = sent_notifications[2]
+        assert len(sent_notifications) == 4
+        n_creator = sent_notifications[3]
         assert n_creator["recipient_user_ids"] == [str(ALICE)]
         assert n_creator["title"] == "Sharing changed on GitHub Deploy Key"
-        assert "Bob Security" in n_creator["body"]
+        assert "Carol Unit Manager" in n_creator["body"]
         assert "manage" in n_creator["body"]
         assert secret_val not in json.dumps(n_creator)
     finally:
