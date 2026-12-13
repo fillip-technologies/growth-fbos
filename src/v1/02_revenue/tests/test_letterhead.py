@@ -148,3 +148,27 @@ async def test_a_proposal_pdf_is_drawn_with_the_letterhead(async_client: httpx.A
 
     assert res.status_code == 200
     assert res.content.startswith(b"%PDF")
+
+
+def test_aiomysql_bytes_escaping_works_with_pymysql_1_2(monkeypatch):
+    import aiomysql.connection as aiomysql_connection
+
+    from database.session import _patch_aiomysql_bytes_escaping
+
+    monkeypatch.setattr(aiomysql_connection, "escape_bytes_prefixed", "DO NOT IMPORT THIS!!!")
+    conn = aiomysql_connection.Connection.__new__(aiomysql_connection.Connection)
+    conn._writer = None
+
+    with pytest.raises(TypeError):
+        conn.escape(b"\x89PNG")
+
+    _patch_aiomysql_bytes_escaping()
+    assert conn.escape(b"\x89PNG") == "_binary X'89504e47'"
+
+    # Existing callable converters (PyMySQL < 1.2) are left untouched.
+    def custom(value):
+        return f"CUSTOM:{value.hex()}"
+
+    monkeypatch.setattr(aiomysql_connection, "escape_bytes_prefixed", custom)
+    _patch_aiomysql_bytes_escaping()
+    assert aiomysql_connection.escape_bytes_prefixed is custom

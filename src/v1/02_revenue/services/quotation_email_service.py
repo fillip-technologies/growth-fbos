@@ -69,8 +69,9 @@ async def send(
         raise QuotationNotEmailableError(quote.status)
 
     # Files first: a missing or oversized file refuses the email before anything changes.
+    chosen = [i for i in data.document_ids if i != quote.pdf_document_id]
     attached, files = await customer_email.attachments(
-        documents, authorization, org_id, SubjectRef("revenue.quotation", quotation_id), data.document_ids
+        documents, authorization, org_id, SubjectRef("revenue.quotation", quotation_id), chosen
     )
 
     if quote.status in MARKED_SENT_BY_EMAIL:
@@ -83,6 +84,7 @@ async def send(
         quotation = await QuotationService.get_quotation(session, quotation_id, org_id)
         pdf = await quotation_documents.customer_copy(session, org_id, quote, documents, authorization)
 
+    attached, files = customer_email.exclude_attachment(attached, files, pdf.document_id)
     name = quotation_documents.file_name(quote)
     attached = [{"file_name": name, "mime_type": "application/pdf", "content_base64": base64.b64encode(pdf.content).decode("ascii")}] + attached
     files = [EmailedFile(document_id=pdf.document_id, file_name=name, size_bytes=len(pdf.content))] + files

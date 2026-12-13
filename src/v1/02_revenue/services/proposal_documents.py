@@ -254,6 +254,7 @@ async def send(
     chosen = [i for i in data.document_ids if i not in sent_ids]
     attached, files = await customer_email.attachments(documents, authorization, org_id, subject(proposal), chosen)
     pdf = await final_pdf(session, org_id, proposal, documents, authorization)
+    attached, files = customer_email.exclude_attachment(attached, files, pdf.document_id)
     attached = [{
         "file_name": pdf.file_name, "mime_type": pdf.mime_type,
         "content_base64": base64.b64encode(pdf.content).decode("ascii"),
