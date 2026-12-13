@@ -275,6 +275,17 @@ class PaymentTermsTotalError(RevenueServiceError):
         )
 
 
+class OneTimeTermsNotNeededError(RevenueServiceError):
+    """422: The quotation has only recurring lines, so there is no one-time value to schedule."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ONE_TIME_TERMS_NOT_NEEDED",
+            "Every line of this quotation is a recurring fee, billed each period; leave out the other payment terms.",
+        )
+
+
 class QuotationNotAcceptedError(RevenueServiceError):
     """409: Contract can only be created from an accepted quotation."""
 

@@ -9,6 +9,7 @@ from exceptions import (
     ContractNotFoundError,
     DocumentNotLinkedError,
     InvalidStateTransitionError,
+    OneTimeTermsNotNeededError,
     PaymentTermsTotalError,
     PreconditionRequiredError,
     QuotationNotAcceptedError,
@@ -22,6 +23,7 @@ from models.offering import Offering
 from models.quotation import QuotationItem
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
+    PaymentTermInput,
     ContractCreate,
     ContractResponse,
     PaymentTermResponse,
@@ -96,6 +98,7 @@ def format_contract_response(
             billing_period=pt.billing_period,
             bill_timing=pt.bill_timing,
             prorate=pt.prorate,
+            quotation_line_no=pt.quotation_line_no,
         )
         for pt in terms
     ]
@@ -137,6 +140,16 @@ async def _fulfilment(session: AsyncSession, contract_id: uuid.UUID) -> List[str
     return (await _fulfilment_by_contract(session, [contract_id])).get(contract_id, [])
 
 
+def _recurring_term_for(item: QuotationItem, seq: int, currency: str) -> PaymentTermInput:
+    """A recurring quotation line's fee term, from the terms the line copied from its offering (O3)."""
+    terms = item.terms or {}
+    return PaymentTermInput(
+        seq=seq, trigger_type="recurring", amount=Money(amount=float(item.net_price), currency=currency),
+        billing_period=terms.get("billing_period") or "month", bill_timing=terms.get("bill_timing") or "advance",
+        prorate=terms.get("prorate_first_period", True), quotation_line_no=item.line_no,
+    )
+
+
 class ContractService:
     @staticmethod
     async def create_contract(
@@ -149,6 +162,17 @@ class ContractService:
 
         if quote.status != "accepted":
             raise QuotationNotAcceptedError(quote.status)
+
+        quoted_items = list((await session.execute(
+            select(QuotationItem).where(QuotationItem.quotation_id == quote.id).order_by(QuotationItem.line_no)
+        )).scalars().all())
+        recurring_items = [item for item in quoted_items if item.terms]
+        has_one_time = any(not item.terms for item in quoted_items) or not quoted_items
+        one_time_terms = [pt for pt in payload.payment_terms if pt.trigger_type != "recurring"]
+        if one_time_terms and not has_one_time:
+            raise OneTimeTermsNotNeededError()
+        if has_one_time and not payload.payment_terms:
+            raise PaymentTermsTotalError(0)
 
         # Validate payment term percentages total 100
         percent_terms = [pt.percent for pt in payload.payment_terms if pt.percent is not None]
@@ -184,9 +208,12 @@ class ContractService:
         session.add(contract)
         await session.flush()
 
-        # Add payment terms
+        # Add payment terms; each recurring line gets its own unless recurring terms were given.
+        terms_in = list(payload.payment_terms)
+        if not any(pt.trigger_type == "recurring" for pt in terms_in):
+            terms_in += [_recurring_term_for(item, len(terms_in) + index, quote.currency) for index, item in enumerate(recurring_items, start=1)]
         persisted_terms = []
-        for pt in payload.payment_terms:
+        for pt in terms_in:
             c_pt = ContractPaymentTerm(
                 contract_id=contract.id,
                 seq=pt.seq,
@@ -198,15 +225,13 @@ class ContractService:
                 billing_period=pt.billing_period,
                 bill_timing=pt.bill_timing,
                 prorate=pt.prorate,
+                quotation_line_no=pt.quotation_line_no,
             )
             session.add(c_pt)
             persisted_terms.append(c_pt)
 
         # Copy line items from quote
-        q_items = await session.execute(
-            select(QuotationItem).where(QuotationItem.quotation_id == quote.id)
-        )
-        for qi in q_items.scalars().all():
+        for qi in quoted_items:
             c_term = ContractTerm(
                 contract_id=contract.id,
                 offering_id=qi.offering_id,
@@ -214,6 +239,7 @@ class ContractService:
                 quantity=qi.quantity,
                 unit_price=qi.unit_price,
                 billing_model=qi.billing_model,
+                billing_frequency=(qi.terms or {}).get("billing_period"),
             )
             session.add(c_term)
 

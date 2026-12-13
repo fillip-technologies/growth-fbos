@@ -21,6 +21,7 @@ NEW = {
         sa.Column("billing_period", sa.String(10), nullable=True),
         sa.Column("bill_timing", sa.String(10), nullable=True),
         sa.Column("prorate", sa.Boolean(), nullable=True),
+        sa.Column("quotation_line_no", sa.Integer(), nullable=True),
     ],
     "billing_schedule_lines": [
         sa.Column("period_start", sa.Date(), nullable=True),

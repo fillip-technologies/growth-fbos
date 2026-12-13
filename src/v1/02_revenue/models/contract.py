@@ -90,3 +90,5 @@ class ContractPaymentTerm(Base):
     billing_period: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     bill_timing: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     prorate: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    # A recurring term made for a quotation line (O3): that line is what it bills.
+    quotation_line_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

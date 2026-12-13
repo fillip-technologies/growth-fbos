@@ -25,6 +25,8 @@ class PaymentTermInput(BaseModel):
     billing_period: Optional[BillingPeriod] = None
     bill_timing: Optional[BillTiming] = None
     prorate: Optional[bool] = None
+    # Set by the contract for a recurring term it makes for a quotation line (the line it bills).
+    quotation_line_no: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _recurring_terms(self) -> "PaymentTermInput":
@@ -51,6 +53,8 @@ class PaymentTermResponse(BaseModel):
     billing_period: Optional[BillingPeriod] = None
     bill_timing: Optional[BillTiming] = None
     prorate: Optional[bool] = None
+    # A recurring term made for a quotation line: the line it bills.
+    quotation_line_no: Optional[int] = None
 
 
 class ContractCreate(BaseModel):
@@ -58,7 +62,10 @@ class ContractCreate(BaseModel):
     contract_type: Literal["project", "retainer", "time_and_material", "amc"] = "project"
     start_date: date
     end_date: Optional[date] = None
-    payment_terms: List[PaymentTermInput] = Field(..., min_length=1)
+    # How the one-time value is billed (percentages total 100). Each recurring quotation line gets
+    # its own recurring term from the line's terms unless recurring terms are given here; with
+    # only recurring lines no other term is needed.
+    payment_terms: List[PaymentTermInput] = Field(default_factory=list)
     sla_tier: Optional[str] = None
 
 

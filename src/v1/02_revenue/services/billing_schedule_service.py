@@ -6,6 +6,7 @@ per the organization's billing mode. Each line is invoiced on its own when it fa
 milestone is reached), so GST is owed on what is billed now, not on the whole contract.
 """
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
@@ -61,28 +62,47 @@ async def _schedule_response(session: AsyncSession, schedule: BillingSchedule) -
     )
 
 
-async def _contract_items(session: AsyncSession, contract: Contract) -> list[tuple[str, Optional[uuid.UUID], Decimal, Optional[str]]]:
-    """(description, offering, value before tax, tax category) per item: the accepted quotation's, else the contract terms'."""
+@dataclass(frozen=True)
+class _Item:
+    """A contract item: the accepted quotation's line, else the contract term's."""
+
+    description: str
+    offering_id: Optional[uuid.UUID]
+    value: Decimal  # before tax
+    category: Optional[str]
+    line_no: Optional[int] = None
+    recurring: bool = False  # billed by its own recurring fee term
+
+
+async def _contract_items(session: AsyncSession, contract: Contract) -> list[_Item]:
     if contract.accepted_quotation_id:
         quoted = await session.execute(
             select(QuotationItem).where(QuotationItem.quotation_id == contract.accepted_quotation_id).order_by(QuotationItem.line_no)
         )
         items = list(quoted.scalars().all())
         if items:
-            return [(item.description or "", item.offering_id, to_decimal(item.net_price), item.tax_category_code) for item in items]
+            return [
+                _Item(item.description or "", item.offering_id, to_decimal(item.net_price), item.tax_category_code,
+                      item.line_no, bool(item.terms))
+                for item in items
+            ]
     terms = await session.execute(select(ContractTerm).where(ContractTerm.contract_id == contract.id))
     return [
-        (term.description or "", term.offering_id, to_decimal(term.quantity) * to_decimal(term.unit_price), None)
+        _Item(term.description or "", term.offering_id, to_decimal(term.quantity) * to_decimal(term.unit_price), None)
         for term in terms.scalars().all()
     ]
 
 
 async def _basis_amount(session: AsyncSession, contract: Contract) -> Decimal:
+    """What the one-time payment terms' percentages are of: the value before tax, less recurring lines."""
+    items = await _contract_items(session, contract)
+    if any(item.recurring for item in items):
+        return sum((item.value for item in items if not item.recurring), ZERO)
     if contract.accepted_quotation_id:
         quote = await session.get(Quotation, contract.accepted_quotation_id)
         if quote is not None:
             return to_decimal(quote.subtotal) - to_decimal(quote.discount_total)
-    return sum((value for _, _, value, _ in await _contract_items(session, contract)), ZERO)
+    return sum((item.value for item in items), ZERO)
 
 
 async def build_schedule(session: AsyncSession, contract: Contract) -> Optional[BillingSchedule]:
@@ -271,8 +291,8 @@ class BillingScheduleService:
             raise ContractNotFoundError(str(schedule.context_id))
         client = await session.get(Client, contract.client_id)
 
-        drafted = await _draft_lines_for(session, org_id, contract, line, schedule.currency)
         term = await session.get(ContractPaymentTerm, line.payment_term_id) if line.payment_term_id else None
+        drafted = await _draft_lines_for(session, org_id, contract, line, schedule.currency, term)
         due_date = date.today() + timedelta(days=term.due_offset_days) if term and term.due_offset_days is not None else None
         invoice = await create_draft(
             session, org_id, user_id, client, drafted, contract_id=contract.id, schedule_line_id=line.id,
@@ -284,13 +304,23 @@ class BillingScheduleService:
         return invoice
 
 
+def _items_billed_by(items: list[_Item], term: Optional[ContractPaymentTerm]) -> list[_Item]:
+    """A recurring fee bills its own quotation line; any other term the one-time lines."""
+    if term is not None and term.trigger_type == "recurring":
+        return [item for item in items if term.quotation_line_no is not None and item.line_no == term.quotation_line_no]
+    if any(item.recurring for item in items):
+        return [item for item in items if not item.recurring]
+    return items
+
+
 async def _draft_lines_for(
-    session: AsyncSession, org_id: uuid.UUID, contract: Contract, line: BillingScheduleLine, currency: str
+    session: AsyncSession, org_id: uuid.UUID, contract: Contract, line: BillingScheduleLine, currency: str,
+    term: Optional[ContractPaymentTerm] = None,
 ) -> list[DraftLine]:
-    items = await _contract_items(session, contract)
-    total = sum((value for _, _, value, _ in items), ZERO)
+    items = _items_billed_by(await _contract_items(session, contract), term)
+    total = sum((item.value for item in items), ZERO)
     amount = to_decimal(line.amount)
-    offering_ids = {offering_id for _, offering_id, _, _ in items if offering_id}
+    offering_ids = {item.offering_id for item in items if item.offering_id}
     offerings = {
         offering.id: offering
         for offering in (await session.execute(
@@ -304,7 +334,8 @@ async def _draft_lines_for(
 
     drafted: list[DraftLine] = []
     billed = ZERO
-    for position, (description, offering_id, value, category) in enumerate(items, start=1):
+    for position, item in enumerate(items, start=1):
+        description, offering_id, value, category = item.description, item.offering_id, item.value, item.category
         is_last = position == len(items)
         portion = amount - billed if is_last else round_money(amount * value / total, currency)
         billed += portion
