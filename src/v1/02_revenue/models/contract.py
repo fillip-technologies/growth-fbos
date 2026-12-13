@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -84,3 +84,9 @@ class ContractPaymentTerm(Base):
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     due_offset_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A recurring term ("recurring"): `amount` every calendar period (month / quarter / year) for as
+    # long as the contract runs, billed at the period's start (advance) or after it (arrears); a
+    # part period is billed for its days unless `prorate` is false.
+    billing_period: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    bill_timing: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    prorate: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)

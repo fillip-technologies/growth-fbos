@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ContractNotFoundError, InvalidStateTransitionError
 from finance import policies
-from finance.billing.strategies import ContractFacts, TermFacts, plan_schedule
+from finance.billing.strategies import ContractFacts, TermFacts, plan_recurring, plan_schedule
 from finance.errors import FinanceConflictError, FinanceNotFoundError
 from finance.money import ZERO, as_float, round_money, to_decimal
 from models.billing import BillingSchedule, BillingScheduleLine
@@ -45,7 +45,7 @@ def _line_response(line: BillingScheduleLine, currency: str, today: date) -> Bil
         amount=Money(amount=as_float(to_decimal(line.amount)), currency=currency),
         percent=as_float(to_decimal(line.percent)) if line.percent is not None else None,
         description=line.description, status=line.status, billable=_billable(line, today), invoice_id=line.invoice_id,
-        version=line.version,
+        version=line.version, period_start=line.period_start, period_end=line.period_end,
     )
 
 
@@ -95,18 +95,9 @@ async def build_schedule(session: AsyncSession, contract: Contract) -> Optional[
         return None
 
     basis = await _basis_amount(session, contract)
-    term_rows = await session.execute(select(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract.id))
-    terms = [
-        TermFacts(
-            id=term.id, seq=term.seq, trigger_type=term.trigger_type, milestone_code=term.milestone_code,
-            percent=to_decimal(term.percent) if term.percent is not None else None,
-            amount=to_decimal(term.amount) if term.amount is not None else None,
-            due_offset_days=term.due_offset_days, end_date=term.end_date, description=term.description,
-        )
-        for term in term_rows.scalars().all()
-    ]
+    terms = await _term_facts(session, contract.id)
     planned = plan_schedule(
-        ContractFacts(contract.start_date, contract.end_date, basis, contract.currency),
+        ContractFacts(contract.start_date, contract.end_date, basis, contract.currency, plan_through=plan_through(date.today())),
         terms,
         upfront=policies.bills_everything_upfront(settings),
     )
@@ -120,12 +111,75 @@ async def build_schedule(session: AsyncSession, contract: Contract) -> Optional[
         BillingScheduleLine(
             schedule_id=schedule.id, seq=line.seq, milestone_type=line.milestone_type, milestone_code=line.milestone_code,
             due_date=line.due_date, amount=line.amount, percent=line.percent, description=line.description,
-            payment_term_id=line.payment_term_id, status="planned",
+            payment_term_id=line.payment_term_id, status="planned", period_start=line.period_start, period_end=line.period_end,
         )
         for line in planned
     ])
     await session.flush()
     return schedule
+
+
+def plan_through(today: date) -> date:
+    """Recurring fees are planned through the end of next month: this period's line and the next."""
+    following = date(today.year + (today.month + 1) // 12, (today.month + 1) % 12 + 1, 1)
+    return following - timedelta(days=1)
+
+
+async def _term_facts(session: AsyncSession, contract_id: uuid.UUID) -> list[TermFacts]:
+    rows = await session.execute(select(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract_id))
+    return [
+        TermFacts(
+            id=term.id, seq=term.seq, trigger_type=term.trigger_type, milestone_code=term.milestone_code,
+            percent=to_decimal(term.percent) if term.percent is not None else None,
+            amount=to_decimal(term.amount) if term.amount is not None else None,
+            due_offset_days=term.due_offset_days, end_date=term.end_date, description=term.description,
+            billing_period=term.billing_period, bill_timing=term.bill_timing, prorate=term.prorate,
+        )
+        for term in rows.scalars().all()
+    ]
+
+
+RUNNING_CONTRACTS = ("active",)
+
+
+async def extend_recurring_lines(session: AsyncSession, today: date) -> int:
+    """Adds the lines recurring terms have come to (through next month), for running contracts.
+    Each period is billed once: a line already made for a term's period is never made again."""
+    rows = await session.execute(
+        select(BillingSchedule, Contract)
+        .join(Contract, Contract.id == BillingSchedule.context_id)
+        .join(ContractPaymentTerm, ContractPaymentTerm.contract_id == Contract.id)
+        .where(
+            BillingSchedule.status == "active",
+            Contract.status.in_(RUNNING_CONTRACTS),
+            ContractPaymentTerm.trigger_type == "recurring",
+        )
+        .distinct()
+    )
+    added = 0
+    through = plan_through(today)
+    for schedule, contract in rows.all():
+        recurring = [term for term in await _term_facts(session, contract.id) if term.trigger_type == "recurring"]
+        existing = (await session.execute(
+            select(BillingScheduleLine).where(BillingScheduleLine.schedule_id == schedule.id)
+        )).scalars().all()
+        made = {(line.payment_term_id, line.period_start) for line in existing if line.period_start is not None}
+        seq = max((line.seq for line in existing), default=0)
+        facts = ContractFacts(contract.start_date, contract.end_date, ZERO, contract.currency, plan_through=through)
+        for term in recurring:
+            for line in plan_recurring(facts, term):
+                if (line.payment_term_id, line.period_start) in made:
+                    continue
+                seq += 1
+                session.add(BillingScheduleLine(
+                    schedule_id=schedule.id, seq=seq, milestone_type=line.milestone_type, milestone_code=line.milestone_code,
+                    due_date=line.due_date, amount=line.amount, percent=None, description=line.description,
+                    payment_term_id=line.payment_term_id, status="planned", period_start=line.period_start,
+                    period_end=line.period_end,
+                ))
+                added += 1
+    await session.flush()
+    return added
 
 
 class BillingScheduleService:

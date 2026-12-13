@@ -23,6 +23,9 @@ class BillingScheduleLineResponse(BaseModel):
     billable: bool
     invoice_id: Optional[uuid.UUID] = None
     version: int
+    # The service period a recurring term's line bills.
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
 
 
 class BillingScheduleResponse(BaseModel):

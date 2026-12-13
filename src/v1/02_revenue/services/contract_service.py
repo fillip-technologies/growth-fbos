@@ -93,6 +93,9 @@ def format_contract_response(
             percent=float(pt.percent) if pt.percent is not None else None,
             amount=Money(amount=float(pt.amount), currency=contract.currency) if pt.amount is not None else None,
             due_offset_days=pt.due_offset_days or 15,
+            billing_period=pt.billing_period,
+            bill_timing=pt.bill_timing,
+            prorate=pt.prorate,
         )
         for pt in terms
     ]
@@ -192,6 +195,9 @@ class ContractService:
                 percent=pt.percent,
                 amount=pt.amount.amount if pt.amount else None,
                 due_offset_days=pt.due_offset_days,
+                billing_period=pt.billing_period,
+                bill_timing=pt.bill_timing,
+                prorate=pt.prorate,
             )
             session.add(c_pt)
             persisted_terms.append(c_pt)

@@ -52,6 +52,9 @@ class BillingScheduleLine(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     percent: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 4), nullable=True)
     payment_term_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # The service period a recurring term's line bills (null for any other line).
+    period_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    period_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     # planned → ready (milestone reached, or its date came) → invoiced; or cancelled
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="planned", index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
