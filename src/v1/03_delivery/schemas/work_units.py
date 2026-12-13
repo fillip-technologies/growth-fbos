@@ -134,7 +134,8 @@ class WorkUnitCreate(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
     manager_user_id: uuid.UUID
     planned_start: date
-    planned_end: date
+    # Required, except for an ongoing project (a type of category "retainer"), which has none.
+    planned_end: Optional[date] = None
     priority: Optional[WorkUnitPriority] = "medium"
     billable: Optional[bool] = True
     attributes: Optional[dict] = None
@@ -157,6 +158,7 @@ class WorkUnitUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     objective: Optional[str] = None
     manager_user_id: Optional[uuid.UUID] = None
+    # An explicit null clears it, only on an ongoing project.
     planned_end: Optional[date] = None
     priority: Optional[WorkUnitPriority] = None
     attributes: Optional[dict] = None
@@ -200,7 +202,9 @@ class WorkUnitResponse(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
     manager: UserRef
     planned_start: date
-    planned_end: date
+    # None for an ongoing project (a retainer): it has no due date.
+    planned_end: Optional[date] = None
+    ongoing: bool = False
     actual_start: Optional[date] = None
     actual_end: Optional[date] = None
     billable: bool

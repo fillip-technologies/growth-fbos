@@ -23,6 +23,7 @@ from schemas.business_summary import (
     ProjectCounts,
     Workload,
 )
+from services.ongoing import late_project
 from services.stats import RUNNING_PROJECT_STATUSES
 from services.tasks import _OPEN_TASK_STATUSES
 
@@ -123,7 +124,7 @@ def _round(amount: Decimal) -> float:
 
 
 async def _project_counts(session: AsyncSession, org_id: uuid.UUID, today: date) -> ProjectCounts:
-    late = and_(WorkUnit.planned_end.is_not(None), WorkUnit.planned_end < today)
+    late = late_project(WorkUnit.planned_end, WorkUnit.work_unit_type_id, today)
     running, at_risk, late_count = (
         await session.execute(
             select(

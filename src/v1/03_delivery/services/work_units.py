@@ -103,6 +103,7 @@ from schemas.work_units import (
     WorkUnitUpdate,
 )
 from services.codes import next_change_request_no, next_work_unit_code
+from services.ongoing import is_ongoing_type
 from services.pagination import paginate
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import own_tasks, task_type_by_code
@@ -489,6 +490,7 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
                 manager=user_ref(work_unit.manager_user_id),
                 planned_start=work_unit.planned_start,
                 planned_end=work_unit.planned_end,
+                ongoing=is_ongoing_type(unit_types[work_unit.work_unit_type_id]),
                 actual_start=work_unit.actual_start,
                 actual_end=work_unit.actual_end,
                 billable=work_unit.billable,
@@ -675,6 +677,8 @@ async def _new_work_unit(
     client_id = data.client_id or (parent.client_id if parent else None)
     if unit_type.requires_client and client_id is None:
         raise ClientRequiredError()
+    if data.planned_end is None and not is_ongoing_type(unit_type):
+        raise ValidationFailedError("planned_end", "A due date is needed, except for an ongoing project")
 
     work_unit = WorkUnit(
         organization_id=org_id,
@@ -796,6 +800,10 @@ def _template_date(value) -> Optional[date]:
         return None
 
 
+# How far after its start an ongoing project's templated milestone may be placed (ten years).
+_ONGOING_MILESTONE_HORIZON_DAYS = 3650
+
+
 def _templated_milestone_date(item: dict, work_unit: WorkUnit) -> date:
     """When a templated milestone is planned: its own fixed date; else `offset_days` after the
     project starts, never after it is due; else the project's due date. An offset that isn't a
@@ -804,10 +812,12 @@ def _templated_milestone_date(item: dict, work_unit: WorkUnit) -> date:
     if fixed:
         return fixed
     offset = item.get("offset_days")
+    # An ongoing project has no due date: its milestones are placed from its start only.
+    last_day = work_unit.planned_end or work_unit.planned_start + timedelta(days=_ONGOING_MILESTONE_HORIZON_DAYS)
     if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0:
         # Capped before adding, so a huge offset can't overflow the date.
-        return work_unit.planned_start + timedelta(days=min(offset, (work_unit.planned_end - work_unit.planned_start).days))
-    return work_unit.planned_end
+        return work_unit.planned_start + timedelta(days=min(offset, (last_day - work_unit.planned_start).days))
+    return work_unit.planned_end or work_unit.planned_start
 
 
 def own_work_units(org_id: uuid.UUID, user_id: uuid.UUID, unit=WorkUnit) -> ColumnElement[bool]:
@@ -917,6 +927,9 @@ async def update_work_unit(
     work_unit = await _get_work_unit(session, org_id, work_unit_id)
     _check_if_match(if_match, work_unit.version)
 
+    clear_due_date = "planned_end" in data.model_fields_set and data.planned_end is None
+    if clear_due_date and not is_ongoing_type(await session.get(WorkUnitType, work_unit.work_unit_type_id)):
+        raise ValidationFailedError("planned_end", "Only an ongoing project can be without a due date")
     if data.planned_end is not None and work_unit.status not in ("draft", "planned"):
         raise BaselineChangeRequiresCrError()
 
@@ -926,7 +939,7 @@ async def update_work_unit(
         work_unit.objective = data.objective
     if data.manager_user_id is not None:
         work_unit.manager_user_id = data.manager_user_id
-    if data.planned_end is not None:
+    if data.planned_end is not None or clear_due_date:
         work_unit.planned_end = data.planned_end
     if data.priority is not None:
         work_unit.priority = data.priority

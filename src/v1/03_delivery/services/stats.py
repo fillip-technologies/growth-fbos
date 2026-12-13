@@ -29,6 +29,7 @@ from schemas.stats import (
     WeekMinutes,
     WhoseTime,
 )
+from services.ongoing import late_project
 from services.task_profiles import as_utc
 from services.tasks import (
     _OPEN_TASK_STATUSES,
@@ -288,14 +289,18 @@ async def project_stats(
         await session.execute(
             select(
                 func.avg(projects.c.progress_pct),
-                func.sum(case((and_(projects.c.planned_end.is_not(None), projects.c.planned_end < today), 1), else_=0)),
+                func.sum(case((late_project(projects.c.planned_end, projects.c.work_unit_type_id, today), 1), else_=0)),
             ).where(running)
         )
     ).one()
     attention_rows = (
         await session.execute(
             select(projects)
-            .where(running, (projects.c.health.in_(("red", "amber"))) | (projects.c.planned_end < today))
+            .where(
+                running,
+                projects.c.health.in_(("red", "amber"))
+                | late_project(projects.c.planned_end, projects.c.work_unit_type_id, today),
+            )
             .order_by(
                 case((projects.c.health == "red", 0), (projects.c.health == "amber", 1), else_=2),
                 projects.c.planned_end.is_(None),
@@ -316,7 +321,7 @@ async def project_stats(
                 func.sum(case((and_(team_running, team_work.c.health == "green"), 1), else_=0)),
                 func.sum(case((and_(team_running, team_work.c.health == "amber"), 1), else_=0)),
                 func.sum(case((and_(team_running, team_work.c.health == "red"), 1), else_=0)),
-                func.sum(case((and_(team_running, team_work.c.planned_end.is_not(None), team_work.c.planned_end < today), 1), else_=0)),
+                func.sum(case((and_(team_running, late_project(team_work.c.planned_end, team_work.c.work_unit_type_id, today)), 1), else_=0)),
             ).group_by(team_work.c.owning_unit_id)
         )
     ).all()
