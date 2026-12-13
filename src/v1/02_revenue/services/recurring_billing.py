@@ -10,20 +10,22 @@ where the live service runs only).
 import asyncio
 from datetime import date
 import logging
+from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.session import async_session_factory
 from services.billing_schedule_service import draft_due_fees, extend_recurring_lines
+from services.delivery_client import DeliveryClient
 
 logger = logging.getLogger("revenue.recurring_billing")
 
 
-async def extend_once(today: date) -> int:
+async def extend_once(today: date, delivery: Optional[DeliveryClient] = None) -> int:
     try:
         async with async_session_factory() as session:
             added = await extend_recurring_lines(session, today)
-            drafted = await draft_due_fees(session, today)
+            drafted = await draft_due_fees(session, today, delivery)
             await session.commit()
     except SQLAlchemyError as exc:
         logger.warning("Recurring fee lines not made: %s", exc)
@@ -33,9 +35,9 @@ async def extend_once(today: date) -> int:
     return added
 
 
-async def run_loop(interval_seconds: int) -> None:
+async def run_loop(interval_seconds: int, delivery: Optional[DeliveryClient] = None) -> None:
     while True:
-        await extend_once(date.today())
+        await extend_once(date.today(), delivery)
         await asyncio.sleep(interval_seconds)
 
 
@@ -44,7 +46,7 @@ def _report_stopped(task: asyncio.Task) -> None:
         logger.error("Recurring billing stopped", exc_info=task.exception())
 
 
-def start_loop(interval_seconds: int) -> asyncio.Task:
-    task = asyncio.get_running_loop().create_task(run_loop(interval_seconds))
+def start_loop(interval_seconds: int, delivery: Optional[DeliveryClient] = None) -> asyncio.Task:
+    task = asyncio.get_running_loop().create_task(run_loop(interval_seconds, delivery))
     task.add_done_callback(_report_stopped)
     return task

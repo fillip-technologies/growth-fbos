@@ -19,7 +19,14 @@ import logging
 
 from exceptions import ContractNotFoundError, InvalidStateTransitionError, RevenueServiceError
 from finance import policies
-from finance.billing.strategies import ContractFacts, TermFacts, plan_recurring, plan_schedule
+from finance.billing.strategies import (
+    SPEND_FEES,
+    ContractFacts,
+    TermFacts,
+    plan_recurring,
+    plan_schedule,
+    spend_fee_amount,
+)
 from finance.errors import FinanceConflictError, FinanceError, FinanceNotFoundError
 from finance.money import ZERO, as_float, round_money, to_decimal
 from models.billing import BillingSchedule, BillingScheduleLine
@@ -30,12 +37,24 @@ from models.quotation import Quotation, QuotationItem
 from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
 from schemas.common import Money
 from schemas.invoice import InvoiceResponse
+from services import campaign_service
+from services.delivery_client import DeliveryClient
 from services.invoice_service import DraftLine, create_draft
 from services.tax_service import DocumentLineSpec, legacy_rate
 from services.versioning import check_version
 
 
 logger = logging.getLogger("revenue.billing_schedules")
+
+
+class NoSpendToBillError(FinanceConflictError):
+    def __init__(self) -> None:
+        super().__init__("NO_SPEND_TO_BILL", "No ad spend we paid was recorded for this period, so there is nothing to bill back.")
+
+
+class SpendNeedsDeliveryError(FinanceConflictError):
+    def __init__(self) -> None:
+        super().__init__("SPEND_LOOKUP_UNAVAILABLE", "This fee is worked out from ad spend, which can't be looked up right now.")
 
 
 def _billable(line: BillingScheduleLine, today: date) -> bool:
@@ -159,9 +178,40 @@ async def _term_facts(session: AsyncSession, contract_id: uuid.UUID) -> list[Ter
             amount=to_decimal(term.amount) if term.amount is not None else None,
             due_offset_days=term.due_offset_days, end_date=term.end_date, description=term.description,
             billing_period=term.billing_period, bill_timing=term.bill_timing, prorate=term.prorate,
+            **_fee_facts(term),
         )
         for term in rows.scalars().all()
     ]
+
+
+def _fee_facts(term: ContractPaymentTerm) -> dict:
+    return {
+        "fee_type": term.fee_type or "fixed",
+        "fee_percent": to_decimal(term.fee_percent) if term.fee_percent is not None else None,
+        "minimum_fee": to_decimal(term.minimum_fee) if term.minimum_fee is not None else None,
+    }
+
+
+def is_spend_fee(term: Optional[ContractPaymentTerm]) -> bool:
+    return term is not None and term.trigger_type == "recurring" and (term.fee_type or "fixed") in SPEND_FEES
+
+
+async def _settle_spend_amount(
+    session: AsyncSession, delivery: Optional[DeliveryClient], contract: Contract, line: BillingScheduleLine,
+    term: ContractPaymentTerm, currency: str,
+) -> Decimal:
+    """A spend-based line's amount from the ad spend on the contract's projects in its period (Q-R21, Q-R23)."""
+    if delivery is None or line.period_start is None or line.period_end is None:
+        raise SpendNeedsDeliveryError()
+    try:
+        project_ids = await delivery.contract_project_ids(contract.organization_id, contract.id)
+    except RevenueServiceError as exc:
+        raise SpendNeedsDeliveryError() from exc
+    client_paid, agency_paid = await campaign_service.spend_between(
+        session, contract.organization_id, project_ids, line.period_start, line.period_end, currency
+    )
+    facts = TermFacts(id=term.id, seq=term.seq, trigger_type=term.trigger_type, **_fee_facts(term))
+    return spend_fee_amount(facts, to_decimal(line.amount), client_paid, agency_paid, currency)
 
 
 RUNNING_CONTRACTS = ("active",)
@@ -283,9 +333,11 @@ class BillingScheduleService:
 
     @staticmethod
     async def bill_line(
-        session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, schedule_id: uuid.UUID, line_id: uuid.UUID
+        session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, schedule_id: uuid.UUID, line_id: uuid.UUID,
+        delivery: Optional[DeliveryClient] = None,
     ) -> InvoiceResponse:
-        """Draft the invoice for one schedule line: the contract's items, scaled to the line's amount."""
+        """Draft the invoice for one schedule line: the contract's items, scaled to the line's amount.
+        A fee worked out from ad spend gets its amount from the period's spend first (B4)."""
         schedule, line = await BillingScheduleService._line(session, org_id, schedule_id, line_id)
         if line.status in ("invoiced", "cancelled"):
             raise FinanceConflictError(
@@ -297,6 +349,15 @@ class BillingScheduleService:
         client = await session.get(Client, contract.client_id)
 
         term = await session.get(ContractPaymentTerm, line.payment_term_id) if line.payment_term_id else None
+        if term is not None and is_spend_fee(term):
+            if line.period_end is not None and line.period_end >= date.today():
+                raise FinanceConflictError(
+                    "SPEND_PERIOD_NOT_OVER", "This fee is worked out from the period's ad spend: bill it once the period is over."
+                )
+            amount = await _settle_spend_amount(session, delivery, contract, line, term, schedule.currency)
+            if amount <= ZERO:
+                raise NoSpendToBillError()
+            line.amount = amount
         drafted = await _draft_lines_for(session, org_id, contract, line, schedule.currency, term)
         due_date = date.today() + timedelta(days=term.due_offset_days) if term and term.due_offset_days is not None else None
         invoice = await create_draft(
@@ -363,14 +424,17 @@ async def _draft_lines_for(
 AUTOMATIC_USER_ID = uuid.UUID(int=0)
 
 
-async def draft_due_fees(session: AsyncSession, today: date) -> int:
+async def draft_due_fees(session: AsyncSession, today: date, delivery: Optional[DeliveryClient] = None) -> int:
     """Drafts the invoice of every ongoing fee line whose billing day has come, for companies with
     `recurring_fee_drafts` on (the default). Only drafts: a person checks and issues them (Q-R6).
-    A line that can't be drafted (no billing address, tax setup) is left billable and tried again."""
+    A line that can't be drafted (no billing address, tax setup) is left billable and tried again.
+    A fee worked out from ad spend waits the company's `spend_wait_days` after its period (Q-R22);
+    with no spend to bill back its line is marked no_spend (Q-R23)."""
     rows = await session.execute(
-        select(BillingScheduleLine, BillingSchedule)
+        select(BillingScheduleLine, BillingSchedule, ContractPaymentTerm)
         .join(BillingSchedule, BillingSchedule.id == BillingScheduleLine.schedule_id)
         .join(Contract, Contract.id == BillingSchedule.context_id)
+        .outerjoin(ContractPaymentTerm, ContractPaymentTerm.id == BillingScheduleLine.payment_term_id)
         .where(
             BillingScheduleLine.milestone_type == "recurring",
             BillingScheduleLine.status == "planned",
@@ -382,18 +446,31 @@ async def draft_due_fees(session: AsyncSession, today: date) -> int:
         .order_by(BillingScheduleLine.due_date)
     )
     drafted = 0
-    wanted: dict[uuid.UUID, bool] = {}
-    for line, schedule in rows.all():
+    wanted: dict[uuid.UUID, Optional[int]] = {}  # organization -> days to wait for spend; None: no drafts
+    for line, schedule, term in rows.all():
         org_id = schedule.organization_id
         if org_id not in wanted:
-            wanted[org_id] = bool((await policies.load_settings(session, org_id)).recurring_fee_drafts)
-        if not wanted[org_id]:
+            settings = await policies.load_settings(session, org_id)
+            wanted[org_id] = int(settings.spend_wait_days or 0) if settings.recurring_fee_drafts else None
+        wait_days = wanted[org_id]
+        if wait_days is None:
             continue
+        if is_spend_fee(term) and line.due_date is not None and line.due_date + timedelta(days=wait_days) > today:
+            continue
+        # A rolled-back attempt expires what it changed: keep the ids, don't read them from the rows.
+        line_id, schedule_id = line.id, schedule.id
         try:
             async with session.begin_nested():
-                await BillingScheduleService.bill_line(session, org_id, AUTOMATIC_USER_ID, schedule.id, line.id)
+                await BillingScheduleService.bill_line(
+                    session, org_id, AUTOMATIC_USER_ID, schedule_id, line_id, delivery=delivery
+                )
+        except NoSpendToBillError:
+            # Nothing was changed before this is raised, so the line is still loaded.
+            line.status = "no_spend"
+            line.version += 1
+            continue
         except (RevenueServiceError, FinanceError) as exc:
-            logger.warning("Ongoing fee line %s not drafted: %s", line.id, getattr(exc, "code", exc))
+            logger.warning("Ongoing fee line %s not drafted: %s", line_id, getattr(exc, "code", exc))
             continue
         drafted += 1
     return drafted

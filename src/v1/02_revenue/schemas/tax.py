@@ -221,6 +221,8 @@ class BillingSettingsResponse(BaseModel):
     subscription_renewal_task_days: int = 15
     # Draft invoices for ongoing fees made on their billing day (never issued or sent by FBOS).
     recurring_fee_drafts: bool = True
+    # Days after its period that a fee worked out from ad spend is drafted.
+    spend_wait_days: int = 3
     version: int
 
 
@@ -237,6 +239,7 @@ class BillingSettingsUpdate(BaseModel):
     ad_campaign_approval_limit: Optional[float] = Field(None, ge=0)
     subscription_renewal_task_days: Optional[int] = Field(None, ge=0, le=90)
     recurring_fee_drafts: Optional[bool] = None
+    spend_wait_days: Optional[int] = Field(None, ge=0, le=31)
 
 
 FinanceSettingsResponse = BillingSettingsResponse

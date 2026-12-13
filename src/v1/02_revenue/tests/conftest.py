@@ -102,6 +102,13 @@ class FakeDelivery:
         self.recorded: list[dict] = []
         self.completed: list[dict] = []
         self.refusal: Optional[Exception] = None
+        # contract id -> the projects made from it (ad spend billed on the contract, B4)
+        self.contract_projects: dict[uuid.UUID, list[uuid.UUID]] = {}
+
+    async def contract_project_ids(self, organization_id, contract_id) -> list[uuid.UUID]:
+        if self.refusal is not None:
+            raise self.refusal
+        return list(self.contract_projects.get(uuid.UUID(str(contract_id)), []))
 
     def _answer(self, title: str, completion: Optional[Completion], task_id: Optional[uuid.UUID] = None) -> CallTasks:
         if self.refusal is not None:

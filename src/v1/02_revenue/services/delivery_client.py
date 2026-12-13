@@ -17,6 +17,7 @@ from services.identity_client import relayed_error
 
 DELIVERY_API = "/api/delivery/v1"
 WORK_UNIT_NAMES_PATH = f"{DELIVERY_API}/internal/work-units/names"
+WORK_UNIT_REFS_PATH = f"{DELIVERY_API}/internal/work-units/refs"
 RECURRING_SYNC_PATH = f"{DELIVERY_API}/internal/recurring-task-rules/sync"
 
 
@@ -104,6 +105,19 @@ class DeliveryClient:
             return {}
         data = response.json().get("data", [])
         return {uuid.UUID(item["id"]): item["name"] for item in data if item.get("id") and item.get("name")}
+
+    async def contract_project_ids(self, organization_id: uuid.UUID, contract_id: uuid.UUID) -> list[uuid.UUID]:
+        """The projects made from a contract. Raises when Delivery can't answer: money is worked out
+        from these, so "none" must never stand in for "unknown"."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        params = {"organization_id": str(organization_id), "contract_id": str(contract_id)}
+        try:
+            response = await self._http.get(WORK_UNIT_REFS_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceUnavailableError() from exc
+        if response.status_code >= 400:
+            raise DeliveryServiceUnavailableError()
+        return [uuid.UUID(item["id"]) for item in response.json().get("data", []) if item.get("id")]
 
     async def sync_subject_recurring_rules(
         self,

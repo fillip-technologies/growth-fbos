@@ -48,6 +48,14 @@ class TermFacts:
     billing_period: Optional[str] = None
     bill_timing: Optional[str] = None
     prorate: Optional[bool] = None
+    # fixed: `amount` per period. Worked out from the period's ad spend when billed (B4):
+    # spend_rebill (the spend we paid) or percent_of_spend (`fee_percent` of it, at least `minimum_fee`).
+    fee_type: str = "fixed"
+    fee_percent: Optional[Decimal] = None
+    minimum_fee: Optional[Decimal] = None
+
+
+SPEND_FEES = ("percent_of_spend", "spend_rebill")
 
 
 @dataclass(frozen=True)
@@ -164,9 +172,17 @@ def period_label(start: date, end: date) -> str:
 
 def plan_recurring(contract: ContractFacts, term: TermFacts) -> list[PlannedLine]:
     """A fee every calendar period for as long as the contract runs (open-ended when it has no end),
-    planned up to `contract.plan_through`. A part first or last period is billed for its days."""
-    if term.amount is None:
+    planned up to `contract.plan_through`. A part first or last period is billed for its days.
+
+    A fee worked out from ad spend is billed after its period, once the spend is known. Until then its
+    line holds what is certain: the minimum fee (cut to the days served), or nothing for spend billed back."""
+    spend_fee = term.fee_type in SPEND_FEES
+    if spend_fee:
+        per_period = term.minimum_fee or ZERO
+    elif term.amount is None:
         raise TaxConfigError("RECURRING_TERM_NEEDS_AMOUNT", f"Payment term {term.seq} repeats, so it needs its fee per period.")
+    else:
+        per_period = term.amount
     months = PERIOD_MONTHS.get(term.billing_period or "month", 1)
     end = term.end_date or contract.end_date
     horizon = min(d for d in (end, contract.plan_through) if d is not None) if (end or contract.plan_through) else contract.start_date
@@ -179,14 +195,31 @@ def plan_recurring(contract: ContractFacts, term: TermFacts) -> list[PlannedLine
         share = Decimal(1)
         if term.prorate is not False and (served_from, served_to) != (period_start, period_end):
             share = Decimal((served_to - served_from).days + 1) / Decimal((period_end - period_start).days + 1)
-        due = period_start if (term.bill_timing or "advance") == "advance" else served_to + timedelta(days=1)
-        due = max(due, contract.start_date)
+        in_advance = (term.bill_timing or "advance") == "advance" and not spend_fee
+        due = max(period_start if in_advance else served_to + timedelta(days=1), contract.start_date)
         lines.append(PlannedLine(
-            seq=term.seq, milestone_type="recurring", due_date=due, amount=round_money(term.amount * share, contract.currency),
-            percent=None, description=term.description or f"Services for {period_label(served_from, served_to)}",
+            seq=term.seq, milestone_type="recurring", due_date=due, amount=round_money(per_period * share, contract.currency),
+            percent=None, description=term.description or _recurring_label(term, period_label(served_from, served_to)),
             milestone_code=term.milestone_code, payment_term_id=term.id, period_start=served_from, period_end=served_to,
         ))
     return lines
+
+
+def _recurring_label(term: TermFacts, period: str) -> str:
+    if term.fee_type == "spend_rebill":
+        return f"Ad spend for {period}"
+    if term.fee_type == "percent_of_spend":
+        return f"Management fee for {period} ({float(term.fee_percent or ZERO):g}% of ad spend)"
+    return f"Services for {period}"
+
+
+def spend_fee_amount(term: TermFacts, minimum: Decimal, client_paid: Decimal, agency_paid: Decimal, currency: str) -> Decimal:
+    """What a spend-based line bills once its period's spend is known. `minimum` is the line's
+    planned amount: the minimum fee already cut to the days served (Q-R23)."""
+    if term.fee_type == "spend_rebill":
+        return round_money(agency_paid, currency)
+    fee = round_money((client_paid + agency_paid) * (term.fee_percent or ZERO) / HUNDRED, currency)
+    return max(fee, minimum)
 
 
 ScheduleStrategy = Callable[[ContractFacts, TermFacts], list[PlannedLine]]

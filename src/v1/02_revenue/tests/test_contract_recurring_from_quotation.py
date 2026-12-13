@@ -8,8 +8,8 @@ import httpx
 import pytest
 
 from tests.test_finance_flow import TODAY, amount, key
-from tests.test_quotation_recurring_lines import _retainer_quote
-from tests.test_sales_flow import BASE, _act
+from tests.test_quotation_recurring_lines import _offering, _retainer_quote
+from tests.test_sales_flow import BASE, _accepted_proposal, _act, _qualified_lead
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,3 +68,23 @@ async def test_one_time_terms_are_still_needed_for_one_time_lines(async_client: 
     made = await _contract(async_client, fake_documents, quote, [])
     assert made.status_code == 422
     assert made.json()["detail"]["code"] == "PAYMENT_TERMS_TOTAL_INVALID"
+
+
+async def test_a_fee_on_ad_spend_carries_to_the_contract(async_client: httpx.AsyncClient, fake_documents):
+    management = await _offering(
+        async_client, 15000, billing_model="recurring", unit="month",
+        fee_type="percent_of_spend", fee_percent=15, minimum_fee={"amount": 15000, "currency": "INR"},
+    )
+    opportunity_id = (await _qualified_lead(async_client))["opportunity"]["id"]
+    await _accepted_proposal(async_client, opportunity_id)
+    quote = await async_client.post(
+        f"{BASE}/opportunities/{opportunity_id}/quotations",
+        json={"valid_until": "2026-12-31", "items": [{"offering_id": management["id"], "quantity": 1}]},
+    )
+    assert quote.status_code == 201, quote.json()
+    made = await _contract(async_client, fake_documents, quote.json(), [])
+    assert made.status_code == 201, made.json()
+    [term] = made.json()["payment_terms"]
+    assert (term["fee_type"], term["fee_percent"], term["minimum_fee"]["amount"], term["bill_timing"], term["amount"]) == (
+        "percent_of_spend", 15, "15000.00", "arrears", None,
+    )

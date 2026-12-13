@@ -99,6 +99,9 @@ def format_contract_response(
             bill_timing=pt.bill_timing,
             prorate=pt.prorate,
             quotation_line_no=pt.quotation_line_no,
+            fee_type=pt.fee_type or "fixed",
+            fee_percent=float(pt.fee_percent) if pt.fee_percent is not None else None,
+            minimum_fee=Money(amount=float(pt.minimum_fee), currency=contract.currency) if pt.minimum_fee is not None else None,
         )
         for pt in terms
     ]
@@ -143,10 +146,15 @@ async def _fulfilment(session: AsyncSession, contract_id: uuid.UUID) -> List[str
 def _recurring_term_for(item: QuotationItem, seq: int, currency: str) -> PaymentTermInput:
     """A recurring quotation line's fee term, from the terms the line copied from its offering (O3)."""
     terms = item.terms or {}
+    fee_type = terms.get("fee_type") or "fixed"
+    minimum = terms.get("minimum_fee") if fee_type == "percent_of_spend" else None
     return PaymentTermInput(
         seq=seq, trigger_type="recurring", amount=Money(amount=float(item.net_price), currency=currency),
         billing_period=terms.get("billing_period") or "month", bill_timing=terms.get("bill_timing") or "advance",
         prorate=terms.get("prorate_first_period", True), quotation_line_no=item.line_no,
+        fee_type=fee_type,
+        fee_percent=terms.get("fee_percent") if fee_type == "percent_of_spend" else None,
+        minimum_fee=Money(amount=float(minimum), currency=currency) if minimum is not None else None,
     )
 
 
@@ -226,6 +234,9 @@ class ContractService:
                 bill_timing=pt.bill_timing,
                 prorate=pt.prorate,
                 quotation_line_no=pt.quotation_line_no,
+                fee_type=pt.fee_type,
+                fee_percent=pt.fee_percent,
+                minimum_fee=pt.minimum_fee.amount if pt.minimum_fee else None,
             )
             session.add(c_pt)
             persisted_terms.append(c_pt)

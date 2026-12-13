@@ -5,11 +5,19 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_idempotency_key, require_permission
+from dependencies import (
+    DatabaseSession,
+    OrgId,
+    UserId,
+    get_delivery_client,
+    require_idempotency_key,
+    require_permission,
+)
 import permissions
 from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
 from schemas.invoice import InvoiceResponse
 from services.billing_schedule_service import BillingScheduleService
+from services.delivery_client import DeliveryClient
 
 router = APIRouter(tags=["billing schedules"])
 
@@ -73,10 +81,13 @@ async def bill_schedule_line(
     user_id: UserId,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    delivery: DeliveryClient = Depends(get_delivery_client),
 ) -> InvoiceResponse:
-    """Draft the invoice for this line. A line is billed once; issuing the draft works out its GST."""
+    """Draft the invoice for this line. A line is billed once; issuing the draft works out its GST.
+    A fee worked out from ad spend is counted from the period's spend now (409 NO_SPEND_TO_BILL
+    when there is none to bill back)."""
     require_idempotency_key(idempotency_key)
-    invoice = await BillingScheduleService.bill_line(session, org_id, user_id, schedule_id, line_id)
+    invoice = await BillingScheduleService.bill_line(session, org_id, user_id, schedule_id, line_id, delivery=delivery)
     await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'
     response.headers["Location"] = f"/api/revenue/v1/invoices/{invoice.id}"

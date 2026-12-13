@@ -92,3 +92,9 @@ class ContractPaymentTerm(Base):
     prorate: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     # A recurring term made for a quotation line (O3): that line is what it bills.
     quotation_line_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # What a recurring term bills (B4): its fixed `amount` (fixed), the ad spend we paid in the
+    # period (spend_rebill), or `fee_percent` of all ad spend in it, at least `minimum_fee`
+    # (percent_of_spend). Spend is that of campaigns on the contract's projects (Q-R21).
+    fee_type: Mapped[str] = mapped_column(String(20), nullable=False, default="fixed", server_default="fixed")
+    fee_percent: Mapped[Optional[float]] = mapped_column(Numeric(8, 4), nullable=True)
+    minimum_fee: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)

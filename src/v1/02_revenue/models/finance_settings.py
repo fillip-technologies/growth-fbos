@@ -63,6 +63,9 @@ class BillingSettings(Base):
     # FBOS makes the draft invoice of an ongoing (recurring) fee on its billing day; a person checks
     # and issues it (Q-R6). Off: the line only becomes billable, as other schedule lines do.
     recurring_fee_drafts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    # A fee worked out from ad spend is drafted this many days after its period ends, so spend
+    # entered or imported late is counted (Q-R22).
+    spend_wait_days: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

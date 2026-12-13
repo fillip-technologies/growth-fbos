@@ -227,24 +227,24 @@ class WorkUnitMembershipsResponse(BaseModel):
 @router.get(
     "/work-units/refs",
     response_model=WorkUnitRefsResponse,
-    summary="Project names and customer IDs for work unit IDs (internal)",
+    summary="Project names and customer IDs for work unit IDs, or for a contract's projects (internal)",
+    description="Revenue asks with `contract_id` for the projects made from a contract (ad spend billed on it, B4).",
 )
 async def list_work_unit_refs(
     session: DatabaseSession,
     organization_id: uuid.UUID = Query(...),
     id: Optional[list[uuid.UUID]] = Query(None),
+    contract_id: Optional[uuid.UUID] = Query(None),
 ) -> WorkUnitRefsResponse:
     wanted = list(dict.fromkeys(id or []))[:200]
-    if not wanted:
+    if not wanted and contract_id is None:
         return WorkUnitRefsResponse(data=[])
-    rows = (
-        await session.execute(
-            select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id).where(
-                WorkUnit.organization_id == organization_id,
-                WorkUnit.id.in_(wanted),
-            )
-        )
-    ).all()
+    query = select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id).where(WorkUnit.organization_id == organization_id)
+    if wanted:
+        query = query.where(WorkUnit.id.in_(wanted))
+    if contract_id is not None:
+        query = query.where(WorkUnit.contract_id == contract_id)
+    rows = (await session.execute(query)).all()
     return WorkUnitRefsResponse(
         data=[WorkUnitRef(id=wu_id, name=wu_name, client_id=client_id) for wu_id, wu_name, client_id in rows]
     )

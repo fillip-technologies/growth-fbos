@@ -3,6 +3,7 @@ from datetime import date, datetime
 from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from finance.billing.strategies import SPEND_FEES
 from schemas.common import Money
 from schemas.customer_email import CustomerEmailSent
 from schemas.opportunity import ClientRef
@@ -10,6 +11,9 @@ from schemas.opportunity import ClientRef
 
 BillingPeriod = Literal["month", "quarter", "year"]
 BillTiming = Literal["advance", "arrears"]
+# fixed: `amount` per period; spend_rebill: the ad spend we paid in the period; percent_of_spend:
+# `fee_percent` of all ad spend in the period, at least `minimum_fee`.
+FeeType = Literal["fixed", "percent_of_spend", "spend_rebill"]
 
 
 class PaymentTermInput(BaseModel):
@@ -27,17 +31,34 @@ class PaymentTermInput(BaseModel):
     prorate: Optional[bool] = None
     # Set by the contract for a recurring term it makes for a quotation line (the line it bills).
     quotation_line_no: Optional[int] = Field(None, ge=1)
+    # Recurring terms only: what the fee is worked out from (default fixed).
+    fee_type: FeeType = "fixed"
+    fee_percent: Optional[float] = Field(None, gt=0, le=100)
+    minimum_fee: Optional[Money] = None
 
     @model_validator(mode="after")
     def _recurring_terms(self) -> "PaymentTermInput":
-        if self.trigger_type == "recurring":
-            if self.amount is None or self.percent is not None:
-                raise ValueError("A recurring term needs its fee per period as an amount, not a percentage")
-            self.billing_period = self.billing_period or "month"
-            self.bill_timing = self.bill_timing or "advance"
-            self.prorate = True if self.prorate is None else self.prorate
-        elif self.billing_period or self.bill_timing or self.prorate is not None:
-            raise ValueError("Only a recurring term has a billing period, timing or proration")
+        if self.trigger_type != "recurring":
+            if self.billing_period or self.bill_timing or self.prorate is not None:
+                raise ValueError("Only a recurring term has a billing period, timing or proration")
+            if self.fee_type != "fixed" or self.fee_percent is not None or self.minimum_fee is not None:
+                raise ValueError("Only a recurring term can be worked out from ad spend")
+            return self
+        if self.percent is not None:
+            raise ValueError("A recurring term needs its fee per period as an amount, not a percentage")
+        if self.fee_type == "fixed" and self.amount is None:
+            raise ValueError("A recurring term needs its fee per period as an amount")
+        if self.fee_type == "percent_of_spend" and self.fee_percent is None:
+            raise ValueError("A fee charged on ad spend needs its percentage (fee_percent)")
+        if self.fee_type != "percent_of_spend" and (self.fee_percent is not None or self.minimum_fee is not None):
+            raise ValueError("Only a fee charged as a percentage of ad spend has fee_percent or minimum_fee")
+        self.billing_period = self.billing_period or "month"
+        self.prorate = True if self.prorate is None else self.prorate
+        if self.fee_type in SPEND_FEES:
+            # A period's spend is known only once it is over.
+            self.amount = None
+            self.bill_timing = "arrears"
+        self.bill_timing = self.bill_timing or "advance"
         return self
 
 
@@ -55,6 +76,9 @@ class PaymentTermResponse(BaseModel):
     prorate: Optional[bool] = None
     # A recurring term made for a quotation line: the line it bills.
     quotation_line_no: Optional[int] = None
+    fee_type: FeeType = "fixed"
+    fee_percent: Optional[float] = None
+    minimum_fee: Optional[Money] = None
 
 
 class ContractCreate(BaseModel):

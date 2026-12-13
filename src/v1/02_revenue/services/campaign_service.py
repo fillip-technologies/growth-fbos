@@ -711,6 +711,34 @@ async def monthly_spend(
     return MonthlySpendResponse(from_month=start.strftime("%Y-%m"), to_month=end.strftime("%Y-%m"), months=months)
 
 
+async def spend_between(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    project_ids: list[uuid.UUID],
+    start: date,
+    end: date,
+    currency: str,
+) -> tuple[Decimal, Decimal]:
+    """Ad spend on these projects' campaigns from `start` to `end` in `currency`: (paid by the
+    customer, paid by us). Campaigns in another currency are not counted."""
+    if not project_ids:
+        return Decimal("0"), Decimal("0")
+    rows = await session.execute(
+        select(AdCampaign.spend_paid_by, func.coalesce(func.sum(AdCampaignDaily.spend), 0))
+        .join(AdCampaignDaily, AdCampaignDaily.campaign_id == AdCampaign.id)
+        .where(
+            AdCampaign.organization_id == org_id,
+            AdCampaign.project_id.in_(project_ids),
+            AdCampaign.currency == currency.upper(),
+            AdCampaignDaily.metric_date >= start,
+            AdCampaignDaily.metric_date <= end,
+        )
+        .group_by(AdCampaign.spend_paid_by)
+    )
+    paid = {paid_by: Decimal(str(total or 0)) for paid_by, total in rows.all()}
+    return paid.get("client", Decimal("0")), paid.get("agency", Decimal("0"))
+
+
 async def list_daily_results(
     session: AsyncSession,
     org_id: uuid.UUID,

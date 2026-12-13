@@ -68,7 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         recurring_billing_task = None
         if settings.recurring_billing_interval_seconds > 0:
-            recurring_billing_task = start_recurring_billing(settings.recurring_billing_interval_seconds)
+            recurring_billing_task = start_recurring_billing(settings.recurring_billing_interval_seconds, app.state.delivery_client)
         task_outbox_task = None
         if settings.task_outbox_worker_enabled and settings.delivery_service_url:
             task_outbox_task = start_task_outbox_loop(
