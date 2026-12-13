@@ -140,6 +140,13 @@ class OfferingNotFoundError(RevenueServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "OFFERING_NOT_FOUND", message)
 
 
+class OfferingTermsInvalidError(RevenueServiceError):
+    """422: An offering's selling terms don't fit together (e.g. a billing period on a one-time offering)."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "OFFERING_TERMS_INVALID", message, meta={"field": field})
+
+
 class LeadNotFoundError(RevenueServiceError):
     """404: Lead not found."""
 
