@@ -70,6 +70,15 @@ AUTOMATIC_TASK_CATALOG: list[dict[str, Any]] = [
         "default_assignee_rule": {"type": "record_owner"},
     },
     {
+        "key": "revenue.client_service.renewal",
+        "area": "Sales",
+        "label": "Renew a client subscription",
+        "description": "Created ahead of a client subscription's renewal date; closes when the date moves on or the subscription ends.",
+        "default_due_in_days": 8,
+        "default_assignee_label": "Customer owner",
+        "default_assignee_rule": {"type": "record_owner"},
+    },
+    {
         "key": "identity.user.invited",
         "area": "Hiring & people",
         "label": "Make sure invited person joins",

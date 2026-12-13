@@ -56,6 +56,10 @@ class BillingSettings(Base):
     ad_campaign_approval_limit: Mapped[Optional[Decimal]] = mapped_column(
         Numeric(15, 2), nullable=True, default=None
     )
+    # Days before a client subscription's renewal date that its renewal task appears; 0 = no task.
+    subscription_renewal_task_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=15, server_default="15"
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

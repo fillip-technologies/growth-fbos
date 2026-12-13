@@ -217,6 +217,8 @@ class BillingSettingsResponse(BaseModel):
     quotation_approval_discount_pct: float = 10.0
     # Budget limit above which launching or raising a campaign's budget requires approval.
     ad_campaign_approval_limit: Optional[float] = None
+    # Days before a client subscription's renewal date that its renewal task appears; 0 = no task.
+    subscription_renewal_task_days: int = 15
     version: int
 
 
@@ -231,6 +233,7 @@ class BillingSettingsUpdate(BaseModel):
     deductee_type: Optional[str] = Field(None, max_length=40)
     quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
     ad_campaign_approval_limit: Optional[float] = Field(None, ge=0)
+    subscription_renewal_task_days: Optional[int] = Field(None, ge=0, le=90)
 
 
 FinanceSettingsResponse = BillingSettingsResponse

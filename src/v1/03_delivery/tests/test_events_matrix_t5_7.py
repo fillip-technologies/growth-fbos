@@ -33,6 +33,7 @@ EVENT_MATRIX: list[tuple[str, str, str, list[dict]]] = [
     ("revenue.quotation.accepted", "revenue.quotation", "contract_created", []),
     ("revenue.contract.sent", "revenue.contract", "signed", []),
     ("revenue.contract.renewal", "revenue.contract", "renewed", []),
+    ("revenue.client_service.renewal", "revenue.client_service", "renewal_date_moved", []),
     ("identity.user.invited", "identity.user", "accepted", []),
     ("people.opening.opened", "people.requisition", "filled", []),
     ("people.interview.scheduled", "people.interview", "scorecard_submitted", []),
@@ -208,3 +209,12 @@ async def test_w5_event_idempotent_close_toggle_and_outage_recovery(
             )
         )
     ).scalar_one() == 1
+
+
+@pytest.mark.asyncio
+async def test_settings_list_client_subscription_renewal(async_client):
+    """S-4: companies can see and switch the client subscription renewal task."""
+    cur = await ok(await async_client.get(f"{BASE}/settings"))
+    item = next(i for i in cur["automatic_task_catalog"] if i["key"] == "revenue.client_service.renewal")
+    assert (item["label"], item["default_due_in_days"]) == ("Renew a client subscription", 8)
+    assert cur["automatic_tasks"]["revenue.client_service.renewal"]["enabled"] is True
