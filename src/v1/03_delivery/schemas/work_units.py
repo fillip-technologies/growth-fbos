@@ -260,6 +260,16 @@ class PeriodTaskCounts(BaseModel):
     carried_over: int = 0
 
 
+class PeriodRuleCounts(BaseModel):
+    """One repeating rule in a month: `done` of the `made` tasks, out of the `expected` ("9 of 12 posts")."""
+
+    rule_id: uuid.UUID
+    title: str
+    done: int = 0
+    made: int = 0
+    expected: int = 0
+
+
 class PeriodResponse(BaseModel):
     """One calendar month of an ongoing project."""
 
@@ -271,6 +281,7 @@ class PeriodResponse(BaseModel):
     status: Literal["open", "closed"]
     closed_at: Optional[datetime] = None
     tasks: PeriodTaskCounts
+    rules: list[PeriodRuleCounts] = Field(default_factory=list)
 
 
 class ProgressResponse(BaseModel):

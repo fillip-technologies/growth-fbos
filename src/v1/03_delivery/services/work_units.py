@@ -106,7 +106,8 @@ from schemas.work_units import (
 from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type
 from services.pagination import paginate
-from services.periods import list_periods, require_no_missed_tasks
+from services.period_summary import list_periods
+from services.periods import require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2

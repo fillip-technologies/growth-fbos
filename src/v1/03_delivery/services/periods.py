@@ -9,6 +9,8 @@ Months of ongoing projects (models/work_unit.py `WorkUnitPeriod`).
   carried over into the next.
 - `require_no_missed_tasks` is what completing an ongoing project needs instead of every
   milestone done: no task left open from a month that is over.
+
+How each month went is read by services/period_summary.py.
 """
 from calendar import monthrange
 from datetime import date, datetime, timezone
@@ -16,7 +18,7 @@ import logging
 from typing import Optional
 import uuid
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -24,7 +26,6 @@ from exceptions import WorkUnitHasOpenItemsError
 from models.task import Task
 from models.work_unit import WorkUnit, WorkUnitPeriod
 from models.work_unit_template import WorkUnitType
-from schemas.work_units import PeriodResponse, PeriodTaskCounts
 from services.ongoing import is_ongoing_type, ongoing_type_ids
 
 logger = logging.getLogger("delivery.periods")
@@ -143,70 +144,3 @@ async def require_no_missed_tasks(session: AsyncSession, work_unit_id: uuid.UUID
     )
     if missed is not None:
         raise WorkUnitHasOpenItemsError()
-
-
-async def list_periods(session: AsyncSession, work_unit: WorkUnit, limit: int) -> list[PeriodResponse]:
-    """The project's months, newest first, with how their tasks went."""
-    periods = (
-        await session.execute(
-            select(WorkUnitPeriod)
-            .where(WorkUnitPeriod.work_unit_id == work_unit.id)
-            .order_by(WorkUnitPeriod.month.desc())
-            .limit(limit)
-        )
-    ).scalars().all()
-    if not periods:
-        return []
-
-    is_open = Task.status.notin_(FINISHED_TASK_STATUSES)
-    counts = {
-        period_id: (int(total), int(done or 0), int(cancelled or 0))
-        for period_id, total, done, cancelled in (
-            await session.execute(
-                select(
-                    Task.period_id,
-                    func.count(),
-                    func.sum(case((Task.status == "done", 1), else_=0)),
-                    func.sum(case((Task.status == "cancelled", 1), else_=0)),
-                )
-                .where(Task.period_id.in_([p.id for p in periods]))
-                .group_by(Task.period_id)
-            )
-        ).all()
-    }
-    # Still open from months that are over: carried into whichever period is open now.
-    carried_over = int(
-        await session.scalar(
-            select(func.count())
-            .select_from(Task)
-            .join(WorkUnitPeriod, WorkUnitPeriod.id == Task.period_id)
-            .where(Task.work_unit_id == work_unit.id, is_open, WorkUnitPeriod.status == "closed")
-        )
-        or 0
-    )
-
-    responses = []
-    for period in periods:
-        total, done, cancelled = counts.get(period.id, (0, 0, 0))
-        still_open = total - done - cancelled
-        closed = period.status == "closed"
-        responses.append(
-            PeriodResponse(
-                id=period.id,
-                month=period.month,
-                label=period.month.strftime("%B %Y"),
-                starts_on=period.starts_on,
-                ends_on=period.ends_on,
-                status=period.status,
-                closed_at=period.closed_at,
-                tasks=PeriodTaskCounts(
-                    total=total,
-                    done=done,
-                    cancelled=cancelled,
-                    open=0 if closed else still_open,
-                    missed=still_open if closed else 0,
-                    carried_over=0 if closed else carried_over,
-                ),
-            )
-        )
-    return responses

@@ -186,3 +186,31 @@ async def test_completing_an_ongoing_project_needs_no_missed_task_only(async_cli
 async def test_a_normal_project_has_no_months(async_client, db_session):
     project = await _project(async_client, db_session, ongoing=False)
     assert await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods")) == []
+
+
+async def test_each_rule_shows_done_of_expected_for_the_month(async_client, db_session, sessions, people):
+    from services.period_summary import list_periods
+
+    await _template(db_session)
+    project = await _project(async_client, db_session)
+    rule = await _rule(async_client, project)
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 10, 20, 4, 0))  # October's only date (starts the 15th)
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 1, 4, 0))
+    october_task, november_task = await _tasks(sessions)
+    await db_session.execute(update(Task).where(Task.id == november_task.id).values(status="done"))
+    await db_session.commit()
+    await sync_periods(sessions, today=date(2026, 11, 2))
+
+    async with sessions() as session:
+        work_unit = await session.get(WorkUnit, uuid.UUID(project["id"]))
+        november, october = await list_periods(session, work_unit, 12, now=utc(2026, 11, 2, 0, 0))
+        work_unit.status = "on_hold"
+        on_hold, _ = await list_periods(session, work_unit, 12, now=utc(2026, 11, 2, 0, 0))
+
+    # November: the 1st is done, the 20th is still to come.
+    assert [(r.rule_id, r.title, r.done, r.made, r.expected) for r in november.rules] == [
+        (uuid.UUID(rule["id"]), "Instagram post", 1, 1, 2)
+    ]
+    # October is over: expected is what was made.
+    assert [(r.done, r.made, r.expected) for r in october.rules] == [(0, 1, 1)]
+    assert [(r.made, r.expected) for r in on_hold.rules] == [(1, 1)]
