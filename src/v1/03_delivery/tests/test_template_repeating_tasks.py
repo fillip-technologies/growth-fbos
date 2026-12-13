@@ -18,6 +18,7 @@ import services.recurring as recurring
 from tests.conftest import TEST_ORG_ID
 from tests.test_project_periods import _rule, _template, sessions  # noqa: F401  (sessions is a fixture)
 from tests.test_smoke import BASE, create_project, ok
+from tests.test_template_installs import cards, project_of, template
 from tests.test_template_structure import PLAN, new_template, save
 
 pytestmark = pytest.mark.asyncio
@@ -130,3 +131,98 @@ async def test_a_column_is_numbered_afresh_when_its_keys_grow_long(async_client,
         await _put_at_end_of_column(session, second, milestone.id, column.id)
         assert len(second.board_rank) <= 64
         assert first.board_rank < second.board_rank
+
+
+# --- Installing (A7) -----------------------------------------------------------------------
+
+WEEKLY_UPDATE = {"rrule": "FREQ=WEEKLY;BYDAY=FR", "due_in_days": 1}
+# The discovery milestone starts on Monday 2 March 2026 and is due on the 12th: a repeat that
+# stops with it has one Friday, the 6th.
+
+
+def repeating_plan() -> dict:
+    return with_repeat(without_dependencies(PLAN), "brief", WEEKLY_UPDATE)
+
+
+async def test_the_preview_shows_a_repeating_task_and_its_next_dates(async_client, people):
+    team = uuid.uuid4()
+    await template(async_client, "SITE", team, plan=repeating_plan())
+    project = await project_of(async_client, team)
+
+    preview = await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs/preview", json={"template_code": "SITE"}))
+
+    brief = preview["milestones"][0]["tasks"][0]
+    assert brief["repeat"]["rrule"] == "FREQ=WEEKLY;BYDAY=FR"
+    assert [d[:10] for d in brief["next_dates"]] == ["2026-03-06"]  # the milestone is due on the 12th
+    assert brief["repeat_ends_at"].startswith("2026-03-12T23:59:59")
+    assert brief["start_at"].startswith("2026-03-06")
+    assert brief["repeat_summary"]
+    assert preview["milestones"][0]["tasks"][1]["repeat"] is None
+
+
+async def test_installing_makes_a_rule_on_the_board_instead_of_a_task(async_client, db_session, sessions, people):
+    team = uuid.uuid4()
+    await template(async_client, "SITE", team, plan=repeating_plan())
+    project = await project_of(async_client, team)
+
+    plan = await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs", json={"template_code": "SITE"}), 201)
+
+    assert "Write the brief" not in cards(plan)
+    rules = (await ok(await async_client.get(f"{BASE}/recurring-task-rules", params={"subject_id": project["id"]})))["data"]
+    [rule] = rules
+    assert (rule["source"]["type"], rule["source"]["label"]) == ("delivery.template_task", "Site")
+    assert rule["next_run_at"].startswith("2026-03-06")
+    discovery = plan["milestones"][0]
+    async with sessions() as session:
+        stored = await session.get(RecurringTaskRule, uuid.UUID(rule["id"]))
+    assert (str(stored.milestone_id), str(stored.board_column_id)) == (discovery["id"], discovery["columns"][0]["id"])
+    assert stored.source_key.endswith(f":brief:{project['id']}")
+
+    assert await recurring.run_due_rules(sessions, people, now=datetime(2026, 3, 6, 1, 0, tzinfo=timezone.utc)) == 1
+    plan = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/plan"))
+    # A rule's task carries its date in its title.
+    assert [t["title"] for t in plan["milestones"][0]["columns"][0]["tasks"]][-1] == "Write the brief · 2026-03-06"
+
+
+async def test_an_ongoing_project_s_repeat_runs_until_the_project_ends(async_client, people):
+    team = uuid.uuid4()
+    await template(async_client, "SMM", team, plan=repeating_plan(), kind="retainer")
+    project = await project_of(async_client, team, work_unit_type_code="retainer", client_id=str(uuid.uuid4()))
+
+    preview = await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs/preview", json={"template_code": "SMM"}))
+
+    brief = preview["milestones"][0]["tasks"][0]
+    assert ([d[:10] for d in brief["next_dates"]], brief["repeat_ends_at"]) == (["2026-03-06", "2026-03-13", "2026-03-20"], None)
+
+
+async def test_the_head_may_change_a_repeat_make_it_one_time_or_skip_it(async_client, people):
+    team = uuid.uuid4()
+    plan = with_repeat(repeating_plan(), "pages", {"rrule": "FREQ=WEEKLY;BYDAY=MO"})
+    await template(async_client, "SITE", team, plan=plan)
+    project = await project_of(async_client, team)
+    body = {
+        "template_code": "SITE",
+        "tasks": [
+            {"key": "brief", "repeat": None},  # once instead
+            {"key": "research", "repeat": {"rrule": "FREQ=WEEKLY;BYDAY=WE"}},  # repeats now
+            {"key": "pages", "skip": True},
+        ],
+    }
+
+    installed = await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs", json=body), 201)
+
+    assert set(cards(installed)) == {"Write the brief"}
+    rules = (await ok(await async_client.get(f"{BASE}/recurring-task-rules", params={"subject_id": project["id"]})))["data"]
+    assert [r["blueprint"]["title"] for r in rules] == ["User research"]
+
+
+async def test_a_repeat_with_no_dates_before_its_milestone_is_due_is_refused(async_client, people):
+    team = uuid.uuid4()
+    await template(async_client, "SITE", team, plan=repeating_plan())
+    project = await project_of(async_client, team)
+    body = {"template_code": "SITE", "tasks": [{"key": "brief", "repeat": {"rrule": "FREQ=YEARLY;BYMONTH=12"}}]}
+
+    refused = await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs", json=body)
+
+    assert refused.status_code == 422
+    assert "no dates before it stops" in refused.text

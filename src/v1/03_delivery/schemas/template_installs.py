@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 
 from schemas.common import UserRef
 from schemas.tasks import TaskPriority, TaskStatus
+from schemas.template_structure import TaskRepeat
 
 
 class TemplateChoice(BaseModel):
@@ -34,6 +35,7 @@ class TaskChoice(BaseModel):
     """
     One template task as the team head sets it. A field left out keeps what the preview
     suggested; `assignee_user_id` / `reviewer_user_id` sent as null leave it to no one.
+    `repeat` changes how a task repeats; sent as null it is made once instead.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -46,6 +48,7 @@ class TaskChoice(BaseModel):
     due_at: Optional[datetime] = None
     estimate_minutes: Optional[int] = Field(None, ge=1, le=1_000_000)
     priority: Optional[TaskPriority] = None
+    repeat: Optional[TaskRepeat] = None
 
 
 class TemplateInstall(TemplateChoice):
@@ -78,6 +81,12 @@ class PreviewTask(BaseModel):
     assignee_rule: Literal["none", "team_head", "person"]
     reviewer: Optional[UserRef] = None
     depends_on: list[str] = Field(default_factory=list)
+    # A repeating task: how it repeats, in words, its next dates (at most three) and when it stops
+    # (the milestone's due date, or none: when the project ends). `start_at` / `due_at` are its first.
+    repeat: Optional[TaskRepeat] = None
+    repeat_summary: Optional[str] = None
+    next_dates: list[datetime] = Field(default_factory=list)
+    repeat_ends_at: Optional[datetime] = None
 
 
 class PreviewStage(BaseModel):
