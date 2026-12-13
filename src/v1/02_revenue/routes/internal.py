@@ -12,9 +12,11 @@ from models.client import Client
 from models.invoice import Invoice
 from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
+from schemas.offering import ContractRecurringWorkResponse
 from schemas.subject_access import SubjectAccessResponse
 from services.activity_service import log_from_source
 from services.invoice_service import InvoiceService
+from services.offering_service import contract_recurring_work
 from services.revenue_rules import REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.subject_access_service import check_subject_access
 
@@ -327,3 +329,18 @@ async def get_record_owner(
         if row is not None:
             owner_id = row[0] or row[1]
     return RecordOwnerResponse(owner_user_id=owner_id)
+
+
+@router.get(
+    "/contracts/{contract_id}/recurring-work",
+    response_model=ContractRecurringWorkResponse,
+    summary="A contract's repeating work, from its offerings (internal)",
+)
+async def get_contract_recurring_work(
+    contract_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> ContractRecurringWorkResponse:
+    """Delivery makes a project's recurring rules from this when the project comes from a contract
+    (S-3). Only lines whose offering has repeating work are listed; 404 for another organization's contract."""
+    return await contract_recurring_work(session, organization_id, contract_id)

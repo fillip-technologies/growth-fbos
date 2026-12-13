@@ -753,6 +753,14 @@ class RecurringRulePreviewResponse(BaseModel):
     timezone: str
 
 
+class RuleSource(BaseModel):
+    """Where an automatic rule came from (S-3): `revenue.contract_term` and the offering's name."""
+
+    type: str
+    id: uuid.UUID
+    label: Optional[str] = None
+
+
 class RecurringRuleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -778,4 +786,6 @@ class RecurringRuleResponse(BaseModel):
     labels: list[str] = Field(default_factory=list)
     summary: Optional[str] = None
     created_by: Optional[UserRef] = None
+    # Set only for a rule made automatically, e.g. from a contract's offering.
+    source: Optional[RuleSource] = None
     version: int = 1

@@ -121,6 +121,7 @@ from schemas.tasks import (
     RecurringRulePreviewRequest,
     RecurringRulePreviewResponse,
     RecurringRuleResponse,
+    RuleSource,
     RecurringRuleUpdate,
     ReviewCreate,
     ReviewResponse,
@@ -3248,6 +3249,11 @@ def _to_recurring_rule_response(rule: RecurringTaskRule, template_code: Optional
             mode=rule.mode or "schedule",
         ),
         created_by=user_ref(rule.created_by),
+        source=(
+            RuleSource(type=rule.source_type, id=rule.source_id, label=rule.source_label)
+            if rule.source_type and rule.source_id
+            else None
+        ),
         version=rule.version or 1,
     )
 

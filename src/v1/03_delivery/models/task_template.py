@@ -60,6 +60,8 @@ class RecurringTaskRule(Base):
     """
 
     __tablename__ = "recurring_task_rules"
+    # MySQL allows many NULLs in a unique index, so rules without a source don't clash.
+    __table_args__ = (UniqueConstraint("organization_id", "source_key", name="uq_recurring_task_rules_org_source_key"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -96,5 +98,13 @@ class RecurringTaskRule(Base):
     mode: Mapped[str] = mapped_column(String(20), nullable=False, default="schedule", server_default="schedule")
     rdates: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # S-3: where an automatic rule came from. "revenue.contract_term" (source_id = the contract
+    # term) for a project's rules made from its contract's offerings; null for every other rule.
+    # `source_key` (`revenue.contract_term:{term}:{item code}:{work unit}`) makes each one once;
+    # `source_label` is the offering's name when the rule was made, for display.
+    source_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    source_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    source_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    source_label: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # Optimistic concurrency for edits (If-Match).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

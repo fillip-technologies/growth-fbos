@@ -5,14 +5,22 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import DuplicateCodeError, OfferingNotFoundError
+from exceptions import ContractNotFoundError, DuplicateCodeError, OfferingNotFoundError
 from finance.errors import TaxConfigError
 from finance.money import as_float
 from finance.tax.snapshot import ConfigSnapshot
 from finance.tax.store import load_snapshot
+from models.contract import Contract, ContractTerm
 from models.offering import Offering
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
-from schemas.offering import OfferingCreate, OfferingResponse, OfferingUpdate
+from schemas.offering import (
+    ContractRecurringWorkLine,
+    ContractRecurringWorkResponse,
+    OfferingCreate,
+    OfferingResponse,
+    OfferingUpdate,
+    RecurringWork,
+)
 from schemas.opportunity import VerticalRef
 from services.tax_service import legacy_rate
 
@@ -32,6 +40,17 @@ async def _snapshot_if_needed(session: AsyncSession, org_id: uuid.UUID, offering
     if not any(offering.tax_category_code for offering in offerings):
         return None
     return await load_snapshot(session, org_id, date.today())
+
+
+def _stored_recurring_work(work: Optional[RecurringWork]) -> Optional[dict]:
+    """What `offerings.recurring_work` keeps: None when there are no items."""
+    if work is None or not work.items:
+        return None
+    return work.model_dump(mode="json")
+
+
+def _read_recurring_work(raw: Optional[dict]) -> Optional[RecurringWork]:
+    return RecurringWork.model_validate(raw) if raw else None
 
 
 def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapshot] = None) -> OfferingResponse:
@@ -54,6 +73,7 @@ def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapsh
         default_work_template_code=offering.default_work_template_code,
         fulfilment=offering.fulfilment or "none",
         product_line=offering.product_line,
+        recurring_work=_read_recurring_work(offering.recurring_work),
         status=offering.status,
     )
 
@@ -133,6 +153,7 @@ class OfferingService:
             default_work_template_code=payload.default_work_template_code,
             fulfilment=payload.fulfilment,
             product_line=payload.product_line,
+            recurring_work=_stored_recurring_work(payload.recurring_work),
             status="active",
         )
         session.add(offering)
@@ -176,5 +197,43 @@ class OfferingService:
             offering.gst_code = None  # a chosen (or cleared) category replaces any legacy rate
         if "sac_code" in payload.model_fields_set:
             offering.sac_code = (payload.sac_code or "").strip() or None
+        if "recurring_work" in payload.model_fields_set:
+            offering.recurring_work = _stored_recurring_work(payload.recurring_work)
         await session.flush()
         return format_offering_response(offering, await _snapshot_if_needed(session, org_id, [offering]))
+
+
+async def contract_recurring_work(
+    session: AsyncSession, org_id: uuid.UUID, contract_id: uuid.UUID
+) -> ContractRecurringWorkResponse:
+    """A contract's lines whose offering is delivered as repeating work (Delivery makes the rules)."""
+    contract = await session.scalar(
+        select(Contract).where(Contract.id == contract_id, Contract.organization_id == org_id)
+    )
+    if contract is None:
+        raise ContractNotFoundError(str(contract_id))
+    rows = (
+        await session.execute(
+            select(ContractTerm.id, Offering.id, Offering.name, Offering.recurring_work)
+            .join(Offering, Offering.id == ContractTerm.offering_id)
+            .where(ContractTerm.contract_id == contract.id, Offering.organization_id == org_id)
+            .order_by(ContractTerm.id)
+        )
+    ).all()
+    lines = []
+    for term_id, offering_id, offering_name, raw in rows:
+        work = _read_recurring_work(raw)
+        if work is None or not work.items:
+            continue
+        lines.append(
+            ContractRecurringWorkLine(
+                contract_term_id=term_id, offering_id=offering_id, offering_name=offering_name, items=work.items
+            )
+        )
+    return ContractRecurringWorkResponse(
+        contract_id=contract.id,
+        status=contract.status,
+        start_date=contract.start_date,
+        end_date=contract.end_date,
+        lines=lines,
+    )
