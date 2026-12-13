@@ -184,6 +184,10 @@ _OPEN_TASK_STATUSES = {"draft", "open", "assigned", "in_progress", "blocked", "o
 _WAITING_FOR_REVIEW = {"submitted", "in_review"}
 # Subject types, as identity's object-type registry names them.
 WORK_UNIT_SUBJECT = "work.work_unit"
+# A project's repeating rules follow it (retainer plan A3): while it is on hold they make no tasks
+# (their dates pass, nothing is made up later); once it has ended they end.
+PROJECT_PAUSES_RULES = ("on_hold",)
+PROJECT_ENDS_RULES = ("completed", "closed", "cancelled")
 TASK_SUBJECT = "task.task"
 _TERMINAL_TASK_STATUSES = {"done", "cancelled"}
 # What can be worked next from a queue: not waiting on someone else (blocked, on hold, in review).
@@ -3924,6 +3928,27 @@ async def _still_a_reviewer(
         return reviewer_id
 
 
+async def rule_project_status(session: AsyncSession, rule: RecurringTaskRule) -> Optional[str]:
+    """The status of the project a rule is about; None for a rule about anything else."""
+    if rule.subject_type != WORK_UNIT_SUBJECT or rule.subject_id is None:
+        return None
+    return await session.scalar(select(WorkUnit.status).where(WorkUnit.id == rule.subject_id))
+
+
+async def end_project_rules(session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID) -> None:
+    """End every rule about a project that has ended."""
+    await session.execute(
+        update(RecurringTaskRule)
+        .where(
+            RecurringTaskRule.organization_id == org_id,
+            RecurringTaskRule.subject_type == WORK_UNIT_SUBJECT,
+            RecurringTaskRule.subject_id == work_unit_id,
+            RecurringTaskRule.status != "ended",
+        )
+        .values(status="ended", version=RecurringTaskRule.version + 1)
+    )
+
+
 async def create_recurring_task(
     session: AsyncSession,
     people: Optional[PeopleDirectory],
@@ -4069,6 +4094,8 @@ async def _maybe_advance_after_done(
     await session.flush()
     rule = await session.get(RecurringTaskRule, finished_task.recurring_rule_id)
     if rule is None or rule.status != "active" or (rule.mode or "schedule") != "after_done":
+        return None
+    if await rule_project_status(session, rule) in PROJECT_PAUSES_RULES + PROJECT_ENDS_RULES:
         return None
 
     other_open = await session.scalar(

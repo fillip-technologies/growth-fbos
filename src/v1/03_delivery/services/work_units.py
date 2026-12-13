@@ -108,7 +108,7 @@ from services.ongoing import is_ongoing_type
 from services.pagination import paginate
 from services.periods import list_periods, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
-from services.tasks import own_tasks, task_type_by_code
+from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
 
 logger = logging.getLogger(__name__)
@@ -1077,6 +1077,8 @@ async def change_work_unit_status(
         )
     )
     work_unit.status = data.to_status
+    if data.to_status in PROJECT_ENDS_RULES:
+        await end_project_rules(session, org_id, work_unit.id)
     effective_on = data.effective_on or date.today()
     if data.to_status == "active" and work_unit.actual_start is None:
         work_unit.actual_start = effective_on

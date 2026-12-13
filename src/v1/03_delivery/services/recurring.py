@@ -9,6 +9,8 @@ the live server makes them.
 - Missed occurrences (the worker was off) aren't made up one by one: the latest one makes a task
   when it is under a day old, older ones are skipped, and the rule moves to its first occurrence
   after now.
+- A rule about a project follows it: while the project is on hold its dates pass and make no
+  task; once the project has ended (completed, closed, cancelled) the rule ends.
 - A rule whose series is over, or past its `ends_at`, ends. A rule that can't be read any more
   (its time zone was removed) ends too, and says so in the log.
 """
@@ -26,7 +28,13 @@ from models.task_template import RecurringTaskRule
 from services.assignees import PeopleDirectory
 from services.calendars import working_calendars
 from services.task_profiles import as_utc
-from services.tasks import adjusted_rule_occurrences, create_recurring_task
+from services.tasks import (
+    PROJECT_ENDS_RULES,
+    PROJECT_PAUSES_RULES,
+    adjusted_rule_occurrences,
+    create_recurring_task,
+    rule_project_status,
+)
 
 logger = logging.getLogger("delivery.recurring")
 
@@ -66,6 +74,11 @@ async def _run_rule(
     now = as_utc(now)
     read_next = rule.next_run_at
     ends = as_utc(rule.ends_at) if rule.ends_at else None
+    project_status = await rule_project_status(session, rule)
+    if project_status in PROJECT_ENDS_RULES:
+        await _move(session, rule, read_next, None, None)
+        return False
+    project_paused = project_status in PROJECT_PAUSES_RULES
 
     # In after_done mode, never spawn a task while any earlier task for this rule is still open.
     if (rule.mode or "schedule") == "after_done":
@@ -116,7 +129,7 @@ async def _run_rule(
     following = future[0] if future else None
     if following is not None and ends is not None and following > ends:
         following = None
-    make = latest is not None and now - latest <= CATCH_UP and (ends is None or latest <= ends)
+    make = latest is not None and now - latest <= CATCH_UP and (ends is None or latest <= ends) and not project_paused
 
     if not await _move(session, rule, read_next, following, now if make else None):
         return False
