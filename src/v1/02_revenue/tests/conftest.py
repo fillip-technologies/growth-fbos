@@ -44,6 +44,7 @@ class FakeDocuments:
     def __init__(self) -> None:
         self.documents: dict[str, dict] = {}
         self.copied: list[tuple[SubjectRef, SubjectRef, Optional[str]]] = []
+        self.excluded: list[list[uuid.UUID]] = []
 
     def add_linked(self, subject_type: str, subject_id: str) -> str:
         document_id = str(uuid.uuid4())
@@ -53,9 +54,22 @@ class FakeDocuments:
         }
         return document_id
 
-    async def copy_links(self, authorization, organization_id, source, target, target_label=None) -> int:
+    async def copy_links(
+        self, authorization, organization_id, source, target, target_label=None, exclude_document_ids=(),
+    ) -> int:
         self.copied.append((source, target, target_label))
-        return 0
+        self.excluded.append(list(exclude_document_ids))
+        copied = 0
+        for doc in self.documents.values():
+            links = doc["links"]
+            if uuid.UUID(doc["id"]) in set(exclude_document_ids):
+                continue
+            if any(link["subject"] == source.as_json() for link in links) and not any(
+                link["subject"] == target.as_json() for link in links
+            ):
+                links.append({"subject": target.as_json()})
+                copied += 1
+        return copied
 
     async def find_document(self, authorization, organization_id, document_id):
         return self.documents.get(str(document_id))

@@ -1,7 +1,7 @@
 import base64
 from datetime import datetime, timezone
 import json
-from typing import Optional
+from typing import Optional, Sequence
 import uuid
 
 from sqlalchemy import desc, func, or_, select
@@ -245,10 +245,12 @@ class DocumentService:
         source: SubjectRefInput,
         target: SubjectRefInput,
         target_label: Optional[str],
+        exclude_document_ids: Sequence[uuid.UUID] = (),
     ) -> LinkCopyResult:
         """
         Link every document of `source` to `target` too, e.g. a quotation's attachments to
-        its new revision. Called by the owning service, which vouches for both records.
+        its new revision, except those in `exclude_document_ids`. Called by the owning service,
+        which vouches for both records.
         """
         stmt = (
             select(DocumentLink)
@@ -260,7 +262,7 @@ class DocumentService:
             )
         )
         source_links = (await session.execute(stmt)).scalars().all()
-        already_linked = set(
+        already_linked = set(exclude_document_ids) | set(
             (
                 await session.execute(
                     select(DocumentLink.document_id).where(
@@ -302,7 +304,7 @@ class DocumentService:
         access = await caller.check_subject(data.target.type, data.target.id, "attach")
         return await self.copy_links(
             session, caller.organization_id, caller.user_id, data.source, data.target,
-            data.target_label or access.label,
+            data.target_label or access.label, data.exclude_document_ids,
         )
 
     async def _load(self, session: AsyncSession, caller: Caller, document_id: uuid.UUID) -> Document:

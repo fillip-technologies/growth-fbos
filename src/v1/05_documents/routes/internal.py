@@ -31,6 +31,7 @@ async def copy_links(data: LinkCopyCreate, session: DatabaseSession, caller: Cur
         source=data.source,
         target=data.target,
         target_label=data.target_label,
+        exclude_document_ids=data.exclude_document_ids,
     )
 
 

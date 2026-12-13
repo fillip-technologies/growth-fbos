@@ -11,6 +11,13 @@ from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft, Cust
 from schemas.opportunity import ClientRef
 
 ProposalStatus = Literal["draft", "sent", "under_discussion", "accepted", "rejected", "superseded"]
+# online: written in FBOS, which draws the PDF; uploaded: the team's own file (PDF or Word) goes to the customer.
+ProposalSource = Literal["online", "uploaded"]
+PROPOSAL_FILE_TYPES = (
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+)
 
 
 class ProposalItemInput(BaseModel):
@@ -32,6 +39,7 @@ class ProposalCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    source: ProposalSource = "online"
     title: Optional[str] = Field(None, max_length=255)
     requirements: Optional[str] = Field(None, max_length=20000)
     scope: Optional[str] = Field(None, max_length=20000)
@@ -41,9 +49,14 @@ class ProposalCreate(BaseModel):
 
 
 class ProposalUpdate(BaseModel):
-    """PATCH /proposals/{id}: a draft's text and services. `items`, when given, replaces them all."""
+    """
+    PATCH /proposals/{id}: a draft's text and services. `items`, when given, replaces them all.
+    `source` switches a draft between written and uploaded; switching to online clears the file.
+    """
 
     model_config = ConfigDict(extra="forbid")
+
+    source: Optional[ProposalSource] = None
 
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     requirements: Optional[str] = Field(None, max_length=20000)
@@ -51,6 +64,20 @@ class ProposalUpdate(BaseModel):
     timeline: Optional[str] = Field(None, max_length=20000)
     terms: Optional[str] = Field(None, max_length=20000)
     items: Optional[List[ProposalItemInput]] = Field(None, max_length=100)
+
+
+class ProposalFileSet(BaseModel):
+    """PUT /proposals/{id}/file: the document (already attached to the proposal) the customer gets."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_id: uuid.UUID
+
+
+class ProposalFile(BaseModel):
+    document_id: uuid.UUID
+    file_name: Optional[str] = None
+    mime_type: Optional[str] = None
 
 
 class ProposalFeedback(BaseModel):
@@ -113,6 +140,9 @@ class ProposalResponse(BaseModel):
     currency: str
     total: Money
     status: ProposalStatus
+    source: ProposalSource = "online"
+    # An uploaded proposal's file, once set.
+    file: Optional[ProposalFile] = None
     revision_note: Optional[str] = None
     customer_feedback: Optional[str] = None
     sent_at: Optional[datetime] = None
@@ -134,6 +164,7 @@ class ProposalRef(BaseModel):
 
 ProposalEventType = Literal[
     "created", "edited", "sent", "emailed", "changes_requested", "revised", "accepted", "rejected", "quoted",
+    "file_set", "file_cleared",
 ]
 
 

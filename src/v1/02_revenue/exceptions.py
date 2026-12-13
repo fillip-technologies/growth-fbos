@@ -1067,3 +1067,49 @@ class LetterheadImageNotFoundError(RevenueServiceError):
 
     def __init__(self, part: str) -> None:
         super().__init__(status.HTTP_404_NOT_FOUND, "LETTERHEAD_IMAGE_NOT_FOUND", f"No {part} image is set.")
+
+
+class ProposalNotUploadedError(RevenueServiceError):
+    """409: The proposal is written in FBOS; it takes a file only once switched to an uploaded one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROPOSAL_NOT_UPLOADED",
+            "This proposal is written in FBOS. Switch it to an uploaded file first.",
+        )
+
+
+class ProposalFileTypeNotAllowedError(RevenueServiceError):
+    """422: An uploaded proposal is a PDF or a Word document."""
+
+    def __init__(self, mime_type: Optional[str], allowed: tuple[str, ...]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PROPOSAL_FILE_TYPE_NOT_ALLOWED",
+            "The proposal file must be a PDF or a Word document.",
+            meta={"mime_type": mime_type, "allowed": list(allowed)},
+        )
+
+
+class ProposalFileRequiredError(RevenueServiceError):
+    """422: An uploaded proposal goes to the customer only with its file."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PROPOSAL_FILE_REQUIRED",
+            "Upload the proposal file before sending it.",
+        )
+
+
+class ProposalServicesRequiredError(RevenueServiceError):
+    """422: An uploaded proposal names its services and prices, which give the opportunity's value."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PROPOSAL_SERVICES_REQUIRED",
+            "Add the services and their prices before sending the proposal. They give the opportunity's value "
+            "and the quotation's lines.",
+        )
