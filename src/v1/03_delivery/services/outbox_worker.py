@@ -25,8 +25,7 @@ again rather than given up. Without a revenue client the activities wait.
 An event may name a unit instead of people (`unit_heads`): its head (or the n-th head up the
 chain) is asked of identity just before sending, outside any transaction; identity being down
 leaves the event for the next run. Each run first makes the tasks recurring rules are due for
-(services/recurring.py) and gives new projects their contract's repeating work
-(services/contract_recurring_work.py), and every few minutes the worker also checks time limits
+(services/recurring.py), and every few minutes the worker also checks time limits
 (services/sla_alerts.py).
 """
 import asyncio
@@ -45,7 +44,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from exceptions import TeamMembersUnavailableError
 from models.outbox import OutboxEvent
 from services.assignees import PeopleDirectory
-from services.contract_recurring_work import sync_contract_recurring_work
 from services.recurring import run_due_rules
 from services.sla_alerts import check_time_limits
 
@@ -236,9 +234,6 @@ async def run_worker(
                 last_check = time.monotonic()
                 await check_time_limits(session_factory)
             await run_due_rules(session_factory, people, revenue=revenue_lookup, people_hr=people_hr)
-            if revenue is not None:
-                # Projects made from a contract get its offerings' repeating work (S-3).
-                await sync_contract_recurring_work(session_factory, revenue, internal_token)
             await send_pending(session_factory, http, internal_token, heads, revenue=revenue)
         except SQLAlchemyError as exc:
             # The database was unreachable this time: the work waits for the next run.

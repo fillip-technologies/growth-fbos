@@ -754,7 +754,7 @@ class RecurringRulePreviewResponse(BaseModel):
 
 
 class RuleSource(BaseModel):
-    """Where an automatic rule came from (S-3): `revenue.contract_term` and the offering's name."""
+    """Where an automatic rule came from (S-3): its source type, id and display name."""
 
     type: str
     id: uuid.UUID
@@ -786,6 +786,6 @@ class RecurringRuleResponse(BaseModel):
     labels: list[str] = Field(default_factory=list)
     summary: Optional[str] = None
     created_by: Optional[UserRef] = None
-    # Set only for a rule made automatically, e.g. from a contract's offering.
+    # Set only for a rule made automatically, e.g. from a project template's repeating task.
     source: Optional[RuleSource] = None
     version: int = 1

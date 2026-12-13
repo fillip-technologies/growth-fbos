@@ -56,10 +56,6 @@ class WorkUnit(Base):
     scope_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     client_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     contract_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
-    # S-3: when the contract's repeating work (its offerings' `recurring_work`) was turned into this
-    # project's recurring rules (services/contract_recurring_work.py). Null: not yet. Projects that
-    # existed before it was added are marked checked by its migration, so they are never back-filled.
-    recurring_work_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # The associate company (another organization of the client) doing this work for us: what we
     # pay them is its "subcontract" cost entries. The CEO Command Center's "business from associates".
     partner_organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)

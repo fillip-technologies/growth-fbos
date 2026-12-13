@@ -1,7 +1,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import JSON, Numeric, String
+from sqlalchemy import Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -32,7 +32,3 @@ class Offering(Base):
     # What kind of business the offering is: hardware, software, services, amc, training or other.
     product_line: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active")
-    # Work the offering is delivered as, repeating (S-2): `{"items": [RecurringWorkItem, ...]}`
-    # (schemas/offering.py). A project made from a contract for it gets one Delivery recurring
-    # rule per item. Never billed (billing stays on contracts). None: no repeating work.
-    recurring_work: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
