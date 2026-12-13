@@ -70,8 +70,23 @@ def customer(client: Client) -> Party:
     return Party(name=client.legal_name or client.name, lines=_address_lines(client.billing_address), gstin=client.gstin)
 
 
+_CURRENCY_SYMBOLS = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+}
+
+
 def _money(amount: float, currency: str) -> str:
-    return f"{currency} {amount:,.2f}"
+    code = (currency or "").strip().upper()
+    formatted = f"{abs(amount):,.2f}"
+    sign = "-" if amount < 0 and formatted != "0.00" else ""
+    symbol = _CURRENCY_SYMBOLS.get(code)
+    if symbol:
+        return f"{sign}{symbol}{formatted}"
+    return f"{sign}{escape(code)} {formatted}".strip()
 
 
 def _quantity(value: float) -> str:

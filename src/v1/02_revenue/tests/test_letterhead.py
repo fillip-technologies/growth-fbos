@@ -172,3 +172,11 @@ def test_aiomysql_bytes_escaping_works_with_pymysql_1_2(monkeypatch):
     monkeypatch.setattr(aiomysql_connection, "escape_bytes_prefixed", custom)
     _patch_aiomysql_bytes_escaping()
     assert aiomysql_connection.escape_bytes_prefixed is custom
+
+
+def test_pdf_money_uses_currency_symbols_and_iso_fallback():
+    assert pdf_render._money(1000.0, "INR") == "₹1,000.00"
+    assert pdf_render._money(-0.35, "inr") == "-₹0.35"
+    assert pdf_render._money(-0.0, "INR") == "₹0.00"
+    assert pdf_render._money(1250.5, "USD") == "$1,250.50"
+    assert pdf_render._money(1000.0, "AED") == "AED 1,000.00"

@@ -97,4 +97,4 @@ async def test_the_pdf_says_per_month_and_what_is_included(async_client):
     html = quotation_html(None, Party(name="Customer", lines=(), gstin=None), QuotationResponse.model_validate(quote), None, True)
     assert "per month · minimum 6 months · 30 days&#x27; notice" in html
     assert "Includes each month: 12 Instagram posts" in html
-    assert "Every month: INR 40,000.00" in html
+    assert "Every month: ₹40,000.00" in html
