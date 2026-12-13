@@ -288,6 +288,8 @@ def format_invoice_response(
         client=ClientRef(id=client.id, name=client.name),
         contract_id=invoice.contract_id,
         work_unit_id=invoice.work_unit_id,
+        service_period_start=invoice.service_period_start,
+        service_period_end=invoice.service_period_end,
         original_invoice_id=invoice.original_invoice_id,
         issue_date=invoice.issue_date,
         due_date=invoice.due_date,
@@ -775,6 +777,7 @@ async def create_draft(
     currency: str = "INR",
     doc_type: str = "tax_invoice",
     converted_from_id: Optional[uuid.UUID] = None,
+    service_period: Optional[tuple[date, date]] = None,
 ) -> InvoiceResponse:
     """
     A draft tax invoice, taxed as of today (it is taxed again as of its issue date). A proforma
@@ -789,6 +792,8 @@ async def create_draft(
         organization_id=org_id, client_id=client.id, contract_id=contract_id, doc_type=doc_type, status="draft",
         due_date=policies.due_date(calculation.settings, today, due_date), currency=currency, amount_settled=ZERO,
         issued_by=user_id, schedule_line_id=schedule_line_id, converted_from_id=converted_from_id, version=1,
+        service_period_start=service_period[0] if service_period else None,
+        service_period_end=service_period[1] if service_period else None,
     )
     _write_header(invoice, calculation, client, today)
     invoice.balance_due = invoice.grand_total

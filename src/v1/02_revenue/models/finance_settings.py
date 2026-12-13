@@ -4,7 +4,7 @@ from typing import Optional
 
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Integer, Numeric, String
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, String, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -60,6 +60,9 @@ class BillingSettings(Base):
     subscription_renewal_task_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=15, server_default="15"
     )
+    # FBOS makes the draft invoice of an ongoing (recurring) fee on its billing day; a person checks
+    # and issues it (Q-R6). Off: the line only becomes billable, as other schedule lines do.
+    recurring_fee_drafts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

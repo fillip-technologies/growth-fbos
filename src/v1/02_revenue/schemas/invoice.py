@@ -105,6 +105,9 @@ class InvoiceResponse(BaseModel):
     client: ClientRef
     contract_id: Optional[uuid.UUID] = None
     work_unit_id: Optional[uuid.UUID] = None
+    # The service period an ongoing fee's invoice bills.
+    service_period_start: Optional[date] = None
+    service_period_end: Optional[date] = None
     original_invoice_id: Optional[uuid.UUID] = None
     issue_date: Optional[date] = None
     due_date: Optional[date] = None

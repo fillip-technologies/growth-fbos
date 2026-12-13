@@ -219,6 +219,8 @@ class BillingSettingsResponse(BaseModel):
     ad_campaign_approval_limit: Optional[float] = None
     # Days before a client subscription's renewal date that its renewal task appears; 0 = no task.
     subscription_renewal_task_days: int = 15
+    # Draft invoices for ongoing fees made on their billing day (never issued or sent by FBOS).
+    recurring_fee_drafts: bool = True
     version: int
 
 
@@ -234,6 +236,7 @@ class BillingSettingsUpdate(BaseModel):
     quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
     ad_campaign_approval_limit: Optional[float] = Field(None, ge=0)
     subscription_renewal_task_days: Optional[int] = Field(None, ge=0, le=90)
+    recurring_fee_drafts: Optional[bool] = None
 
 
 FinanceSettingsResponse = BillingSettingsResponse

@@ -1,4 +1,5 @@
-"""Makes recurring fee lines ahead as time passes (retainer plan B1).
+"""Makes recurring fee lines ahead as time passes (retainer plan B1), and drafts the invoice of
+each one whose billing day has come (B2, when the company's `recurring_fee_drafts` is on).
 
 A contract's recurring payment term bills every calendar period for as long as the contract runs.
 Its schedule holds this period's line and the next; this loop adds the next ones as months pass.
@@ -13,7 +14,7 @@ import logging
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.session import async_session_factory
-from services.billing_schedule_service import extend_recurring_lines
+from services.billing_schedule_service import draft_due_fees, extend_recurring_lines
 
 logger = logging.getLogger("revenue.recurring_billing")
 
@@ -22,12 +23,13 @@ async def extend_once(today: date) -> int:
     try:
         async with async_session_factory() as session:
             added = await extend_recurring_lines(session, today)
+            drafted = await draft_due_fees(session, today)
             await session.commit()
     except SQLAlchemyError as exc:
         logger.warning("Recurring fee lines not made: %s", exc)
         return 0
-    if added:
-        logger.info("Made %d recurring fee lines", added)
+    if added or drafted:
+        logger.info("Made %d recurring fee lines and drafted %d invoices", added, drafted)
     return added
 
 

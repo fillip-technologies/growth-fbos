@@ -86,3 +86,36 @@ async def test_a_recurring_term_needs_an_amount(async_client: httpx.AsyncClient)
         "payment_terms": [{"seq": 1, "trigger_type": "recurring", "percent": 100}],
     })
     assert res.status_code == 422
+
+
+# ------------------------------------------------------------------ B2: drafts on the billing day
+
+async def _open_ended(client: httpx.AsyncClient, fake_documents) -> dict:
+    return await accepted_contract(client, fake_documents, [
+        {"seq": 1, "trigger_type": "recurring", "amount": {"amount": 40000, "currency": "INR"}},
+    ], start=TODAY.replace(day=1))
+
+
+async def test_the_fee_due_today_is_drafted_once(async_client: httpx.AsyncClient, fake_documents, db_session):
+    from services.billing_schedule_service import draft_due_fees
+
+    contract = await _open_ended(async_client, fake_documents)
+    assert await draft_due_fees(db_session, TODAY) == 1
+    assert await draft_due_fees(db_session, TODAY) == 0
+    [schedule] = (await async_client.get(f"{BASE}/billing-schedules", params={"contract_id": contract["id"]})).json()
+    this_month, next_month = schedule["lines"]
+    assert this_month["status"] == "invoiced" and next_month["status"] == "planned"
+
+    invoice = (await async_client.get(f"{BASE}/invoices/{this_month['invoice_id']}")).json()
+    assert invoice["status"] == "draft"  # never issued by FBOS
+    assert (invoice["service_period_start"], invoice["service_period_end"]) == (this_month["period_start"], this_month["period_end"])
+
+
+async def test_a_company_can_turn_the_drafts_off(async_client: httpx.AsyncClient, fake_documents, db_session):
+    from services.billing_schedule_service import draft_due_fees
+
+    res = await async_client.patch(f"{BASE}/finance-settings", json={"recurring_fee_drafts": False}, headers={"If-Match": '"0"'})
+    assert res.status_code == 200, res.json()
+    assert res.json()["recurring_fee_drafts"] is False
+    await _open_ended(async_client, fake_documents)
+    assert await draft_due_fees(db_session, TODAY) == 0

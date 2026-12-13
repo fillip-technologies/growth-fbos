@@ -15,10 +15,12 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import ContractNotFoundError, InvalidStateTransitionError
+import logging
+
+from exceptions import ContractNotFoundError, InvalidStateTransitionError, RevenueServiceError
 from finance import policies
 from finance.billing.strategies import ContractFacts, TermFacts, plan_recurring, plan_schedule
-from finance.errors import FinanceConflictError, FinanceNotFoundError
+from finance.errors import FinanceConflictError, FinanceError, FinanceNotFoundError
 from finance.money import ZERO, as_float, round_money, to_decimal
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client
@@ -31,6 +33,9 @@ from schemas.invoice import InvoiceResponse
 from services.invoice_service import DraftLine, create_draft
 from services.tax_service import DocumentLineSpec, legacy_rate
 from services.versioning import check_version
+
+
+logger = logging.getLogger("revenue.billing_schedules")
 
 
 def _billable(line: BillingScheduleLine, today: date) -> bool:
@@ -297,6 +302,7 @@ class BillingScheduleService:
         invoice = await create_draft(
             session, org_id, user_id, client, drafted, contract_id=contract.id, schedule_line_id=line.id,
             currency=schedule.currency, due_date=due_date,
+            service_period=(line.period_start, line.period_end) if line.period_start and line.period_end else None,
         )
         line.invoice_id, line.status = invoice.id, "invoiced"
         line.version += 1
@@ -350,4 +356,44 @@ async def _draft_lines_for(
                 classification_code=offering.sac_code if offering else None,
             ),
         ))
+    return drafted
+
+
+# Who an automatically drafted invoice is "issued by" until a person issues it: no one.
+AUTOMATIC_USER_ID = uuid.UUID(int=0)
+
+
+async def draft_due_fees(session: AsyncSession, today: date) -> int:
+    """Drafts the invoice of every ongoing fee line whose billing day has come, for companies with
+    `recurring_fee_drafts` on (the default). Only drafts: a person checks and issues them (Q-R6).
+    A line that can't be drafted (no billing address, tax setup) is left billable and tried again."""
+    rows = await session.execute(
+        select(BillingScheduleLine, BillingSchedule)
+        .join(BillingSchedule, BillingSchedule.id == BillingScheduleLine.schedule_id)
+        .join(Contract, Contract.id == BillingSchedule.context_id)
+        .where(
+            BillingScheduleLine.milestone_type == "recurring",
+            BillingScheduleLine.status == "planned",
+            BillingScheduleLine.invoice_id.is_(None),
+            BillingScheduleLine.due_date <= today,
+            BillingSchedule.status == "active",
+            Contract.status.in_(RUNNING_CONTRACTS),
+        )
+        .order_by(BillingScheduleLine.due_date)
+    )
+    drafted = 0
+    wanted: dict[uuid.UUID, bool] = {}
+    for line, schedule in rows.all():
+        org_id = schedule.organization_id
+        if org_id not in wanted:
+            wanted[org_id] = bool((await policies.load_settings(session, org_id)).recurring_fee_drafts)
+        if not wanted[org_id]:
+            continue
+        try:
+            async with session.begin_nested():
+                await BillingScheduleService.bill_line(session, org_id, AUTOMATIC_USER_ID, schedule.id, line.id)
+        except (RevenueServiceError, FinanceError) as exc:
+            logger.warning("Ongoing fee line %s not drafted: %s", line.id, getattr(exc, "code", exc))
+            continue
+        drafted += 1
     return drafted

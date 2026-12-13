@@ -40,6 +40,9 @@ class Invoice(Base):
     context_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     contract_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # The service period an ongoing fee's invoice bills ("Services for January 2027").
+    service_period_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    service_period_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     client_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     issue_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
