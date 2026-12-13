@@ -325,9 +325,20 @@ async def test_10_mine_filters_by_assignment_status_and_manage_permission(async_
         await async_client.post(f"{BASE}/mail-accounts", json=_account_payload(name="Unassigned", is_default=True))
     ).json()
 
+    # The company's default comes first, then the accounts assigned to them; paused ones never.
     _act_as(permissions.MAIL_SEND, user_id=OTHER_USER_ID, name="Bob Member")
     mine = (await async_client.get(f"{BASE}/mail-accounts/mine")).json()["data"]
-    assert [a["id"] for a in mine] == [a_assigned["id"]]
+    assert [a["id"] for a in mine] == [a_unassigned["id"], a_assigned["id"]]
+
+    # Someone with no assignment still has the default, and may send from it.
+    _act_as(permissions.MAIL_SEND, user_id=THIRD_USER_ID, name="Charlie")
+    only_default = (await async_client.get(f"{BASE}/mail-accounts/mine")).json()["data"]
+    assert [a["id"] for a in only_default] == [a_unassigned["id"]]
+    sent = await async_client.post(
+        f"{BASE}/mails",
+        json={"mail_account_id": a_unassigned["id"], "to": ["r@example.com"], "subject": "Hi", "text": "Body"},
+    )
+    assert sent.status_code == 201, sent.json()
 
     _act_as(permissions.MAIL_SEND, permissions.MAIL_ACCOUNT_MANAGE, user_id=OTHER_USER_ID, name="Admin Bob")
     admin_mine = (await async_client.get(f"{BASE}/mail-accounts/mine")).json()["data"]
