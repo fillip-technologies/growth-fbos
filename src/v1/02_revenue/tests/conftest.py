@@ -127,6 +127,14 @@ class FakeDelivery:
         self.completed.append({"task_id": task_id, "subject": subject, "completion": completion})
         return self._answer("Planned call", completion, task_id)
 
+    async def end_contract_work(self, organization_id, contract_id, end_date) -> None:
+        """A retainer ended (B7): recorded; `refusal` makes it fail as Delivery being down would."""
+        if self.refusal is not None:
+            raise self.refusal
+        if not hasattr(self, "work_ends"):
+            self.work_ends = []
+        self.work_ends.append({"contract_id": contract_id, "end_date": end_date})
+
     async def sync_subject_recurring_rules(
         self,
         organization_id,

@@ -79,6 +79,9 @@ class PaymentTermResponse(BaseModel):
     fee_type: FeeType = "fixed"
     fee_percent: Optional[float] = None
     minimum_fee: Optional[Money] = None
+    # A recurring fee changed from a date (B7): the old term ends the day before the new one starts.
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
 
 
 class ContractCreate(BaseModel):
@@ -111,6 +114,9 @@ class ContractResponse(BaseModel):
     signed_at: Optional[datetime] = None
     signed_document_id: Optional[uuid.UUID] = None
     version: int
+    # "End retainer" (B7): when notice was given and why; end_date is when it ends.
+    notice_given_on: Optional[date] = None
+    end_reason: Optional[str] = None
     # What its offerings are delivered as ("project", "service"): the next steps once active.
     fulfilment: List[Literal["project", "service"]] = []
 

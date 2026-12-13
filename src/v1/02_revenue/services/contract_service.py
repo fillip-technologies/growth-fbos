@@ -102,6 +102,8 @@ def format_contract_response(
             fee_type=pt.fee_type or "fixed",
             fee_percent=float(pt.fee_percent) if pt.fee_percent is not None else None,
             minimum_fee=Money(amount=float(pt.minimum_fee), currency=contract.currency) if pt.minimum_fee is not None else None,
+            start_date=pt.start_date,
+            end_date=pt.end_date,
         )
         for pt in terms
     ]
@@ -122,6 +124,8 @@ def format_contract_response(
         signed_at=contract.signed_at,
         signed_document_id=contract.signed_document_id,
         version=contract.version,
+        notice_given_on=contract.notice_given_on,
+        end_reason=contract.end_reason,
         fulfilment=fulfilment or [],
     )
 

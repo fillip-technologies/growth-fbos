@@ -240,3 +240,34 @@ async def test_one_month_of_the_ongoing_projects_of_some_contracts(async_client,
 
     bad = await async_client.get(f"{BASE}/work-units/months", params={"month": "2026-13", "contract_id": str(contract)})
     assert bad.status_code == 422
+
+
+async def test_a_retainer_ending_stops_its_projects_and_repeating_work(async_client, db_session, sessions, monkeypatch):
+    """PUT /internal/contracts/{id}/work-end (Revenue's "End retainer", B7)."""
+    from config import settings
+    from models.task_template import RecurringTaskRule
+
+    monkeypatch.setattr(settings, "internal_service_token", "top-secret")
+    await _template(db_session)
+    contract = uuid.uuid4()
+    project = await _project(async_client, db_session)
+    other = await _project(async_client, db_session)
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == uuid.UUID(project["id"])).values(contract_id=contract))
+    await db_session.commit()
+    rule = await _rule(async_client, project)
+    untouched = await _rule(async_client, other)
+
+    path = f"{BASE}/internal/contracts/{contract}/work-end"
+    body = {"organization_id": str(TEST_ORG_ID), "end_date": "2026-10-31"}
+    assert (await async_client.put(path, json=body)).status_code == 403
+    res = await async_client.put(path, json=body, headers={"X-FBOS-Internal-Token": "top-secret"})
+    assert res.status_code == 200, res.text
+    assert res.json()["project_ids"] == [project["id"]]
+
+    async with sessions() as session:
+        unit = await session.get(WorkUnit, uuid.UUID(project["id"]))
+        assert unit.planned_end == date(2026, 10, 31)
+        ended = await session.get(RecurringTaskRule, uuid.UUID(rule["id"]))
+        assert ended.ends_at.replace(tzinfo=timezone.utc) == utc(2026, 10, 31, 23, 59, 59)
+        kept = await session.get(RecurringTaskRule, uuid.UUID(untouched["id"]))
+        assert kept.ends_at is None and kept.status == "active"

@@ -177,6 +177,7 @@ async def _term_facts(session: AsyncSession, contract_id: uuid.UUID) -> list[Ter
             percent=to_decimal(term.percent) if term.percent is not None else None,
             amount=to_decimal(term.amount) if term.amount is not None else None,
             due_offset_days=term.due_offset_days, end_date=term.end_date, description=term.description,
+            start_date=term.start_date,
             billing_period=term.billing_period, bill_timing=term.bill_timing, prorate=term.prorate,
             **_fee_facts(term),
         )
@@ -234,25 +235,36 @@ async def extend_recurring_lines(session: AsyncSession, today: date) -> int:
     added = 0
     through = plan_through(today)
     for schedule, contract in rows.all():
-        recurring = [term for term in await _term_facts(session, contract.id) if term.trigger_type == "recurring"]
-        existing = (await session.execute(
-            select(BillingScheduleLine).where(BillingScheduleLine.schedule_id == schedule.id)
-        )).scalars().all()
-        made = {(line.payment_term_id, line.period_start) for line in existing if line.period_start is not None}
-        seq = max((line.seq for line in existing), default=0)
-        facts = ContractFacts(contract.start_date, contract.end_date, ZERO, contract.currency, plan_through=through)
-        for term in recurring:
-            for line in plan_recurring(facts, term):
-                if (line.payment_term_id, line.period_start) in made:
-                    continue
-                seq += 1
-                session.add(BillingScheduleLine(
-                    schedule_id=schedule.id, seq=seq, milestone_type=line.milestone_type, milestone_code=line.milestone_code,
-                    due_date=line.due_date, amount=line.amount, percent=None, description=line.description,
-                    payment_term_id=line.payment_term_id, status="planned", period_start=line.period_start,
-                    period_end=line.period_end,
-                ))
-                added += 1
+        added += await plan_recurring_lines(session, schedule, contract, through)
+    await session.flush()
+    return added
+
+
+async def plan_recurring_lines(
+    session: AsyncSession, schedule: BillingSchedule, contract: Contract, through: date
+) -> int:
+    """Adds one contract's recurring lines up to `through` that aren't made yet (a term's period
+    is billed once: a line already made for it, even cancelled, is never made again)."""
+    recurring = [term for term in await _term_facts(session, contract.id) if term.trigger_type == "recurring"]
+    existing = (await session.execute(
+        select(BillingScheduleLine).where(BillingScheduleLine.schedule_id == schedule.id)
+    )).scalars().all()
+    made = {(line.payment_term_id, line.period_start) for line in existing if line.period_start is not None}
+    seq = max((line.seq for line in existing), default=0)
+    facts = ContractFacts(contract.start_date, contract.end_date, ZERO, contract.currency, plan_through=through)
+    added = 0
+    for term in recurring:
+        for line in plan_recurring(facts, term):
+            if (line.payment_term_id, line.period_start) in made:
+                continue
+            seq += 1
+            session.add(BillingScheduleLine(
+                schedule_id=schedule.id, seq=seq, milestone_type=line.milestone_type, milestone_code=line.milestone_code,
+                due_date=line.due_date, amount=line.amount, percent=None, description=line.description,
+                payment_term_id=line.payment_term_id, status="planned", period_start=line.period_start,
+                period_end=line.period_end,
+            ))
+            added += 1
     await session.flush()
     return added
 

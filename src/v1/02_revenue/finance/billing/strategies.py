@@ -43,6 +43,8 @@ class TermFacts:
     due_offset_days: Optional[int] = None
     end_date: Optional[date] = None
     description: Optional[str] = None
+    # A recurring term that replaced another from a date (B7) runs from it; None: the contract's start.
+    start_date: Optional[date] = None
     # Recurring terms: the fee per period (`amount`), month / quarter / year, billed at the
     # period's start (advance) or after it (arrears), a part period billed for its days (prorate).
     billing_period: Optional[str] = None
@@ -184,11 +186,13 @@ def plan_recurring(contract: ContractFacts, term: TermFacts) -> list[PlannedLine
     else:
         per_period = term.amount
     months = PERIOD_MONTHS.get(term.billing_period or "month", 1)
-    end = term.end_date or contract.end_date
+    ends = [d for d in (term.end_date, contract.end_date) if d is not None]
+    end = min(ends) if ends else None  # whichever comes first: a changed fee's end, or the contract's
     horizon = min(d for d in (end, contract.plan_through) if d is not None) if (end or contract.plan_through) else contract.start_date
+    starts = max(contract.start_date, term.start_date) if term.start_date else contract.start_date
     lines = []
-    for period_start, period_end in calendar_periods(contract.start_date, months, horizon):
-        served_from = max(period_start, contract.start_date)
+    for period_start, period_end in calendar_periods(starts, months, horizon):
+        served_from = max(period_start, starts)
         served_to = min(period_end, end) if end else period_end
         if served_to < served_from:
             continue
@@ -196,7 +200,7 @@ def plan_recurring(contract: ContractFacts, term: TermFacts) -> list[PlannedLine
         if term.prorate is not False and (served_from, served_to) != (period_start, period_end):
             share = Decimal((served_to - served_from).days + 1) / Decimal((period_end - period_start).days + 1)
         in_advance = (term.bill_timing or "advance") == "advance" and not spend_fee
-        due = max(period_start if in_advance else served_to + timedelta(days=1), contract.start_date)
+        due = max(period_start if in_advance else served_to + timedelta(days=1), starts)
         lines.append(PlannedLine(
             seq=term.seq, milestone_type="recurring", due_date=due, amount=round_money(per_period * share, contract.currency),
             percent=None, description=term.description or _recurring_label(term, period_label(served_from, served_to)),

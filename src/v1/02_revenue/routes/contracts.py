@@ -3,11 +3,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import Authorization, CurrentActor, DatabaseSession, Documents, OrgId, require_permission
+from dependencies import Authorization, CurrentActor, DatabaseSession, Delivery, Documents, OrgId, require_permission
 from schemas.common import PageResponse
 from schemas.contract import ContractCreate, ContractEmailSent, ContractResponse, SignedDocumentSet
 from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft
+from models.contract import Contract
 from services import contract_email_service
+from services.retainer_changes import sync_review_task
 from services.contract_service import ContractService
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
@@ -137,6 +139,7 @@ async def activate_contract(
     org_id: OrgId,
     actor: CurrentActor,
     response: Response,
+    delivery: Delivery,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ContractResponse:
@@ -149,6 +152,8 @@ async def activate_contract(
         actor_user_id=actor.user_id,
     )
     await session.commit()
+    # A running open-ended retainer is reviewed with the customer every year (B7, best effort).
+    await sync_review_task(delivery, session, await session.get(Contract, contract_id))
     response.headers["ETag"] = f'"{contract.version}"'
     return contract
 

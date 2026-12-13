@@ -45,6 +45,9 @@ class Contract(Base):
     gst_fee: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
     signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     signed_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # "End retainer" (B7): the day notice was given and why; `end_date` is when it ends.
+    notice_given_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    end_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
@@ -82,6 +85,8 @@ class ContractPaymentTerm(Base):
     amount: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
     percent: Mapped[Optional[float]] = mapped_column(Numeric(8, 4), nullable=True)
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # A recurring fee changed from a date (B7) runs from it; null: from the contract's start.
+    start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     due_offset_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # A recurring term ("recurring"): `amount` every calendar period (month / quarter / year) for as

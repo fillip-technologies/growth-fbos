@@ -45,7 +45,8 @@ class _Retainer:
 
     def window(self, term: ContractPaymentTerm) -> tuple[date, Optional[date]]:
         ends = [d for d in (term.end_date, self.contract.end_date) if d is not None]
-        return self.contract.start_date, min(ends) if ends else None
+        start = max(self.contract.start_date, term.start_date) if term.start_date else self.contract.start_date
+        return start, min(ends) if ends else None
 
     def runs_between(self, first: date, last: date) -> bool:
         for term in self.terms:
