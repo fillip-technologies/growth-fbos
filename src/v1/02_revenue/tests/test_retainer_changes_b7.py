@@ -131,3 +131,41 @@ async def test_ending_without_a_notice_period_needs_a_date(async_client, fake_do
                                  headers={"If-Match": f'"{contract["version"]}"'})
     assert res.status_code == 200, res.json()
     assert res.json()["delivery"] == "failed"
+
+
+async def test_a_contract_shows_what_each_month_includes(async_client, fake_documents, db_session):
+    contract = await _retainer(async_client, fake_documents)
+    row = await db_session.get(Contract, uuid.UUID(contract["id"]))
+    terms = {"inclusions": [{"label": "Instagram posts", "quantity": 12, "task_key": "posts"}, {"label": "Monthly report"}]}
+    await db_session.execute(update(QuotationItem).where(QuotationItem.quotation_id == row.accepted_quotation_id).values(terms=terms))
+    await db_session.commit()
+
+    read = (await async_client.get(f"{BASE}/contracts/{contract['id']}")).json()
+    assert [(i["label"], i["quantity"], i["task_key"]) for i in read["inclusions"]] == [
+        ("Instagram posts", 12, "posts"), ("Monthly report", None, None),
+    ]
+
+
+async def test_a_finished_retainer_closes_once_nothing_is_left_to_bill(async_client, fake_documents, db_session):
+    from services.contract_lifecycle import close_finished_retainers
+
+    contract = await _retainer(async_client, fake_documents)
+    end = TODAY + timedelta(days=3)
+    ended = await async_client.put(f"{BASE}/contracts/{contract['id']}/ending", json={"reason": "Done", "end_date": end.isoformat()},
+                                   headers={"If-Match": f'"{contract["version"]}"'})
+    assert ended.status_code == 200, ended.json()
+    after_end = end + timedelta(days=1)
+
+    # Lines are still planned: it stays running so they are billed.
+    assert await close_finished_retainers(db_session, after_end) == 0
+    for line in await _lines(async_client, ended.json()["contract"]):
+        if line["status"] == "planned":
+            res = await async_client.patch(f"{BASE}/billing-schedules/{line['schedule_id']}/lines/{line['id']}",
+                                           json={"status": "cancelled"}, headers={"If-Match": f'"{line["version"]}"'})
+            assert res.status_code == 200, res.json()
+
+    assert await close_finished_retainers(db_session, end) == 0  # not over yet
+    assert await close_finished_retainers(db_session, after_end) == 1
+    await db_session.commit()
+    read = (await async_client.get(f"{BASE}/contracts/{contract['id']}")).json()
+    assert read["status"] == "terminated"  # ended with notice

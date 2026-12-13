@@ -268,6 +268,9 @@ class PeriodRuleCounts(BaseModel):
     done: int = 0
     made: int = 0
     expected: int = 0
+    # A rule made from a project template's repeating task: that task's key, which a contract's
+    # inclusion names to count it against its quantity ("9 of 12 posts").
+    task_key: Optional[str] = None
 
 
 class PeriodResponse(BaseModel):

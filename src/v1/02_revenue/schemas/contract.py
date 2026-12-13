@@ -96,6 +96,17 @@ class ContractCreate(BaseModel):
     sla_tier: Optional[str] = None
 
 
+class ContractInclusion(BaseModel):
+    """What one period of a recurring line includes ("12 Instagram posts"), from the quotation's copy
+    of the offering's terms. `task_key` names the project template's repeating task that delivers
+    it: each month counts that task done against `quantity`."""
+
+    quotation_line_no: int
+    label: str
+    quantity: Optional[int] = None
+    task_key: Optional[str] = None
+
+
 class ContractResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -117,6 +128,8 @@ class ContractResponse(BaseModel):
     # "End retainer" (B7): when notice was given and why; end_date is when it ends.
     notice_given_on: Optional[date] = None
     end_reason: Optional[str] = None
+    # What each period of its recurring lines includes (only on a single contract's read).
+    inclusions: List[ContractInclusion] = []
     # What its offerings are delivered as ("project", "service"): the next steps once active.
     fulfilment: List[Literal["project", "service"]] = []
 

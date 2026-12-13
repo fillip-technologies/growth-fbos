@@ -68,7 +68,10 @@ async def list_periods(
             if not closed and rule is not None and not project_paused:
                 expected += _dates_left(rule, period, now)
             rule_counts.append(
-                PeriodRuleCounts(rule_id=rule_id, title=titles.get(rule_id, ""), done=made_done, made=made, expected=expected)
+                PeriodRuleCounts(
+                    rule_id=rule_id, title=titles.get(rule_id, ""), done=made_done, made=made, expected=expected,
+                    task_key=template_task_key(rule),
+                )
             )
 
         responses.append(
@@ -127,6 +130,19 @@ async def _active_rule_ids(session: AsyncSession, work_unit: WorkUnit) -> set[uu
             )
         ).scalars()
     )
+
+
+# Rules made from a project template's repeating task (services/template_installs.py; not imported:
+# template_installs imports work_units, which imports this module).
+TEMPLATE_TASK_SOURCE = "delivery.template_task"
+
+
+def template_task_key(rule: Optional[RecurringTaskRule]) -> Optional[str]:
+    """The template task key in a rule's source key ("delivery.template_task:{version}:{key}:{project}")."""
+    if rule is None or rule.source_type != TEMPLATE_TASK_SOURCE or not rule.source_key:
+        return None
+    parts = rule.source_key.split(":")
+    return parts[2] if len(parts) == 4 and parts[2] else None
 
 
 async def _rules(session: AsyncSession, rule_ids: set[uuid.UUID]) -> dict[uuid.UUID, RecurringTaskRule]:

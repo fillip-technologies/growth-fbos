@@ -23,6 +23,7 @@ from models.offering import Offering
 from models.quotation import QuotationItem
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
+    ContractInclusion,
     PaymentTermInput,
     ContractCreate,
     ContractResponse,
@@ -79,6 +80,24 @@ async def log_on_timeline(
             )
         )
     await session.flush()
+
+
+async def _inclusions(session: AsyncSession, contract: Contract) -> List[ContractInclusion]:
+    """What each period of the contract's recurring lines includes (retainer plan O4 / Q-R18)."""
+    if contract.accepted_quotation_id is None:
+        return []
+    rows = (await session.execute(
+        select(QuotationItem.line_no, QuotationItem.terms)
+        .where(QuotationItem.quotation_id == contract.accepted_quotation_id)
+        .order_by(QuotationItem.line_no)
+    )).all()
+    return [
+        ContractInclusion(quotation_line_no=line_no, label=item["label"], quantity=item.get("quantity"), task_key=item.get("task_key"))
+        for line_no, terms in rows
+        if isinstance(terms, dict)
+        for item in terms.get("inclusions") or []
+        if isinstance(item, dict) and item.get("label")
+    ]
 
 
 def format_contract_response(
@@ -357,7 +376,9 @@ class ContractService:
         )
         payment_terms = list(pt_res.scalars().all())
 
-        return format_contract_response(contract, client, payment_terms, await _fulfilment(session, contract.id))
+        response = format_contract_response(contract, client, payment_terms, await _fulfilment(session, contract.id))
+        response.inclusions = await _inclusions(session, contract)
+        return response
 
     @staticmethod
     async def activate_contract(

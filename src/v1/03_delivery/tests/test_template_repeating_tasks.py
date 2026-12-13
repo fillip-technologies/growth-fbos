@@ -226,3 +226,22 @@ async def test_a_repeat_with_no_dates_before_its_milestone_is_due_is_refused(asy
 
     assert refused.status_code == 422
     assert "no dates before it stops" in refused.text
+
+
+async def test_a_month_names_the_template_task_each_rule_repeats(async_client, db_session, sessions, people):
+    """A contract's inclusion ("12 posts") is counted by the rule of its template task (O4, Q-R18)."""
+    from datetime import date
+    from services.periods import sync_periods
+
+    team = uuid.uuid4()
+    await template(async_client, "SMM", team, plan=repeating_plan(), kind="retainer")
+    project = await project_of(async_client, team, work_unit_type_code="retainer", client_id=str(uuid.uuid4()))
+    await ok(await async_client.post(f"{BASE}/work-units/{project['id']}/template-installs", json={"template_code": "SMM"}), 201)
+    from models.work_unit import WorkUnit
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == uuid.UUID(project["id"])).values(status="active"))
+    await db_session.commit()
+    await sync_periods(sessions, today=date.fromisoformat(project["planned_start"]))
+
+    periods = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods"))
+    [rule] = periods[0]["rules"]
+    assert rule["task_key"] == "brief"
