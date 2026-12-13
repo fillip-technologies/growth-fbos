@@ -9,15 +9,22 @@ Keys (`key`) name a milestone, stage or task inside the template so tasks can de
 other; they are unique within the whole template. Days are calendar days from the project's start
 (a milestone) or from the milestone's start (a task).
 
+A task may repeat (`repeat`): installing the template then makes a repeating rule for it instead of
+one task, and the rule's tasks land in the task's stage on its milestone's board. A repeating task
+can't wait for other tasks, and no task can wait for it. Left out, the task is made once, as
+before, so versions saved without it read the same.
+
 Versions saved before this shape (`{ phases, milestones, packages }`, no `schema_version`) stay
 readable and are still copied onto projects made from them; new versions must be this shape.
 """
 import uuid
+from datetime import datetime, timezone
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from schemas.tasks import ChecklistItemInput, TaskPriority
+from services.rrules import series
 
 STRUCTURE_VERSION = 2
 KEY_PATTERN = r"^[a-z0-9][a-z0-9_\-]{0,49}$"
@@ -52,6 +59,40 @@ class PersonAssignee(BaseModel):
 DefaultAssignee = Union[NoAssignee, TeamHeadAssignee, PersonAssignee]
 
 
+class TaskRepeat(BaseModel):
+    """
+    How a template task repeats once installed: its RRULE and/or extra dates, from its start (its
+    milestone's start plus `start_offset_days`), in `timezone`. Each task is due `due_in_days`
+    after its date. It stops at its milestone's due date or when the project ends (`until`; left
+    out: the milestone for a normal project, the project for an ongoing one). `after_done` makes
+    the next task only when the last one is done.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rrule: Optional[str] = Field(None, min_length=1, max_length=500, description="RFC 5545 recurrence rule.")
+    rdates: list[datetime] = Field(default_factory=list, max_length=200)
+    timezone: Optional[str] = Field(None, max_length=100)
+    due_in_days: Optional[int] = Field(None, ge=0, le=366)
+    until: Optional[Literal["milestone_end", "project_end"]] = None
+    mode: Literal["schedule", "after_done"] = "schedule"
+
+    @field_validator("rrule")
+    @classmethod
+    def _readable(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            series(value, datetime(2026, 1, 1, tzinfo=timezone.utc), "UTC")
+        return value
+
+    @model_validator(mode="after")
+    def _some_dates(self) -> "TaskRepeat":
+        if not self.rrule and not self.rdates:
+            raise ValueError("A repeating task needs an RRULE or dates")
+        if self.timezone:
+            series(self.rrule or "FREQ=DAILY;COUNT=1", datetime(2026, 1, 1, tzinfo=timezone.utc), self.timezone)
+        return self
+
+
 class TemplateTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -67,6 +108,8 @@ class TemplateTask(BaseModel):
     default_assignee: DefaultAssignee = Field(default_factory=NoAssignee, discriminator="kind")
     reviewer_user_id: Optional[uuid.UUID] = None
     depends_on: list[str] = Field(default_factory=list, max_length=50, description="Keys of tasks that finish first")
+    # Left out: made once at install.
+    repeat: Optional[TaskRepeat] = None
 
 
 class TemplateStage(BaseModel):
@@ -116,6 +159,13 @@ class TemplateStructure(BaseModel):
                 raise ValueError(f"Task '{task.key}' depends on tasks the template doesn't have: {', '.join(unknown)}")
             if task.key in task.depends_on:
                 raise ValueError(f"Task '{task.key}' can't depend on itself")
+        repeating = {t.key for t in self.tasks() if t.repeat is not None}
+        for task in self.tasks():
+            if task.repeat is not None and task.depends_on:
+                raise ValueError(f"Repeating task '{task.key}' can't wait for other tasks")
+            waits_for = sorted(repeating & set(task.depends_on))
+            if waits_for:
+                raise ValueError(f"Task '{task.key}' can't wait for a repeating task: {', '.join(waits_for)}")
         cycle = _dependency_cycle({t.key: t.depends_on for t in self.tasks()})
         if cycle:
             raise ValueError(f"Tasks depend on each other in a circle: {' → '.join(cycle)}")

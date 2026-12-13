@@ -105,5 +105,13 @@ class RecurringTaskRule(Base):
     source_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     source_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     source_label: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # A rule made from a template's repeating task (retainer plan A6): the milestone and stage
+    # column its tasks are put in, at the end of the column. Null: its tasks are on no board.
+    milestone_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("milestones.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    board_column_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("board_columns.id", ondelete="SET NULL"), nullable=True
+    )
     # Optimistic concurrency for edits (If-Match).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

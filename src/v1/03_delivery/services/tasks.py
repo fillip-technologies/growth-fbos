@@ -160,6 +160,7 @@ from services.codes import next_task_code
 from services import review_tasks
 from services.pagination import paginate
 from services.periods import period_for
+from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import unit_ref, user_ref
 from services.task_profiles import (
     Profile,
@@ -3949,6 +3950,27 @@ async def end_project_rules(session: AsyncSession, org_id: uuid.UUID, work_unit_
     )
 
 
+async def _put_at_end_of_column(session: AsyncSession, task: Task, milestone_id: uuid.UUID, column_id: uuid.UUID) -> None:
+    """A rule's task goes on its milestone's board, last in the rule's stage column."""
+    task.milestone_id = milestone_id
+    task.board_column_id = column_id
+    in_column = list(
+        (
+            await session.scalars(
+                select(Task).where(Task.board_column_id == column_id, Task.id != task.id).order_by(Task.board_rank, Task.id)
+            )
+        ).all()
+    )
+    last = in_column[-1].board_rank if in_column else None
+    rank = rank_between(last, None)
+    if len(rank) <= MAX_RANK_LENGTH:
+        task.board_rank = rank
+        return
+    # Keys grown long after many cards added at the end: number the column afresh.
+    for card, key in zip([*in_column, task], spread_ranks(len(in_column) + 1)):
+        card.board_rank = key
+
+
 async def create_recurring_task(
     session: AsyncSession,
     people: Optional[PeopleDirectory],
@@ -4062,6 +4084,8 @@ async def create_recurring_task(
     )
     if template is not None:
         task.template_id = template.id
+    if rule.milestone_id is not None and rule.board_column_id is not None:
+        await _put_at_end_of_column(session, task, rule.milestone_id, rule.board_column_id)
     if task.work_unit_id is not None:
         work_unit = await session.get(WorkUnit, task.work_unit_id)
         period = await period_for(session, work_unit, local_day, as_utc(now).date()) if work_unit is not None else None
