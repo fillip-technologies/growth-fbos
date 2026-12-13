@@ -125,6 +125,9 @@ async def pdf(session: AsyncSession, org_id: uuid.UUID, invoice_id: uuid.UUID) -
     response = await InvoiceService.get_invoice(session, invoice.id, org_id)
     client = await session.get(Client, invoice.client_id)
     org = await pdf_render.letterhead(session, org_id, invoice.tax_registration_id)
+    images = await pdf_render.letterhead_images(session, org_id)
     dated: Optional[date] = (invoice.sent_at or invoice.created_at).date() if (invoice.sent_at or invoice.created_at) else None
-    html = pdf_render.proforma_html(org, pdf_render.customer(client), response, dated, draft=invoice.status == "draft")
+    html = pdf_render.proforma_html(
+        org, pdf_render.customer(client), response, dated, draft=invoice.status == "draft", images=images
+    )
     return await pdf_render.to_pdf(html), pdf_name(invoice)

@@ -1053,3 +1053,17 @@ class HistoryTargetInvalidError(RevenueServiceError):
             "VALIDATION_ERROR",
             "Provide exactly one of client_id, lead_id, opportunity_id, or contract_id.",
         )
+
+
+class LetterheadImageInvalidError(RevenueServiceError):
+    """422: A letterhead image that is not a PNG or JPEG, is empty, or is too large."""
+
+    def __init__(self, detail_msg: str) -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "LETTERHEAD_IMAGE_INVALID", detail_msg)
+
+
+class LetterheadImageNotFoundError(RevenueServiceError):
+    """404: The organization has no letterhead image in that place."""
+
+    def __init__(self, part: str) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "LETTERHEAD_IMAGE_NOT_FOUND", f"No {part} image is set.")

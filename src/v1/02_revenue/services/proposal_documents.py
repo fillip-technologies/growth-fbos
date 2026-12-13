@@ -44,8 +44,10 @@ def pdf_title(proposal: Proposal) -> str:
 async def render(session: AsyncSession, org_id: uuid.UUID, proposal: Proposal, draft: bool) -> bytes:
     client = await session.get(Client, proposal.client_id)
     org = await pdf_render.letterhead(session, org_id)
+    images = await pdf_render.letterhead_images(session, org_id)
     items = await proposal_service.item_responses(session, proposal)
-    return await pdf_render.to_pdf(pdf_render.proposal_html(org, pdf_render.customer(client), proposal, items, draft))
+    html = pdf_render.proposal_html(org, pdf_render.customer(client), proposal, items, draft, images)
+    return await pdf_render.to_pdf(html)
 
 
 @dataclass(frozen=True)
