@@ -15,8 +15,10 @@ from dependencies import (
 )
 import permissions
 from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
+from schemas.contract_months import ContractMonthsResponse
 from schemas.invoice import InvoiceResponse
 from services.billing_schedule_service import BillingScheduleService
+from services.contract_months import contract_months
 from services.delivery_client import DeliveryClient
 
 router = APIRouter(tags=["billing schedules"])
@@ -30,6 +32,22 @@ async def list_billing_schedules(
     session: DatabaseSession, org_id: OrgId, contract_id: Optional[uuid.UUID] = Query(None)
 ) -> List[BillingScheduleResponse]:
     return await BillingScheduleService.list_schedules(session, org_id, contract_id)
+
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+@router.get("/contracts/{contract_id}/monthly-billing", response_model=ContractMonthsResponse, dependencies=[CAN_READ])
+async def get_contract_monthly_billing(
+    contract_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    delivery: DeliveryClient = Depends(get_delivery_client),
+    from_month: str = Query(..., alias="from", pattern=MONTH_PATTERN, description="First month, YYYY-MM"),
+    to_month: str = Query(..., alias="to", pattern=MONTH_PATTERN, description="Last month, YYYY-MM (at most 24 months)"),
+) -> ContractMonthsResponse:
+    """What the contract billed in each month: fees, ad spend billed back, drafts and payments (B5)."""
+    return await contract_months(session, org_id, contract_id, from_month, to_month, delivery)
 
 
 @router.get("/billing-schedules/{schedule_id}", response_model=BillingScheduleResponse, dependencies=[CAN_READ])

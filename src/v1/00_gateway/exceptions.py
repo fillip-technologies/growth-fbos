@@ -100,3 +100,11 @@ class InvalidPeriodError(GatewayServiceError):
             message="One or more fields are invalid.",
             details=[{"field": field, "issue": issue}],
         )
+
+
+class ProjectUnavailableError(GatewayServiceError):
+    """The project itself could not be read: Delivery's own answer (404, 403) is relayed, else 503."""
+
+    def __init__(self, status_code: int = status.HTTP_503_SERVICE_UNAVAILABLE, code: str = "PROJECT_UNAVAILABLE",
+                 message: str = "The project can't be read right now. Try again shortly.") -> None:
+        super().__init__(status_code=status_code, code=code, message=message)

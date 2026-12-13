@@ -47,6 +47,8 @@ class Settings(BaseSettings):
 
     # The CEO Command Center reads one summary per service and company; each call gets this long.
     ceo_timeout_seconds: float = 5.0
+    # A project's profit screen (B5) waits this long for each service.
+    project_profit_timeout_seconds: float = 5.0
     # Most summary calls in flight at once, across every company.
     ceo_max_parallel_calls: int = 20
     # The organization the inventory service (Fixly) serves (its FBOS_ORGANIZATION_ID). Empty: the

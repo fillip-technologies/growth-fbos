@@ -620,7 +620,7 @@ async def update_campaign(
 MAX_SPEND_MONTHS = 24
 
 
-def _parse_month(value: str) -> date:
+def parse_month(value: str) -> date:
     try:
         year, month = (int(part) for part in value.split("-"))
         return date(year, month, 1)
@@ -628,7 +628,7 @@ def _parse_month(value: str) -> date:
         raise RevenueServiceError(422, "MONTH_INVALID", f"'{value}' is not a month (YYYY-MM)") from exc
 
 
-def _month_end(first: date) -> date:
+def month_end(first: date) -> date:
     return first.replace(day=calendar.monthrange(first.year, first.month)[1])
 
 
@@ -643,8 +643,8 @@ async def monthly_spend(
 ) -> MonthlySpendResponse:
     """Ad spend per project per calendar month (the same months as an ongoing project's periods),
     split by who paid the platform."""
-    start = _parse_month(from_month)
-    end = _month_end(_parse_month(to_month))
+    start = parse_month(from_month)
+    end = month_end(parse_month(to_month))
     month_count = (end.year - start.year) * 12 + end.month - start.month + 1
     if month_count < 1:
         raise RevenueServiceError(422, "MONTH_RANGE_INVALID", "'to' must be the same month as 'from' or later")
@@ -688,7 +688,7 @@ async def monthly_spend(
             MonthlySpend(
                 month=first.strftime("%Y-%m"),
                 period_start=first,
-                period_end=_month_end(first),
+                period_end=month_end(first),
                 project_id=project_id,
                 client_id=cid,
                 currency=currency,
