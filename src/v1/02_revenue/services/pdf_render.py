@@ -23,6 +23,7 @@ from schemas.invoice import InvoiceResponse
 from schemas.proposal import ProposalItemResponse
 from schemas.quotation import QuotationResponse
 from services.tax_service import parse_address
+from services.selling_terms import inclusions_text, terms_text
 
 
 @dataclass(frozen=True)
@@ -164,11 +165,32 @@ def proposal_html(
     return _page(f"Proposal {number}", body, draft)
 
 
+def _line_terms(item) -> str:
+    """Under a recurring line: "per month · minimum 6 months" and what each period includes."""
+    terms = item.terms.model_dump() if item.terms else None
+    text = terms_text(terms)
+    if not text:
+        return ""
+    included = inclusions_text(terms)
+    return f'<div class="muted">{escape(text)}</div>' + (f'<div class="muted">{escape(included)}</div>' if included else "")
+
+
+def _split_totals(quote: QuotationResponse) -> str:
+    """With recurring lines: one-time and per-period amounts before tax, kept apart (Q-R20)."""
+    totals = quote.totals
+    if not totals.recurring_totals:
+        return ""
+    currency = quote.currency
+    parts = [f"One-time: {_money(totals.one_time_total.amount, currency)}"] if totals.one_time_total and totals.one_time_total.amount else []
+    parts += [f"Every {r.billing_period}: {_money(r.amount.amount, currency)}" for r in totals.recurring_totals]
+    return f'<p class="muted">Before tax. {escape(" · ".join(parts))}. The total above is the first bill.</p>'
+
+
 def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, dated: Optional[date], draft: bool) -> str:
     number = f"{quote.quote_no} rev {quote.revision_no}"
     currency = quote.currency
     rows = "".join(
-        f"<tr><td>{escape(i.description or '')}</td>"
+        f"<tr><td>{escape(i.description or '')}{_line_terms(i)}</td>"
         f'<td class="num">{_quantity(i.quantity)} {escape(i.unit or "")}</td>'
         f'<td class="num">{_money(i.unit_price.amount, currency)}</td>'
         f'<td class="num">{i.discount_pct:g}%</td>'
@@ -178,6 +200,7 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
         for i in quote.items
     )
     totals = quote.totals
+    split = _split_totals(quote)
     tax_rows = "".join(
         f'<tr><td colspan="6">{escape(t.label)} ({t.rate:g}%)</td><td class="num">{_money(t.amount.amount, currency)}</td></tr>'
         for t in totals.taxes
@@ -201,6 +224,7 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
         f"{tax_rows}{round_off}"
         f'<tr class="total"><td colspan="6">Total</td><td class="num">{_money(totals.grand_total.amount, currency)}</td></tr>'
         "</tbody></table>"
+        + split
         + valid
         + (f"<h2>Terms</h2>{_text(quote.terms)}" if (quote.terms or "").strip() else "")
     )

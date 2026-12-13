@@ -86,6 +86,9 @@ class QuotationItem(Base):
     billing_model: Mapped[str] = mapped_column(String(50), nullable=False)
     line_total: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
     tax_category_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # A recurring line's copy of its offering's selling terms when it was made (billing period,
+    # timing, proration, minimum term, notice, fee type, inclusions); None for a one-time line.
+    terms: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 class NegotiationNote(Base):
