@@ -51,6 +51,9 @@ class AdCampaign(Base):
     client_service_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("client_services.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # client (customer pays the platform on their own account) | agency (we pay; may be billed back).
+    # Our own campaigns (for_whom = company) are always agency.
+    spend_paid_by: Mapped[str] = mapped_column(String(20), nullable=False, default="client", server_default="client")
     ad_account_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     # daily | monthly | total
     budget_type: Mapped[str] = mapped_column(String(20), nullable=False, default="monthly")

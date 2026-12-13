@@ -1,6 +1,7 @@
 """Marketing / Ads campaigns CRUD, daily results, and CRM ROI calculations (AD-2)."""
 
 from collections import defaultdict
+import calendar
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 import logging
@@ -45,6 +46,9 @@ from schemas.campaign import (
     LegacyLeadMatchApplyResponse,
     LegacyLeadMatchMapping,
     LegacyLeadMatchSuggestion,
+    MonthlySpend,
+    MonthlySpendCampaign,
+    MonthlySpendResponse,
 )
 from schemas.common import PageMeta, PageResponse
 
@@ -315,6 +319,7 @@ async def _to_responses(session: AsyncSession, org_id: uuid.UUID, rows: list[AdC
                 client_name=client_names.get(r.client_id) if r.client_id else None,
                 project_id=r.project_id,
                 client_service_id=r.client_service_id,
+                spend_paid_by=r.spend_paid_by,  # type: ignore[arg-type]
                 ad_account_id=r.ad_account_id,
                 budget_type=r.budget_type,  # type: ignore[arg-type]
                 budget_amount=float(r.budget_amount),
@@ -472,6 +477,7 @@ async def create_campaign(
         client_id=data.client_id,
         project_id=data.project_id,
         client_service_id=data.client_service_id,
+        spend_paid_by=data.spend_paid_by,
         ad_account_id=data.ad_account_id.strip() if data.ad_account_id else None,
         budget_type=data.budget_type,
         budget_amount=Decimal(str(data.budget_amount)),
@@ -568,6 +574,10 @@ async def update_campaign(
             row.for_whom = "customer"
     if row.for_whom == "customer" and row.client_id is None:
         raise RevenueServiceError(422, "VALIDATION_ERROR", "client_id is required when for_whom is 'customer'")
+    if data.spend_paid_by is not None:
+        row.spend_paid_by = data.spend_paid_by
+    if row.for_whom == "company":
+        row.spend_paid_by = "agency"
     if "project_id" in data.model_fields_set:
         row.project_id = data.project_id
     if "client_service_id" in data.model_fields_set:
@@ -605,6 +615,100 @@ async def update_campaign(
     row.version += 1
     await session.flush()
     return (await _to_responses(session, org_id, [row]))[0]
+
+
+MAX_SPEND_MONTHS = 24
+
+
+def _parse_month(value: str) -> date:
+    try:
+        year, month = (int(part) for part in value.split("-"))
+        return date(year, month, 1)
+    except ValueError as exc:
+        raise RevenueServiceError(422, "MONTH_INVALID", f"'{value}' is not a month (YYYY-MM)") from exc
+
+
+def _month_end(first: date) -> date:
+    return first.replace(day=calendar.monthrange(first.year, first.month)[1])
+
+
+async def monthly_spend(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    from_month: str,
+    to_month: str,
+    project_ids: Optional[list[uuid.UUID]] = None,
+    client_id: Optional[uuid.UUID] = None,
+) -> MonthlySpendResponse:
+    """Ad spend per project per calendar month (the same months as an ongoing project's periods),
+    split by who paid the platform."""
+    start = _parse_month(from_month)
+    end = _month_end(_parse_month(to_month))
+    month_count = (end.year - start.year) * 12 + end.month - start.month + 1
+    if month_count < 1:
+        raise RevenueServiceError(422, "MONTH_RANGE_INVALID", "'to' must be the same month as 'from' or later")
+    if month_count > MAX_SPEND_MONTHS:
+        raise RevenueServiceError(
+            422, "MONTH_RANGE_INVALID", f"At most {MAX_SPEND_MONTHS} months can be asked for at once"
+        )
+
+    query = (
+        select(AdCampaign, AdCampaignDaily.metric_date, AdCampaignDaily.spend)
+        .join(AdCampaignDaily, AdCampaignDaily.campaign_id == AdCampaign.id)
+        .where(
+            AdCampaign.organization_id == org_id,
+            AdCampaignDaily.organization_id == org_id,
+            AdCampaignDaily.metric_date >= start,
+            AdCampaignDaily.metric_date <= end,
+        )
+    )
+    if project_ids:
+        query = query.where(AdCampaign.project_id.in_(project_ids))
+    if client_id is not None:
+        query = query.where(AdCampaign.client_id == client_id)
+
+    groups: dict[tuple, dict] = {}
+    for campaign, metric_date, spend in (await session.execute(query)).all():
+        amount = Decimal(spend or 0)
+        first = metric_date.replace(day=1)
+        key = (first, campaign.project_id, campaign.client_id, campaign.currency)
+        group = groups.setdefault(key, {"client": Decimal("0"), "agency": Decimal("0"), "campaigns": {}})
+        paid_by = "agency" if campaign.spend_paid_by == "agency" else "client"
+        group[paid_by] += amount
+        entry = group["campaigns"].setdefault(campaign.id, [campaign, Decimal("0")])
+        entry[1] += amount
+
+    months: list[MonthlySpend] = []
+    for (first, project_id, cid, currency), group in sorted(
+        groups.items(), key=lambda item: (item[0][0], str(item[0][1] or ""), str(item[0][2] or ""), item[0][3])
+    ):
+        campaigns = sorted(group["campaigns"].values(), key=lambda entry: entry[0].campaign_no)
+        months.append(
+            MonthlySpend(
+                month=first.strftime("%Y-%m"),
+                period_start=first,
+                period_end=_month_end(first),
+                project_id=project_id,
+                client_id=cid,
+                currency=currency,
+                spend=float(group["client"] + group["agency"]),
+                spend_paid_by_client=float(group["client"]),
+                spend_paid_by_agency=float(group["agency"]),
+                campaigns=[
+                    MonthlySpendCampaign(
+                        campaign_id=c.id,
+                        campaign_no=c.campaign_no,
+                        name=c.name,
+                        platform=c.platform,  # type: ignore[arg-type]
+                        spend_paid_by=c.spend_paid_by,  # type: ignore[arg-type]
+                        spend=float(total),
+                    )
+                    for c, total in campaigns
+                ],
+            )
+        )
+    return MonthlySpendResponse(from_month=start.strftime("%Y-%m"), to_month=end.strftime("%Y-%m"), months=months)
 
 
 async def list_daily_results(
