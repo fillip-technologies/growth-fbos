@@ -12,6 +12,8 @@ from services.approvals_inbox import load_inbox
 from services.my_work import load_my_work
 from schemas.project_profit import ProjectProfit
 from services.project_profit import load_project_profit
+from schemas.retainers import RetainersScreen
+from services.retainers_screen import load_retainers
 import permissions
 from schemas.ceo import CeoScreen
 from schemas.home import HomeSummary
@@ -60,6 +62,26 @@ async def get_project_profit(
     """
     return await load_project_profit(
         http, authorization, x_organization_id or actor.organization_id, project_id, from_month, to_month, date.today()
+    )
+
+
+@router.get("/screens/retainers", response_model=RetainersScreen, tags=["aggregated-screens"])
+async def get_retainers_screen(
+    authorization: Authorization,
+    actor: Annotated[Actor, Depends(require_permission(permissions.RETAINERS_READ))],
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+    month: Optional[str] = Query(None, description="YYYY-MM; defaults to this month"),
+) -> RetainersScreen:
+    """
+    Every ongoing (retainer) contract in the month: its monthly fee (MRR) and how it moved, what
+    was billed and paid, how the month's work is going on its projects, and with
+    insight.project_profit.read the month's profit. The totals are MRR now and the month before,
+    new, lost, raised and lowered fees.
+    """
+    return await load_retainers(
+        http, authorization, x_organization_id or actor.organization_id, month,
+        actor.has(permissions.PROJECT_PROFIT_READ), date.today(),
     )
 
 

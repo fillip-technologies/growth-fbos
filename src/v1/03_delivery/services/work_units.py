@@ -67,6 +67,7 @@ from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUni
 from models.work_unit_tracking import ProgressSnapshot, StatusHistory
 from schemas.common import Money, PageResponse
 from schemas.work_units import (
+    ProjectMonthResponse,
     ChangeRequestApprove,
     ChangeRequestCreate,
     ChangeRequestProject,
@@ -104,7 +105,7 @@ from schemas.work_units import (
     WorkUnitUpdate,
 )
 from services.codes import next_change_request_no, next_work_unit_code
-from services.ongoing import is_ongoing_type
+from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
 from services.period_summary import list_periods
 from services.periods import require_no_missed_tasks
@@ -1097,6 +1098,39 @@ async def list_work_unit_periods(
 ) -> list[PeriodResponse]:
     """An ongoing project's months, newest first; none for any other project."""
     return await list_periods(session, await _get_work_unit(session, org_id, work_unit_id), limit)
+
+
+MAX_CONTRACTS_PER_MONTH_QUERY = 200
+
+
+async def list_project_months(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    month: date,
+    contract_ids: list[uuid.UUID],
+    view: Optional["ProjectView"] = None,
+) -> list[ProjectMonthResponse]:
+    """The ongoing projects made from these contracts that the caller may see, each with how
+    `month` went."""
+    wanted = list(dict.fromkeys(contract_ids))[:MAX_CONTRACTS_PER_MONTH_QUERY]
+    if not wanted:
+        return []
+    query = select(WorkUnit).where(
+        WorkUnit.organization_id == org_id,
+        WorkUnit.contract_id.in_(wanted),
+        WorkUnit.work_unit_type_id.in_(ongoing_type_ids()),
+    )
+    if view is not None:
+        query = query.where(visible_work_units(org_id, view))
+    projects = (await session.execute(query.order_by(WorkUnit.name, WorkUnit.id))).scalars().all()
+    rows = []
+    for project in projects:
+        periods = await list_periods(session, project, 1, month=month)
+        rows.append(ProjectMonthResponse(
+            work_unit_id=project.id, code=project.code, name=project.name, status=project.status,
+            contract_id=project.contract_id, client_id=project.client_id, period=periods[0] if periods else None,
+        ))
+    return rows
 
 
 async def _require_all_milestones_completed(session: AsyncSession, work_unit_id: uuid.UUID) -> None:

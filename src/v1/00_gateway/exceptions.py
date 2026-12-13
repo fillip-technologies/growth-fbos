@@ -102,9 +102,9 @@ class InvalidPeriodError(GatewayServiceError):
         )
 
 
-class ProjectUnavailableError(GatewayServiceError):
-    """The project itself could not be read: Delivery's own answer (404, 403) is relayed, else 503."""
+class ScreenSourceError(GatewayServiceError):
+    """A part a screen can't do without could not be read: the service's own 401, 403 or 404 is
+    relayed, anything else is 503 with the screen's own code."""
 
-    def __init__(self, status_code: int = status.HTTP_503_SERVICE_UNAVAILABLE, code: str = "PROJECT_UNAVAILABLE",
-                 message: str = "The project can't be read right now. Try again shortly.") -> None:
+    def __init__(self, status_code: int, code: str, message: str) -> None:
         super().__init__(status_code=status_code, code=code, message=message)

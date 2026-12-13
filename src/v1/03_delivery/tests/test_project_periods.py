@@ -214,3 +214,29 @@ async def test_each_rule_shows_done_of_expected_for_the_month(async_client, db_s
     # October is over: expected is what was made.
     assert [(r.done, r.made, r.expected) for r in october.rules] == [(0, 1, 1)]
     assert [(r.made, r.expected) for r in on_hold.rules] == [(1, 1)]
+
+
+async def test_one_month_of_the_ongoing_projects_of_some_contracts(async_client, db_session, sessions):
+    """GET /work-units/months: the Retainers screen's delivery column (B6)."""
+    contract, other_contract = uuid.uuid4(), uuid.uuid4()
+    running = await _project(async_client, db_session)
+    later = await _project(async_client, db_session, start="2027-01-10")
+    normal = await _project(async_client, db_session, ongoing=False)
+    elsewhere = await _project(async_client, db_session)
+    for project, contract_id in ((running, contract), (later, contract), (normal, contract), (elsewhere, other_contract)):
+        await db_session.execute(
+            update(WorkUnit).where(WorkUnit.id == uuid.UUID(project["id"])).values(contract_id=contract_id)
+        )
+    await db_session.commit()
+    await sync_periods(sessions, today=date(2026, 11, 5))
+
+    res = await async_client.get(f"{BASE}/work-units/months", params={"month": "2026-11", "contract_id": str(contract)})
+    rows = await ok(res)
+    by_id = {row["work_unit_id"]: row for row in rows}
+    assert set(by_id) == {running["id"], later["id"]}  # ongoing projects of that contract only
+    assert by_id[running["id"]]["period"]["label"] == "November 2026"
+    assert by_id[running["id"]]["contract_id"] == str(contract)
+    assert by_id[later["id"]]["period"] is None  # not started that month
+
+    bad = await async_client.get(f"{BASE}/work-units/months", params={"month": "2026-13", "contract_id": str(contract)})
+    assert bad.status_code == 422

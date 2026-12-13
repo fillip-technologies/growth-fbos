@@ -1,3 +1,4 @@
+from datetime import date
 import uuid
 from typing import Optional
 
@@ -28,6 +29,7 @@ from schemas.work_units import (
     MilestoneSubmit,
     MilestoneUpdate,
     PeriodResponse,
+    ProjectMonthResponse,
     ProgressResponse,
     RiskCreate,
     RiskResponse,
@@ -197,6 +199,22 @@ async def create_work_unit(
 async def get_project_stats(session: DatabaseSession, org_id: OrgId, actor: CurrentActor) -> ProjectStats:
     """Counts over the projects the caller may see: per status and health, progress, and the ones needing attention."""
     return await stats.project_stats(session, org_id, view=await project_view(session, actor))
+
+
+@router.get("/work-units/months", response_model=list[ProjectMonthResponse], dependencies=[CAN_READ])
+async def list_project_months(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="YYYY-MM"),
+    contract_id: list[uuid.UUID] = Query(..., description="Repeat for several contracts (at most 200)"),
+) -> list[ProjectMonthResponse]:
+    """The ongoing projects made from these contracts that the caller may see, each with how the
+    month went (its tasks and repeating work, as in /work-units/{id}/periods)."""
+    year, number = (int(part) for part in month.split("-"))
+    return await service.list_project_months(
+        session, org_id, date(year, number, 1), contract_id, view=await project_view(session, actor)
+    )
 
 
 @router.get("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_READ, IN_VIEW])

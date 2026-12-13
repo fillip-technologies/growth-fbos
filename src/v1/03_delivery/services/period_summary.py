@@ -8,7 +8,7 @@ made. For the open month it is what the rule made so far plus the dates it still
 month ends, unless the rule or the project is paused, or the rule makes its next task only when
 the last one is done (then only what it made).
 """
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 import uuid
 from zoneinfo import ZoneInfo
@@ -29,18 +29,14 @@ _MAX_DATES_IN_A_MONTH = 31 * 24 * 4
 
 
 async def list_periods(
-    session: AsyncSession, work_unit: WorkUnit, limit: int, now: Optional[datetime] = None
+    session: AsyncSession, work_unit: WorkUnit, limit: int, now: Optional[datetime] = None, month: Optional[date] = None
 ) -> list[PeriodResponse]:
-    """The project's months, newest first, with how their tasks went."""
+    """The project's months, newest first, with how their tasks went (only `month`, its 1st, when given)."""
     now = as_utc(now or datetime.now(timezone.utc))
-    periods = (
-        await session.execute(
-            select(WorkUnitPeriod)
-            .where(WorkUnitPeriod.work_unit_id == work_unit.id)
-            .order_by(WorkUnitPeriod.month.desc())
-            .limit(limit)
-        )
-    ).scalars().all()
+    query = select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == work_unit.id)
+    if month is not None:
+        query = query.where(WorkUnitPeriod.month == month)
+    periods = (await session.execute(query.order_by(WorkUnitPeriod.month.desc()).limit(limit))).scalars().all()
     if not periods:
         return []
 

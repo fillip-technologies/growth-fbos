@@ -284,6 +284,18 @@ class PeriodResponse(BaseModel):
     rules: list[PeriodRuleCounts] = Field(default_factory=list)
 
 
+class ProjectMonthResponse(BaseModel):
+    """One ongoing project and how one of its months went (the Retainers screen, B6)."""
+
+    work_unit_id: uuid.UUID
+    code: str
+    name: str
+    status: str
+    contract_id: Optional[uuid.UUID] = None
+    client_id: Optional[uuid.UUID] = None
+    period: Optional[PeriodResponse] = None  # None when the month has no period (not started, or before periods)
+
+
 class ProgressResponse(BaseModel):
     as_of: date
     planned_pct: float

@@ -10,3 +10,5 @@ CEO_DASHBOARD_READ = "insight.ceo_dashboard.read"
 CEO_DASHBOARD_FINANCIALS = "insight.ceo_dashboard.financials"
 # A project's money month by month (retainer plan B5): fees billed, ad spend, costs and profit.
 PROJECT_PROFIT_READ = "insight.project_profit.read"
+# The Retainers screen (B6): every ongoing contract's fee, MRR and how it moved, billing and delivery.
+RETAINERS_READ = "insight.retainers.read"

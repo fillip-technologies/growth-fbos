@@ -24,7 +24,7 @@ import uuid
 import httpx
 
 from config import settings
-from exceptions import InvalidPeriodError, ProjectUnavailableError
+from exceptions import InvalidPeriodError, ScreenSourceError
 from schemas.project_profit import (
     ProfitFigures, ProfitMonth, ProfitProject, ProfitSources, ProjectProfit, SourceStatus,
 )
@@ -72,7 +72,7 @@ def _shift(first: date, months: int) -> date:
     return date(index // 12, index % 12 + 1, 1)
 
 
-def _month_end(month: str) -> date:
+def month_end(month: str) -> date:
     first = date.fromisoformat(f"{month}-01")
     return first.replace(day=monthrange(first.year, first.month)[1])
 
@@ -80,7 +80,7 @@ def _month_end(month: str) -> date:
 # --------------------------------------------------------------------------- reads
 
 
-class _Reader:
+class ScreenReader:
     def __init__(self, http: httpx.AsyncClient, authorization: str, organization_id: uuid.UUID) -> None:
         self._http = http
         self._caller = {"Authorization": authorization, "X-Organization-Id": str(organization_id)}
@@ -105,27 +105,42 @@ class _Reader:
             return SourceResult("unavailable")
         return result
 
-    async def project(self, project_id: uuid.UUID) -> dict[str, Any]:
-        url = f"{settings.delivery_service_url.rstrip('/')}{DELIVERY_PROJECT_PATH.format(id=project_id)}"
+    async def required(self, base_url: str, path: str, params: Any, code: str, message: str) -> Any:
+        """A read the screen can't do without, with the caller's token. The service's own 401, 403
+        or 404 is relayed; anything else is a 503 `code`."""
         try:
-            response = await self._http.get(url, headers=self._caller, timeout=settings.project_profit_timeout_seconds)
+            response = await self._http.get(
+                f"{base_url.rstrip('/')}{path}", params=params, headers=self._caller,
+                timeout=settings.project_profit_timeout_seconds,
+            )
         except httpx.HTTPError as exc:
-            raise ProjectUnavailableError() from exc
+            raise ScreenSourceError(503, code, message) from exc
         if response.status_code == 200:
-            return response.json()
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise ScreenSourceError(503, code, message) from exc
         if response.status_code in (401, 403, 404):
             problem = _problem(response)
-            raise ProjectUnavailableError(response.status_code, problem.get("code", "PROJECT_UNAVAILABLE"),
-                                          problem.get("message", "The project can't be read."))
-        raise ProjectUnavailableError()
+            raise ScreenSourceError(response.status_code, problem.get("code", code), problem.get("message", message))
+        raise ScreenSourceError(503, code, message)
 
-    async def expenses(self, project_id: uuid.UUID, first: date, last: date) -> SourceResult:
+    async def project(self, project_id: uuid.UUID) -> dict[str, Any]:
+        return await self.required(
+            settings.delivery_service_url, DELIVERY_PROJECT_PATH.format(id=project_id), None,
+            "PROJECT_UNAVAILABLE", "The project can't be read right now. Try again shortly.",
+        )
+
+    async def expenses(self, project_id: Optional[uuid.UUID], first: date, last: date) -> SourceResult:
+        """Approved expenses dated in [first, last]: one project's, or (None) every one linked to a project."""
         rows: list[dict[str, Any]] = []
         for page in range(1, MAX_EXPENSE_PAGES + 1):
             params = {
-                "project_id": str(project_id), "from": first.isoformat(), "to": last.isoformat(),
+                "from": first.isoformat(), "to": last.isoformat(),
                 "approval_status": "approved", "limit": str(EXPENSE_PAGE), "page": str(page),
             }
+            if project_id is not None:
+                params["project_id"] = str(project_id)
             result = await self.get(settings.finance_service_url, FINANCE_EXPENSES_PATH, params)
             if not result.ok:
                 return result
@@ -179,8 +194,8 @@ async def load_project_profit(
     today: date,
 ) -> ProjectProfit:
     months = month_list(from_month, to_month, today)
-    first, last = date.fromisoformat(f"{months[0]}-01"), _month_end(months[-1])
-    reader = _Reader(http, authorization, organization_id)
+    first, last = date.fromisoformat(f"{months[0]}-01"), month_end(months[-1])
+    reader = ScreenReader(http, authorization, organization_id)
     project = await reader.project(project_id)
     contract_id = _uuid((project.get("contract") or {}).get("id"))
     window = {"from": months[0], "to": months[-1]}
