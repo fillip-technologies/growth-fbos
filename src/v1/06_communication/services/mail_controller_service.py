@@ -69,7 +69,8 @@ async def _get_account(session: AsyncSession, org_id: uuid.UUID, account_id: uui
 
 
 async def _actor_can_use_account(session: AsyncSession, actor: Actor, account: MailAccount) -> bool:
-    if can_use_any(actor):
+    """Admins may use any account; everyone else the company's default and the ones assigned to them."""
+    if can_use_any(actor) or account.is_default:
         return True
     row = (
         await session.execute(
@@ -216,18 +217,20 @@ async def list_assignable_users(identity: IdentityClient, org_id: uuid.UUID) -> 
 
 
 async def list_mine(session: AsyncSession, actor: Actor) -> MailAccountMineResponse:
+    """
+    The accounts the signed-in person may send from: the company's default and every account assigned
+    to them (all of them for an admin), default first. The same choice the record email forms offer.
+    """
     query = select(MailAccount).where(
         MailAccount.organization_id == actor.organization_id,
         MailAccount.status == "active",
     )
     if not can_use_any(actor):
-        query = query.join(
-            MailAccountAccess,
-            and_(
-                MailAccountAccess.mail_account_id == MailAccount.id,
-                MailAccountAccess.user_id == actor.user_id,
-            ),
+        assigned = select(MailAccountAccess.mail_account_id).where(
+            MailAccountAccess.organization_id == actor.organization_id,
+            MailAccountAccess.user_id == actor.user_id,
         )
+        query = query.where(or_(MailAccount.is_default.is_(True), MailAccount.id.in_(assigned)))
     accounts = (
         await session.execute(query.order_by(MailAccount.is_default.desc(), MailAccount.name.asc()))
     ).scalars().all()

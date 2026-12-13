@@ -34,8 +34,10 @@ async def render(session: AsyncSession, org_id: uuid.UUID, quote: Quotation, dra
     response = await QuotationService.get_quotation(session, quote.id, org_id)
     client = await session.get(Client, quote.client_id)
     org = await pdf_render.letterhead(session, org_id, quote.tax_registration_id)
+    images = await pdf_render.letterhead_images(session, org_id)
     dated = (quote.sent_at or quote.created_at).date() if (quote.sent_at or quote.created_at) else None
-    return await pdf_render.to_pdf(pdf_render.quotation_html(org, pdf_render.customer(client), response, dated, draft))
+    html = pdf_render.quotation_html(org, pdf_render.customer(client), response, dated, draft, images)
+    return await pdf_render.to_pdf(html)
 
 
 @dataclass(frozen=True)

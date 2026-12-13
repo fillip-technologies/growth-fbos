@@ -15,6 +15,7 @@ from models.finance_settings import BillingSettings, FinanceSettings
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.lead import Lead, LeadEvent
+from models.letterhead import OrgLetterhead
 from models.lead_import import LeadImport, LeadImportRow
 from models.offering import Offering
 from models.opportunity import Opportunity
@@ -44,6 +45,7 @@ __all__ = [
     "AdCampaignImport",
     "AdCampaignImportRow",
     "Lead",
+    "OrgLetterhead",
     "LeadEvent",
     "LeadImport",
     "LeadImportRow",

@@ -1,5 +1,6 @@
 import uuid
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, Response, status
 
@@ -14,6 +15,7 @@ from schemas.proposal import (
     ProposalEmailSent,
     ProposalEventResponse,
     ProposalFeedback,
+    ProposalFileSet,
     ProposalRejection,
     ProposalResponse,
     ProposalRevision,
@@ -21,6 +23,7 @@ from schemas.proposal import (
 )
 from schemas.quotation import QuotationResponse
 from services import proposal_documents, proposal_service
+from services.documents_client import SubjectRef
 from services.quotation_service import QuotationService
 
 # Proposals hang off opportunities, and are reached on their own once made.
@@ -29,6 +32,12 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 CAN_READ = Depends(require_permission(OPPORTUNITY_READ))
 CAN_WRITE = Depends(require_permission(OPPORTUNITY_WRITE))
+
+
+def _disposition(kind: str, name: str) -> str:
+    """A Content-Disposition any file name fits in: an ASCII fallback plus the UTF-8 name (RFC 6266)."""
+    fallback = "".join(c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in name) or "proposal"
+    return f"{kind}; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
 def _etag(response: Response, proposal: ProposalResponse) -> ProposalResponse:
@@ -97,7 +106,16 @@ async def update_proposal(
     "/{proposal_id}/pdf",
     dependencies=[CAN_READ],
     response_class=Response,
-    responses={200: {"content": {"application/pdf": {}}, "description": "The proposal as a PDF"}},
+    responses={
+        200: {
+            "content": {
+                "application/pdf": {},
+                "application/msword": {},
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {},
+            },
+            "description": "The proposal: its PDF, or an uploaded proposal's own file",
+        }
+    },
 )
 async def proposal_pdf(
     proposal_id: uuid.UUID,
@@ -107,18 +125,56 @@ async def proposal_pdf(
     documents: Documents,
 ) -> Response:
     """
-    The PDF: for a draft, a preview marked "Draft" (not stored); once sent, the copy the
-    customer got, from documents.
+    Written in FBOS: for a draft, a PDF preview marked "Draft" (not stored); once sent, the copy the
+    customer got. Uploaded: the file (its current version, or once sent the one the customer got);
+    a PDF opens in the browser, a Word document downloads. PROPOSAL_FILE_REQUIRED without a file.
     """
     proposal = await proposal_service.get_in_org(session, org_id, proposal_id)
-    if proposal.pdf_document_id and proposal.pdf_version_no:
-        content = (await proposal_documents.final_pdf(session, org_id, proposal, documents, authorization)).content
-    else:
-        content = await proposal_documents.render(session, org_id, proposal, draft=proposal.status == "draft")
-    name = proposal_documents.file_name(proposal)
-    return Response(
-        content=content, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'}
+    content, mime_type, name = await proposal_documents.view(session, org_id, proposal, documents, authorization)
+    disposition = "inline" if mime_type == "application/pdf" else "attachment"
+    return Response(content=content, media_type=mime_type, headers={"Content-Disposition": _disposition(disposition, name)})
+
+
+@router.put("/{proposal_id}/file", response_model=ProposalResponse, dependencies=[CAN_WRITE])
+async def set_proposal_file(
+    proposal_id: uuid.UUID,
+    payload: ProposalFileSet,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    authorization: Authorization,
+    documents: Documents,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> ProposalResponse:
+    """
+    An uploaded draft's file: a PDF or Word document already attached to the proposal. Refused on a
+    written proposal (PROPOSAL_NOT_UPLOADED) or once sent (PROPOSAL_FROZEN).
+    """
+    proposal = await proposal_documents.set_file(
+        session, org_id, actor, documents, authorization, proposal_id, payload.document_id, if_match
     )
+    await session.commit()
+    return _etag(response, await proposal_service.to_response(session, proposal))
+
+
+@router.delete("/{proposal_id}/file", response_model=ProposalResponse, dependencies=[CAN_WRITE])
+async def clear_proposal_file(
+    proposal_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    authorization: Authorization,
+    documents: Documents,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> ProposalResponse:
+    """Stop using the file as the proposal (it stays attached). Same rules as setting it."""
+    proposal = await proposal_documents.set_file(
+        session, org_id, actor, documents, authorization, proposal_id, None, if_match
+    )
+    await session.commit()
+    return _etag(response, await proposal_service.to_response(session, proposal))
 
 
 @router.post("/{proposal_id}/send", response_model=ProposalResponse, dependencies=[CAN_WRITE])
@@ -199,10 +255,27 @@ async def revise_proposal(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    authorization: Authorization,
+    documents: Documents,
     response: Response,
 ) -> ProposalResponse:
-    """The next version as a draft, with this one's content; this one is replaced by it and kept."""
+    """
+    The next version as a draft, with this one's content and files; this one is replaced by it and
+    kept. A written proposal's drawn PDF stays with the old version; an uploaded file comes along.
+    """
+    current = await proposal_service.get_in_org(session, org_id, proposal_id)
+    drawn_pdf = current.pdf_document_id if (current.source or "online") == "online" else None
+    old_id = current.id
     proposal = await proposal_service.revise(session, org_id, proposal_id, payload.note, actor.user_id)
+    # Before the commit: if documents can't be reached the version isn't made, rather than made without its files.
+    await documents.copy_links(
+        authorization,
+        org_id,
+        source=SubjectRef(proposal_documents.SUBJECT_TYPE, old_id),
+        target=SubjectRef(proposal_documents.SUBJECT_TYPE, proposal.id),
+        target_label=proposal_service.label(proposal),
+        exclude_document_ids=[drawn_pdf] if drawn_pdf else [],
+    )
     await session.commit()
     response.headers["Location"] = f"/api/revenue/v1/proposals/{proposal.id}"
     return _etag(response, await proposal_service.to_response(session, proposal))

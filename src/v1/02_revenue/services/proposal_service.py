@@ -22,8 +22,10 @@ from exceptions import (
     PreconditionRequiredError,
     ProposalAlreadyOpenError,
     ProposalEmptyError,
+    ProposalFileRequiredError,
     ProposalFrozenError,
     ProposalNotFoundError,
+    ProposalServicesRequiredError,
     VersionConflictError,
 )
 from finance.money import as_float, to_decimal
@@ -38,6 +40,7 @@ from schemas.opportunity import ClientRef
 from schemas.proposal import (
     ProposalCreate,
     ProposalEventResponse,
+    ProposalFile,
     ProposalItemInput,
     ProposalItemResponse,
     ProposalRef,
@@ -182,7 +185,11 @@ async def to_response(session: AsyncSession, proposal: Proposal) -> ProposalResp
         title=proposal.title, requirements=proposal.requirements, scope=proposal.scope, timeline=proposal.timeline,
         terms=proposal.terms, currency=proposal.currency,
         total=Money(amount=as_float(to_decimal(proposal.total or 0)), currency=proposal.currency),
-        status=proposal.status, revision_note=proposal.revision_note, customer_feedback=proposal.customer_feedback,
+        status=proposal.status, source=proposal.source or "online",
+        file=ProposalFile(
+            document_id=proposal.file_document_id, file_name=proposal.file_name, mime_type=proposal.file_mime_type,
+        ) if proposal.file_document_id else None,
+        revision_note=proposal.revision_note, customer_feedback=proposal.customer_feedback,
         sent_at=proposal.sent_at, decided_at=proposal.decided_at, pdf_document_id=proposal.pdf_document_id,
         pdf_version_no=proposal.pdf_version_no, quotation_id=quotation_id,
         created_by_user_id=proposal.created_by_user_id, created_at=proposal.created_at, version=proposal.version,
@@ -254,7 +261,8 @@ async def create(
         title=(payload.title or "").strip() or f"Proposal for {opp.name}",
         requirements=payload.requirements if payload.requirements is not None else await _lead_requirements(session, org_id, opp),
         scope=payload.scope, timeline=payload.timeline, terms=payload.terms, currency=opp.currency or "INR",
-        status="draft", created_by_user_id=actor_user_id, created_at=now_utc(), version=1, total=0,
+        status="draft", source=payload.source, created_by_user_id=actor_user_id, created_at=now_utc(), version=1,
+        total=0,
     )
     session.add(proposal)
     await session.flush()
@@ -285,6 +293,12 @@ async def update(
 
     given = payload.model_dump(exclude_unset=True)
     changed = []
+    if payload.source and payload.source != proposal.source:
+        # Switching to written leaves the file attached but no longer the proposal; the text and services stay.
+        proposal.source = payload.source
+        if payload.source == "online":
+            set_file(proposal, None, None, None)
+        changed.append("source")
     for field in ("title", "requirements", "scope", "timeline", "terms"):
         if field in given:
             value = (given[field] or "").strip() or None
@@ -317,13 +331,26 @@ async def _sync_expected_value(session: AsyncSession, proposal: Proposal) -> Non
     opp.version += 1
 
 
+def set_file(proposal: Proposal, document_id: Optional[uuid.UUID], name: Optional[str], mime_type: Optional[str]) -> None:
+    proposal.file_document_id, proposal.file_name, proposal.file_mime_type = document_id, name, mime_type
+
+
 async def ensure_sendable(session: AsyncSession, proposal: Proposal) -> None:
-    """Something to propose: a scope of work or a service (the requirements alone come from the calls)."""
-    if (proposal.scope or "").strip():
-        return
+    """
+    Something to propose. Written: a scope of work or a service (the requirements alone come from the
+    calls). Uploaded: the file, and the services with their prices, which give the opportunity's value.
+    """
     has_item = (
         await session.execute(select(ProposalItem.id).where(ProposalItem.proposal_id == proposal.id).limit(1))
     ).scalar_one_or_none()
+    if proposal.source == "uploaded":
+        if not proposal.file_document_id:
+            raise ProposalFileRequiredError()
+        if not has_item:
+            raise ProposalServicesRequiredError()
+        return
+    if (proposal.scope or "").strip():
+        return
     if not has_item:
         raise ProposalEmptyError()
 
@@ -392,7 +419,8 @@ async def revise(
         proposal_no=current.proposal_no, version_no=current.version_no + 1, previous_version_id=current.id,
         title=current.title, requirements=current.requirements, scope=current.scope, timeline=current.timeline,
         terms=current.terms, currency=current.currency, total=current.total, status="draft",
-        revision_note=reason, created_by_user_id=actor_user_id, created_at=now_utc(), version=1,
+        source=current.source or "online", file_document_id=current.file_document_id, file_name=current.file_name,
+        file_mime_type=current.file_mime_type, revision_note=reason, created_by_user_id=actor_user_id, created_at=now_utc(), version=1,
     )
     session.add(new)
     await session.flush()

@@ -50,7 +50,15 @@ class Proposal(Base):
     customer_feedback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    # The PDF the customer got, stored in documents when it was first sent.
+    # online: written in FBOS, which draws the PDF; uploaded: the team's own file (PDF or Word) is the proposal.
+    # Either way the services and prices give the estimate (the opportunity's value) and the quotation's lines.
+    source: Mapped[str] = mapped_column(String(20), nullable=False, default="online", server_default="online")
+    # An uploaded proposal's file: a document attached to this proposal, with its name and type when it was set.
+    file_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    file_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    file_mime_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # What the customer got, kept in documents when it was first sent: the PDF drawn then for an online
+    # proposal, or the uploaded file and its version at that moment for an uploaded one.
     pdf_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     pdf_version_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
@@ -88,6 +96,7 @@ class ProposalEvent(Base):
         UUIDType, ForeignKey("proposals.id", ondelete="CASCADE"), nullable=False, index=True
     )
     # created | edited | sent | emailed | changes_requested | revised | accepted | rejected | quoted
+    # | file_set | file_cleared
     event: Mapped[str] = mapped_column(String(30), nullable=False)
     actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

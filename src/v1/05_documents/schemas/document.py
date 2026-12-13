@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -78,6 +78,8 @@ class LinkCopyCreate(BaseModel):
     source: SubjectRefInput
     target: SubjectRefInput
     target_label: Optional[str] = Field(None, max_length=500)
+    # Documents of `source` not to carry over (e.g. a proposal's old generated PDF).
+    exclude_document_ids: List[uuid.UUID] = Field(default_factory=list, max_length=100)
 
 
 class StoredFileCreate(BaseModel):
