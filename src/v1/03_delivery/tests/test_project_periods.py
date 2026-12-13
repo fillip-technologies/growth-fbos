@@ -1,0 +1,188 @@
+"""
+Months of ongoing projects (services/periods.py): a rule's task on an ongoing project belongs to the
+month of its occurrence; the worker's scan opens this month and closes months that are over; a
+closed month's open tasks are missed and carried over; completing needs no missed task.
+"""
+from datetime import date, datetime, timezone
+import uuid
+
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from models.task import Task
+from models.task_template import TaskTemplate
+from models.work_unit import WorkUnit, WorkUnitPeriod
+import services.recurring as recurring
+from services.builtins import BUILTIN_TASK_TYPE_IDS
+from services.periods import sync_periods
+from tests.conftest import TEST_ORG_ID
+from tests.test_own_records import error_code
+from tests.test_smoke import BASE, create_project, if_match, ok
+
+pytestmark = pytest.mark.asyncio
+
+TEAM = uuid.uuid4()
+# 09:00 in India on the 1st and the 20th of each month.
+TWICE_A_MONTH = "FREQ=MONTHLY;BYMONTHDAY=1,20;BYHOUR=9;BYMINUTE=0;BYSECOND=0"
+
+
+def utc(*parts) -> datetime:
+    return datetime(*parts, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def sessions(test_engine) -> async_sessionmaker[AsyncSession]:
+    return async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+
+async def _template(db_session: AsyncSession) -> None:
+    db_session.add(TaskTemplate(
+        organization_id=TEST_ORG_ID, task_type_id=BUILTIN_TASK_TYPE_IDS["task"], code="POST",
+        title_template="Instagram post",
+    ))
+    await db_session.commit()
+
+
+async def _project(client, db_session: AsyncSession, *, ongoing: bool = True, start: str = "2026-10-15") -> dict:
+    extra = {"work_unit_type_code": "retainer", "client_id": str(uuid.uuid4()), "planned_end": None} if ongoing else {}
+    project = await create_project(client, planned_start=start, **extra)
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == uuid.UUID(project["id"])).values(status="active"))
+    await db_session.commit()
+    return project
+
+
+async def _rule(client, project: dict) -> dict:
+    body = {
+        "template_code": "POST", "subject": {"type": "work.work_unit", "id": project["id"]},
+        "owning_unit_id": str(TEAM), "rrule": TWICE_A_MONTH, "timezone": "Asia/Kolkata",
+        "starts_at": "2026-10-01T00:00:00Z",
+    }
+    return await ok(await client.post(f"{BASE}/recurring-task-rules", json=body), 201)
+
+
+async def _tasks(sessions) -> list[Task]:
+    async with sessions() as session:
+        return list((await session.execute(select(Task).where(Task.source == "recurring").order_by(Task.start_at))).scalars())
+
+
+async def _periods(sessions, project: dict) -> list[WorkUnitPeriod]:
+    async with sessions() as session:
+        return list((await session.execute(
+            select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == uuid.UUID(project["id"])).order_by(WorkUnitPeriod.month)
+        )).scalars())
+
+
+async def test_a_rule_task_on_an_ongoing_project_belongs_to_its_month(async_client, db_session, sessions, people):
+    await _template(db_session)
+    project = await _project(async_client, db_session)
+    await _rule(async_client, project)
+
+    assert await recurring.run_due_rules(sessions, people, now=utc(2026, 10, 20, 4, 0)) == 1
+    assert await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 1, 4, 0)) == 1
+
+    october, november = await _periods(sessions, project)
+    first, second = await _tasks(sessions)
+    assert (first.period_id, second.period_id) == (october.id, november.id)
+    # The first month starts with the project; a month opened after it is over is closed at once.
+    assert (october.month, october.starts_on, october.ends_on) == (date(2026, 10, 1), date(2026, 10, 15), date(2026, 10, 31))
+    assert (november.starts_on, november.ends_on, november.status) == (date(2026, 11, 1), date(2026, 11, 30), "open")
+
+
+async def test_tasks_of_a_normal_project_get_no_month(async_client, db_session, sessions, people):
+    await _template(db_session)
+    project = await _project(async_client, db_session, ongoing=False)
+    await _rule(async_client, project)
+
+    assert await recurring.run_due_rules(sessions, people, now=utc(2026, 10, 20, 4, 0)) == 1
+
+    assert (await _tasks(sessions))[0].period_id is None
+    assert await _periods(sessions, project) == []
+
+
+async def test_the_scan_opens_this_month_and_closes_months_that_are_over(async_client, db_session, sessions):
+    running = await _project(async_client, db_session)
+    not_started = await _project(async_client, db_session, start="2027-01-10")
+    normal = await _project(async_client, db_session, ongoing=False)
+
+    assert await sync_periods(sessions, today=date(2026, 11, 5)) == 1
+    assert await sync_periods(sessions, today=date(2026, 11, 6)) == 0  # already open
+    assert await sync_periods(sessions, today=date(2026, 12, 1)) == 1
+
+    november, december = await _periods(sessions, running)
+    assert (november.status, december.status) == ("closed", "open")
+    assert november.closed_at is not None
+    assert await _periods(sessions, not_started) == await _periods(sessions, normal) == []
+
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == uuid.UUID(running["id"])).values(status="closed"))
+    await db_session.commit()
+    await sync_periods(sessions, today=date(2026, 12, 2))
+    assert [p.status for p in await _periods(sessions, running)] == ["closed", "closed"]
+
+
+async def test_open_tasks_of_a_closed_month_are_missed_and_carried_over(async_client, db_session, sessions, people):
+    await _template(db_session)
+    project = await _project(async_client, db_session)
+    await _rule(async_client, project)
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 1, 4, 0))
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 20, 4, 0))
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 12, 1, 4, 0))
+    first_nov, second_nov, first_dec = await _tasks(sessions)
+    await db_session.execute(update(Task).where(Task.id == first_nov.id).values(status="done"))
+    await db_session.commit()
+    await sync_periods(sessions, today=date(2026, 12, 2))
+
+    december, november = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods"))
+
+    assert (november["label"], november["status"]) == ("November 2026", "closed")
+    assert november["tasks"] == {"total": 2, "done": 1, "cancelled": 0, "open": 0, "missed": 1, "carried_over": 0}
+    assert december["tasks"] == {"total": 1, "done": 0, "cancelled": 0, "open": 1, "missed": 0, "carried_over": 1}
+    # The missed task stays open, in its own month.
+    async with sessions() as session:
+        still = await session.get(Task, second_nov.id)
+    assert (still.status != "done", still.period_id) == (True, uuid.UUID(november["id"]))
+
+
+async def test_completing_an_ongoing_project_needs_no_missed_task_only(async_client, db_session, sessions, people):
+    await _template(db_session)
+    project = await _project(async_client, db_session)
+    await ok(await async_client.post(
+        f"{BASE}/work-units/{project['id']}/milestones", json={"code": "M1", "name": "Never done", "planned_date": "2027-01-31"}
+    ), 201)
+    await _rule(async_client, project)
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 20, 4, 0))
+    await recurring.run_due_rules(sessions, people, now=utc(2026, 12, 1, 4, 0))
+    await sync_periods(sessions, today=date(2026, 12, 2))
+    project = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}"))
+
+    refused = await async_client.post(
+        f"{BASE}/work-units/{project['id']}/status", json={"to_status": "completed", "reason": "Ended"}, headers=if_match(project)
+    )
+    assert refused.status_code == 409
+    assert error_code(refused) == "WORK_UNIT_HAS_OPEN_ITEMS"
+
+    november_task = (await _tasks(sessions))[0]
+    await db_session.execute(update(Task).where(Task.id == november_task.id).values(status="cancelled"))
+    await db_session.commit()
+    # December's task is still open: that month isn't over, so it doesn't stop completing.
+    completed = await ok(await async_client.post(
+        f"{BASE}/work-units/{project['id']}/status", json={"to_status": "completed", "reason": "Ended"}, headers=if_match(project)
+    ))
+    assert completed["status"] == "completed"
+
+    # Closing still needs every task finished, but not the unfinished milestone.
+    still_open = await async_client.post(
+        f"{BASE}/work-units/{project['id']}/status", json={"to_status": "closed", "reason": "Done"}, headers=if_match(completed)
+    )
+    assert still_open.status_code == 409
+    await db_session.execute(update(Task).where(Task.work_unit_id == uuid.UUID(project["id"])).values(status="done"))
+    await db_session.commit()
+    closed = await ok(await async_client.post(
+        f"{BASE}/work-units/{project['id']}/status", json={"to_status": "closed", "reason": "Done"}, headers=if_match(completed)
+    ))
+    assert closed["status"] == "closed"
+
+
+async def test_a_normal_project_has_no_months(async_client, db_session):
+    project = await _project(async_client, db_session, ongoing=False)
+    assert await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods")) == []

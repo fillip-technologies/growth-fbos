@@ -26,7 +26,7 @@ An event may name a unit instead of people (`unit_heads`): its head (or the n-th
 chain) is asked of identity just before sending, outside any transaction; identity being down
 leaves the event for the next run. Each run first makes the tasks recurring rules are due for
 (services/recurring.py), and every few minutes the worker also checks time limits
-(services/sla_alerts.py).
+(services/sla_alerts.py) and opens and closes the months of ongoing projects (services/periods.py).
 """
 import asyncio
 from dataclasses import dataclass
@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from exceptions import TeamMembersUnavailableError
 from models.outbox import OutboxEvent
 from services.assignees import PeopleDirectory
+from services.periods import sync_periods
 from services.recurring import run_due_rules
 from services.sla_alerts import check_time_limits
 
@@ -233,6 +234,7 @@ async def run_worker(
             if last_check is None or time.monotonic() - last_check >= TIME_LIMIT_CHECK_SECONDS:
                 last_check = time.monotonic()
                 await check_time_limits(session_factory)
+                await sync_periods(session_factory)
             await run_due_rules(session_factory, people, revenue=revenue_lookup, people_hr=people_hr)
             await send_pending(session_factory, http, internal_token, heads, revenue=revenue)
         except SQLAlchemyError as exc:

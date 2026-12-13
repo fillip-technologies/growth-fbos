@@ -80,6 +80,7 @@ from schemas.work_units import (
     MilestoneResponse,
     MilestoneSubmit,
     MilestoneUpdate,
+    PeriodResponse,
     ProgressResponse,
     RiskCreate,
     RiskResponse,
@@ -105,6 +106,7 @@ from schemas.work_units import (
 from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type
 from services.pagination import paginate
+from services.periods import list_periods, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
@@ -1056,11 +1058,16 @@ async def change_work_unit_status(
     if data.to_status not in allowed:
         raise InvalidStateTransitionError(work_unit.status, data.to_status)
 
+    # Milestones of an ongoing project never all finish: only its months that are over count.
+    ongoing = is_ongoing_type(await session.get(WorkUnitType, work_unit.work_unit_type_id))
     if data.to_status == "completed":
-        await _require_all_milestones_completed(session, work_unit.id)
+        if ongoing:
+            await require_no_missed_tasks(session, work_unit.id)
+        else:
+            await _require_all_milestones_completed(session, work_unit.id)
 
     if data.to_status == "closed":
-        await _require_no_open_items(session, work_unit.id)
+        await _require_no_open_items(session, work_unit.id, milestones=not ongoing)
         session.add(Closure(work_unit_id=work_unit.id, summary=data.reason, closed_by=user_id))
 
     session.add(
@@ -1082,6 +1089,13 @@ async def change_work_unit_status(
     return await _work_unit_response(session, work_unit)
 
 
+async def list_work_unit_periods(
+    session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID, limit: int
+) -> list[PeriodResponse]:
+    """An ongoing project's months, newest first; none for any other project."""
+    return await list_periods(session, await _get_work_unit(session, org_id, work_unit_id), limit)
+
+
 async def _require_all_milestones_completed(session: AsyncSession, work_unit_id: uuid.UUID) -> None:
     res = await session.execute(
         select(Milestone.id).where(Milestone.work_unit_id == work_unit_id, Milestone.status != "completed")
@@ -1090,7 +1104,7 @@ async def _require_all_milestones_completed(session: AsyncSession, work_unit_id:
         raise WorkUnitHasOpenItemsError()
 
 
-async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID) -> None:
+async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID, *, milestones: bool = True) -> None:
     open_items = (
         select(Task.id).where(Task.work_unit_id == work_unit_id, Task.status.notin_(["done", "cancelled"])),
         select(Risk.id).where(Risk.work_unit_id == work_unit_id, Risk.status.notin_(_CLOSED_RISK_STATUSES)),
@@ -1101,7 +1115,8 @@ async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID)
     for query in open_items:
         if (await session.execute(query.limit(1))).first():
             raise WorkUnitHasOpenItemsError()
-    await _require_all_milestones_completed(session, work_unit_id)
+    if milestones:
+        await _require_all_milestones_completed(session, work_unit_id)
 
 
 async def _count(session: AsyncSession, query) -> int:

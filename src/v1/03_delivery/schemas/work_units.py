@@ -248,6 +248,31 @@ class WorkUnitSummaryResponse(BaseModel):
         return self.work_unit
 
 
+class PeriodTaskCounts(BaseModel):
+    """How a month's tasks went. A closed month's open tasks are `missed`; the open month shows
+    how many tasks are `carried_over` into it, still open from months that are over."""
+
+    total: int = 0
+    done: int = 0
+    cancelled: int = 0
+    open: int = 0
+    missed: int = 0
+    carried_over: int = 0
+
+
+class PeriodResponse(BaseModel):
+    """One calendar month of an ongoing project."""
+
+    id: uuid.UUID
+    month: date
+    label: str
+    starts_on: date
+    ends_on: date
+    status: Literal["open", "closed"]
+    closed_at: Optional[datetime] = None
+    tasks: PeriodTaskCounts
+
+
 class ProgressResponse(BaseModel):
     as_of: date
     planned_pct: float

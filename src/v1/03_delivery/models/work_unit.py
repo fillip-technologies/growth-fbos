@@ -83,6 +83,34 @@ class WorkUnit(Base):
     )
 
 
+class WorkUnitPeriod(Base):
+    """
+    One calendar month of an ongoing project (a retainer, services/ongoing.py), opened by the
+    worker's scan (services/periods.py) or by the first task a rule makes in that month. Tasks its
+    rules make in the month belong to it (`tasks.period_id`). After the month it is closed: its
+    tasks still open stay open and count as missed for it, and as carried over into the next.
+    The first and last months are cut to the project's start and end.
+    """
+
+    __tablename__ = "work_unit_periods"
+    __table_args__ = (UniqueConstraint("work_unit_id", "month", name="uq_work_unit_periods_unit_month"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    work_unit_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("work_units.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # The first day of its calendar month: which month it is.
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open", server_default="open", index=True)
+    closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
 class WorkUnitService(Base):
     """
     Catalog of commercial services / offerings delivered by this work unit.

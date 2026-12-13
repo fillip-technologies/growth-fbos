@@ -159,6 +159,7 @@ from services.identity_client import Actor
 from services.codes import next_task_code
 from services import review_tasks
 from services.pagination import paginate
+from services.periods import period_for
 from services.refs import unit_ref, user_ref
 from services.task_profiles import (
     Profile,
@@ -4036,6 +4037,10 @@ async def create_recurring_task(
     )
     if template is not None:
         task.template_id = template.id
+    if task.work_unit_id is not None:
+        work_unit = await session.get(WorkUnit, task.work_unit_id)
+        period = await period_for(session, work_unit, local_day, as_utc(now).date()) if work_unit is not None else None
+        task.period_id = period.id if period is not None else None
     if effective_rule is not None:
         if assignee_id is not None:
             notify.assigned(session, task, None)

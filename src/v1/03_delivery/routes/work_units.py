@@ -27,6 +27,7 @@ from schemas.work_units import (
     MilestoneResponse,
     MilestoneSubmit,
     MilestoneUpdate,
+    PeriodResponse,
     ProgressResponse,
     RiskCreate,
     RiskResponse,
@@ -302,6 +303,17 @@ async def get_work_unit_summary(
 ) -> WorkUnitSummaryResponse:
     """Get the work unit dashboard summary."""
     return await names(await service.get_work_unit_summary(session, org_id, work_unit_id))
+
+
+@router.get("/work-units/{work_unit_id}/periods", response_model=list[PeriodResponse], dependencies=[CAN_READ, IN_VIEW])
+async def list_work_unit_periods(
+    work_unit_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(12, ge=1, le=60),
+) -> list[PeriodResponse]:
+    """An ongoing project's months, newest first, with how each month's tasks went."""
+    return await service.list_work_unit_periods(session, org_id, work_unit_id, limit)
 
 
 # --- Milestones ----------------------------------------------------------
