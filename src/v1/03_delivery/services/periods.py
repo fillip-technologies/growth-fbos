@@ -88,6 +88,35 @@ async def _period_of_month(session: AsyncSession, work_unit_id: uuid.UUID, month
     )
 
 
+async def period_owner(session: AsyncSession, work_unit: WorkUnit) -> Optional[WorkUnit]:
+    """The ongoing retainer whose month holds tasks for `work_unit`: check parent first so child workstreams roll up."""
+    target = work_unit
+    if work_unit.parent_work_unit_id is not None:
+        target = await session.get(WorkUnit, work_unit.parent_work_unit_id)
+        if target is None:
+            return None
+    unit_type = await session.get(WorkUnitType, target.work_unit_type_id)
+    if unit_type is None or not is_ongoing_type(unit_type):
+        return None
+    return target
+
+
+async def attach_project_period(
+    session: AsyncSession, work_unit: WorkUnit, target_day: date, today: Optional[date] = None
+) -> Optional[WorkUnitPeriod]:
+    """Period for a task on `target_day`: open if active, reuse existing open period if on hold, else none."""
+    owner = await period_owner(session, work_unit)
+    if owner is None:
+        return None
+    if owner.status == "active":
+        return await period_for(session, owner, target_day, today)
+    if owner.status == "on_hold":
+        month, _ = month_of(target_day)
+        existing = await _period_of_month(session, owner.id, month)
+        return existing if existing is not None and existing.status == "open" else None
+    return None
+
+
 async def sync_periods(session_factory: async_sessionmaker[AsyncSession], today: Optional[date] = None) -> int:
     """Close the periods that are over and open this month's; returns how many were opened."""
     today = today or date.today()

@@ -1195,7 +1195,9 @@ async def get_work_unit_summary(session: AsyncSession, org_id: uuid.UUID, work_u
     ]
 
     milestones_res = await session.execute(
-        select(Milestone).where(Milestone.work_unit_id == work_unit_id).order_by(Milestone.seq, Milestone.id)
+        select(Milestone)
+        .where(Milestone.work_unit_id == work_unit_id, Milestone.ongoing.is_(False))
+        .order_by(Milestone.seq, Milestone.id)
     )
     milestones = await _milestone_responses(session, list(milestones_res.scalars().all()))
 
@@ -1347,6 +1349,8 @@ async def update_milestone(
 
     if data.planned_date is not None and milestone.status != "pending":
         raise BaselineChangeRequiresCrError()
+    if milestone.ongoing and (data.planned_date is not None or data.forecast_date is not None):
+        raise ValidationFailedError("planned_date", "Ongoing workstreams don't have milestone target dates")
 
     if data.forecast_date is not None:
         milestone.forecast_date = data.forecast_date

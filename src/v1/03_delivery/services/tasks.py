@@ -159,7 +159,7 @@ from services.identity_client import Actor
 from services.codes import next_task_code
 from services import review_tasks
 from services.pagination import paginate
-from services.periods import period_for
+from services.periods import attach_project_period
 from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import unit_ref, user_ref
 from services.task_profiles import (
@@ -4088,7 +4088,7 @@ async def create_recurring_task(
         await _put_at_end_of_column(session, task, rule.milestone_id, rule.board_column_id)
     if task.work_unit_id is not None:
         work_unit = await session.get(WorkUnit, task.work_unit_id)
-        period = await period_for(session, work_unit, local_day, as_utc(now).date()) if work_unit is not None else None
+        period = await attach_project_period(session, work_unit, local_day, as_utc(now).date()) if work_unit is not None else None
         task.period_id = period.id if period is not None else None
     if effective_rule is not None:
         if assignee_id is not None:

@@ -416,7 +416,7 @@ def check_milestone_values(values: dict[str, Optional[str]], today: date) -> Che
 
     pstart = _date(row, cells, "planned_start")
     pdate = _date(row, cells, "planned_date")
-    if pdate is None and "planned_date" not in cells:
+    if pdate is None and not (cells.get("planned_date") or "").strip():
         row.error("planned_date", "planned_date is needed.")
     if pstart and pdate and pdate < pstart:
         row.error("planned_date", "planned_date cannot be before planned_start.")
@@ -848,9 +848,13 @@ async def _check_milestone_rows(
                 row.error("code", f"Row {other} already defines milestone '{data['code']}' on project {unit.code}.")
             batch_keys.setdefault(key, row_no)
             if (unit.id, data["code"].lower()) in existing_ms:
-                action = "update" if job.update_existing else "skip"
-                verb = "updated" if job.update_existing else "skipped"
-                row.warn("code", f"Milestone '{data['code']}' already exists on {unit.code}: it will be {verb}.")
+                existing_row = existing_ms[(unit.id, data["code"].lower())]
+                if job.update_existing and existing_row.ongoing:
+                    row.error("code", f"Milestone '{data['code']}' on {unit.code} is an ongoing stream and cannot be updated from CSV.")
+                else:
+                    action = "update" if job.update_existing else "skip"
+                    verb = "updated" if job.update_existing else "skipped"
+                    row.warn("code", f"Milestone '{data['code']}' already exists on {unit.code}: it will be {verb}.")
 
         kept.append(
             ProjectImportRow(

@@ -247,3 +247,140 @@ async def test_a_handed_over_project_waits_for_its_new_team_to_set_it_up(async_c
     await legacy_template_version(db_session, "OLD", {"milestones": [{"code": "A", "name": "A"}]})
     copied = await project_of(async_client, delivery, work_unit_type_code=None, template_code="OLD")
     assert copied["needs_setup"] is False
+
+
+async def test_retainer_template_with_ongoing_stream_preview_install_and_summary(async_client, db_session, people):
+    from sqlalchemy import select
+    from models.task import Task
+
+    team = uuid.uuid4()
+    today = date.today()
+    retainer_plan = {
+        "milestones": [
+            {
+                "key": "onboarding",
+                "name": "Onboarding setup",
+                "ongoing": False,
+                "start_offset_days": 0,
+                "duration_days": 7,
+                "stages": [
+                    {"key": "todo", "name": "To do", "tasks": [{"key": "kickoff", "title": "Kick-off call"}]}
+                ],
+            },
+            {
+                "key": "smm",
+                "name": "Social media stream",
+                "ongoing": True,
+                "stages": [
+                    {
+                        "key": "smm_todo",
+                        "name": "To do",
+                        "tasks": [
+                            {"key": "audit", "title": "Audit handles"},
+                            {
+                                "key": "post",
+                                "title": "Publish posts",
+                                "repeat": {"rrule": "FREQ=MONTHLY;BYMONTHDAY=1", "until": "project_end"},
+                            },
+                        ],
+                    }
+                ],
+            },
+        ]
+    }
+    await template(async_client, "SMM-MIX", team, plan=retainer_plan, kind="retainer")
+    retainer = await create_project(
+        async_client,
+        owning_unit_id=str(team),
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        planned_start=today.isoformat(),
+        planned_end=None,
+    )
+    retainer = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "active", "reason": "Go live"},
+            headers=if_match(retainer),
+        )
+    )
+
+    preview = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/template-installs/preview",
+            json={"template_code": "SMM-MIX"},
+        )
+    )
+    [prev_onboard, prev_smm] = preview["milestones"]
+    assert prev_onboard["ongoing"] is False and prev_onboard["planned_date"] is not None
+    assert (prev_smm["ongoing"], prev_smm["planned_start"], prev_smm["planned_date"]) == (True, None, None)
+    [_, prev_post] = prev_smm["tasks"]
+    assert len(prev_post["next_dates"]) >= 1
+    assert prev_post["repeat_ends_at"] is None
+
+    plan = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/template-installs",
+            json={"template_code": "SMM-MIX"},
+        ),
+        201,
+    )
+    [plan_onboard, plan_smm] = plan["milestones"]
+    assert plan_onboard["ongoing"] is False and plan_onboard["planned_date"] is not None
+    assert (plan_smm["ongoing"], plan_smm["planned_start"], plan_smm["planned_date"]) == (True, None, None)
+    assert len(plan_smm["columns"]) == 1
+
+    # Summary milestone obligations omit ongoing streams; milestones list keeps them and refuses target dates.
+    summary = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/summary"))
+    assert [m["code"] for m in summary["milestones"]] == ["ONBOARDING"]
+    listed_ms = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/milestones"))
+    assert {m["code"]: m["ongoing"] for m in listed_ms["data"]} == {"ONBOARDING": False, "SMM": True}
+
+    bad_patch = await async_client.patch(
+        f"{BASE}/milestones/{plan_smm['id']}",
+        json={"planned_date": today.isoformat()},
+        headers={"If-Match": '"1"'},
+    )
+    assert bad_patch.status_code == 422
+
+    # Non-repeating tasks installed onto an active retainer receive the retainer's current month period.
+    audit_task = await db_session.scalar(
+        select(Task).where(Task.work_unit_id == uuid.UUID(retainer["id"]), Task.title == "Audit handles")
+    )
+    assert audit_task is not None and audit_task.period_id is not None
+
+
+async def test_installing_ongoing_template_blocks_onto_fixed_project_returns_422(async_client, db_session, people):
+    from tests.test_smoke import legacy_template_version
+
+    team = uuid.uuid4()
+    await ok(
+        await async_client.post(
+            f"{BASE}/templates",
+            json={"code": "FIXED-BAD", "name": "Bad", "work_unit_type_code": "internal", "owning_unit_id": str(team)},
+        ),
+        201,
+    )
+    await legacy_template_version(
+        db_session,
+        "FIXED-BAD",
+        {
+            "schema_version": 2,
+            "milestones": [
+                {
+                    "key": "stream",
+                    "name": "Stream",
+                    "ongoing": True,
+                    "stages": [{"key": "todo", "name": "To do", "tasks": [{"key": "t1", "title": "Task"}]}],
+                }
+            ],
+        },
+    )
+    fixed = await project_of(async_client, team)
+    for suffix in ("/preview", ""):
+        res = await async_client.post(
+            f"{BASE}/work-units/{fixed['id']}/template-installs{suffix}",
+            json={"template_code": "FIXED-BAD"},
+        )
+        assert res.status_code == 422
+        assert res.json()["detail"]["details"][0]["field"] == "template_code"

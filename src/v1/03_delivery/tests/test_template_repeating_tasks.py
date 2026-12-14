@@ -245,3 +245,84 @@ async def test_a_month_names_the_template_task_each_rule_repeats(async_client, d
     periods = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods"))
     [rule] = periods[0]["rules"]
     assert rule["task_key"] == "brief"
+
+
+async def test_attach_project_period_workstream_and_retainer_statuses(async_client, db_session):
+    from datetime import date
+    from models.work_unit import WorkUnit, WorkUnitPeriod
+    from services.periods import attach_project_period
+
+    team = uuid.uuid4()
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(team),
+        planned_start="2026-10-01",
+        planned_end=None,
+        workstreams=[
+            {"name": "Paid Social", "owning_unit_id": str(team), "manager_user_id": str(uuid.uuid4())},
+        ],
+    )
+    retainer_id = uuid.UUID(retainer["id"])
+    [stream_dto] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+    stream_unit = await db_session.get(WorkUnit, uuid.UUID(stream_dto["id"]))
+    assert stream_unit is not None
+
+    oct_day = date(2026, 10, 5)
+    nov_day = date(2026, 11, 5)
+    # Planned retainer: opens nothing.
+    assert await attach_project_period(db_session, stream_unit, oct_day, oct_day) is None
+
+    # Active retainer: opens/reuses the parent retainer's period, never a workstream period.
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == retainer_id).values(status="active"))
+    await db_session.commit()
+    db_session.expire_all()
+    stream_unit = await db_session.get(WorkUnit, uuid.UUID(stream_dto["id"]))
+    oct_period = await attach_project_period(db_session, stream_unit, oct_day, oct_day)
+    await db_session.commit()
+    assert oct_period is not None and oct_period.work_unit_id == retainer_id
+    stream_periods = (await db_session.scalars(select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == stream_unit.id))).all()
+    assert stream_periods == []
+
+    # On hold: joins already-open October, refuses to open November.
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == retainer_id).values(status="on_hold"))
+    await db_session.commit()
+    db_session.expire_all()
+    stream_unit = await db_session.get(WorkUnit, uuid.UUID(stream_dto["id"]))
+    assert (await attach_project_period(db_session, stream_unit, oct_day, oct_day)).id == oct_period.id
+    assert await attach_project_period(db_session, stream_unit, nov_day, nov_day) is None
+
+
+async def test_repeating_rule_on_retainer_workstream_uses_parent_retainer_period(async_client, db_session, sessions, people):
+    from models.work_unit import WorkUnit, WorkUnitPeriod
+    from tests.test_project_periods import TEAM
+
+    await _template(db_session)
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(TEAM),
+        planned_start="2026-10-01",
+        planned_end=None,
+        workstreams=[
+            {"name": "SEO Stream", "owning_unit_id": str(TEAM), "manager_user_id": str(uuid.uuid4())},
+        ],
+    )
+    retainer_id = uuid.UUID(retainer["id"])
+    await db_session.execute(update(WorkUnit).where(WorkUnit.id == retainer_id).values(status="active"))
+    await db_session.commit()
+
+    [stream_dto] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+    rule = await _rule(async_client, stream_dto)
+
+    due_now = datetime.fromisoformat(rule["next_run_at"])
+    made = await recurring.run_due_rules(sessions, people, now=due_now)
+    assert made == 1
+
+    db_session.expire_all()
+    [task] = (await db_session.scalars(select(Task).where(Task.work_unit_id == uuid.UUID(stream_dto["id"])))).all()
+    [retainer_period] = (await db_session.scalars(select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == retainer_id))).all()
+    assert task.period_id == retainer_period.id
+    assert (await db_session.scalars(select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == uuid.UUID(stream_dto["id"])))).all() == []
