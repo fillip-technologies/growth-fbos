@@ -67,11 +67,12 @@ class Milestone(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     weight: Mapped[float] = mapped_column(Numeric(5, 2), nullable=False, default=0.00)
-    # When work on it starts (installed from a template, T4); planned_date is when it is due.
+    # When work on it starts (installed from a template, T4); planned_date is when it is due (None for ongoing streams).
     planned_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
-    planned_date: Mapped[date] = mapped_column(Date, nullable=False)
+    planned_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     forecast_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     actual_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    ongoing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_billing_milestone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     requires_client_acceptance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)

@@ -320,6 +320,7 @@ async def create_template_version(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateVersionCreate
 ) -> WorkTemplateVersionResponse:
     template = await _get_template_by_code(session, org_id, template_code)
+    await _check_ongoing_blocks(session, template, data.structure)
     await _check_task_types(session, org_id, data.structure)
     res = await session.execute(
         select(func.max(WorkTemplateVersion.version_no)).where(WorkTemplateVersion.template_id == template.id)
@@ -335,6 +336,22 @@ async def create_template_version(
     session.add(version)
     await session.flush()
     return _to_template_version_response(version, template.code)
+
+
+async def _check_ongoing_blocks(
+    session: AsyncSession, template: WorkTemplate, structure: TemplateStructure
+) -> None:
+    """Ongoing streams are only allowed inside ongoing (retainer) templates."""
+    ongoing_blocks = [m for m in structure.milestones if m.ongoing]
+    if not ongoing_blocks:
+        return
+    unit_type = await session.get(WorkUnitType, template.work_unit_type_id)
+    if unit_type is not None and is_ongoing_type(unit_type):
+        return
+    raise ValidationFailedError(
+        f"milestones.{ongoing_blocks[0].key}.ongoing",
+        "Only an ongoing (retainer) template can have ongoing workstreams.",
+    )
 
 
 async def _check_task_types(session: AsyncSession, org_id: uuid.UUID, structure: TemplateStructure) -> None:
@@ -1230,6 +1247,7 @@ async def _milestone_responses(session: AsyncSession, milestones: list[Milestone
             phase_id=milestone.phase_id,
             seq=milestone.seq,
             weight=float(milestone.weight),
+            ongoing=milestone.ongoing,
             planned_start=milestone.planned_start,
             planned_date=milestone.planned_date,
             forecast_date=milestone.forecast_date,
@@ -1281,7 +1299,15 @@ async def list_work_packages(session: AsyncSession, org_id: uuid.UUID, work_unit
 async def create_milestone(
     session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID, data: MilestoneCreate
 ) -> MilestoneResponse:
-    await _get_work_unit(session, org_id, work_unit_id)
+    work_unit = await _get_work_unit(session, org_id, work_unit_id)
+    if data.ongoing:
+        unit_type = await session.get(WorkUnitType, work_unit.work_unit_type_id)
+        if unit_type is None or not is_ongoing_type(unit_type):
+            raise ValidationFailedError(
+                "ongoing", "Only an ongoing (retainer) project can have ongoing workstreams."
+            )
+    elif data.planned_date is None:
+        raise ValidationFailedError("planned_date", "A due date is needed for a milestone.")
     taken = (
         await session.execute(select(Milestone.id).where(Milestone.work_unit_id == work_unit_id, Milestone.code == data.code))
     ).first()
@@ -1294,7 +1320,10 @@ async def create_milestone(
     last_seq = (
         await session.execute(select(func.max(Milestone.seq)).where(Milestone.work_unit_id == work_unit_id))
     ).scalar_one()
-    milestone = Milestone(work_unit_id=work_unit_id, seq=(last_seq or 0) + 1, status="pending", **data.model_dump())
+    payload = data.model_dump()
+    if data.ongoing:
+        payload.update(planned_date=None, weight=0, is_billing_milestone=False, requires_client_acceptance=False)
+    milestone = Milestone(work_unit_id=work_unit_id, seq=(last_seq or 0) + 1, status="pending", **payload)
     session.add(milestone)
     await session.flush()
     return await _milestone_response(session, milestone)

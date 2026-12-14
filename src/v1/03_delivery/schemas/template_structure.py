@@ -127,12 +127,26 @@ class TemplateMilestone(BaseModel):
 
     key: str = Field(..., pattern=KEY_PATTERN)
     name: str = Field(..., min_length=1, max_length=255)
-    start_offset_days: int = Field(0, ge=0, le=MAX_DAYS, description="Days after the project starts")
-    duration_days: int = Field(1, ge=1, le=MAX_DAYS)
+    ongoing: bool = False
+    start_offset_days: Optional[int] = Field(0, ge=0, le=MAX_DAYS, description="Days after the project starts")
+    duration_days: Optional[int] = Field(1, ge=1, le=MAX_DAYS)
     weight: float = Field(0, ge=0, le=100, description="Share of the project's progress, in percent")
     is_billing: bool = False
     requires_client_acceptance: bool = False
     stages: list[TemplateStage] = Field(..., min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def _check_schedule(self) -> "TemplateMilestone":
+        if self.ongoing:
+            self.start_offset_days = None
+            self.duration_days = None
+            self.weight = 0
+            self.is_billing = False
+            self.requires_client_acceptance = False
+            return self
+        if self.start_offset_days is None or self.duration_days is None:
+            raise ValueError("A milestone needs start_offset_days and duration_days")
+        return self
 
 
 class TemplateStructure(BaseModel):
@@ -166,6 +180,15 @@ class TemplateStructure(BaseModel):
             waits_for = sorted(repeating & set(task.depends_on))
             if waits_for:
                 raise ValueError(f"Task '{task.key}' can't wait for a repeating task: {', '.join(waits_for)}")
+        for milestone in self.milestones:
+            if not milestone.ongoing:
+                continue
+            for stage in milestone.stages:
+                for task in stage.tasks:
+                    if task.repeat is not None and task.repeat.until == "milestone_end":
+                        raise ValueError(
+                            f"Repeating task '{task.key}' in ongoing stream '{milestone.key}' cannot stop at 'milestone_end'"
+                        )
         cycle = _dependency_cycle({t.key: t.depends_on for t in self.tasks()})
         if cycle:
             raise ValueError(f"Tasks depend on each other in a circle: {' → '.join(cycle)}")

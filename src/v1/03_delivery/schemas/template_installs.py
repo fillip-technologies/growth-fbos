@@ -98,8 +98,9 @@ class PreviewStage(BaseModel):
 class PreviewMilestone(BaseModel):
     key: str
     name: str
-    planned_start: date
-    planned_date: date
+    ongoing: bool = False
+    planned_start: Optional[date] = None
+    planned_date: Optional[date] = None
     weight: float
     is_billing: bool
     requires_client_acceptance: bool
@@ -148,8 +149,9 @@ class PlanMilestone(BaseModel):
     code: str
     name: str
     seq: int
+    ongoing: bool = False
     planned_start: Optional[date] = None
-    planned_date: date
+    planned_date: Optional[date] = None
     status: str
     weight: float
     is_billing_milestone: bool

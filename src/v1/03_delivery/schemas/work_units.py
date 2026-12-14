@@ -330,8 +330,9 @@ class MilestoneResponse(BaseModel):
     phase_id: Optional[uuid.UUID] = None
     seq: int
     weight: float
+    ongoing: bool = False
     planned_start: Optional[date] = None
-    planned_date: date
+    planned_date: Optional[date] = None
     forecast_date: Optional[date] = None
     actual_date: Optional[date] = None
     is_billing_milestone: bool
@@ -354,7 +355,8 @@ class MilestoneCreate(BaseModel):
 
     code: str = Field(..., min_length=1, max_length=100)
     name: str = Field(..., min_length=1, max_length=255)
-    planned_date: date
+    ongoing: bool = False
+    planned_date: Optional[date] = None
     phase_id: Optional[uuid.UUID] = None
     weight: float = Field(0, ge=0, le=100)
     is_billing_milestone: bool = False
