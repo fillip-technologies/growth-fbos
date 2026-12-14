@@ -1,34 +1,31 @@
 """Migration b8c9d0e1f2a8: milestones.planned_date nullable + milestones.ongoing, including downgrade backfill."""
 
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import uuid
-
-from alembic import command
-from alembic.config import Config
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 
 
-def _alembic_config(db_url: str) -> Config:
-    cfg = Config(str(SERVICE_DIR / "alembic.ini"))
-    cfg.set_main_option("script_location", str(SERVICE_DIR / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", db_url)
-    return cfg
+def _run_alembic(db_url: str, *args: str) -> None:
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(SERVICE_DIR / "alembic.ini"), *args],
+        cwd=str(SERVICE_DIR),
+        env={**os.environ, "DATABASE_URL": db_url},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
-def test_milestone_ongoing_migration_upgrade_and_downgrade_backfill(tmp_path, monkeypatch):
+def test_milestone_ongoing_migration_upgrade_and_downgrade_backfill(tmp_path):
     db_file = tmp_path / "migration.db"
     async_url = f"sqlite+aiosqlite:///{db_file}"
-    monkeypatch.setenv("DATABASE_URL", async_url)
 
-    # Clear cached settings URL by patching config.settings directly for env.py.
-    from config import settings
-
-    monkeypatch.setattr(settings, "database_url", async_url)
-    cfg = _alembic_config(async_url)
-
-    command.upgrade(cfg, "b8c9d0e1f2a8")
+    _run_alembic(async_url, "upgrade", "b8c9d0e1f2a8")
 
     type_id = uuid.uuid4().hex
     unit_id = uuid.uuid4().hex
@@ -73,7 +70,7 @@ def test_milestone_ongoing_migration_upgrade_and_downgrade_backfill(tmp_path, mo
     finally:
         conn.close()
 
-    command.downgrade(cfg, "a7b8c9d0e1f7")
+    _run_alembic(async_url, "downgrade", "a7b8c9d0e1f7")
 
     conn = sqlite3.connect(db_file)
     try:
@@ -87,4 +84,4 @@ def test_milestone_ongoing_migration_upgrade_and_downgrade_backfill(tmp_path, mo
     assert "ongoing" not in cols
     assert cols["planned_date"] == 1  # notnull == 1
 
-    command.upgrade(cfg, "b8c9d0e1f2a8")
+    _run_alembic(async_url, "upgrade", "b8c9d0e1f2a8")

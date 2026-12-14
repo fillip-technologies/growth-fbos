@@ -74,6 +74,12 @@ async def list_periods(
                 )
             )
 
+        delivery_status = (
+            ("incomplete" if still_open > 0 else "completed")
+            if closed
+            else ("paused" if work_unit.status == "on_hold" else "in_progress")
+        )
+        expected_total = (total - cancelled) + sum(max(0, r.expected - r.made) for r in rule_counts)
         responses.append(
             PeriodResponse(
                 id=period.id,
@@ -82,6 +88,7 @@ async def list_periods(
                 starts_on=period.starts_on,
                 ends_on=period.ends_on,
                 status=period.status,
+                delivery_status=delivery_status,
                 closed_at=period.closed_at,
                 tasks=PeriodTaskCounts(
                     total=total,
@@ -90,6 +97,7 @@ async def list_periods(
                     open=0 if closed else still_open,
                     missed=still_open if closed else 0,
                     carried_over=0 if closed else carried_over,
+                    expected_total=expected_total,
                 ),
                 rules=rule_counts,
             )
@@ -118,13 +126,17 @@ async def _counts_by_rule(
 
 
 async def _active_rule_ids(session: AsyncSession, work_unit: WorkUnit) -> set[uuid.UUID]:
+    stream_ids = (
+        await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == work_unit.id))
+    ).all()
+    subject_ids = [work_unit.id, *stream_ids]
     return set(
         (
             await session.execute(
                 select(RecurringTaskRule.id).where(
                     RecurringTaskRule.organization_id == work_unit.organization_id,
                     RecurringTaskRule.subject_type == WORK_UNIT_SUBJECT,
-                    RecurringTaskRule.subject_id == work_unit.id,
+                    RecurringTaskRule.subject_id.in_(subject_ids),
                     RecurringTaskRule.status == "active",
                 )
             )
@@ -171,7 +183,7 @@ async def _carried_over(session: AsyncSession, work_unit_id: uuid.UUID) -> int:
             .select_from(Task)
             .join(WorkUnitPeriod, WorkUnitPeriod.id == Task.period_id)
             .where(
-                Task.work_unit_id == work_unit_id,
+                WorkUnitPeriod.work_unit_id == work_unit_id,
                 Task.status.notin_(FINISHED_TASK_STATUSES),
                 WorkUnitPeriod.status == "closed",
             )

@@ -57,7 +57,7 @@ from models.control_register import ChangeRequest, Closure, Risk
 from models.delivery import Deliverable, Milestone, Phase, WorkPackage
 from models.financial import WorkBudget
 from models.task import Task
-from models.work_unit import WorkUnit, WorkUnitMember
+from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod
 from services.project_categories import (
     PrefetchedCategoryContext,
     prefetch_category_context,
@@ -470,7 +470,9 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
         ).scalars()
     }
 
-    progress = dict((await session.execute(select(WorkUnit.id, progress_pct()).where(WorkUnit.id.in_(work_unit_ids)))).all())
+    progress = dict(
+        (await session.execute(select(WorkUnit.id, progress_pct(today=date.today())).where(WorkUnit.id.in_(work_unit_ids)))).all()
+    )
     parent_ids = {w.parent_work_unit_id for w in work_units if w.parent_work_unit_id}
     parents = (
         {p.id: p for p in (await session.execute(select(WorkUnit).where(WorkUnit.id.in_(parent_ids)))).scalars()}
@@ -881,12 +883,13 @@ def visible_work_units(org_id: uuid.UUID, view: ProjectView) -> ColumnElement[bo
     return or_(_directly_visible(org_id, view), WorkUnit.id.in_(parents_of_visible))
 
 
-def progress_pct(unit=WorkUnit) -> ColumnElement:
+def progress_pct(unit=WorkUnit, today: Optional[date] = None) -> ColumnElement:
     """
-    How far along a project is: its done tasks out of its tasks (cancelled ones aside), its
-    workstreams' tasks included, so a project's progress weighs each workstream by its tasks.
-    With no tasks yet, the progress recorded on the project itself.
+    How far along a project is: ongoing retainers (and their workstreams) use only the
+    current month (the period containing `today`, else the latest month); fixed projects
+    use done out of non-cancelled tasks across the project and its workstreams.
     """
+    today = today or date.today()
     workstream = aliased(WorkUnit)
     in_project = or_(
         Task.work_unit_id == unit.id,
@@ -894,10 +897,47 @@ def progress_pct(unit=WorkUnit) -> ColumnElement:
             select(workstream.id).where(workstream.parent_work_unit_id == unit.id).correlate(unit).scalar_subquery()
         ),
     )
-    counted = and_(in_project, Task.status != "cancelled")
-    total = select(func.count(Task.id)).where(counted).correlate(unit).scalar_subquery()
-    done = select(func.count(Task.id)).where(counted, Task.status == "done").correlate(unit).scalar_subquery()
-    return case((total == 0, unit.progress_pct), else_=func.round(done * 100.0 / total, 2))
+    fixed_counted = and_(in_project, Task.status != "cancelled")
+    fixed_total = select(func.count(Task.id)).where(fixed_counted).correlate(unit).scalar_subquery()
+    fixed_done = select(func.count(Task.id)).where(fixed_counted, Task.status == "done").correlate(unit).scalar_subquery()
+    fixed_pct = case((fixed_total == 0, unit.progress_pct), else_=func.round(fixed_done * 100.0 / fixed_total, 2))
+
+    parent_unit = aliased(WorkUnit)
+    ongoing_ids = ongoing_type_ids()
+    is_ongoing_unit = or_(
+        and_(unit.parent_work_unit_id.is_(None), unit.work_unit_type_id.in_(ongoing_ids)),
+        and_(
+            unit.parent_work_unit_id.is_not(None),
+            unit.parent_work_unit_id.in_(
+                select(parent_unit.id).where(parent_unit.work_unit_type_id.in_(ongoing_ids))
+            ),
+        ),
+    )
+    owner_id = case((unit.parent_work_unit_id.is_(None), unit.id), else_=unit.parent_work_unit_id)
+    current_period_id = (
+        select(WorkUnitPeriod.id)
+        .where(WorkUnitPeriod.work_unit_id == owner_id)
+        .order_by(
+            case(
+                (and_(WorkUnitPeriod.starts_on <= today, today <= WorkUnitPeriod.ends_on), 0),
+                else_=1,
+            ),
+            WorkUnitPeriod.month.desc(),
+        )
+        .limit(1)
+        .correlate(unit)
+        .scalar_subquery()
+    )
+    month_counted = and_(
+        Task.period_id == current_period_id,
+        or_(unit.parent_work_unit_id.is_(None), Task.work_unit_id == unit.id),
+        Task.status != "cancelled",
+    )
+    month_total = select(func.count(Task.id)).where(month_counted).correlate(unit).scalar_subquery()
+    month_done = select(func.count(Task.id)).where(month_counted, Task.status == "done").correlate(unit).scalar_subquery()
+    month_pct = case((month_total == 0, 0.0), else_=func.round(month_done * 100.0 / month_total, 2))
+
+    return case((is_ongoing_unit, month_pct), else_=fixed_pct)
 
 
 async def ensure_work_unit_visible(
@@ -1242,11 +1282,48 @@ async def get_work_unit_summary(session: AsyncSession, org_id: uuid.UUID, work_u
         ),
     )
 
+    current_period = None
+    current_month_tasks_by_status: dict = {}
+    if work_unit_response.ongoing:
+        today = date.today()
+        period_owner_id = work_unit.parent_work_unit_id or work_unit.id
+        target_period = (
+            await session.execute(
+                select(WorkUnitPeriod)
+                .where(WorkUnitPeriod.work_unit_id == period_owner_id)
+                .order_by(
+                    case(
+                        (and_(WorkUnitPeriod.starts_on <= today, today <= WorkUnitPeriod.ends_on), 0),
+                        else_=1,
+                    ),
+                    WorkUnitPeriod.month.desc(),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if target_period is not None:
+            owner_unit = work_unit if period_owner_id == work_unit.id else await session.get(WorkUnit, period_owner_id)
+            if owner_unit is not None:
+                periods = await list_periods(session, owner_unit, limit=1, month=target_period.month)
+                current_period = periods[0] if periods else None
+                month_filter = [Task.period_id == target_period.id]
+                if work_unit.parent_work_unit_id is not None:
+                    month_filter.append(Task.work_unit_id == work_unit.id)
+                current_month_tasks_by_status = dict(
+                    (
+                        await session.execute(
+                            select(Task.status, func.count(Task.id)).where(*month_filter).group_by(Task.status)
+                        )
+                    ).all()
+                )
+
     return WorkUnitSummaryResponse(
         work_unit=work_unit_response,
         phases=phases,
         milestones=milestones,
         tasks_by_status=tasks_by_status,
+        current_period=current_period,
+        current_month_tasks_by_status=current_month_tasks_by_status,
         sla={},
         risks_open=risks_open,
         issues_open=0,

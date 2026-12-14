@@ -135,8 +135,12 @@ async def test_open_tasks_of_a_closed_month_are_missed_and_carried_over(async_cl
     december, november = await ok(await async_client.get(f"{BASE}/work-units/{project['id']}/periods"))
 
     assert (november["label"], november["status"]) == ("November 2026", "closed")
-    assert november["tasks"] == {"total": 2, "done": 1, "cancelled": 0, "open": 0, "missed": 1, "carried_over": 0}
-    assert december["tasks"] == {"total": 1, "done": 0, "cancelled": 0, "open": 1, "missed": 0, "carried_over": 1}
+    assert november["tasks"] == {
+        "total": 2, "done": 1, "cancelled": 0, "open": 0, "missed": 1, "carried_over": 0, "expected_total": 2,
+    }
+    assert {k: v for k, v in december["tasks"].items() if k != "expected_total"} == {
+        "total": 1, "done": 0, "cancelled": 0, "open": 1, "missed": 0, "carried_over": 1,
+    }
     # The missed task stays open, in its own month.
     async with sessions() as session:
         still = await session.get(Task, second_nov.id)
@@ -425,3 +429,53 @@ async def test_manual_and_workstream_tasks_and_on_hold_month_behaviour(async_cli
     [resumed_period] = await ok(await async_client.get(f"{BASE}/work-units/{paused_cross['id']}/periods"))
     db_session.expire_all()
     assert (await db_session.get(Task, uuid.UUID(t_wait["id"]))).period_id == uuid.UUID(resumed_period["id"])
+
+
+async def test_period_delivery_status_and_expected_total(async_client, db_session, sessions):
+    from calendar import monthrange
+    from tests.test_smoke import create_task
+
+    await _template(db_session)
+    # Schedule rule with remaining future dates inside the current month when possible, or explicit October dates via _rule + now check.
+    retainer = await _project(async_client, db_session, ongoing=True, start="2026-10-01")
+    await _rule(async_client, retainer)
+    await sync_periods(sessions, today=date(2026, 10, 5))
+
+    # Add a manual task in October so expected_total combines manual + scheduled remaining dates.
+    await create_task(
+        async_client,
+        subject={"type": "work.work_unit", "id": retainer["id"]},
+        owning_unit_id=str(TEAM),
+        start_at="2026-10-06T09:00:00Z",
+    )
+
+    from services.period_summary import list_periods
+
+    oct_now = utc(2026, 10, 5, 12, 0)
+    wu = await db_session.get(WorkUnit, uuid.UUID(retainer["id"]))
+    [p_active] = await list_periods(db_session, wu, limit=5, now=oct_now)
+    assert p_active.delivery_status == "in_progress"
+    assert p_active.tasks.total == 1
+    assert p_active.tasks.expected_total == 3  # 1 manual + 2 scheduled rule dates in October (Oct 1, Oct 20)
+
+    # Put on_hold: open period reports paused delivery_status (and remaining rule runs stop adding expected tasks).
+    wu.status = "on_hold"
+    await db_session.commit()
+    [p_paused] = await list_periods(db_session, wu, limit=5, now=oct_now)
+    assert p_paused.delivery_status == "paused"
+    assert p_paused.tasks.expected_total == 1
+
+    # Close October with open task remaining -> incomplete; finish task -> completed.
+    assert await sync_periods(sessions, today=date(2026, 11, 2)) == 0
+    db_session.expire_all()
+    wu = await db_session.get(WorkUnit, uuid.UUID(retainer["id"]))
+    [p_closed_open] = await list_periods(db_session, wu, limit=5, now=utc(2026, 11, 2, 12, 0))
+    assert (p_closed_open.status, p_closed_open.tasks.missed, p_closed_open.delivery_status) == ("closed", 1, "incomplete")
+
+    await db_session.execute(
+        update(Task).where(Task.period_id == p_closed_open.id).values(status="done")
+    )
+    await db_session.commit()
+    [p_closed_done] = await list_periods(db_session, wu, limit=5, now=utc(2026, 11, 2, 12, 0))
+    assert (p_closed_done.status, p_closed_done.tasks.missed, p_closed_done.delivery_status) == ("closed", 0, "completed")
+    assert monthrange(2026, 10)[1] == 31

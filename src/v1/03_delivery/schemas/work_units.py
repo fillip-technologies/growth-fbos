@@ -237,6 +237,8 @@ class WorkUnitSummaryResponse(BaseModel):
     phases: list[dict] = Field(default_factory=list)
     milestones: list["MilestoneResponse"] = Field(default_factory=list)
     tasks_by_status: dict = Field(default_factory=dict)
+    current_period: Optional["PeriodResponse"] = None
+    current_month_tasks_by_status: dict = Field(default_factory=dict)
     sla: dict = Field(default_factory=dict)
     risks_open: int
     issues_open: int
@@ -258,6 +260,7 @@ class PeriodTaskCounts(BaseModel):
     open: int = 0
     missed: int = 0
     carried_over: int = 0
+    expected_total: int = 0
 
 
 class PeriodRuleCounts(BaseModel):
@@ -282,6 +285,7 @@ class PeriodResponse(BaseModel):
     starts_on: date
     ends_on: date
     status: Literal["open", "closed"]
+    delivery_status: Literal["in_progress", "paused", "completed", "incomplete"]
     closed_at: Optional[datetime] = None
     tasks: PeriodTaskCounts
     rules: list[PeriodRuleCounts] = Field(default_factory=list)
