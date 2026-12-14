@@ -29,6 +29,11 @@ def revenue(amount: float, previous: float, **extra) -> SourceResult:
         "revenue_by_vertical": [], "revenue_by_state": [{"key": "29", "amount": _money(amount)}],
         "revenue_by_client_type": [], "revenue_by_contract_type": [],
         "amc": {"active_contracts": 1, "active_value": _money(1000), "clients": 1, "renewals_due": extra.get("renewals", 0), "revenue": _money(0)},
+        **({"retainers": {
+            "mrr": _money(extra["mrr"]), "mrr_previous": _money(0), "active": 1,
+            "new": {"count": 1, "mrr": _money(extra["mrr"])}, "lost": {"count": 0, "mrr": _money(0)},
+            "more": {"count": 0, "mrr": _money(0)}, "less": {"count": 0, "mrr": _money(0)},
+        }} if "mrr" in extra else {}),
     })
 
 
@@ -97,7 +102,7 @@ def test_two_companies_add_up_with_the_previous_period():
         A.id: company(revenue=revenue(100_000, 80_000, receivables=30_000, overdue=10_000, pipeline=50_000, clients=4, renewals=2),
                       delivery=delivery(3, 1, 20_000, 10_000), people=people(10, 40_000, 35_000),
                       management=management(90, (100_000, 60_000)), assets=assets(5_000), approvals=[approvals(2), approvals(1, more=True)]),
-        B.id: company(revenue=revenue(50_000, 20_000, clients=1), delivery=delivery(2, 0, 5_000), people=people(4, 10_000),
+        B.id: company(revenue=revenue(50_000, 20_000, clients=1, mrr=40_000), delivery=delivery(2, 0, 5_000), people=people(4, 10_000),
                       management=management(60), assets=assets(0), approvals=[approvals(0), approvals(0)]),
     })
     k = result.kpis
@@ -111,6 +116,7 @@ def test_two_companies_add_up_with_the_previous_period():
     assert result.expenses.complete is False
     assert [(r.name, r.revenue.amount) for r in result.companies.rows] == [("Fillip", 100_000), ("Associate", 50_000)]
     assert result.revenue.by_month[0].amount == 150_000 and result.revenue.amc.active_contracts == 2
+    assert (result.revenue.retainers.mrr, result.revenue.retainers.new_count) == (40_000, 1)  # one company gives it
     assert result.budget.approved == 100_000 and result.budget.used_pct == 60
     assert result.alerts.approvals_pending == 3 and result.alerts.approvals_more is True
     assert result.alerts.overdue_receivables == 10_000 and result.alerts.renewals_due == 2 and result.alerts.at_risk_projects == 1

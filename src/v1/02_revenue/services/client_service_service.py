@@ -37,6 +37,7 @@ from schemas.client_service import (
     ServiceProviderUpdate,
 )
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from services.outbox_tasks import queue_linked_task_close, subscription_renewal_link_key
 from services.pagination import count_rows, page_offset
 
 # Created for an organization the first time it lists categories with none defined.
@@ -473,6 +474,7 @@ class ClientServiceService:
     ) -> ClientServiceResponse:
         record = await _get_record(session, org_id, record_id)
         _check_if_match(if_match, record.version)
+        old_date, old_status = record.renewal_date, record.status
 
         changes = payload.model_dump(exclude_unset=True)
         if changes.get("provider_id"):
@@ -486,6 +488,17 @@ class ClientServiceService:
         if record.start_date and record.end_date and record.end_date < record.start_date:
             raise InvalidDateRangeError()
 
+        # The renewal task made for the old date no longer applies (outbox_tasks queues the next one).
+        if old_date is not None and (record.renewal_date != old_date or (old_status == "active" and record.status != "active")):
+            queue_linked_task_close(
+                session,
+                record.organization_id,
+                aggregate_type="client_service",
+                aggregate_id=record.id,
+                link_key=subscription_renewal_link_key(record.id, old_date),
+                outcome="renewal_date_moved" if record.renewal_date != old_date else "subscription_ended",
+            )
+
         record.version += 1
         await session.flush()
         return (await _format_records(session, [record]))[0]
@@ -495,5 +508,14 @@ class ClientServiceService:
         record = await session.get(ClientServiceRecord, record_id)
         if not record or record.organization_id != org_id:
             return  # already gone: DELETE is idempotent
+        if record.renewal_date is not None:
+            queue_linked_task_close(
+                session,
+                record.organization_id,
+                aggregate_type="client_service",
+                aggregate_id=record.id,
+                link_key=subscription_renewal_link_key(record.id, record.renewal_date),
+                outcome="subscription_deleted",
+            )
         await session.delete(record)
         await session.flush()

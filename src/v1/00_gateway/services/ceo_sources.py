@@ -115,7 +115,7 @@ class SummaryReader:
                 )
             except httpx.HTTPError:
                 return SourceResult("unavailable")
-        result = _classify(response)
+        result = classify_response(response)
         # A refused internal call is the gateway's token, not the caller's access.
         return SourceResult("unavailable") if result.status == "no_access" else result
 
@@ -130,14 +130,14 @@ class SummaryReader:
                 )
             except httpx.HTTPError:
                 return SourceResult("unavailable")
-        return _classify(response)
+        return classify_response(response)
 
 
 async def _not_asked() -> SourceResult:
     return NOT_ASKED
 
 
-def _classify(response: httpx.Response) -> SourceResult:
+def classify_response(response: httpx.Response) -> SourceResult:
     if response.status_code == 200:
         try:
             return SourceResult("ok", response.json())

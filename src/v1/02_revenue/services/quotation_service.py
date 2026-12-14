@@ -51,6 +51,8 @@ from schemas.quotation import (
     QuotationValidityUpdate,
     QuotationWithdrawal,
     OpportunityRef,
+    LineTerms,
+    RecurringTotal,
 )
 from schemas.tax import LineTax, TaxAmount, WithholdingPreview
 from services import opportunity_stage, proposal_service, quotation_approvals, quotation_events
@@ -59,6 +61,7 @@ from services.client_service import require_billing_address
 from services.opportunity_stage import OPEN_STAGES
 from services.lead_service import convert_on_acceptance
 from services.quotation_events import label, now_utc
+from services.selling_terms import LineAmount, QuoteMoney, quote_money, terms_of
 from services.tax_service import (
     DocumentLineSpec,
     TaxCalculation,
@@ -220,6 +223,7 @@ async def _store_calculation(
             quantity=item.spec.quantity, unit=item.offering.unit or "project", unit_price=item.spec.unit_price,
             discount_pct=item.spec.discount_percent, gst_rate=line.effective_percent, net_price=line.taxable_value,
             billing_model=item.offering.billing_model, line_total=line.line_total, tax_category_code=line.category_code,
+            terms=terms_of(item.offering),
         )
         for line, item in zip(result.lines, quoted)
     ]
@@ -227,6 +231,10 @@ async def _store_calculation(
     await replace_tax_lines(session, org_id, QUOTATION_DOCUMENT, quote.id, result)
     await session.flush()
     return items
+
+
+def _quote_money(items: List[QuotationItem]) -> QuoteMoney:
+    return quote_money(LineAmount(amount=to_decimal(item.net_price), terms=item.terms) for item in items)
 
 
 def _money(amount, currency: str) -> Money:
@@ -266,6 +274,8 @@ def format_quotation_response(
             sac_code=None,
             line_total=_money(item.line_total, currency),
             tax_category_code=item.tax_category_code,
+            billing_model=item.billing_model,
+            terms=LineTerms.model_validate(item.terms) if item.terms else None,
             taxes=[
                 LineTax(component_code=tax.component_code, label=tax.label, behaviour=tax.behaviour,
                         rate=as_float(to_decimal(tax.rate_percent)), amount=_money(tax.tax_amount, currency),
@@ -277,6 +287,7 @@ def format_quotation_response(
         for item in items
     ]
     withheld = sum((to_decimal(entry["amount"]) for entry in quote.withholding or []), ZERO)
+    money = _quote_money(items)
     return QuotationResponse(
         id=quote.id,
         quote_no=quote.quote_no,
@@ -309,6 +320,11 @@ def format_quotation_response(
             ],
             tax_total=_money(quote.tax_total, currency),
             round_off=_money(quote.round_off, currency),
+            one_time_total=_money(money.one_time, currency),
+            recurring_totals=[
+                RecurringTotal(billing_period=period, amount=_money(amount, currency)) for period, amount in money.recurring.items()
+            ],
+            deal_value=_money(money.deal_value, currency),
         ),
         approval_request_id=quote.approved_request_id,
         pdf_document_id=quote.pdf_document_id,
@@ -385,7 +401,9 @@ async def _sync_expected_value(session: AsyncSession, quote: Quotation) -> None:
     opp = await session.get(Opportunity, quote.opportunity_id)
     if not opp or opp.status not in OPEN_STAGES:
         return
-    value = to_decimal(quote.subtotal) - to_decimal(quote.discount_total)
+    items = (await session.execute(select(QuotationItem).where(QuotationItem.quotation_id == quote.id))).scalars().all()
+    # With recurring lines, the deal is worth each one over its minimum term (Q-R20).
+    value = _quote_money(items).deal_value if items else to_decimal(quote.subtotal) - to_decimal(quote.discount_total)
     if opp.expected_value is not None and to_decimal(opp.expected_value) == value and opp.currency == quote.currency:
         return
     opp.expected_value = value
@@ -788,6 +806,7 @@ class QuotationService:
                 billing_model=it.billing_model,
                 line_total=it.line_total,
                 tax_category_code=it.tax_category_code,
+                terms=it.terms,
             )
             session.add(new_item)
             persisted_items.append(new_item)

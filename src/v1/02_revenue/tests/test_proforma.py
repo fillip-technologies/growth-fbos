@@ -118,4 +118,5 @@ async def test_the_pdf_page_says_it_is_not_a_tax_invoice(async_client: httpx.Asy
     made = InvoiceResponse(**await proforma(async_client, await customer(async_client)))
     html = pdf_render.proforma_html(None, pdf_render.Party(name="Acme Pvt Ltd"), made, TODAY, draft=False)
     assert "<title>Proforma invoice PF-" in html and "PROFORMA INVOICE" in html
+    assert "₹10,000.00" in html and "INR 10,000.00" not in html
     assert "not a tax invoice" in html and "DRAFT" not in html

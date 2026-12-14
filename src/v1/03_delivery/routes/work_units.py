@@ -1,3 +1,4 @@
+from datetime import date
 import uuid
 from typing import Optional
 
@@ -27,6 +28,8 @@ from schemas.work_units import (
     MilestoneResponse,
     MilestoneSubmit,
     MilestoneUpdate,
+    PeriodResponse,
+    ProjectMonthResponse,
     ProgressResponse,
     RiskCreate,
     RiskResponse,
@@ -198,6 +201,22 @@ async def get_project_stats(session: DatabaseSession, org_id: OrgId, actor: Curr
     return await stats.project_stats(session, org_id, view=await project_view(session, actor))
 
 
+@router.get("/work-units/months", response_model=list[ProjectMonthResponse], dependencies=[CAN_READ])
+async def list_project_months(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="YYYY-MM"),
+    contract_id: list[uuid.UUID] = Query(..., description="Repeat for several contracts (at most 200)"),
+) -> list[ProjectMonthResponse]:
+    """The ongoing projects made from these contracts that the caller may see, each with how the
+    month went (its tasks and repeating work, as in /work-units/{id}/periods)."""
+    year, number = (int(part) for part in month.split("-"))
+    return await service.list_project_months(
+        session, org_id, date(year, number, 1), contract_id, view=await project_view(session, actor)
+    )
+
+
 @router.get("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_READ, IN_VIEW])
 async def get_work_unit(
     names: NameUsers,
@@ -302,6 +321,17 @@ async def get_work_unit_summary(
 ) -> WorkUnitSummaryResponse:
     """Get the work unit dashboard summary."""
     return await names(await service.get_work_unit_summary(session, org_id, work_unit_id))
+
+
+@router.get("/work-units/{work_unit_id}/periods", response_model=list[PeriodResponse], dependencies=[CAN_READ, IN_VIEW])
+async def list_work_unit_periods(
+    work_unit_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(12, ge=1, le=60),
+) -> list[PeriodResponse]:
+    """An ongoing project's months, newest first, with how each month's tasks went."""
+    return await service.list_work_unit_periods(session, org_id, work_unit_id, limit)
 
 
 # --- Milestones ----------------------------------------------------------

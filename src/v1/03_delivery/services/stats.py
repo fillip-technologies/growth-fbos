@@ -29,6 +29,7 @@ from schemas.stats import (
     WeekMinutes,
     WhoseTime,
 )
+from services.ongoing import late_project, ongoing_type_ids
 from services.task_profiles import as_utc
 from services.tasks import (
     _OPEN_TASK_STATUSES,
@@ -267,8 +268,9 @@ async def project_stats(
     session: AsyncSession, org_id: uuid.UUID, view: Optional[ProjectView], today: Optional[date] = None
 ) -> ProjectStats:
     today = today or date.today()
-    # Progress as the project lists show it: from tasks, workstreams included.
-    columns = [c for c in WorkUnit.__table__.c if c.name != "progress_pct"] + [progress_pct().label("progress_pct")]
+    ongoing_ids = set((await session.scalars(ongoing_type_ids())).all())
+    # Progress as the project lists show it: from tasks, workstreams included (current month for retainers).
+    columns = [c for c in WorkUnit.__table__.c if c.name != "progress_pct"] + [progress_pct(today=today).label("progress_pct")]
     query = select(*columns).where(WorkUnit.organization_id == org_id)
     if view is not None:
         query = query.where(visible_work_units(org_id, view))
@@ -288,14 +290,18 @@ async def project_stats(
         await session.execute(
             select(
                 func.avg(projects.c.progress_pct),
-                func.sum(case((and_(projects.c.planned_end.is_not(None), projects.c.planned_end < today), 1), else_=0)),
+                func.sum(case((late_project(projects.c.planned_end, projects.c.work_unit_type_id, today), 1), else_=0)),
             ).where(running)
         )
     ).one()
     attention_rows = (
         await session.execute(
             select(projects)
-            .where(running, (projects.c.health.in_(("red", "amber"))) | (projects.c.planned_end < today))
+            .where(
+                running,
+                projects.c.health.in_(("red", "amber"))
+                | late_project(projects.c.planned_end, projects.c.work_unit_type_id, today),
+            )
             .order_by(
                 case((projects.c.health == "red", 0), (projects.c.health == "amber", 1), else_=2),
                 projects.c.planned_end.is_(None),
@@ -316,7 +322,7 @@ async def project_stats(
                 func.sum(case((and_(team_running, team_work.c.health == "green"), 1), else_=0)),
                 func.sum(case((and_(team_running, team_work.c.health == "amber"), 1), else_=0)),
                 func.sum(case((and_(team_running, team_work.c.health == "red"), 1), else_=0)),
-                func.sum(case((and_(team_running, team_work.c.planned_end.is_not(None), team_work.c.planned_end < today), 1), else_=0)),
+                func.sum(case((and_(team_running, late_project(team_work.c.planned_end, team_work.c.work_unit_type_id, today)), 1), else_=0)),
             ).group_by(team_work.c.owning_unit_id)
         )
     ).all()
@@ -337,7 +343,7 @@ async def project_stats(
         + [CountBucket(key=k, count=c) for k, c in sorted(health.items()) if k not in HEALTH_ORDER],
         average_progress_pct=round(float(average or 0), 1),
         late=int(late or 0),
-        needs_attention=[_project_ref(row) for row in attention_rows],
+        needs_attention=[_project_ref(row, ongoing_ids) for row in attention_rows],
         units=sorted(
             (
                 UnitProjects(
@@ -349,13 +355,14 @@ async def project_stats(
             ),
             key=lambda u: (u.unit_id is None, -u.running, -u.total),
         ),
-        running_projects=[_project_ref(row) for row in running_rows],
+        running_projects=[_project_ref(row, ongoing_ids) for row in running_rows],
     )
 
 
-def _project_ref(row) -> ProjectRef:
+def _project_ref(row, ongoing_ids: set[uuid.UUID]) -> ProjectRef:
     return ProjectRef(
         id=row.id, owning_unit_id=row.owning_unit_id, code=row.code, name=row.name, health=row.health, status=row.status,
+        ongoing=row.work_unit_type_id in ongoing_ids,
         progress_pct=float(row.progress_pct or 0), planned_end=row.planned_end, manager_user_id=row.manager_user_id,
     )
 

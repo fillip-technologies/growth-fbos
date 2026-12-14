@@ -32,12 +32,26 @@ def _build_connect_args() -> dict:
     return connect_args
 
 
+def _patch_aiomysql_bytes_escaping() -> None:
+    """
+    PyMySQL 1.2+ replaced `escape_bytes_prefixed` with a string sentinel, while aiomysql
+    0.3.2 still calls it when escaping `bytes` parameters (e.g. letterhead MEDIUMBLOBs).
+    Point it at PyMySQL's `escape_bytes`, which already emits `_binary X'...'`.
+    """
+    import aiomysql.connection as aiomysql_connection
+    from pymysql import converters as pymysql_converters
+
+    if not callable(getattr(aiomysql_connection, "escape_bytes_prefixed", None)):
+        aiomysql_connection.escape_bytes_prefixed = pymysql_converters.escape_bytes
+
+
 def _build_engine() -> AsyncEngine:
     kwargs = {
         "echo": settings.debug,
         "connect_args": _build_connect_args(),
     }
     if not _is_sqlite():
+        _patch_aiomysql_bytes_escaping()
         kwargs.update({
             "pool_size": settings.db_pool_size,
             "max_overflow": settings.db_max_overflow,

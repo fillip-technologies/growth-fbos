@@ -188,10 +188,20 @@ async def test_a_failed_email_changes_nothing_and_the_retry_reuses_the_stored_pd
     assert (await async_client.get(f"{BASE}/proposals/{proposal['id']}")).json()["status"] == "draft"
 
     monkeypatch.setattr(mail_client, "send", working_send)
-    sent = await _emailed(async_client, proposal)
+    [leftover_id] = list(fake_documents.documents)
+    # Even if an earlier failed send left the PDF in documents and its id is sent back, it goes once.
+    res = await async_client.post(
+        f"{BASE}/proposals/{proposal['id']}/emails",
+        json=_email(document_ids=[leftover_id]),
+        headers=_if_match(proposal),
+    )
+    assert res.status_code == 201, res.json()
+    sent = res.json()["proposal"]
 
     assert len(fake_documents.documents) == 1
     assert sent["pdf_version_no"] == 2
+    assert len(outbox[-1]["attachments"]) == 1
+    assert len(res.json()["attachments"]) == 1
 
 
 async def test_feedback_then_a_revision_replaces_the_sent_version(async_client, db_session, outbox):

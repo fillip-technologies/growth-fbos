@@ -16,6 +16,7 @@ from schemas.ceo import (
     AlertsSection,
     Amount,
     AmcCard,
+    RetainersCard,
     AssetCostsSection,
     AssociateRow,
     AssociatesSection,
@@ -265,10 +266,28 @@ def _revenue_section(sources: list[CompanySources], financials: bool) -> Revenue
             revenue=_sum(amc, "revenue"),
             revenue_previous=_optional_sum(amc, "revenue_previous"),
         ),
+        retainers=_retainers(rows),
         hardware_units=_hardware_units(rows),
         top_products=_top_products(rows, financials),
         by_business_segment=_business_segments(sources),
         projects_by_state=projects_by_state,
+    )
+
+
+def _retainers(rows: list[dict[str, Any]]) -> Optional[RetainersCard]:
+    found = [row["retainers"] for row in rows if row.get("retainers")]
+    if not found:
+        return None
+    return RetainersCard(
+        mrr=_sum(found, "mrr"),
+        mrr_previous=_sum(found, "mrr_previous"),
+        active=int(_sum(found, "active")),
+        new_count=int(_sum(found, "new", "count")),
+        new_mrr=_sum(found, "new", "mrr"),
+        lost_count=int(_sum(found, "lost", "count")),
+        lost_mrr=_sum(found, "lost", "mrr"),
+        more_mrr=_sum(found, "more", "mrr"),
+        less_mrr=_sum(found, "less", "mrr"),
     )
 
 

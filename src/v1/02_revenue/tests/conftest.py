@@ -44,6 +44,7 @@ class FakeDocuments:
     def __init__(self) -> None:
         self.documents: dict[str, dict] = {}
         self.copied: list[tuple[SubjectRef, SubjectRef, Optional[str]]] = []
+        self.excluded: list[list[uuid.UUID]] = []
 
     def add_linked(self, subject_type: str, subject_id: str) -> str:
         document_id = str(uuid.uuid4())
@@ -53,9 +54,22 @@ class FakeDocuments:
         }
         return document_id
 
-    async def copy_links(self, authorization, organization_id, source, target, target_label=None) -> int:
+    async def copy_links(
+        self, authorization, organization_id, source, target, target_label=None, exclude_document_ids=(),
+    ) -> int:
         self.copied.append((source, target, target_label))
-        return 0
+        self.excluded.append(list(exclude_document_ids))
+        copied = 0
+        for doc in self.documents.values():
+            links = doc["links"]
+            if uuid.UUID(doc["id"]) in set(exclude_document_ids):
+                continue
+            if any(link["subject"] == source.as_json() for link in links) and not any(
+                link["subject"] == target.as_json() for link in links
+            ):
+                links.append({"subject": target.as_json()})
+                copied += 1
+        return copied
 
     async def find_document(self, authorization, organization_id, document_id):
         return self.documents.get(str(document_id))
@@ -102,6 +116,13 @@ class FakeDelivery:
         self.recorded: list[dict] = []
         self.completed: list[dict] = []
         self.refusal: Optional[Exception] = None
+        # contract id -> the projects made from it (ad spend billed on the contract, B4)
+        self.contract_projects: dict[uuid.UUID, list[uuid.UUID]] = {}
+
+    async def contract_project_ids(self, organization_id, contract_id) -> list[uuid.UUID]:
+        if self.refusal is not None:
+            raise self.refusal
+        return list(self.contract_projects.get(uuid.UUID(str(contract_id)), []))
 
     def _answer(self, title: str, completion: Optional[Completion], task_id: Optional[uuid.UUID] = None) -> CallTasks:
         if self.refusal is not None:
@@ -119,6 +140,14 @@ class FakeDelivery:
     async def complete_task(self, authorization, organization_id, task_id, subject, completion):
         self.completed.append({"task_id": task_id, "subject": subject, "completion": completion})
         return self._answer("Planned call", completion, task_id)
+
+    async def end_contract_work(self, organization_id, contract_id, end_date) -> None:
+        """A retainer ended (B7): recorded; `refusal` makes it fail as Delivery being down would."""
+        if self.refusal is not None:
+            raise self.refusal
+        if not hasattr(self, "work_ends"):
+            self.work_ends = []
+        self.work_ends.append({"contract_id": contract_id, "end_date": end_date})
 
     async def sync_subject_recurring_rules(
         self,

@@ -18,7 +18,7 @@ from models.workflow_definition import WorkflowDefinition, WorkflowVersion
 from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
 from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Transition
-from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitService
+from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod, WorkUnitService
 from models.project_import import ProjectImport, ProjectImportRow
 from models.software_dev import DevRelease, DevRequirement, DevSprint
 from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
@@ -46,6 +46,7 @@ __all__ = [
     "ProjectImportRow",
     "WorkUnitService",
     "WorkUnitMember",
+    "WorkUnitPeriod",
     "Phase",
     "WorkPackage",
     "Milestone",

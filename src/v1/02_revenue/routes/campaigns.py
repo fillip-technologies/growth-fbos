@@ -29,6 +29,7 @@ from schemas.campaign import (
     LegacyLeadMatchApplyRequest,
     LegacyLeadMatchApplyResponse,
     LegacyLeadMatchSuggestion,
+    MonthlySpendResponse,
 )
 from schemas.campaign_import import (
     MAX_BATCH_ROWS,
@@ -133,6 +134,24 @@ async def get_campaigns_summary(
         client_id=client_id or customer,
         for_whom=for_whom,
         status=status_,
+    )
+
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+@router.get("/monthly-spend", response_model=MonthlySpendResponse, dependencies=[CAN_READ])
+async def get_monthly_spend(
+    session: DatabaseSession,
+    org_id: OrgId,
+    from_month: str = Query(..., alias="from", pattern=MONTH_PATTERN, description="First month, YYYY-MM"),
+    to_month: str = Query(..., alias="to", pattern=MONTH_PATTERN, description="Last month, YYYY-MM"),
+    project_id: Optional[list[uuid.UUID]] = Query(None, description="Repeat for several projects"),
+    client_id: Optional[uuid.UUID] = Query(None),
+) -> MonthlySpendResponse:
+    """Ad spend per project per calendar month, split by who paid the platform (customer or us)."""
+    return await campaign_service.monthly_spend(
+        session, org_id, from_month=from_month, to_month=to_month, project_ids=project_id, client_id=client_id
     )
 
 

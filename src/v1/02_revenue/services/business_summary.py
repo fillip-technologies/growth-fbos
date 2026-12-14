@@ -34,6 +34,7 @@ from schemas.business_summary import (
 from schemas.summary import MonthAmount
 from services.revenue_rules import BILLED_DOC_TYPES, NEGATIVE_DOC_TYPES, REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.summary_service import RECEIVABLE_STATUSES, _main_currency, _money, _month_of
+from services import retainers
 
 AMC_CONTRACT_TYPE = "amc"
 RENEWAL_WINDOW_DAYS = 30
@@ -204,6 +205,7 @@ class BusinessSummaryService:
             ),
             top_products=await _top_products(session, org_id, earned, currency),
             **await _business_segments(session, org_id, earned, currency),
+            retainers=await retainers.mrr_summary(session, org_id, from_date, to_date, currency),
         )
 
     @staticmethod

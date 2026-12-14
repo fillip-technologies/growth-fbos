@@ -5,7 +5,7 @@ plus the internal token for its /internal/* endpoints.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Optional
 import uuid
 
@@ -17,7 +17,9 @@ from services.identity_client import relayed_error
 
 DELIVERY_API = "/api/delivery/v1"
 WORK_UNIT_NAMES_PATH = f"{DELIVERY_API}/internal/work-units/names"
+WORK_UNIT_REFS_PATH = f"{DELIVERY_API}/internal/work-units/refs"
 RECURRING_SYNC_PATH = f"{DELIVERY_API}/internal/recurring-task-rules/sync"
+CONTRACT_WORK_END_PATH = DELIVERY_API + "/internal/contracts/{contract_id}/work-end"
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,19 @@ class DeliveryClient:
         data = response.json().get("data", [])
         return {uuid.UUID(item["id"]): item["name"] for item in data if item.get("id") and item.get("name")}
 
+    async def contract_project_ids(self, organization_id: uuid.UUID, contract_id: uuid.UUID) -> list[uuid.UUID]:
+        """The projects made from a contract. Raises when Delivery can't answer: money is worked out
+        from these, so "none" must never stand in for "unknown"."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        params = {"organization_id": str(organization_id), "contract_id": str(contract_id)}
+        try:
+            response = await self._http.get(WORK_UNIT_REFS_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceUnavailableError() from exc
+        if response.status_code >= 400:
+            raise DeliveryServiceUnavailableError()
+        return [uuid.UUID(item["id"]) for item in response.json().get("data", []) if item.get("id")]
+
     async def sync_subject_recurring_rules(
         self,
         organization_id: uuid.UUID,
@@ -141,6 +156,19 @@ class DeliveryClient:
             relayed = relayed_error(response) if response.status_code < 500 else None
             raise relayed or DeliveryServiceUnavailableError()
         return [str(rid) for rid in response.json().get("rule_ids", [])]
+
+    async def end_contract_work(self, organization_id: uuid.UUID, contract_id: uuid.UUID, end_date: date) -> None:
+        """A retainer ends: Delivery stops its projects and their repeating work on that day (B7)."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        payload = {"organization_id": str(organization_id), "end_date": end_date.isoformat()}
+        try:
+            response = await self._http.put(
+                CONTRACT_WORK_END_PATH.format(contract_id=contract_id), json=payload, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise DeliveryServiceUnavailableError() from exc
+        if response.status_code >= 400:
+            raise DeliveryServiceUnavailableError()
 
     async def _send(
         self, method: str, path: str, authorization: str, organization_id: uuid.UUID, **kwargs: Any

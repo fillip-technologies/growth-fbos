@@ -5,11 +5,21 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_idempotency_key, require_permission
+from dependencies import (
+    DatabaseSession,
+    OrgId,
+    UserId,
+    get_delivery_client,
+    require_idempotency_key,
+    require_permission,
+)
 import permissions
 from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
+from schemas.contract_months import ContractMonthsResponse
 from schemas.invoice import InvoiceResponse
 from services.billing_schedule_service import BillingScheduleService
+from services.contract_months import contract_months
+from services.delivery_client import DeliveryClient
 
 router = APIRouter(tags=["billing schedules"])
 
@@ -22,6 +32,22 @@ async def list_billing_schedules(
     session: DatabaseSession, org_id: OrgId, contract_id: Optional[uuid.UUID] = Query(None)
 ) -> List[BillingScheduleResponse]:
     return await BillingScheduleService.list_schedules(session, org_id, contract_id)
+
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+@router.get("/contracts/{contract_id}/monthly-billing", response_model=ContractMonthsResponse, dependencies=[CAN_READ])
+async def get_contract_monthly_billing(
+    contract_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    delivery: DeliveryClient = Depends(get_delivery_client),
+    from_month: str = Query(..., alias="from", pattern=MONTH_PATTERN, description="First month, YYYY-MM"),
+    to_month: str = Query(..., alias="to", pattern=MONTH_PATTERN, description="Last month, YYYY-MM (at most 24 months)"),
+) -> ContractMonthsResponse:
+    """What the contract billed in each month: fees, ad spend billed back, drafts and payments (B5)."""
+    return await contract_months(session, org_id, contract_id, from_month, to_month, delivery)
 
 
 @router.get("/billing-schedules/{schedule_id}", response_model=BillingScheduleResponse, dependencies=[CAN_READ])
@@ -73,10 +99,13 @@ async def bill_schedule_line(
     user_id: UserId,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    delivery: DeliveryClient = Depends(get_delivery_client),
 ) -> InvoiceResponse:
-    """Draft the invoice for this line. A line is billed once; issuing the draft works out its GST."""
+    """Draft the invoice for this line. A line is billed once; issuing the draft works out its GST.
+    A fee worked out from ad spend is counted from the period's spend now (409 NO_SPEND_TO_BILL
+    when there is none to bill back)."""
     require_idempotency_key(idempotency_key)
-    invoice = await BillingScheduleService.bill_line(session, org_id, user_id, schedule_id, line_id)
+    invoice = await BillingScheduleService.bill_line(session, org_id, user_id, schedule_id, line_id, delivery=delivery)
     await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'
     response.headers["Location"] = f"/api/revenue/v1/invoices/{invoice.id}"

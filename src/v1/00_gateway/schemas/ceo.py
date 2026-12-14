@@ -84,6 +84,20 @@ class AmcCard(BaseModel):
     revenue_previous: Optional[float] = None
 
 
+class RetainersCard(BaseModel):
+    """Monthly recurring revenue of ongoing (retainer) contracts, added up across the companies."""
+
+    mrr: float = 0  # on the period's last day
+    mrr_previous: float = 0  # on the day before the period
+    active: int = 0
+    new_count: int = 0
+    new_mrr: float = 0
+    lost_count: int = 0
+    lost_mrr: float = 0
+    more_mrr: float = 0  # fees raised
+    less_mrr: float = 0  # fees lowered
+
+
 class SegmentAmount(BaseModel):
     sector: str  # government, private
     market: str  # india, international
@@ -119,6 +133,7 @@ class RevenueSection(Section):
     clients_by_segment: list[SegmentCount] = []
     clients_by_state: list[CountBucket] = []  # key = GST state code, or "none"
     amc: Optional[AmcCard] = None
+    retainers: Optional[RetainersCard] = None  # None when no company's revenue service gives it yet
     hardware_units: Optional[Amount] = None  # units of hardware offerings sold, net of credit notes
     top_products: list[TopProduct] = []  # by revenue, largest first
     # One segment per invoice line, the first that matches: associate, amc_hardware, amc_services,

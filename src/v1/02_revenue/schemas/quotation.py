@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.common import Money, PastDate
 from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft, CustomerEmailSent
+from schemas.offering import BillingPeriod, BillTiming, FeeType, Inclusion
 from schemas.opportunity import ClientRef
 from schemas.tax import LineTax, TaxAmount, WithholdingPreview
 
@@ -109,6 +110,27 @@ class QuotationEventResponse(BaseModel):
     data: dict = {}
 
 
+class LineTerms(BaseModel):
+    """A recurring line's terms, copied from its offering when the line was made."""
+
+    billing_period: BillingPeriod = "month"
+    bill_timing: BillTiming = "advance"
+    prorate_first_period: bool = True
+    minimum_term_periods: Optional[int] = None
+    notice_days: Optional[int] = None
+    fee_type: FeeType = "fixed"
+    fee_percent: Optional[float] = None
+    minimum_fee: Optional[float] = None
+    inclusions: List[Inclusion] = []
+
+
+class RecurringTotal(BaseModel):
+    """What the recurring lines bill each period, before tax."""
+
+    billing_period: BillingPeriod
+    amount: Money
+
+
 class QuotationItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -125,6 +147,9 @@ class QuotationItemResponse(BaseModel):
     line_total: Money
     tax_category_code: Optional[str] = None
     taxes: List[LineTax] = []
+    billing_model: str = "one_time"
+    # Set for a recurring line: its price is per `terms.billing_period`.
+    terms: Optional[LineTerms] = None
 
 
 class QuotationTotals(BaseModel):
@@ -139,6 +164,11 @@ class QuotationTotals(BaseModel):
     taxes: List[TaxAmount] = []
     tax_total: Optional[Money] = None
     round_off: Optional[Money] = None
+    # Before tax: the one-time lines, what the recurring lines bill each period, and the deal's
+    # value (one-time + each recurring line × its minimum term, one period without one).
+    one_time_total: Optional[Money] = None
+    recurring_totals: List[RecurringTotal] = []
+    deal_value: Optional[Money] = None
 
 
 class QuotationResponse(BaseModel):

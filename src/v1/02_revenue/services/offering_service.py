@@ -5,14 +5,14 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import DuplicateCodeError, OfferingNotFoundError
+from exceptions import DuplicateCodeError, OfferingNotFoundError, OfferingTermsInvalidError
 from finance.errors import TaxConfigError
 from finance.money import as_float
 from finance.tax.snapshot import ConfigSnapshot
 from finance.tax.store import load_snapshot
 from models.offering import Offering
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
-from schemas.offering import OfferingCreate, OfferingResponse, OfferingUpdate
+from schemas.offering import Inclusion, OfferingCreate, OfferingResponse, OfferingUpdate, SellingTerms
 from schemas.opportunity import VerticalRef
 from services.tax_service import legacy_rate
 
@@ -55,7 +55,57 @@ def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapsh
         fulfilment=offering.fulfilment or "none",
         product_line=offering.product_line,
         status=offering.status,
+        billing_period=offering.billing_period,
+        bill_timing=offering.bill_timing,
+        prorate_first_period=offering.prorate_first_period,
+        minimum_term_periods=offering.minimum_term_periods,
+        notice_days=offering.notice_days,
+        fee_type=offering.fee_type or "fixed",
+        fee_percent=float(offering.fee_percent) if offering.fee_percent is not None else None,
+        minimum_fee=Money(amount=float(offering.minimum_fee), currency="INR") if offering.minimum_fee is not None else None,
+        inclusions=[Inclusion.model_validate(item) for item in offering.inclusions or []],
     )
+
+
+# Terms that only an ongoing (recurring) offering has; cleared when it stops being one.
+RECURRING_ONLY = ("billing_period", "bill_timing", "prorate_first_period", "minimum_term_periods", "notice_days", "inclusions")
+TERM_FIELDS = (*RECURRING_ONLY, "fee_percent", "minimum_fee")
+
+
+def _set_terms(offering: Offering, payload: SellingTerms, fields: Iterable[str]) -> None:
+    """Copies the named selling terms from the request onto the offering."""
+    for name in fields:
+        value = getattr(payload, name)
+        if name == "minimum_fee":
+            value = value.amount if value is not None else None
+        elif name == "inclusions":
+            value = [item.model_dump(exclude_none=True) for item in value] if value else None
+        setattr(offering, name, value)
+
+
+def _settle_terms(offering: Offering) -> None:
+    """Fills a recurring offering's defaults and refuses terms that don't fit together."""
+    recurring = offering.billing_model == "recurring"
+    if not recurring:
+        for name in RECURRING_ONLY:
+            if getattr(offering, name) not in (None, []):
+                raise OfferingTermsInvalidError(name, "Only an ongoing (recurring) offering has this term.")
+        if offering.fee_type != "fixed":
+            raise OfferingTermsInvalidError("fee_type", "Only an ongoing (recurring) offering is billed on the client's spend.")
+    else:
+        offering.billing_period = offering.billing_period or "month"
+        offering.bill_timing = offering.bill_timing or "advance"
+        if offering.prorate_first_period is None:
+            offering.prorate_first_period = True
+    if offering.fee_type == "percent_of_spend" and offering.fee_percent is None:
+        raise OfferingTermsInvalidError("fee_percent", "Say what percentage of the spend is charged.")
+    if offering.fee_type != "percent_of_spend":
+        for name in ("fee_percent", "minimum_fee"):
+            if getattr(offering, name) is not None:
+                raise OfferingTermsInvalidError(name, "Only a fee charged as a percentage of spend has this.")
+    task_keys = [item["task_key"] for item in offering.inclusions or [] if item.get("task_key")]
+    if len(task_keys) != len(set(task_keys)):
+        raise OfferingTermsInvalidError("inclusions", "Two inclusions name the same repeating task.")
 
 
 def _check_category(snapshot: ConfigSnapshot, code: Optional[str]) -> None:
@@ -133,8 +183,11 @@ class OfferingService:
             default_work_template_code=payload.default_work_template_code,
             fulfilment=payload.fulfilment,
             product_line=payload.product_line,
+            fee_type=payload.fee_type,
             status="active",
         )
+        _set_terms(offering, payload, TERM_FIELDS)
+        _settle_terms(offering)
         session.add(offering)
         await session.flush()
         return format_offering_response(offering, snapshot)
@@ -176,5 +229,36 @@ class OfferingService:
             offering.gst_code = None  # a chosen (or cleared) category replaces any legacy rate
         if "sac_code" in payload.model_fields_set:
             offering.sac_code = (payload.sac_code or "").strip() or None
+        _update_selling(offering, payload)
         await session.flush()
         return format_offering_response(offering, await _snapshot_if_needed(session, org_id, [offering]))
+
+
+def _update_selling(offering: Offering, payload: OfferingUpdate) -> None:
+    """Price, billing model, template and selling terms (Q-R19: quotations already made keep theirs)."""
+    sent = payload.model_fields_set
+    if payload.unit is not None:
+        offering.unit = payload.unit
+    if payload.list_price is not None:
+        offering.list_price = payload.list_price.amount
+    if "default_work_template_code" in sent:
+        offering.default_work_template_code = (payload.default_work_template_code or "").strip() or None
+    if payload.billing_model is not None and payload.billing_model != offering.billing_model:
+        offering.billing_model = payload.billing_model
+        if payload.billing_model != "recurring":
+            # No longer sold as ongoing work: its recurring terms go unless the request sets them.
+            for name in RECURRING_ONLY:
+                if name not in sent:
+                    setattr(offering, name, None)
+            if "fee_type" not in sent:
+                offering.fee_type = "fixed"
+                offering.fee_percent = None
+                offering.minimum_fee = None
+    if payload.fee_type is not None:
+        offering.fee_type = payload.fee_type
+        if payload.fee_type != "percent_of_spend":
+            for name in ("fee_percent", "minimum_fee"):
+                if name not in sent:
+                    setattr(offering, name, None)
+    _set_terms(offering, payload, [name for name in TERM_FIELDS if name in sent])
+    _settle_terms(offering)

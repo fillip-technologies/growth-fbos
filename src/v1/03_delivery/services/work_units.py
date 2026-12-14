@@ -57,7 +57,7 @@ from models.control_register import ChangeRequest, Closure, Risk
 from models.delivery import Deliverable, Milestone, Phase, WorkPackage
 from models.financial import WorkBudget
 from models.task import Task
-from models.work_unit import WorkUnit, WorkUnitMember
+from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod
 from services.project_categories import (
     PrefetchedCategoryContext,
     prefetch_category_context,
@@ -67,6 +67,7 @@ from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUni
 from models.work_unit_tracking import ProgressSnapshot, StatusHistory
 from schemas.common import Money, PageResponse
 from schemas.work_units import (
+    ProjectMonthResponse,
     ChangeRequestApprove,
     ChangeRequestCreate,
     ChangeRequestProject,
@@ -80,6 +81,7 @@ from schemas.work_units import (
     MilestoneResponse,
     MilestoneSubmit,
     MilestoneUpdate,
+    PeriodResponse,
     ProgressResponse,
     RiskCreate,
     RiskResponse,
@@ -103,9 +105,12 @@ from schemas.work_units import (
     WorkUnitUpdate,
 )
 from services.codes import next_change_request_no, next_work_unit_code
+from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
+from services.period_summary import list_periods
+from services.periods import attach_waiting_tasks, period_for, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
-from services.tasks import own_tasks, task_type_by_code
+from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
 
 logger = logging.getLogger(__name__)
@@ -315,6 +320,7 @@ async def create_template_version(
     session: AsyncSession, org_id: uuid.UUID, template_code: str, data: WorkTemplateVersionCreate
 ) -> WorkTemplateVersionResponse:
     template = await _get_template_by_code(session, org_id, template_code)
+    await _check_ongoing_blocks(session, template, data.structure)
     await _check_task_types(session, org_id, data.structure)
     res = await session.execute(
         select(func.max(WorkTemplateVersion.version_no)).where(WorkTemplateVersion.template_id == template.id)
@@ -330,6 +336,22 @@ async def create_template_version(
     session.add(version)
     await session.flush()
     return _to_template_version_response(version, template.code)
+
+
+async def _check_ongoing_blocks(
+    session: AsyncSession, template: WorkTemplate, structure: TemplateStructure
+) -> None:
+    """Ongoing streams are only allowed inside ongoing (retainer) templates."""
+    ongoing_blocks = [m for m in structure.milestones if m.ongoing]
+    if not ongoing_blocks:
+        return
+    unit_type = await session.get(WorkUnitType, template.work_unit_type_id)
+    if unit_type is not None and is_ongoing_type(unit_type):
+        return
+    raise ValidationFailedError(
+        f"milestones.{ongoing_blocks[0].key}.ongoing",
+        "Only an ongoing (retainer) template can have ongoing workstreams.",
+    )
 
 
 async def _check_task_types(session: AsyncSession, org_id: uuid.UUID, structure: TemplateStructure) -> None:
@@ -448,7 +470,9 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
         ).scalars()
     }
 
-    progress = dict((await session.execute(select(WorkUnit.id, progress_pct()).where(WorkUnit.id.in_(work_unit_ids)))).all())
+    progress = dict(
+        (await session.execute(select(WorkUnit.id, progress_pct(today=date.today())).where(WorkUnit.id.in_(work_unit_ids)))).all()
+    )
     parent_ids = {w.parent_work_unit_id for w in work_units if w.parent_work_unit_id}
     parents = (
         {p.id: p for p in (await session.execute(select(WorkUnit).where(WorkUnit.id.in_(parent_ids)))).scalars()}
@@ -489,6 +513,7 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
                 manager=user_ref(work_unit.manager_user_id),
                 planned_start=work_unit.planned_start,
                 planned_end=work_unit.planned_end,
+                ongoing=is_ongoing_type(unit_types[work_unit.work_unit_type_id]),
                 actual_start=work_unit.actual_start,
                 actual_end=work_unit.actual_end,
                 billable=work_unit.billable,
@@ -675,6 +700,8 @@ async def _new_work_unit(
     client_id = data.client_id or (parent.client_id if parent else None)
     if unit_type.requires_client and client_id is None:
         raise ClientRequiredError()
+    if data.planned_end is None and not is_ongoing_type(unit_type):
+        raise ValidationFailedError("planned_end", "A due date is needed, except for an ongoing project")
 
     work_unit = WorkUnit(
         organization_id=org_id,
@@ -796,6 +823,10 @@ def _template_date(value) -> Optional[date]:
         return None
 
 
+# How far after its start an ongoing project's templated milestone may be placed (ten years).
+_ONGOING_MILESTONE_HORIZON_DAYS = 3650
+
+
 def _templated_milestone_date(item: dict, work_unit: WorkUnit) -> date:
     """When a templated milestone is planned: its own fixed date; else `offset_days` after the
     project starts, never after it is due; else the project's due date. An offset that isn't a
@@ -804,10 +835,12 @@ def _templated_milestone_date(item: dict, work_unit: WorkUnit) -> date:
     if fixed:
         return fixed
     offset = item.get("offset_days")
+    # An ongoing project has no due date: its milestones are placed from its start only.
+    last_day = work_unit.planned_end or work_unit.planned_start + timedelta(days=_ONGOING_MILESTONE_HORIZON_DAYS)
     if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0:
         # Capped before adding, so a huge offset can't overflow the date.
-        return work_unit.planned_start + timedelta(days=min(offset, (work_unit.planned_end - work_unit.planned_start).days))
-    return work_unit.planned_end
+        return work_unit.planned_start + timedelta(days=min(offset, (last_day - work_unit.planned_start).days))
+    return work_unit.planned_end or work_unit.planned_start
 
 
 def own_work_units(org_id: uuid.UUID, user_id: uuid.UUID, unit=WorkUnit) -> ColumnElement[bool]:
@@ -850,12 +883,13 @@ def visible_work_units(org_id: uuid.UUID, view: ProjectView) -> ColumnElement[bo
     return or_(_directly_visible(org_id, view), WorkUnit.id.in_(parents_of_visible))
 
 
-def progress_pct(unit=WorkUnit) -> ColumnElement:
+def progress_pct(unit=WorkUnit, today: Optional[date] = None) -> ColumnElement:
     """
-    How far along a project is: its done tasks out of its tasks (cancelled ones aside), its
-    workstreams' tasks included, so a project's progress weighs each workstream by its tasks.
-    With no tasks yet, the progress recorded on the project itself.
+    How far along a project is: ongoing retainers (and their workstreams) use only the
+    current month (the period containing `today`, else the latest month); fixed projects
+    use done out of non-cancelled tasks across the project and its workstreams.
     """
+    today = today or date.today()
     workstream = aliased(WorkUnit)
     in_project = or_(
         Task.work_unit_id == unit.id,
@@ -863,10 +897,47 @@ def progress_pct(unit=WorkUnit) -> ColumnElement:
             select(workstream.id).where(workstream.parent_work_unit_id == unit.id).correlate(unit).scalar_subquery()
         ),
     )
-    counted = and_(in_project, Task.status != "cancelled")
-    total = select(func.count(Task.id)).where(counted).correlate(unit).scalar_subquery()
-    done = select(func.count(Task.id)).where(counted, Task.status == "done").correlate(unit).scalar_subquery()
-    return case((total == 0, unit.progress_pct), else_=func.round(done * 100.0 / total, 2))
+    fixed_counted = and_(in_project, Task.status != "cancelled")
+    fixed_total = select(func.count(Task.id)).where(fixed_counted).correlate(unit).scalar_subquery()
+    fixed_done = select(func.count(Task.id)).where(fixed_counted, Task.status == "done").correlate(unit).scalar_subquery()
+    fixed_pct = case((fixed_total == 0, unit.progress_pct), else_=func.round(fixed_done * 100.0 / fixed_total, 2))
+
+    parent_unit = aliased(WorkUnit)
+    ongoing_ids = ongoing_type_ids()
+    is_ongoing_unit = or_(
+        and_(unit.parent_work_unit_id.is_(None), unit.work_unit_type_id.in_(ongoing_ids)),
+        and_(
+            unit.parent_work_unit_id.is_not(None),
+            unit.parent_work_unit_id.in_(
+                select(parent_unit.id).where(parent_unit.work_unit_type_id.in_(ongoing_ids))
+            ),
+        ),
+    )
+    owner_id = case((unit.parent_work_unit_id.is_(None), unit.id), else_=unit.parent_work_unit_id)
+    current_period_id = (
+        select(WorkUnitPeriod.id)
+        .where(WorkUnitPeriod.work_unit_id == owner_id)
+        .order_by(
+            case(
+                (and_(WorkUnitPeriod.starts_on <= today, today <= WorkUnitPeriod.ends_on), 0),
+                else_=1,
+            ),
+            WorkUnitPeriod.month.desc(),
+        )
+        .limit(1)
+        .correlate(unit)
+        .scalar_subquery()
+    )
+    month_counted = and_(
+        Task.period_id == current_period_id,
+        or_(unit.parent_work_unit_id.is_(None), Task.work_unit_id == unit.id),
+        Task.status != "cancelled",
+    )
+    month_total = select(func.count(Task.id)).where(month_counted).correlate(unit).scalar_subquery()
+    month_done = select(func.count(Task.id)).where(month_counted, Task.status == "done").correlate(unit).scalar_subquery()
+    month_pct = case((month_total == 0, 0.0), else_=func.round(month_done * 100.0 / month_total, 2))
+
+    return case((is_ongoing_unit, month_pct), else_=fixed_pct)
 
 
 async def ensure_work_unit_visible(
@@ -917,6 +988,9 @@ async def update_work_unit(
     work_unit = await _get_work_unit(session, org_id, work_unit_id)
     _check_if_match(if_match, work_unit.version)
 
+    clear_due_date = "planned_end" in data.model_fields_set and data.planned_end is None
+    if clear_due_date and not is_ongoing_type(await session.get(WorkUnitType, work_unit.work_unit_type_id)):
+        raise ValidationFailedError("planned_end", "Only an ongoing project can be without a due date")
     if data.planned_end is not None and work_unit.status not in ("draft", "planned"):
         raise BaselineChangeRequiresCrError()
 
@@ -926,7 +1000,7 @@ async def update_work_unit(
         work_unit.objective = data.objective
     if data.manager_user_id is not None:
         work_unit.manager_user_id = data.manager_user_id
-    if data.planned_end is not None:
+    if data.planned_end is not None or clear_due_date:
         work_unit.planned_end = data.planned_end
     if data.priority is not None:
         work_unit.priority = data.priority
@@ -1043,11 +1117,16 @@ async def change_work_unit_status(
     if data.to_status not in allowed:
         raise InvalidStateTransitionError(work_unit.status, data.to_status)
 
+    # Milestones of an ongoing project never all finish: only its months that are over count.
+    ongoing = is_ongoing_type(await session.get(WorkUnitType, work_unit.work_unit_type_id))
     if data.to_status == "completed":
-        await _require_all_milestones_completed(session, work_unit.id)
+        if ongoing:
+            await require_no_missed_tasks(session, work_unit.id)
+        else:
+            await _require_all_milestones_completed(session, work_unit.id)
 
     if data.to_status == "closed":
-        await _require_no_open_items(session, work_unit.id)
+        await _require_no_open_items(session, work_unit.id, milestones=not ongoing)
         session.add(Closure(work_unit_id=work_unit.id, summary=data.reason, closed_by=user_id))
 
     session.add(
@@ -1057,16 +1136,65 @@ async def change_work_unit_status(
         )
     )
     work_unit.status = data.to_status
+    if data.to_status in PROJECT_ENDS_RULES:
+        await end_project_rules(session, org_id, work_unit.id)
     effective_on = data.effective_on or date.today()
     if data.to_status == "active" and work_unit.actual_start is None:
         work_unit.actual_start = effective_on
     if data.to_status in ("completed", "closed") and work_unit.actual_end is None:
         work_unit.actual_end = effective_on
 
+    if ongoing and work_unit.parent_work_unit_id is None and data.to_status == "active":
+        today = date.today()
+        if work_unit.planned_start is None or work_unit.planned_start <= today:
+            period = await period_for(session, work_unit, today, today)
+            if period is not None:
+                await attach_waiting_tasks(session, work_unit, period)
+
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
     await session.flush()
     return await _work_unit_response(session, work_unit)
+
+
+async def list_work_unit_periods(
+    session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID, limit: int
+) -> list[PeriodResponse]:
+    """An ongoing project's months, newest first; none for any other project."""
+    return await list_periods(session, await _get_work_unit(session, org_id, work_unit_id), limit)
+
+
+MAX_CONTRACTS_PER_MONTH_QUERY = 200
+
+
+async def list_project_months(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    month: date,
+    contract_ids: list[uuid.UUID],
+    view: Optional["ProjectView"] = None,
+) -> list[ProjectMonthResponse]:
+    """The ongoing projects made from these contracts that the caller may see, each with how
+    `month` went."""
+    wanted = list(dict.fromkeys(contract_ids))[:MAX_CONTRACTS_PER_MONTH_QUERY]
+    if not wanted:
+        return []
+    query = select(WorkUnit).where(
+        WorkUnit.organization_id == org_id,
+        WorkUnit.contract_id.in_(wanted),
+        WorkUnit.work_unit_type_id.in_(ongoing_type_ids()),
+    )
+    if view is not None:
+        query = query.where(visible_work_units(org_id, view))
+    projects = (await session.execute(query.order_by(WorkUnit.name, WorkUnit.id))).scalars().all()
+    rows = []
+    for project in projects:
+        periods = await list_periods(session, project, 1, month=month)
+        rows.append(ProjectMonthResponse(
+            work_unit_id=project.id, code=project.code, name=project.name, status=project.status,
+            contract_id=project.contract_id, client_id=project.client_id, period=periods[0] if periods else None,
+        ))
+    return rows
 
 
 async def _require_all_milestones_completed(session: AsyncSession, work_unit_id: uuid.UUID) -> None:
@@ -1077,7 +1205,7 @@ async def _require_all_milestones_completed(session: AsyncSession, work_unit_id:
         raise WorkUnitHasOpenItemsError()
 
 
-async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID) -> None:
+async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID, *, milestones: bool = True) -> None:
     open_items = (
         select(Task.id).where(Task.work_unit_id == work_unit_id, Task.status.notin_(["done", "cancelled"])),
         select(Risk.id).where(Risk.work_unit_id == work_unit_id, Risk.status.notin_(_CLOSED_RISK_STATUSES)),
@@ -1088,7 +1216,8 @@ async def _require_no_open_items(session: AsyncSession, work_unit_id: uuid.UUID)
     for query in open_items:
         if (await session.execute(query.limit(1))).first():
             raise WorkUnitHasOpenItemsError()
-    await _require_all_milestones_completed(session, work_unit_id)
+    if milestones:
+        await _require_all_milestones_completed(session, work_unit_id)
 
 
 async def _count(session: AsyncSession, query) -> int:
@@ -1113,7 +1242,9 @@ async def get_work_unit_summary(session: AsyncSession, org_id: uuid.UUID, work_u
     ]
 
     milestones_res = await session.execute(
-        select(Milestone).where(Milestone.work_unit_id == work_unit_id).order_by(Milestone.seq, Milestone.id)
+        select(Milestone)
+        .where(Milestone.work_unit_id == work_unit_id, Milestone.ongoing.is_(False))
+        .order_by(Milestone.seq, Milestone.id)
     )
     milestones = await _milestone_responses(session, list(milestones_res.scalars().all()))
 
@@ -1136,11 +1267,52 @@ async def get_work_unit_summary(session: AsyncSession, org_id: uuid.UUID, work_u
         ),
     )
 
+    current_period = None
+    current_month_tasks_by_status: dict = {}
+    if work_unit_response.ongoing:
+        today = date.today()
+        period_owner_id = work_unit.parent_work_unit_id or work_unit.id
+        target_period = (
+            await session.execute(
+                select(WorkUnitPeriod)
+                .where(WorkUnitPeriod.work_unit_id == period_owner_id)
+                .order_by(
+                    case(
+                        (and_(WorkUnitPeriod.starts_on <= today, today <= WorkUnitPeriod.ends_on), 0),
+                        else_=1,
+                    ),
+                    WorkUnitPeriod.month.desc(),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if target_period is not None:
+            owner_unit = work_unit if period_owner_id == work_unit.id else await session.get(WorkUnit, period_owner_id)
+            if owner_unit is not None:
+                # A workstream shows its own share of its retainer's month, as its progress_pct does.
+                stream_id = work_unit.id if work_unit.parent_work_unit_id is not None else None
+                periods = await list_periods(
+                    session, owner_unit, limit=1, month=target_period.month, stream_id=stream_id
+                )
+                current_period = periods[0] if periods else None
+                month_filter = [Task.period_id == target_period.id]
+                if stream_id is not None:
+                    month_filter.append(Task.work_unit_id == stream_id)
+                current_month_tasks_by_status = dict(
+                    (
+                        await session.execute(
+                            select(Task.status, func.count(Task.id)).where(*month_filter).group_by(Task.status)
+                        )
+                    ).all()
+                )
+
     return WorkUnitSummaryResponse(
         work_unit=work_unit_response,
         phases=phases,
         milestones=milestones,
         tasks_by_status=tasks_by_status,
+        current_period=current_period,
+        current_month_tasks_by_status=current_month_tasks_by_status,
         sla={},
         risks_open=risks_open,
         issues_open=0,
@@ -1165,6 +1337,7 @@ async def _milestone_responses(session: AsyncSession, milestones: list[Milestone
             phase_id=milestone.phase_id,
             seq=milestone.seq,
             weight=float(milestone.weight),
+            ongoing=milestone.ongoing,
             planned_start=milestone.planned_start,
             planned_date=milestone.planned_date,
             forecast_date=milestone.forecast_date,
@@ -1216,7 +1389,15 @@ async def list_work_packages(session: AsyncSession, org_id: uuid.UUID, work_unit
 async def create_milestone(
     session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID, data: MilestoneCreate
 ) -> MilestoneResponse:
-    await _get_work_unit(session, org_id, work_unit_id)
+    work_unit = await _get_work_unit(session, org_id, work_unit_id)
+    if data.ongoing:
+        unit_type = await session.get(WorkUnitType, work_unit.work_unit_type_id)
+        if unit_type is None or not is_ongoing_type(unit_type):
+            raise ValidationFailedError(
+                "ongoing", "Only an ongoing (retainer) project can have ongoing workstreams."
+            )
+    elif data.planned_date is None:
+        raise ValidationFailedError("planned_date", "A due date is needed for a milestone.")
     taken = (
         await session.execute(select(Milestone.id).where(Milestone.work_unit_id == work_unit_id, Milestone.code == data.code))
     ).first()
@@ -1229,7 +1410,10 @@ async def create_milestone(
     last_seq = (
         await session.execute(select(func.max(Milestone.seq)).where(Milestone.work_unit_id == work_unit_id))
     ).scalar_one()
-    milestone = Milestone(work_unit_id=work_unit_id, seq=(last_seq or 0) + 1, status="pending", **data.model_dump())
+    payload = data.model_dump()
+    if data.ongoing:
+        payload.update(planned_date=None, weight=0, is_billing_milestone=False, requires_client_acceptance=False)
+    milestone = Milestone(work_unit_id=work_unit_id, seq=(last_seq or 0) + 1, status="pending", **payload)
     session.add(milestone)
     await session.flush()
     return await _milestone_response(session, milestone)
@@ -1253,6 +1437,8 @@ async def update_milestone(
 
     if data.planned_date is not None and milestone.status != "pending":
         raise BaselineChangeRequiresCrError()
+    if milestone.ongoing and (data.planned_date is not None or data.forecast_date is not None):
+        raise ValidationFailedError("planned_date", "Ongoing workstreams don't have milestone target dates")
 
     if data.forecast_date is not None:
         milestone.forecast_date = data.forecast_date

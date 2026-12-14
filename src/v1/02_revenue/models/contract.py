@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -45,6 +45,9 @@ class Contract(Base):
     gst_fee: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
     signed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     signed_document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # "End retainer" (B7): the day notice was given and why; `end_date` is when it ends.
+    notice_given_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    end_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
@@ -82,5 +85,21 @@ class ContractPaymentTerm(Base):
     amount: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)
     percent: Mapped[Optional[float]] = mapped_column(Numeric(8, 4), nullable=True)
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # A recurring fee changed from a date (B7) runs from it; null: from the contract's start.
+    start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     due_offset_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A recurring term ("recurring"): `amount` every calendar period (month / quarter / year) for as
+    # long as the contract runs, billed at the period's start (advance) or after it (arrears); a
+    # part period is billed for its days unless `prorate` is false.
+    billing_period: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    bill_timing: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    prorate: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    # A recurring term made for a quotation line (O3): that line is what it bills.
+    quotation_line_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # What a recurring term bills (B4): its fixed `amount` (fixed), the ad spend we paid in the
+    # period (spend_rebill), or `fee_percent` of all ad spend in it, at least `minimum_fee`
+    # (percent_of_spend). Spend is that of campaigns on the contract's projects (Q-R21).
+    fee_type: Mapped[str] = mapped_column(String(20), nullable=False, default="fixed", server_default="fixed")
+    fee_percent: Mapped[Optional[float]] = mapped_column(Numeric(8, 4), nullable=True)
+    minimum_fee: Mapped[Optional[float]] = mapped_column(Numeric(15, 2), nullable=True)

@@ -243,7 +243,7 @@ async def get_record_owner(
     subject_type: str = Query(..., max_length=50),
     subject_id: uuid.UUID = Query(...),
 ) -> RecordOwnerResponse:
-    """Delivery asks Revenue who owns a lead, opportunity, client, quotation, contract or deal."""
+    """Delivery asks Revenue who owns a lead, opportunity, client, quotation, contract, deal or client subscription."""
     from models.collection import CollectionCase
     from models.contract import Contract
     from models.deal import Deal
@@ -306,6 +306,14 @@ async def get_record_owner(
         ).first()
         if row is not None:
             owner_id = row[0] or row[1]
+    elif kind == "client_service":
+        from models.client_service import ClientServiceRecord
+
+        owner_id = await session.scalar(
+            select(Client.owner_user_id)
+            .join(ClientServiceRecord, ClientServiceRecord.client_id == Client.id)
+            .where(ClientServiceRecord.id == subject_id, ClientServiceRecord.organization_id == organization_id)
+        )
     elif kind == "contract":
         row = (
             await session.execute(

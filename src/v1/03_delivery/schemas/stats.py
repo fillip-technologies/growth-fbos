@@ -98,6 +98,7 @@ class ProjectRef(BaseModel):
     name: str
     health: str
     status: str
+    ongoing: bool = False
     progress_pct: float
     planned_end: Optional[date] = None
     manager_user_id: Optional[uuid.UUID] = None

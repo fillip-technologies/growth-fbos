@@ -270,6 +270,16 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "insight",
         "See sensitive figures on the CEO Command Center: payroll, expenses, profit, margins, budgets, investments",
     ),
+    (
+        "insight.retainers.read",
+        "insight",
+        "Open the Retainers page: every ongoing contract's monthly fee, MRR and how it moved, billing and delivery",
+    ),
+    (
+        "insight.project_profit.read",
+        "insight",
+        "See a project's money month by month: fees billed, ad spend, costs, expenses and profit",
+    ),
     # Insight: the audit trail, analytics dashboards and metric series, and reports.
     ("insight.audit.read", "insight", "Search, verify and export the audit trail of what everyone did"),
     ("insight.analytics.read", "insight", "View analytics dashboards, metric series and report runs"),
@@ -334,6 +344,9 @@ SENSITIVE_READ_CODES = {
     "assets.summary.read",
     "finance.summary.read",
     "insight.ceo_dashboard.read",
+    # A project's fees, costs and profit (retainer plan B5).
+    "insight.project_profit.read",
+    "insight.retainers.read",
     # Delivery: how well other people and teams work (everyone sees their own without it).
     "delivery.performance.read",
     # Insight: everyone's actions, and company-wide metrics.

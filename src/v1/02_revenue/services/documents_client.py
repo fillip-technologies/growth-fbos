@@ -6,7 +6,7 @@ forwarded, so documents applies its own access rules) plus the internal token fo
 
 import base64
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import uuid
 
 import httpx
@@ -38,9 +38,12 @@ class DocumentsClient:
         source: SubjectRef,
         target: SubjectRef,
         target_label: Optional[str] = None,
+        exclude_document_ids: Sequence[uuid.UUID] = (),
     ) -> int:
-        """Attach every document of `source` to `target` too. Returns how many were linked."""
+        """Attach every document of `source` to `target` too, except those excluded. Returns how many were linked."""
         body = {"source": source.as_json(), "target": target.as_json(), "target_label": target_label}
+        if exclude_document_ids:
+            body["exclude_document_ids"] = [str(i) for i in exclude_document_ids]
         response = await self._send(
             "POST", f"{DOCUMENTS_API}/internal/link-copies", authorization, organization_id, json=body
         )

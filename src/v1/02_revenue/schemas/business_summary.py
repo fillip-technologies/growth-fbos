@@ -11,6 +11,7 @@ import uuid
 from pydantic import BaseModel, Field
 
 from schemas.common import Money
+from schemas.retainers import RetainerSummary
 from schemas.summary import MonthAmount
 
 
@@ -107,6 +108,9 @@ class RevenueBusinessSummary(BaseModel):
     # the gateway moves projects given to associates into "associate" with the next list.
     revenue_by_business_segment: List[AmountBucket] = []
     business_segments_by_work_unit: List[WorkUnitSegment] = []
+    # Monthly recurring revenue of retainers in `currency`: on the period's last day, the day
+    # before it, and how it moved (services/retainers.py).
+    retainers: Optional[RetainerSummary] = None
 
 
 MAX_CLIENT_STATES = 2000

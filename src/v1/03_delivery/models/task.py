@@ -56,6 +56,11 @@ class Task(Base):
         UUIDType, ForeignKey("board_columns.id", ondelete="SET NULL"), nullable=True, index=True
     )
     board_rank: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # The month of an ongoing project a recurring rule made it in (models/work_unit.py
+    # `WorkUnitPeriod`). Still open after that month closes: carried over, missed for that month.
+    period_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("work_unit_periods.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     # Cross-service linkage & idempotency key for event-created tasks (T5-1)
     link_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)

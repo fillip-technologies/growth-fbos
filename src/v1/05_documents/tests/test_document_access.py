@@ -242,6 +242,26 @@ async def test_internal_link_copy_carries_documents_to_a_new_record(async_client
 
 
 @pytest.mark.asyncio
+async def test_internal_link_copy_leaves_out_the_excluded_documents(async_client):
+    old_revision, new_revision = uuid.uuid4(), uuid.uuid4()
+    kept = await upload(async_client, subject_id=old_revision)
+    left_out = await upload(async_client, subject_id=old_revision)
+
+    body = {
+        "source": {"type": CONTRACT, "id": str(old_revision)},
+        "target": {"type": CONTRACT, "id": str(new_revision)},
+        "exclude_document_ids": [left_out["id"]],
+    }
+    copied = await async_client.post("/api/documents/v1/internal/link-copies", json=body)
+    assert copied.status_code == 201 and copied.json() == {"copied": 1}
+
+    listed = await async_client.get(
+        "/api/documents/v1/documents", params={"subject_type": CONTRACT, "subject_id": str(new_revision)}
+    )
+    assert [d["id"] for d in listed.json()["data"]] == [kept["id"]]
+
+
+@pytest.mark.asyncio
 async def test_sharing_needs_attach_rights_on_the_record(async_client, caller_control):
     contract_id = uuid.uuid4()
     doc = await upload(async_client, subject_id=contract_id)

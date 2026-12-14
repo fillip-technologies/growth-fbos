@@ -60,6 +60,8 @@ class RecurringTaskRule(Base):
     """
 
     __tablename__ = "recurring_task_rules"
+    # MySQL allows many NULLs in a unique index, so rules without a source don't clash.
+    __table_args__ = (UniqueConstraint("organization_id", "source_key", name="uq_recurring_task_rules_org_source_key"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -96,5 +98,20 @@ class RecurringTaskRule(Base):
     mode: Mapped[str] = mapped_column(String(20), nullable=False, default="schedule", server_default="schedule")
     rdates: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # S-3: where an automatic rule came from, e.g. a project template's repeating task; null for a
+    # rule someone made by hand. `source_key` (unique per organization) makes each one once;
+    # `source_label` names the source when the rule was made, for display ("From template: ...").
+    source_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    source_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    source_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    source_label: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # A rule made from a template's repeating task (retainer plan A6): the milestone and stage
+    # column its tasks are put in, at the end of the column. Null: its tasks are on no board.
+    milestone_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("milestones.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    board_column_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("board_columns.id", ondelete="SET NULL"), nullable=True
+    )
     # Optimistic concurrency for edits (If-Match).
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

@@ -11,6 +11,7 @@ CampaignObjective = Literal["leads", "traffic", "sales", "awareness", "engagemen
 CampaignFor = Literal["company", "customer"]
 CampaignBudgetType = Literal["daily", "monthly", "total"]
 CampaignStatus = Literal["draft", "pending_approval", "live", "paused", "ended"]
+SpendPaidBy = Literal["client", "agency"]
 
 
 class CampaignCreate(BaseModel):
@@ -24,6 +25,7 @@ class CampaignCreate(BaseModel):
     client_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
     client_service_id: Optional[uuid.UUID] = None
+    spend_paid_by: SpendPaidBy = "client"
     ad_account_id: Optional[str] = Field(None, max_length=120)
     budget_type: CampaignBudgetType = "monthly"
     budget_amount: float = Field(0.0, ge=0)
@@ -45,6 +47,8 @@ class CampaignCreate(BaseModel):
             self.for_whom = "customer"
         if self.for_whom == "customer" and self.client_id is None:
             raise ValueError("client_id is required when for_whom is 'customer'")
+        if self.for_whom == "company":
+            self.spend_paid_by = "agency"
         return self
 
 
@@ -58,6 +62,7 @@ class CampaignUpdate(BaseModel):
     client_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
     client_service_id: Optional[uuid.UUID] = None
+    spend_paid_by: Optional[SpendPaidBy] = None
     ad_account_id: Optional[str] = Field(None, max_length=120)
     budget_type: Optional[CampaignBudgetType] = None
     budget_amount: Optional[float] = Field(None, ge=0)
@@ -126,6 +131,7 @@ class CampaignResponse(BaseModel):
     client_name: Optional[str] = None
     project_id: Optional[uuid.UUID] = None
     client_service_id: Optional[uuid.UUID] = None
+    spend_paid_by: SpendPaidBy = "client"
     ad_account_id: Optional[str] = None
     budget_type: CampaignBudgetType
     budget_amount: float
@@ -147,6 +153,36 @@ class CampaignResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     totals: CampaignTotals = Field(default_factory=CampaignTotals)
+
+
+class MonthlySpendCampaign(BaseModel):
+    campaign_id: uuid.UUID
+    campaign_no: str
+    name: str
+    platform: CampaignPlatform
+    spend_paid_by: SpendPaidBy
+    spend: float
+
+
+class MonthlySpend(BaseModel):
+    """Ad spend of one project (or customer, when no project is linked) in one calendar month."""
+
+    month: str = Field(..., description="YYYY-MM")
+    period_start: date
+    period_end: date
+    project_id: Optional[uuid.UUID] = None
+    client_id: Optional[uuid.UUID] = None
+    currency: str
+    spend: float
+    spend_paid_by_client: float
+    spend_paid_by_agency: float
+    campaigns: list[MonthlySpendCampaign] = Field(default_factory=list)
+
+
+class MonthlySpendResponse(BaseModel):
+    from_month: str
+    to_month: str
+    months: list[MonthlySpend] = Field(default_factory=list)
 
 
 class CampaignSummaryResponse(BaseModel):

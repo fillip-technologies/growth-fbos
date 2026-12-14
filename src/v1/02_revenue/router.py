@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from routes.activities import router as activities_router
 from routes.client_services import router as client_services_router
 from routes.billing_schedules import router as billing_schedules_router
+from routes.retainers import router as retainers_router
 from routes.client_tax_profiles import router as client_tax_profiles_router
 from routes.clients import router as clients_router
 from routes.client_imports import router as client_imports_router
@@ -11,6 +12,7 @@ from routes.contracts import router as contracts_router
 from routes.finance_settings import router as finance_settings_router
 from routes.internal import router as internal_router
 from routes.invoices import router as invoices_router
+from routes.letterhead import router as letterhead_router
 from routes.lead_imports import router as lead_imports_router
 from routes.leads import router as leads_router
 from routes.offerings import router as offerings_router
@@ -56,7 +58,9 @@ core_router.include_router(webhooks_router)
 core_router.include_router(tax_router)
 core_router.include_router(tax_registrations_router)
 core_router.include_router(finance_settings_router)
+core_router.include_router(letterhead_router)
 core_router.include_router(billing_schedules_router)
+core_router.include_router(retainers_router)
 core_router.include_router(receivables_router)
 core_router.include_router(internal_router)
 

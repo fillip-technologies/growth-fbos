@@ -127,6 +127,16 @@ async def attachments(
     return payload, files
 
 
+def exclude_attachment(
+    attached: list[dict], files: list[EmailedFile], document_id: uuid.UUID | None,
+) -> tuple[list[dict], list[EmailedFile]]:
+    """Drop an extra attachment matching `document_id` so the record's own PDF is never sent twice."""
+    if document_id is None or not files:
+        return attached, files
+    kept = [(a, f) for a, f in zip(attached, files) if f.document_id != document_id]
+    return [a for a, _ in kept], [f for _, f in kept]
+
+
 def _html(message: str) -> str:
     paragraphs = "".join(
         f'<p style="margin:0 0 12px;line-height:1.5">{html.escape(block).replace(chr(10), "<br>")}</p>'

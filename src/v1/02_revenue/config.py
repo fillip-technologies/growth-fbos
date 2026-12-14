@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     service_renewal_reminder_days: int = 0
     service_renewal_reminder_interval_seconds: int = 21600
 
+    # How often contracts' recurring fees get their next billing lines made ahead. 0 (the default)
+    # turns it off; set it only where the live service runs (dev shares the live database).
+    recurring_billing_interval_seconds: int = 0
+
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.
     default_tax_packs: str = "core,in_gst,in_itd"

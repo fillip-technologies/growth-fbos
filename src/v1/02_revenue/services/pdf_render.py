@@ -1,8 +1,10 @@
 """
 Proposal, quotation and proforma invoice PDFs: an HTML page per document, drawn into a PDF by WeasyPrint.
 
-The letterhead is text only (no logo is stored anywhere): the organization's default tax
-registration gives its legal name, address and GSTIN. A preview is marked "Draft" and never
+The organization's default tax registration gives its legal name, address and GSTIN. When the
+organization has uploaded letterhead images (services/letterhead_service.py), the top one is drawn at the
+head of every page and the bottom one at the foot, with the page number under it; without them the
+heading is text only. A preview is marked "Draft" and never
 stored; the copy the customer gets is rendered once, when the document is first sent.
 """
 
@@ -22,7 +24,9 @@ from models.tax_registration import OrgTaxRegistration
 from schemas.invoice import InvoiceResponse
 from schemas.proposal import ProposalItemResponse
 from schemas.quotation import QuotationResponse
+from services.letterhead_service import LetterheadImages, LetterheadService
 from services.tax_service import parse_address
+from services.selling_terms import inclusions_text, terms_text
 
 
 @dataclass(frozen=True)
@@ -57,12 +61,32 @@ async def letterhead(session: AsyncSession, org_id: uuid.UUID, registration_id: 
     return Party(name=chosen.legal_name, lines=_address_lines(chosen.address), gstin=chosen.registration_no)
 
 
+async def letterhead_images(session: AsyncSession, org_id: uuid.UUID) -> Optional[LetterheadImages]:
+    """The organization's letterhead images for its PDFs; None when it has uploaded none."""
+    return await LetterheadService.images(session, org_id)
+
+
 def customer(client: Client) -> Party:
     return Party(name=client.legal_name or client.name, lines=_address_lines(client.billing_address), gstin=client.gstin)
 
 
+_CURRENCY_SYMBOLS = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+}
+
+
 def _money(amount: float, currency: str) -> str:
-    return f"{currency} {amount:,.2f}"
+    code = (currency or "").strip().upper()
+    formatted = f"{abs(amount):,.2f}"
+    sign = "-" if amount < 0 and formatted != "0.00" else ""
+    symbol = _CURRENCY_SYMBOLS.get(code)
+    if symbol:
+        return f"{sign}{symbol}{formatted}"
+    return f"{sign}{escape(code)} {formatted}".strip()
 
 
 def _quantity(value: float) -> str:
@@ -107,16 +131,64 @@ tr.total td { font-weight: bold; border-bottom: none; border-top: 1.5px solid #0
 """
 
 
-def _page(title: str, body: str, draft: bool) -> str:
+# A4 with 15 mm side margins: each image spans the 180 mm text width (as on a Word letterhead) and keeps
+# its shape, up to a height limit; the page margins grow to fit it. Values in mm.
+TEXT_WIDTH = 180.0
+MAX_HEADER = 45.0
+MAX_FOOTER = 40.0
+HEADER_TOP = 9.0  # from the page's top edge to the image
+FOOTER_BOTTOM = 5.0  # from the page number to the page's bottom edge
+PAGE_NO = 6.0  # the "Page 1 of 3" line under the footer image
+GAP = 6.0  # between an image and the text
+
+
+def _height(ratio: float, limit: float) -> float:
+    return round(min(TEXT_WIDTH * ratio, limit), 1) or limit
+
+
+def _letterhead(images: Optional[LetterheadImages]) -> tuple[str, str]:
+    """The extra style and the running header/footer elements; empty without images."""
+    if images is None:
+        return "", ""
+    style, parts = "", ""
+    if images.header:
+        height = _height(images.header.ratio, MAX_HEADER)
+        style += (
+            f"@page {{ margin-top: {HEADER_TOP + height + GAP}mm; margin-left: 15mm; margin-right: 15mm;"
+            f" @top-center {{ content: element(lh-header); vertical-align: top; padding-top: {HEADER_TOP}mm; }} }}"
+            ".lh-header { position: running(lh-header); }"
+            f".lh-header img {{ display: block; width: {TEXT_WIDTH}mm; height: {height}mm; object-fit: contain; }}"
+        )
+        parts += f'<div class="lh-header"><img src="{escape(images.header.uri)}" alt=""></div>'
+    if images.footer:
+        height = _height(images.footer.ratio, MAX_FOOTER)
+        style += (
+            f"@page {{ margin-bottom: {FOOTER_BOTTOM + PAGE_NO + height + GAP}mm; margin-left: 15mm; margin-right: 15mm;"
+            " @bottom-right { content: none; }"
+            f" @bottom-center {{ content: element(lh-footer); vertical-align: bottom; padding-bottom: {FOOTER_BOTTOM}mm; }} }}"
+            ".lh-footer { position: running(lh-footer); }"
+            f".lh-footer img {{ display: block; width: {TEXT_WIDTH}mm; height: {height}mm; object-fit: contain; }}"
+            f".lh-footer .page-no {{ height: {PAGE_NO}mm; padding-top: 1.5mm; text-align: center; font-size: 8pt; color: #64748b; }}"
+            '.lh-footer .page-no::after { content: "Page " counter(page) " of " counter(pages); }'
+        )
+        parts += (
+            f'<div class="lh-footer"><img src="{escape(images.footer.uri)}" alt=""><div class="page-no"></div></div>'
+        )
+    return style, parts
+
+
+def _page(title: str, body: str, draft: bool, images: Optional[LetterheadImages] = None) -> str:
     mark = '<div class="draft">DRAFT</div>' if draft else ""
+    style, parts = _letterhead(images)
     return (
         f'<!doctype html><html><head><meta charset="utf-8"><title>{escape(title)}</title>'
-        f"<style>{STYLE}</style></head><body>{mark}{body}</body></html>"
+        f"<style>{STYLE}{style}</style></head><body>{parts}{mark}{body}</body></html>"
     )
 
 
-def _head(org: Optional[Party], kind: str, number: str, dated: Optional[date]) -> str:
-    org_name = escape(org.name) if org else ""
+def _head(org: Optional[Party], kind: str, number: str, dated: Optional[date], show_org: bool = True) -> str:
+    # With a letterhead image on top, the image names the company; the "From" block still gives the legal name.
+    org_name = escape(org.name) if org and show_org else ""
     when = f"<div>Date: {dated:%d %b %Y}</div>" if dated else ""
     return (
         f'<div class="head"><div class="org">{org_name}</div>'
@@ -125,7 +197,12 @@ def _head(org: Optional[Party], kind: str, number: str, dated: Optional[date]) -
 
 
 def proposal_html(
-    org: Optional[Party], to: Party, proposal: Proposal, items: Sequence[ProposalItemResponse], draft: bool
+    org: Optional[Party],
+    to: Party,
+    proposal: Proposal,
+    items: Sequence[ProposalItemResponse],
+    draft: bool,
+    images: Optional[LetterheadImages] = None,
 ) -> str:
     number = f"{proposal.proposal_no} v{proposal.version_no}"
     dated = (proposal.sent_at or proposal.created_at).date() if (proposal.sent_at or proposal.created_at) else None
@@ -157,18 +234,46 @@ def proposal_html(
         )
     terms = f"<h2>Terms</h2>{_text(proposal.terms)}" if (proposal.terms or "").strip() else ""
     body = (
-        _head(org, "PROPOSAL", number, dated)
+        _head(org, "PROPOSAL", number, dated, show_org=not (images and images.header))
         + f'<div class="parties">{_party("From", org)}{_party("Prepared for", to)}</div>'
         + f"<h1>{escape(proposal.title)}</h1>{sections}{services}{terms}"
     )
-    return _page(f"Proposal {number}", body, draft)
+    return _page(f"Proposal {number}", body, draft, images)
 
 
-def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, dated: Optional[date], draft: bool) -> str:
+def _line_terms(item) -> str:
+    """Under a recurring line: "per month · minimum 6 months" and what each period includes."""
+    terms = item.terms.model_dump() if item.terms else None
+    text = terms_text(terms)
+    if not text:
+        return ""
+    included = inclusions_text(terms)
+    return f'<div class="muted">{escape(text)}</div>' + (f'<div class="muted">{escape(included)}</div>' if included else "")
+
+
+def _split_totals(quote: QuotationResponse) -> str:
+    """With recurring lines: one-time and per-period amounts before tax, kept apart (Q-R20)."""
+    totals = quote.totals
+    if not totals.recurring_totals:
+        return ""
+    currency = quote.currency
+    parts = [f"One-time: {_money(totals.one_time_total.amount, currency)}"] if totals.one_time_total and totals.one_time_total.amount else []
+    parts += [f"Every {r.billing_period}: {_money(r.amount.amount, currency)}" for r in totals.recurring_totals]
+    return f'<p class="muted">Before tax. {escape(" · ".join(parts))}. The total above is the first bill.</p>'
+
+
+def quotation_html(
+    org: Optional[Party],
+    to: Party,
+    quote: QuotationResponse,
+    dated: Optional[date],
+    draft: bool,
+    images: Optional[LetterheadImages] = None,
+) -> str:
     number = f"{quote.quote_no} rev {quote.revision_no}"
     currency = quote.currency
     rows = "".join(
-        f"<tr><td>{escape(i.description or '')}</td>"
+        f"<tr><td>{escape(i.description or '')}{_line_terms(i)}</td>"
         f'<td class="num">{_quantity(i.quantity)} {escape(i.unit or "")}</td>'
         f'<td class="num">{_money(i.unit_price.amount, currency)}</td>'
         f'<td class="num">{i.discount_pct:g}%</td>'
@@ -178,6 +283,7 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
         for i in quote.items
     )
     totals = quote.totals
+    split = _split_totals(quote)
     tax_rows = "".join(
         f'<tr><td colspan="6">{escape(t.label)} ({t.rate:g}%)</td><td class="num">{_money(t.amount.amount, currency)}</td></tr>'
         for t in totals.taxes
@@ -190,7 +296,7 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
     valid = f"<p>Valid until {quote.valid_until:%d %b %Y}.</p>" if quote.valid_until else ""
     supply = f'<div class="muted">Place of supply: {escape(quote.place_of_supply)}</div>' if quote.place_of_supply else ""
     body = (
-        _head(org, "QUOTATION", number, dated)
+        _head(org, "QUOTATION", number, dated, show_org=not (images and images.header))
         + f'<div class="parties">{_party("From", org)}{_party("Quoted to", to)}</div>'
         + (f"<h1>{escape(quote.name)}</h1>" if quote.name else "")
         + supply
@@ -201,13 +307,21 @@ def quotation_html(org: Optional[Party], to: Party, quote: QuotationResponse, da
         f"{tax_rows}{round_off}"
         f'<tr class="total"><td colspan="6">Total</td><td class="num">{_money(totals.grand_total.amount, currency)}</td></tr>'
         "</tbody></table>"
+        + split
         + valid
         + (f"<h2>Terms</h2>{_text(quote.terms)}" if (quote.terms or "").strip() else "")
     )
-    return _page(f"Quotation {number}", body, draft)
+    return _page(f"Quotation {number}", body, draft, images)
 
 
-def proforma_html(org: Optional[Party], to: Party, invoice: InvoiceResponse, dated: Optional[date], draft: bool) -> str:
+def proforma_html(
+    org: Optional[Party],
+    to: Party,
+    invoice: InvoiceResponse,
+    dated: Optional[date],
+    draft: bool,
+    images: Optional[LetterheadImages] = None,
+) -> str:
     """A proforma invoice: what the customer will be billed, with its taxes shown, and plainly not a tax invoice."""
     number = invoice.invoice_no or ""
     currency = invoice.currency
@@ -232,7 +346,7 @@ def proforma_html(org: Optional[Party], to: Party, invoice: InvoiceResponse, dat
     )
     due = f"<p>Payment requested by {invoice.due_date:%d %b %Y}.</p>" if invoice.due_date else ""
     body = (
-        _head(org, "PROFORMA INVOICE", number, dated)
+        _head(org, "PROFORMA INVOICE", number, dated, show_org=not (images and images.header))
         + f'<div class="parties">{_party("From", org)}{_party("Bill to", to)}</div>'
         + '<table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th>'
         '<th class="num">Taxable</th><th class="num">Tax</th><th class="num">Amount</th></tr></thead>'
@@ -244,7 +358,7 @@ def proforma_html(org: Optional[Party], to: Party, invoice: InvoiceResponse, dat
         + due
         + '<p class="note">This is a proforma invoice, not a tax invoice. A tax invoice will follow.</p>'
     )
-    return _page(f"Proforma invoice {number}", body, draft)
+    return _page(f"Proforma invoice {number}", body, draft, images)
 
 
 def _write_pdf(html: str) -> bytes:

@@ -293,3 +293,45 @@ async def test_ten_thousand_projects_and_milestone_updates_in_batches_of_500(
     assert (await async_client.post(f"{IMPORTS}/{ms_upd['id']}/run", json={})).json()["updated"] == 1
     [ms] = (await db_session.execute(select(Milestone).where(Milestone.work_unit_id == first_unit.id))).scalars()
     assert ms.name == "Kickoff Revised"
+
+
+async def test_milestone_csv_rejects_empty_planned_date_and_ongoing_update(async_client, db_session):
+    assert "planned_date" in problems(
+        check_milestone_values({"project_code": "P", "code": "M1", "name": "MS", "planned_date": ""}, TODAY)
+    )
+
+    from services.builtins import BUILTIN_WORK_UNIT_TYPE_IDS
+
+    retainer = WorkUnit(
+        organization_id=TEST_ORG_ID,
+        code="RET-CSV-1",
+        name="Retainer CSV",
+        work_unit_type_id=BUILTIN_WORK_UNIT_TYPE_IDS["retainer"],
+        owning_unit_id=uuid.uuid4(),
+        client_id=uuid.uuid4(),
+        manager_user_id=uuid.uuid4(),
+        status="active",
+    )
+    db_session.add(retainer)
+    await db_session.flush()
+    db_session.add(
+        Milestone(
+            work_unit_id=retainer.id,
+            code="STREAM1",
+            name="Monthly stream",
+            ongoing=True,
+            seq=1,
+            planned_date=None,
+            status="pending",
+        )
+    )
+    await db_session.commit()
+
+    ms_upd = await start(async_client, 1, kind="milestones", update_existing=True)
+    checked = await check(
+        async_client,
+        ms_upd["id"],
+        [{"project_code": retainer.code, "code": "STREAM1", "name": "Tried overwrite", "planned_date": "2026-12-31"}],
+    )
+    assert checked["rows"][0]["action"] == "error"
+    assert "ongoing stream" in checked["rows"][0]["errors"][0]["message"]

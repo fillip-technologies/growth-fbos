@@ -134,7 +134,8 @@ class WorkUnitCreate(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
     manager_user_id: uuid.UUID
     planned_start: date
-    planned_end: date
+    # Required, except for an ongoing project (a type of category "retainer"), which has none.
+    planned_end: Optional[date] = None
     priority: Optional[WorkUnitPriority] = "medium"
     billable: Optional[bool] = True
     attributes: Optional[dict] = None
@@ -157,6 +158,7 @@ class WorkUnitUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     objective: Optional[str] = None
     manager_user_id: Optional[uuid.UUID] = None
+    # An explicit null clears it, only on an ongoing project.
     planned_end: Optional[date] = None
     priority: Optional[WorkUnitPriority] = None
     attributes: Optional[dict] = None
@@ -200,7 +202,9 @@ class WorkUnitResponse(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
     manager: UserRef
     planned_start: date
-    planned_end: date
+    # None for an ongoing project (a retainer): it has no due date.
+    planned_end: Optional[date] = None
+    ongoing: bool = False
     actual_start: Optional[date] = None
     actual_end: Optional[date] = None
     billable: bool
@@ -233,6 +237,8 @@ class WorkUnitSummaryResponse(BaseModel):
     phases: list[dict] = Field(default_factory=list)
     milestones: list["MilestoneResponse"] = Field(default_factory=list)
     tasks_by_status: dict = Field(default_factory=dict)
+    current_period: Optional["PeriodResponse"] = None
+    current_month_tasks_by_status: dict = Field(default_factory=dict)
     sla: dict = Field(default_factory=dict)
     risks_open: int
     issues_open: int
@@ -242,6 +248,59 @@ class WorkUnitSummaryResponse(BaseModel):
     @property
     def project(self) -> WorkUnitResponse:
         return self.work_unit
+
+
+class PeriodTaskCounts(BaseModel):
+    """How a month's tasks went. A closed month's open tasks are `missed`; the open month shows
+    how many tasks are `carried_over` into it, still open from months that are over."""
+
+    total: int = 0
+    done: int = 0
+    cancelled: int = 0
+    open: int = 0
+    missed: int = 0
+    carried_over: int = 0
+    expected_total: int = 0
+
+
+class PeriodRuleCounts(BaseModel):
+    """One repeating rule in a month: `done` of the `made` tasks, out of the `expected` ("9 of 12 posts")."""
+
+    rule_id: uuid.UUID
+    title: str
+    done: int = 0
+    made: int = 0
+    expected: int = 0
+    # A rule made from a project template's repeating task: that task's key, which a contract's
+    # inclusion names to count it against its quantity ("9 of 12 posts").
+    task_key: Optional[str] = None
+
+
+class PeriodResponse(BaseModel):
+    """One calendar month of an ongoing project."""
+
+    id: uuid.UUID
+    month: date
+    label: str
+    starts_on: date
+    ends_on: date
+    status: Literal["open", "closed"]
+    delivery_status: Literal["in_progress", "paused", "completed", "incomplete"]
+    closed_at: Optional[datetime] = None
+    tasks: PeriodTaskCounts
+    rules: list[PeriodRuleCounts] = Field(default_factory=list)
+
+
+class ProjectMonthResponse(BaseModel):
+    """One ongoing project and how one of its months went (the Retainers screen, B6)."""
+
+    work_unit_id: uuid.UUID
+    code: str
+    name: str
+    status: str
+    contract_id: Optional[uuid.UUID] = None
+    client_id: Optional[uuid.UUID] = None
+    period: Optional[PeriodResponse] = None  # None when the month has no period (not started, or before periods)
 
 
 class ProgressResponse(BaseModel):
@@ -275,8 +334,9 @@ class MilestoneResponse(BaseModel):
     phase_id: Optional[uuid.UUID] = None
     seq: int
     weight: float
+    ongoing: bool = False
     planned_start: Optional[date] = None
-    planned_date: date
+    planned_date: Optional[date] = None
     forecast_date: Optional[date] = None
     actual_date: Optional[date] = None
     is_billing_milestone: bool
@@ -299,7 +359,8 @@ class MilestoneCreate(BaseModel):
 
     code: str = Field(..., min_length=1, max_length=100)
     name: str = Field(..., min_length=1, max_length=255)
-    planned_date: date
+    ongoing: bool = False
+    planned_date: Optional[date] = None
     phase_id: Optional[uuid.UUID] = None
     weight: float = Field(0, ge=0, le=100)
     is_billing_milestone: bool = False

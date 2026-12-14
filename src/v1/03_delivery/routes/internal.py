@@ -25,6 +25,7 @@ from schemas.subject_access import SubjectAccessResponse
 from services import activity_tasks
 from services.assignee_rules import reassign_tasks_for_holder_change
 from services.linked_tasks import close_linked_task, upsert_linked_task
+from services.contract_end import ContractWorkEnd, ContractWorkEnded, end_contract_work
 from services.settings import initialize_new_organization
 from services.subject_recurring import (
     SubjectRecurringSyncRequest,
@@ -227,27 +228,40 @@ class WorkUnitMembershipsResponse(BaseModel):
 @router.get(
     "/work-units/refs",
     response_model=WorkUnitRefsResponse,
-    summary="Project names and customer IDs for work unit IDs (internal)",
+    summary="Project names and customer IDs for work unit IDs, or for a contract's projects (internal)",
+    description="Revenue asks with `contract_id` for the projects made from a contract (ad spend billed on it, B4).",
 )
 async def list_work_unit_refs(
     session: DatabaseSession,
     organization_id: uuid.UUID = Query(...),
     id: Optional[list[uuid.UUID]] = Query(None),
+    contract_id: Optional[uuid.UUID] = Query(None),
 ) -> WorkUnitRefsResponse:
     wanted = list(dict.fromkeys(id or []))[:200]
-    if not wanted:
+    if not wanted and contract_id is None:
         return WorkUnitRefsResponse(data=[])
-    rows = (
-        await session.execute(
-            select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id).where(
-                WorkUnit.organization_id == organization_id,
-                WorkUnit.id.in_(wanted),
-            )
-        )
-    ).all()
+    query = select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id).where(WorkUnit.organization_id == organization_id)
+    if wanted:
+        query = query.where(WorkUnit.id.in_(wanted))
+    if contract_id is not None:
+        query = query.where(WorkUnit.contract_id == contract_id)
+    rows = (await session.execute(query)).all()
     return WorkUnitRefsResponse(
         data=[WorkUnitRef(id=wu_id, name=wu_name, client_id=client_id) for wu_id, wu_name, client_id in rows]
     )
+
+
+@router.put(
+    "/contracts/{contract_id}/work-end",
+    response_model=ContractWorkEnded,
+    summary="A retainer ends: its projects and their repeating work stop on that day (internal, B7)",
+)
+async def put_contract_work_end(
+    contract_id: uuid.UUID, payload: ContractWorkEnd, session: DatabaseSession
+) -> ContractWorkEnded:
+    result = await end_contract_work(session, contract_id, payload)
+    await session.commit()
+    return result
 
 
 @router.get(

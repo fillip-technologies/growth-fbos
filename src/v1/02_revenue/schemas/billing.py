@@ -18,11 +18,15 @@ class BillingScheduleLineResponse(BaseModel):
     amount: Money
     percent: Optional[float] = None
     description: Optional[str] = None
-    status: Literal["planned", "ready", "invoiced", "cancelled"]
+    # no_spend: a period with no ad spend to bill back (nothing drafted; billing it again recounts).
+    status: Literal["planned", "ready", "invoiced", "cancelled", "no_spend"]
     # Ready to invoice now: marked ready (milestone reached), or its due date has come.
     billable: bool
     invoice_id: Optional[uuid.UUID] = None
     version: int
+    # The service period a recurring term's line bills.
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
 
 
 class BillingScheduleResponse(BaseModel):

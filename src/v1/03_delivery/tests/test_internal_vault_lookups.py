@@ -185,3 +185,25 @@ async def test_work_unit_memberships_filters_org_expiry_and_includes_managers(as
         str(managed_wu.id),
         str(both_wu.id),
     }
+
+
+async def test_work_unit_refs_for_a_contract(async_client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    contract_id = uuid.uuid4()
+    first = _make_work_unit(TEST_ORG_ID, "PRJ-C1", "Retainer")
+    first.contract_id = contract_id
+    second = _make_work_unit(TEST_ORG_ID, "PRJ-C2", "Retainer, phase 2")
+    second.contract_id = contract_id
+    unrelated = _make_work_unit(TEST_ORG_ID, "PRJ-C3", "Other")
+    elsewhere = _make_work_unit(uuid.uuid4(), "PRJ-C4", "Other org")
+    elsewhere.contract_id = contract_id
+    db_session.add_all([first, second, unrelated, elsewhere])
+    await db_session.commit()
+
+    res = await async_client.get(
+        REFS_PATH,
+        params={"organization_id": str(TEST_ORG_ID), "contract_id": str(contract_id)},
+        headers={"X-FBOS-Internal-Token": "s3cret"},
+    )
+    assert res.status_code == 200, res.text
+    assert {row["id"] for row in res.json()["data"]} == {str(first.id), str(second.id)}

@@ -100,3 +100,11 @@ class InvalidPeriodError(GatewayServiceError):
             message="One or more fields are invalid.",
             details=[{"field": field, "issue": issue}],
         )
+
+
+class ScreenSourceError(GatewayServiceError):
+    """A part a screen can't do without could not be read: the service's own 401, 403 or 404 is
+    relayed, anything else is 503 with the screen's own code."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(status_code=status_code, code=code, message=message)

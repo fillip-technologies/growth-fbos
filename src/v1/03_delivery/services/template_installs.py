@@ -12,6 +12,12 @@ stage, with their dependencies. Assignees are checked against the project's team
 Which templates a project may take: the project's own kind, kept by the project's team, by a unit
 the installer belongs to (their teams and the units above), or by the whole company (none).
 
+A repeating task (its `repeat`, schemas/template_structure.py) is made as a repeating rule instead
+of one task: about the project, from the task's fields, starting at the task's start, its tasks put
+last in the task's stage on its milestone's board, stopping at the milestone's due date or when
+the project ends. The head may change its repeat, make it once instead, or leave it out. The rule
+is keyed by template version, task and project (`source_key`), so it is made once.
+
 The plan (`project_plan`) reads it all back: milestones with their progress and their boards.
 A card moves between stages with `place_task`; the stage is a planning column, separate from the
 task's status.
@@ -38,8 +44,10 @@ from exceptions import (
 from models.board import Board, BoardColumn
 from models.delivery import Milestone
 from models.task import Task, TaskDependency
+from models.task_template import RecurringTaskRule
 from models.work_unit import WorkUnit
-from models.work_unit_template import WorkTemplate, WorkTemplateVersion
+from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
+from schemas.common import SubjectRefInput
 from schemas.template_installs import (
     InstallPreview,
     InstalledTemplate,
@@ -55,16 +63,24 @@ from schemas.template_installs import (
     TemplateChoice,
     TemplateInstall,
 )
-from schemas.template_structure import TemplateMilestone, TemplateStructure, TemplateTask, is_structure_v2
+from schemas.tasks import RecurringBlueprint
+from schemas.template_structure import TaskRepeat, TemplateMilestone, TemplateStructure, TemplateTask, is_structure_v2
 from services.assignees import ensure_assignable
 from services.identity_client import Actor
+from services.ongoing import is_ongoing_type
+from services.periods import attach_current_period
 from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import user_ref
+from services.rrules import describe_rrule
+from services.task_profiles import as_utc
 from services.tasks import (
     WORK_UNIT_SUBJECT,
+    _calendar_for_rule,
     _give_out_by_team_policy,
     _insert_task,
+    _serialize_rdates,
     _start_type_workflow,
+    adjusted_rule_occurrences,
     resolve_scope_path,
     task_type_by_code,
 )
@@ -72,6 +88,7 @@ from services.views import project_view
 from services.work_units import _published_version, ensure_work_unit_visible
 import services.notifications as notify
 
+TEMPLATE_TASK_SOURCE = "delivery.template_task"
 _CLOSED_PROJECT_STATUSES = {"completed", "closed", "cancelled"}
 _DONE_TASK_STATUSES = {"done"}
 _FINISHED_TASK_STATUSES = {"done", "cancelled"}
@@ -145,9 +162,25 @@ def _project_start(project: WorkUnit) -> date:
     return project.planned_start or datetime.now(timezone.utc).date()
 
 
-def _milestone_dates(project: WorkUnit, milestone: TemplateMilestone) -> tuple[date, date]:
-    start = _project_start(project) + timedelta(days=milestone.start_offset_days)
-    return start, start + timedelta(days=milestone.duration_days)
+def _milestone_dates(project: WorkUnit, milestone: TemplateMilestone) -> tuple[Optional[date], Optional[date]]:
+    if milestone.ongoing:
+        return None, None
+    start = _project_start(project) + timedelta(days=milestone.start_offset_days or 0)
+    return start, start + timedelta(days=milestone.duration_days or 0)
+
+
+def _task_anchor_start(project: WorkUnit, milestone: TemplateMilestone, start: Optional[date]) -> date:
+    if start is not None:
+        return start
+    return _project_start(project) + timedelta(days=milestone.start_offset_days or 0)
+
+
+def _check_ongoing_install_allowed(ongoing: bool, structure: TemplateStructure) -> None:
+    if not ongoing and any(m.ongoing for m in structure.milestones):
+        raise ValidationFailedError(
+            "template_code",
+            "Ongoing template blocks can only be installed on ongoing (retainer) projects",
+        )
 
 
 def _task_times(milestone_start: date, task: TemplateTask) -> tuple[datetime, datetime]:
@@ -164,6 +197,67 @@ def _suggested_assignee(task: TemplateTask, team_head: Optional[uuid.UUID]) -> O
     return None
 
 
+@dataclass
+class _RepeatPlan:
+    repeat: TaskRepeat
+    first: datetime
+    next_dates: list[datetime]
+    ends_at: Optional[datetime]
+
+
+async def _project_is_ongoing(session: AsyncSession, project: WorkUnit) -> bool:
+    unit_type = await session.get(WorkUnitType, project.work_unit_type_id)
+    return unit_type is not None and is_ongoing_type(unit_type)
+
+
+async def _plan_repeat(
+    project: WorkUnit,
+    ongoing: bool,
+    key: str,
+    repeat: TaskRepeat,
+    start_at: datetime,
+    milestone_due: Optional[date],
+    milestone_ongoing: bool = False,
+) -> _RepeatPlan:
+    """When a repeating task's tasks come: from its start, until its milestone is due or the project ends."""
+    if repeat.until == "milestone_end" and milestone_due is None:
+        raise ValidationFailedError(
+            f"tasks.{key}.repeat",
+            "Choose 'End of the project' for an ongoing stream without a due date",
+        )
+    until = repeat.until or ("project_end" if ongoing or milestone_ongoing else "milestone_end")
+    ends_at = (
+        _at_start_of(milestone_due + timedelta(days=1)) - timedelta(seconds=1)
+        if until == "milestone_end" and milestone_due is not None
+        else None
+    )
+    cal = await _calendar_for_rule(project.organization_id, project.owning_unit_id)
+    try:
+        dates = adjusted_rule_occurrences(
+            repeat.rrule,
+            [as_utc(d) for d in repeat.rdates],
+            start_at,
+            repeat.timezone or "UTC",
+            "move_next",
+            cal,
+            ends_at=ends_at,
+            max_items=3,
+        )
+    except ValueError as exc:
+        raise ValidationFailedError(f"tasks.{key}.repeat", str(exc)) from exc
+    upcoming = [d.scheduled_at for d in dates if ends_at is None or d.scheduled_at <= ends_at]
+    if not upcoming:
+        raise ValidationFailedError(f"tasks.{key}.repeat", "It has no dates before it stops")
+    return _RepeatPlan(repeat=repeat, first=upcoming[0], next_dates=upcoming[:3], ends_at=ends_at)
+
+
+def _repeat_summary(plan: _RepeatPlan) -> str:
+    repeat = plan.repeat
+    return describe_rrule(
+        repeat.rrule, [as_utc(d) for d in repeat.rdates], repeat.timezone or "UTC", ends_at=plan.ends_at, mode=repeat.mode
+    )
+
+
 async def preview_install(
     session: AsyncSession, actor: Actor, people: Any, work_unit_id: uuid.UUID, data: TemplateChoice
 ) -> InstallPreview:
@@ -172,14 +266,25 @@ async def preview_install(
     template, version, structure = await _template_version(session, actor, project, data)
     heads = await _team_heads(people, project)
     team_head = heads[0] if heads else None
+    ongoing = await _project_is_ongoing(session, project)
+    _check_ongoing_install_allowed(ongoing, structure)
 
     milestones = []
     for milestone in structure.milestones:
         start, due = _milestone_dates(project, milestone)
+        anchor_start = _task_anchor_start(project, milestone, start)
         tasks = []
         for stage in milestone.stages:
             for task in stage.tasks:
-                task_start, task_due = _task_times(start, task)
+                task_start, task_due = _task_times(anchor_start, task)
+                repeat = (
+                    await _plan_repeat(project, ongoing, task.key, task.repeat, task_start, due, milestone.ongoing)
+                    if task.repeat
+                    else None
+                )
+                if repeat is not None:
+                    task_start = repeat.first
+                    task_due = task_start + timedelta(days=repeat.repeat.due_in_days or 0)
                 tasks.append(
                     PreviewTask(
                         key=task.key,
@@ -194,12 +299,17 @@ async def preview_install(
                         assignee_rule=task.default_assignee.kind,
                         reviewer=user_ref(task.reviewer_user_id),
                         depends_on=task.depends_on,
+                        repeat=task.repeat,
+                        repeat_summary=_repeat_summary(repeat) if repeat else None,
+                        next_dates=repeat.next_dates if repeat else [],
+                        repeat_ends_at=repeat.ends_at if repeat else None,
                     )
                 )
         milestones.append(
             PreviewMilestone(
                 key=milestone.key,
                 name=milestone.name,
+                ongoing=milestone.ongoing,
                 planned_start=start,
                 planned_date=due,
                 weight=milestone.weight,
@@ -252,13 +362,15 @@ class _PlannedTask:
     priority: str
     task_type: Any
     profile: Any
+    # Set for a repeating task: a rule is made instead of one task.
+    repeat: Optional[_RepeatPlan] = None
 
 
 @dataclass
 class _PlannedMilestone:
     template: TemplateMilestone
-    start: date
-    due: date
+    start: Optional[date]
+    due: Optional[date]
     tasks: list[_PlannedTask]
 
 
@@ -269,21 +381,37 @@ async def _plan_install(
     milestone_choices, task_choices = _choices_by_key(structure, data)
     heads = await _team_heads(people, project)
     team_head = heads[0] if heads else None
+    ongoing = await _project_is_ongoing(session, project)
+    _check_ongoing_install_allowed(ongoing, structure)
     planned: list[_PlannedMilestone] = []
     for milestone in structure.milestones:
         start, due = _milestone_dates(project, milestone)
         chosen = milestone_choices.get(milestone.key)
-        start = chosen.planned_start if chosen and chosen.planned_start else start
-        due = chosen.planned_date if chosen and chosen.planned_date else due
-        if due < start:
+        if milestone.ongoing:
+            start = chosen.planned_start if chosen else None
+            due = chosen.planned_date if chosen else None
+        else:
+            start = chosen.planned_start if chosen and chosen.planned_start else start
+            due = chosen.planned_date if chosen and chosen.planned_date else due
+        if start is not None and due is not None and due < start:
             raise ValidationFailedError(f"milestones.{milestone.key}.planned_date", "A milestone is due on or after it starts")
+        anchor_start = _task_anchor_start(project, milestone, start)
         tasks = []
         for stage in milestone.stages:
             for task in stage.tasks:
                 choice = task_choices.get(task.key)
                 if choice is not None and choice.skip:
                     continue
-                tasks.append(await _plan_task(session, people, project, stage.key, task, choice, start, team_head))
+                planned_task = await _plan_task(session, people, project, stage.key, task, choice, anchor_start, team_head)
+                repeat = _chosen(choice, "repeat", task.repeat)
+                if repeat is not None:
+                    if task.depends_on:
+                        raise ValidationFailedError(f"tasks.{task.key}.repeat", "A task that waits for others can't repeat")
+                    if any(task.key in other.depends_on for other in structure.tasks()):
+                        raise ValidationFailedError(f"tasks.{task.key}.repeat", "Other tasks wait for it, so it can't repeat")
+                    first_start = planned_task.start_at or _task_times(anchor_start, task)[0]
+                    planned_task.repeat = await _plan_repeat(project, ongoing, task.key, repeat, first_start, due, milestone.ongoing)
+                tasks.append(planned_task)
         planned.append(_PlannedMilestone(template=milestone, start=start, due=due, tasks=tasks))
     return planned
 
@@ -341,12 +469,13 @@ async def install_template(
             work_unit_id=project.id,
             code=item.template.key.upper(),
             name=item.template.name,
+            ongoing=item.template.ongoing,
             seq=seq,
-            weight=item.template.weight,
+            weight=0 if item.template.ongoing else item.template.weight,
             planned_start=item.start,
             planned_date=item.due,
-            is_billing_milestone=item.template.is_billing,
-            requires_client_acceptance=item.template.requires_client_acceptance,
+            is_billing_milestone=False if item.template.ongoing else item.template.is_billing,
+            requires_client_acceptance=False if item.template.ongoing else item.template.requires_client_acceptance,
             status="pending",
         )
         session.add(milestone)
@@ -363,6 +492,9 @@ async def install_template(
             await session.flush()
             last_rank: Optional[str] = None
             for task in (t for t in item.tasks if t.stage_key == stage.key):
+                if task.repeat is not None:
+                    _add_repeating_rule(session, actor, project, template, version, milestone, column, task)
+                    continue
                 last_rank = rank_between(last_rank, None)
                 made = await _install_task(
                     session, people, actor, project, milestone, column, last_rank, task, now,
@@ -382,6 +514,64 @@ async def install_template(
     project.updated_at = now
     await session.flush()
     return await project_plan(session, actor, people, project.id)
+
+
+def _add_repeating_rule(
+    session: AsyncSession,
+    actor: Actor,
+    project: WorkUnit,
+    template: WorkTemplate,
+    version: WorkTemplateVersion,
+    milestone: Milestone,
+    column: BoardColumn,
+    task: _PlannedTask,
+) -> RecurringTaskRule:
+    """The repeating rule a repeating template task becomes (checked by `_plan_install`)."""
+    plan = task.repeat
+    assert plan is not None
+    repeat = plan.repeat
+    blueprint = RecurringBlueprint(
+        title=task.template.title,
+        description=task.template.description,
+        task_type_code=task.template.task_type_code,
+        priority=task.priority,
+        estimate_minutes=task.estimate_minutes,
+        checklist=task.template.checklist,
+        owning_unit_id=project.owning_unit_id,
+        assignee_user_id=task.assignee,
+        reviewer_user_id=task.reviewer,
+        subject=SubjectRefInput(type=WORK_UNIT_SUBJECT, id=project.id),
+    )
+    rdates = [as_utc(d) for d in repeat.rdates]
+    rule = RecurringTaskRule(
+        organization_id=project.organization_id,
+        subject_type=WORK_UNIT_SUBJECT,
+        subject_id=project.id,
+        owning_unit_id=project.owning_unit_id,
+        rrule=repeat.rrule,
+        rdates=_serialize_rdates(rdates) if rdates else None,
+        timezone=repeat.timezone or "UTC",
+        series_start=task.start_at or plan.first,
+        next_run_at=plan.first,
+        ends_at=plan.ends_at,
+        status="active",
+        assignee_user_id=task.assignee,
+        reviewer_user_id=task.reviewer,
+        due_in_days=repeat.due_in_days,
+        labels=[],
+        blueprint=blueprint.model_dump(mode="json"),
+        mode=repeat.mode,
+        created_by=actor.user_id,
+        source_type=TEMPLATE_TASK_SOURCE,
+        source_id=version.id,
+        source_key=f"{TEMPLATE_TASK_SOURCE}:{version.id}:{task.template.key}:{project.id}",
+        source_label=template.name[:255],
+        milestone_id=milestone.id,
+        board_column_id=column.id,
+        version=1,
+    )
+    session.add(rule)
+    return rule
 
 
 async def _install_task(
@@ -411,6 +601,10 @@ async def _install_task(
     made.milestone_id = milestone.id
     made.board_column_id = column.id
     made.board_rank = rank
+    target_day = (made.start_at or made.due_at or now).date()
+    period = await attach_current_period(session, project, target_day, now.date())
+    if period is not None:
+        made.period_id = period.id
     if made.assignee_user_id is not None:
         notify.assigned(session, made, actor.user_id)
     await _give_out_by_team_policy(session, people, project.organization_id, made)
@@ -455,6 +649,7 @@ async def project_plan(session: AsyncSession, actor: Actor, people: Any, work_un
                 id=milestone.id,
                 code=milestone.code,
                 name=milestone.name,
+                ongoing=milestone.ongoing,
                 seq=milestone.seq,
                 planned_start=milestone.planned_start,
                 planned_date=milestone.planned_date,
