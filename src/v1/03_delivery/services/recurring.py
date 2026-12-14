@@ -33,7 +33,7 @@ from services.tasks import (
     PROJECT_PAUSES_RULES,
     adjusted_rule_occurrences,
     create_recurring_task,
-    rule_project_status,
+    rule_project_lifecycle,
 )
 
 logger = logging.getLogger("delivery.recurring")
@@ -74,11 +74,10 @@ async def _run_rule(
     now = as_utc(now)
     read_next = rule.next_run_at
     ends = as_utc(rule.ends_at) if rule.ends_at else None
-    project_status = await rule_project_status(session, rule)
-    if project_status in PROJECT_ENDS_RULES:
+    project_ended, project_paused = await rule_project_lifecycle(session, rule)
+    if project_ended:
         await _move(session, rule, read_next, None, None)
         return False
-    project_paused = project_status in PROJECT_PAUSES_RULES
 
     # In after_done mode, never spawn a task while any earlier task for this rule is still open.
     if (rule.mode or "schedule") == "after_done":

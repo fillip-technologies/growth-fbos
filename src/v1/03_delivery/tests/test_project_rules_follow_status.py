@@ -88,3 +88,39 @@ async def test_finishing_a_task_on_a_project_on_hold_makes_no_next_one(async_cli
         finished = await session.get(Task, task.id)
         finished.status = "done"
         assert await _maybe_advance_after_done(session, people, finished, utc(2026, 10, 21, 4, 0)) is None
+
+
+async def test_planned_retainer_and_workstream_pause_repeating_rules_until_active(async_client, db_session, sessions, people):
+    from sqlalchemy import select
+    from models.work_unit import WorkUnitPeriod
+    from tests.test_smoke import create_project
+
+    await _template(db_session)
+    team_id = uuid.uuid4()
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(team_id),
+        planned_start="2026-10-01",
+        planned_end=None,
+        workstreams=[
+            {"name": "SEO", "owning_unit_id": str(team_id), "manager_user_id": str(uuid.uuid4())},
+        ],
+    )
+    assert retainer["status"] == "planned"
+    [stream] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+
+    await _rule(async_client, retainer)
+    await _rule(async_client, stream)
+
+    # While planned, rules create 0 tasks and open 0 periods.
+    assert await recurring.run_due_rules(sessions, people, now=utc(2026, 10, 20, 4, 0)) == 0
+    assert await _tasks(sessions) == []
+    async with sessions() as session:
+        assert (await session.scalars(select(WorkUnitPeriod))).all() == []
+
+    # Activating the retainer unpauses both direct and workstream rules.
+    await _status(async_client, retainer["id"], "active")
+    assert await recurring.run_due_rules(sessions, people, now=utc(2026, 11, 1, 4, 0)) == 2
+    assert len(await _tasks(sessions)) == 2

@@ -30,8 +30,8 @@ from services.ongoing import is_ongoing_type, ongoing_type_ids
 
 logger = logging.getLogger("delivery.periods")
 
-# This month's period is opened only for projects under way; an ended one closes its last period.
-PERIOD_STATUSES = ("active", "on_hold")
+# Only active projects open new empty months; paused ones keep whatever month is already open.
+PERIOD_STATUSES = ("active",)
 ENDED_STATUSES = ("completed", "closed", "cancelled")
 FINISHED_TASK_STATUSES = ("done", "cancelled")
 
@@ -165,7 +165,7 @@ async def require_no_missed_tasks(session: AsyncSession, work_unit_id: uuid.UUID
         select(Task.id)
         .join(WorkUnitPeriod, WorkUnitPeriod.id == Task.period_id)
         .where(
-            Task.work_unit_id == work_unit_id,
+            WorkUnitPeriod.work_unit_id == work_unit_id,
             Task.status.notin_(FINISHED_TASK_STATUSES),
             WorkUnitPeriod.status == "closed",
         )

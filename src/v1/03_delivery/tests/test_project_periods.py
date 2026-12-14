@@ -271,3 +271,157 @@ async def test_a_retainer_ending_stops_its_projects_and_repeating_work(async_cli
         assert ended.ends_at.replace(tzinfo=timezone.utc) == utc(2026, 10, 31, 23, 59, 59)
         kept = await session.get(RecurringTaskRule, uuid.UUID(untouched["id"]))
         assert kept.ends_at is None and kept.status == "active"
+
+
+async def test_activating_retainer_opens_this_month_and_attaches_existing_tasks(async_client, db_session):
+    from datetime import timedelta
+    from tests.test_smoke import create_task
+
+    today = date.today()
+    future_day = today + timedelta(days=62)
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(TEAM),
+        planned_start=today.isoformat(),
+        planned_end=None,
+        workstreams=[
+            {"name": "Content", "owning_unit_id": str(TEAM), "manager_user_id": str(uuid.uuid4())},
+        ],
+    )
+    [stream] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+
+    t_retainer = await create_task(
+        async_client,
+        subject={"type": "work.work_unit", "id": retainer["id"]},
+        owning_unit_id=str(TEAM),
+        title="Setup brief",
+    )
+    t_stream = await create_task(
+        async_client,
+        subject={"type": "work.work_unit", "id": stream["id"]},
+        owning_unit_id=str(TEAM),
+        title="Draft calendar",
+    )
+    t_future = await create_task(
+        async_client,
+        subject={"type": "work.work_unit", "id": retainer["id"]},
+        owning_unit_id=str(TEAM),
+        title="Future audit",
+        start_at=datetime(future_day.year, future_day.month, future_day.day, 9, 0, tzinfo=timezone.utc).isoformat(),
+    )
+
+    # Planned retainer has no period yet and tasks start unperioded.
+    assert await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods")) == []
+
+    await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "active", "reason": "Start delivery"},
+            headers=if_match(retainer),
+        )
+    )
+
+    # Month opens immediately on activation without sync_periods, picking up current open tasks.
+    [period] = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods"))
+    assert period["status"] == "open"
+    assert period["month"] == today.replace(day=1).isoformat()
+    assert period["tasks"]["total"] == 2
+
+    db_session.expire_all()
+    pid = uuid.UUID(period["id"])
+    assert (await db_session.get(Task, uuid.UUID(t_retainer["id"]))).period_id == pid
+    assert (await db_session.get(Task, uuid.UUID(t_stream["id"]))).period_id == pid
+    assert (await db_session.get(Task, uuid.UUID(t_future["id"]))).period_id is None
+
+
+async def test_manual_and_workstream_tasks_and_on_hold_month_behaviour(async_client, db_session, sessions):
+    from tests.test_smoke import create_task
+
+    today = date.today()
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(TEAM),
+        planned_start="2026-10-01",
+        planned_end=None,
+        workstreams=[
+            {"name": "Social", "owning_unit_id": str(TEAM), "manager_user_id": str(uuid.uuid4())},
+        ],
+    )
+    retainer = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "active", "reason": "Start"},
+            headers=if_match(retainer),
+        )
+    )
+    [period] = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods"))
+    pid = uuid.UUID(period["id"])
+    [stream] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+
+    # Manual tasks on an active retainer or its workstream attach immediately to this open month.
+    t_direct = await create_task(async_client, subject={"type": "work.work_unit", "id": retainer["id"]}, owning_unit_id=str(TEAM))
+    t_stream = await create_task(async_client, subject={"type": "work.work_unit", "id": stream["id"]}, owning_unit_id=str(TEAM))
+    assert (await db_session.get(Task, uuid.UUID(t_direct["id"]))).period_id == pid
+    assert (await db_session.get(Task, uuid.UUID(t_stream["id"]))).period_id == pid
+
+    # Put on_hold while current month is open: another task this month still joins that open month.
+    retainer = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "on_hold", "reason": "Client pause"},
+            headers=if_match(retainer),
+        )
+    )
+    t_paused_open = await create_task(async_client, subject={"type": "work.work_unit", "id": retainer["id"]}, owning_unit_id=str(TEAM))
+    assert (await db_session.get(Task, uuid.UUID(t_paused_open["id"]))).period_id == pid
+
+    # Cross into next month while paused: previous month closes, 0 new months open.
+    next_month = date(today.year + (1 if today.month == 12 else 0), 1 if today.month == 12 else today.month + 1, 5)
+    assert await sync_periods(sessions, today=next_month) == 0
+    periods = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods"))
+    assert [p["status"] for p in periods] == ["closed"]
+
+    # Manual task created when no month is open gets period_id=None, then attaches when reactivated.
+    t_unperioded = await create_task(
+        async_client,
+        subject={"type": "work.work_unit", "id": retainer["id"]},
+        owning_unit_id=str(TEAM),
+        start_at=datetime(today.year, today.month, min(today.day, 28), 9, 0, tzinfo=timezone.utc).isoformat(),
+    )
+    # Remove period association that matched today's closed month? No: today's month is now closed, so on_hold didn't join it!
+    assert (await db_session.get(Task, uuid.UUID(t_unperioded["id"]))).period_id is None
+
+    # Re-open today's month on reactivation if missing, or test reactivation on a fresh paused-across-month project.
+    paused_cross = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(TEAM),
+        planned_start="2026-10-01",
+        planned_end=None,
+    )
+    paused_cross = await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{paused_cross['id']}/status",
+            json={"to_status": "on_hold", "reason": "Paused before start"},
+            headers=if_match(paused_cross),
+        )
+    )
+    t_wait = await create_task(async_client, subject={"type": "work.work_unit", "id": paused_cross["id"]}, owning_unit_id=str(TEAM))
+    assert (await db_session.get(Task, uuid.UUID(t_wait["id"]))).period_id is None
+    assert await ok(await async_client.get(f"{BASE}/work-units/{paused_cross['id']}/periods")) == []
+
+    await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{paused_cross['id']}/status",
+            json={"to_status": "active", "reason": "Resume"},
+            headers=if_match(paused_cross),
+        )
+    )
+    [resumed_period] = await ok(await async_client.get(f"{BASE}/work-units/{paused_cross['id']}/periods"))
+    db_session.expire_all()
+    assert (await db_session.get(Task, uuid.UUID(t_wait["id"]))).period_id == uuid.UUID(resumed_period["id"])

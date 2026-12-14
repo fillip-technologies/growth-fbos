@@ -159,6 +159,7 @@ from services.identity_client import Actor
 from services.codes import next_task_code
 from services import review_tasks
 from services.pagination import paginate
+from services.ongoing import is_ongoing_type
 from services.periods import attach_project_period
 from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import unit_ref, user_ref
@@ -188,6 +189,7 @@ WORK_UNIT_SUBJECT = "work.work_unit"
 # A project's repeating rules follow it (retainer plan A3): while it is on hold they make no tasks
 # (their dates pass, nothing is made up later); once it has ended they end.
 PROJECT_PAUSES_RULES = ("on_hold",)
+ONGOING_PAUSES_RULES = ("draft", "planned", "on_hold")
 PROJECT_ENDS_RULES = ("completed", "closed", "cancelled")
 TASK_SUBJECT = "task.task"
 _TERMINAL_TASK_STATUSES = {"done", "cancelled"}
@@ -1193,6 +1195,18 @@ async def create_task(
             await ensure_assignable(session, people, org_id, effective_owning_unit_id, assignee_id)
     await _refuse_self_review(session, org_id, assignee_id, data.reviewer_user_id)
 
+    created_at = (
+        datetime.combine(data.created_on, datetime.min.time(), tzinfo=timezone.utc)
+        if data.created_on
+        else datetime.now(timezone.utc)
+    )
+    period_unit = work_unit or (await session.get(WorkUnit, resolved_work_unit_id) if resolved_work_unit_id else None)
+    period_id: Optional[uuid.UUID] = None
+    if period_unit is not None:
+        target_day = (data.start_at or data.due_at or created_at).date()
+        period = await attach_project_period(session, period_unit, target_day)
+        period_id = period.id if period is not None else None
+
     task = await _insert_task(
         session,
         org_id,
@@ -1215,14 +1229,11 @@ async def create_task(
         parent_task_id=data.parent_task_id,
         attributes={**attributes, "labels": data.labels or []},
         source=source,
-        created_at=(
-            datetime.combine(data.created_on, datetime.min.time(), tzinfo=timezone.utc)
-            if data.created_on
-            else datetime.now(timezone.utc)
-        ),
+        created_at=created_at,
         checklist=[(item.text, item.mandatory if item.mandatory is not None else True) for item in data.checklist or []],
         origin_unit_id=origin_unit_id,
         people=people,
+        period_id=period_id,
     )
     if task.assignee_user_id is not None:
         notify.assigned(session, task, user_id)
@@ -1289,6 +1300,7 @@ async def _insert_task(
     recurring_rule_id: Optional[uuid.UUID] = None,
     assignee_rule: Optional[dict] = None,
     personal: Optional[bool] = None,
+    period_id: Optional[uuid.UUID] = None,
 ) -> Task:
     """
     A new task with its checklist, first assignment and first history entry. Without a due
@@ -1321,6 +1333,7 @@ async def _insert_task(
         subject_type=subject_type,
         subject_id=subject_id,
         work_unit_id=work_unit_id,
+        period_id=period_id,
         source=source,
         title=title,
         description=description,
@@ -3930,10 +3943,46 @@ async def _still_a_reviewer(
 
 
 async def rule_project_status(session: AsyncSession, rule: RecurringTaskRule) -> Optional[str]:
-    """The status of the project a rule is about; None for a rule about anything else."""
+    """The status of the project a rule is about; workstreams follow their parent unless paused or ended themselves."""
     if rule.subject_type != WORK_UNIT_SUBJECT or rule.subject_id is None:
         return None
-    return await session.scalar(select(WorkUnit.status).where(WorkUnit.id == rule.subject_id))
+    unit = await session.get(WorkUnit, rule.subject_id)
+    if unit is None:
+        return None
+    if unit.parent_work_unit_id is not None:
+        parent = await session.get(WorkUnit, unit.parent_work_unit_id)
+        if parent is not None:
+            if unit.status in PROJECT_ENDS_RULES:
+                return unit.status
+            if parent.status in PROJECT_ENDS_RULES:
+                return parent.status
+            if unit.status == "on_hold":
+                return "on_hold"
+            return parent.status
+    return unit.status
+
+
+async def rule_project_lifecycle(session: AsyncSession, rule: RecurringTaskRule) -> tuple[bool, bool]:
+    """Return `(ended, paused)` for a rule's project; drafts/planned pause ongoing (retainer) rules until active."""
+    if rule.subject_type != WORK_UNIT_SUBJECT or rule.subject_id is None:
+        return False, False
+    unit = await session.get(WorkUnit, rule.subject_id)
+    if unit is None:
+        return False, False
+    owner = unit
+    effective_status = unit.status
+    if unit.parent_work_unit_id is not None:
+        parent = await session.get(WorkUnit, unit.parent_work_unit_id)
+        if parent is not None:
+            owner = parent
+            if unit.status in PROJECT_ENDS_RULES or parent.status in PROJECT_ENDS_RULES:
+                return True, False
+            effective_status = "on_hold" if unit.status == "on_hold" else parent.status
+    if effective_status in PROJECT_ENDS_RULES:
+        return True, False
+    unit_type = await session.get(WorkUnitType, owner.work_unit_type_id)
+    pauses = ONGOING_PAUSES_RULES if is_ongoing_type(unit_type) else PROJECT_PAUSES_RULES
+    return False, effective_status in pauses
 
 
 async def end_project_rules(session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID) -> None:
@@ -4119,7 +4168,8 @@ async def _maybe_advance_after_done(
     rule = await session.get(RecurringTaskRule, finished_task.recurring_rule_id)
     if rule is None or rule.status != "active" or (rule.mode or "schedule") != "after_done":
         return None
-    if await rule_project_status(session, rule) in PROJECT_PAUSES_RULES + PROJECT_ENDS_RULES:
+    project_ended, project_paused = await rule_project_lifecycle(session, rule)
+    if project_ended or project_paused:
         return None
 
     other_open = await session.scalar(

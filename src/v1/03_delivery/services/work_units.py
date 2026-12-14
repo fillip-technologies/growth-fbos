@@ -108,7 +108,7 @@ from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
 from services.period_summary import list_periods
-from services.periods import require_no_missed_tasks
+from services.periods import FINISHED_TASK_STATUSES, period_for, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
@@ -1103,6 +1103,28 @@ async def change_work_unit_status(
         work_unit.actual_start = effective_on
     if data.to_status in ("completed", "closed") and work_unit.actual_end is None:
         work_unit.actual_end = effective_on
+
+    if ongoing and work_unit.parent_work_unit_id is None and data.to_status == "active":
+        today = date.today()
+        if work_unit.planned_start is None or work_unit.planned_start <= today:
+            period = await period_for(session, work_unit, today, today)
+            if period is not None:
+                stream_ids = (
+                    await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == work_unit.id))
+                ).all()
+                open_tasks = (
+                    await session.scalars(
+                        select(Task).where(
+                            Task.work_unit_id.in_([work_unit.id, *stream_ids]),
+                            Task.period_id.is_(None),
+                            Task.status.notin_(FINISHED_TASK_STATUSES),
+                        )
+                    )
+                ).all()
+                for task in open_tasks:
+                    anchor = task.start_at or task.created_at
+                    if anchor is not None and anchor.date() <= period.ends_on:
+                        task.period_id = period.id
 
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1

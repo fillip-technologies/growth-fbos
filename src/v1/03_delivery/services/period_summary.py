@@ -22,7 +22,7 @@ from models.work_unit import WorkUnit, WorkUnitPeriod
 from schemas.work_units import PeriodResponse, PeriodRuleCounts, PeriodTaskCounts
 from services.periods import FINISHED_TASK_STATUSES
 from services.task_profiles import as_utc
-from services.tasks import PROJECT_PAUSES_RULES, WORK_UNIT_SUBJECT, _parse_rule_rdates, adjusted_rule_occurrences
+from services.tasks import ONGOING_PAUSES_RULES, WORK_UNIT_SUBJECT, _parse_rule_rdates, adjusted_rule_occurrences
 
 # A month holds at most 31 days; a rule repeating hourly makes far fewer than this a month.
 _MAX_DATES_IN_A_MONTH = 31 * 24 * 4
@@ -46,7 +46,7 @@ async def list_periods(
     rules = await _rules(session, made_by | await _active_rule_ids(session, work_unit))
     titles = await _rule_titles(session, rules.values())
     carried_over = await _carried_over(session, work_unit.id)
-    project_paused = work_unit.status in PROJECT_PAUSES_RULES
+    project_paused = work_unit.status in ONGOING_PAUSES_RULES
 
     responses = []
     for period in periods:
