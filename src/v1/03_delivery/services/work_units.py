@@ -108,7 +108,7 @@ from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
 from services.period_summary import list_periods
-from services.periods import FINISHED_TASK_STATUSES, period_for, require_no_missed_tasks
+from services.periods import attach_waiting_tasks, period_for, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
@@ -1149,22 +1149,7 @@ async def change_work_unit_status(
         if work_unit.planned_start is None or work_unit.planned_start <= today:
             period = await period_for(session, work_unit, today, today)
             if period is not None:
-                stream_ids = (
-                    await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == work_unit.id))
-                ).all()
-                open_tasks = (
-                    await session.scalars(
-                        select(Task).where(
-                            Task.work_unit_id.in_([work_unit.id, *stream_ids]),
-                            Task.period_id.is_(None),
-                            Task.status.notin_(FINISHED_TASK_STATUSES),
-                        )
-                    )
-                ).all()
-                for task in open_tasks:
-                    anchor = task.start_at or task.created_at
-                    if anchor is not None and anchor.date() <= period.ends_on:
-                        task.period_id = period.id
+                await attach_waiting_tasks(session, work_unit, period)
 
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1
@@ -1304,11 +1289,15 @@ async def get_work_unit_summary(session: AsyncSession, org_id: uuid.UUID, work_u
         if target_period is not None:
             owner_unit = work_unit if period_owner_id == work_unit.id else await session.get(WorkUnit, period_owner_id)
             if owner_unit is not None:
-                periods = await list_periods(session, owner_unit, limit=1, month=target_period.month)
+                # A workstream shows its own share of its retainer's month, as its progress_pct does.
+                stream_id = work_unit.id if work_unit.parent_work_unit_id is not None else None
+                periods = await list_periods(
+                    session, owner_unit, limit=1, month=target_period.month, stream_id=stream_id
+                )
                 current_period = periods[0] if periods else None
                 month_filter = [Task.period_id == target_period.id]
-                if work_unit.parent_work_unit_id is not None:
-                    month_filter.append(Task.work_unit_id == work_unit.id)
+                if stream_id is not None:
+                    month_filter.append(Task.work_unit_id == stream_id)
                 current_month_tasks_by_status = dict(
                     (
                         await session.execute(

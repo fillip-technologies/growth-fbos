@@ -431,10 +431,18 @@ async def test_manual_and_workstream_tasks_and_on_hold_month_behaviour(async_cli
     assert (await db_session.get(Task, uuid.UUID(t_wait["id"]))).period_id == uuid.UUID(resumed_period["id"])
 
 
-async def test_period_delivery_status_and_expected_total(async_client, db_session, sessions):
+async def test_period_delivery_status_and_expected_total(async_client, db_session, sessions, monkeypatch):
     from calendar import monthrange
+    import services.periods as periods_module
     from tests.test_smoke import create_task
 
+    class _FifthOfOctober(date):
+        @classmethod
+        def today(cls) -> date:
+            return date(2026, 10, 5)
+
+    # The manual task below must land in October, so October has to be "this month" when it is made.
+    monkeypatch.setattr(periods_module, "date", _FifthOfOctober)
     await _template(db_session)
     # Schedule rule with remaining future dates inside the current month when possible, or explicit October dates via _rule + now check.
     retainer = await _project(async_client, db_session, ongoing=True, start="2026-10-01")
@@ -479,3 +487,136 @@ async def test_period_delivery_status_and_expected_total(async_client, db_sessio
     [p_closed_done] = await list_periods(db_session, wu, limit=5, now=utc(2026, 11, 2, 12, 0))
     assert (p_closed_done.status, p_closed_done.tasks.missed, p_closed_done.delivery_status) == ("closed", 0, "completed")
     assert monthrange(2026, 10)[1] == 31
+
+
+def _shift_month(day: date, months: int) -> date:
+    """The 10th of the month `months` away from `day`'s month."""
+    index = day.year * 12 + day.month - 1 + months
+    return date(index // 12, index % 12 + 1, 10)
+
+
+async def _active_retainer(async_client, **overrides) -> dict:
+    retainer = await create_project(
+        async_client,
+        work_unit_type_code="retainer",
+        client_id=str(uuid.uuid4()),
+        owning_unit_id=str(TEAM),
+        planned_start="2026-01-01",
+        planned_end=None,
+        **overrides,
+    )
+    return await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "active", "reason": "Start"},
+            headers=if_match(retainer),
+        )
+    )
+
+
+def _at(day: date) -> str:
+    return datetime(day.year, day.month, day.day, 9, 0, tzinfo=timezone.utc).isoformat()
+
+
+async def test_a_manual_task_never_opens_a_month_that_is_over_or_ahead(async_client, db_session, sessions):
+    from tests.test_smoke import create_task
+
+    today = date.today()
+    retainer = await _active_retainer(async_client)
+    subject = {"type": "work.work_unit", "id": retainer["id"]}
+    [this_month] = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods"))
+
+    # Due last month: still to do now, so it joins this month; no closed month with a missed task appears.
+    late = await create_task(async_client, subject=subject, owning_unit_id=str(TEAM), due_at=_at(_shift_month(today, -1)))
+    assert (await db_session.get(Task, uuid.UUID(late["id"]))).period_id == uuid.UUID(this_month["id"])
+    # Due in a later month: no month yet, and that month is not opened ahead of time.
+    ahead = await create_task(async_client, subject=subject, owning_unit_id=str(TEAM), due_at=_at(_shift_month(today, 2)))
+    assert (await db_session.get(Task, uuid.UUID(ahead["id"]))).period_id is None
+    periods = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/periods"))
+    assert [p["id"] for p in periods] == [this_month["id"]]
+
+    # Nothing is missed from a month that is over, so the retainer can end.
+    await ok(
+        await async_client.post(
+            f"{BASE}/work-units/{retainer['id']}/status",
+            json={"to_status": "completed", "reason": "End"},
+            headers=if_match(retainer),
+        )
+    )
+
+
+async def test_a_task_waiting_for_its_month_joins_it_when_the_month_opens(async_client, db_session, sessions):
+    from tests.test_smoke import create_task
+
+    today = date.today()
+    retainer = await _active_retainer(async_client)
+    subject = {"type": "work.work_unit", "id": retainer["id"]}
+    next_month = _shift_month(today, 1)
+    month_after = _shift_month(today, 2)
+    soon = await create_task(async_client, subject=subject, owning_unit_id=str(TEAM), start_at=_at(next_month))
+    later = await create_task(async_client, subject=subject, owning_unit_id=str(TEAM), start_at=_at(month_after))
+
+    assert await sync_periods(sessions, today=next_month) == 1
+    db_session.expire_all()
+    opened = await db_session.scalar(
+        select(WorkUnitPeriod).where(
+            WorkUnitPeriod.work_unit_id == uuid.UUID(retainer["id"]),
+            WorkUnitPeriod.month == next_month.replace(day=1),
+        )
+    )
+    assert (await db_session.get(Task, uuid.UUID(soon["id"]))).period_id == opened.id
+    assert (await db_session.get(Task, uuid.UUID(later["id"]))).period_id is None
+
+
+async def test_the_scan_opens_no_month_on_a_workstream(async_client, db_session, sessions):
+    today = date.today()
+    retainer = await _active_retainer(
+        async_client,
+        workstreams=[{"name": "Social", "owning_unit_id": str(TEAM), "manager_user_id": str(uuid.uuid4())}],
+    )
+    [stream] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+    assert stream["ongoing"] is True  # a retainer's workstream is a retainer-type project too
+    if stream["status"] != "active":
+        await ok(
+            await async_client.post(
+                f"{BASE}/work-units/{stream['id']}/status",
+                json={"to_status": "active", "reason": "Start"},
+                headers=if_match(stream),
+            )
+        )
+
+    await sync_periods(sessions, today=_shift_month(today, 1))
+    db_session.expire_all()
+    stream_periods = (
+        await db_session.scalars(select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == uuid.UUID(stream["id"])))
+    ).all()
+    assert stream_periods == []
+
+
+async def test_a_workstream_summary_counts_only_its_own_tasks_this_month(async_client, db_session, sessions):
+    from tests.test_smoke import create_task
+
+    retainer = await _active_retainer(
+        async_client,
+        workstreams=[{"name": "Social", "owning_unit_id": str(TEAM), "manager_user_id": str(uuid.uuid4())}],
+    )
+    [stream] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+    on_retainer = {"type": "work.work_unit", "id": retainer["id"]}
+    on_stream = {"type": "work.work_unit", "id": stream["id"]}
+    stream_done = await create_task(async_client, subject=on_stream, owning_unit_id=str(TEAM))
+    await create_task(async_client, subject=on_stream, owning_unit_id=str(TEAM))
+    for _ in range(2):
+        await create_task(async_client, subject=on_retainer, owning_unit_id=str(TEAM))
+    await db_session.execute(update(Task).where(Task.id == uuid.UUID(stream_done["id"])).values(status="done"))
+    await db_session.commit()
+
+    summary = await ok(await async_client.get(f"{BASE}/work-units/{stream['id']}/summary"))
+    tasks = summary["current_period"]["tasks"]
+    assert (tasks["total"], tasks["done"]) == (2, 1)
+    assert sum(summary["current_month_tasks_by_status"].values()) == 2
+    # The same number the project lists show for this workstream (one formula everywhere).
+    [listed] = (await ok(await async_client.get(f"{BASE}/work-units", params={"parent_id": retainer["id"]})))["data"]
+    assert round(listed["progress_pct"]) == 50
+
+    retainer_summary = await ok(await async_client.get(f"{BASE}/work-units/{retainer['id']}/summary"))
+    assert retainer_summary["current_period"]["tasks"]["total"] == 4

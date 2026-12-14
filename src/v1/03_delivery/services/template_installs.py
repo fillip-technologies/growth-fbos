@@ -68,7 +68,7 @@ from schemas.template_structure import TaskRepeat, TemplateMilestone, TemplateSt
 from services.assignees import ensure_assignable
 from services.identity_client import Actor
 from services.ongoing import is_ongoing_type
-from services.periods import attach_project_period
+from services.periods import attach_current_period
 from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import user_ref
 from services.rrules import describe_rrule
@@ -602,7 +602,7 @@ async def _install_task(
     made.board_column_id = column.id
     made.board_rank = rank
     target_day = (made.start_at or made.due_at or now).date()
-    period = await attach_project_period(session, project, target_day, now.date())
+    period = await attach_current_period(session, project, target_day, now.date())
     if period is not None:
         made.period_id = period.id
     if made.assignee_user_id is not None:

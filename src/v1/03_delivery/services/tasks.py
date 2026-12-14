@@ -160,7 +160,7 @@ from services.codes import next_task_code
 from services import review_tasks
 from services.pagination import paginate
 from services.ongoing import is_ongoing_type
-from services.periods import attach_project_period
+from services.periods import attach_current_period, attach_project_period
 from services.ranks import MAX_RANK_LENGTH, rank_between, spread_ranks
 from services.refs import unit_ref, user_ref
 from services.task_profiles import (
@@ -1204,7 +1204,7 @@ async def create_task(
     period_id: Optional[uuid.UUID] = None
     if period_unit is not None:
         target_day = (data.start_at or data.due_at or created_at).date()
-        period = await attach_project_period(session, period_unit, target_day)
+        period = await attach_current_period(session, period_unit, target_day)
         period_id = period.id if period is not None else None
 
     task = await _insert_task(

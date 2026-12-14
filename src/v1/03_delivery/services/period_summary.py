@@ -29,9 +29,17 @@ _MAX_DATES_IN_A_MONTH = 31 * 24 * 4
 
 
 async def list_periods(
-    session: AsyncSession, work_unit: WorkUnit, limit: int, now: Optional[datetime] = None, month: Optional[date] = None
+    session: AsyncSession,
+    work_unit: WorkUnit,
+    limit: int,
+    now: Optional[datetime] = None,
+    month: Optional[date] = None,
+    stream_id: Optional[uuid.UUID] = None,
 ) -> list[PeriodResponse]:
-    """The project's months, newest first, with how their tasks went (only `month`, its 1st, when given)."""
+    """
+    The project's months, newest first, with how their tasks went (only `month`, its 1st, when
+    given). With `stream_id` (one of its workstreams), only that workstream's tasks and rules count.
+    """
     now = as_utc(now or datetime.now(timezone.utc))
     query = select(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id == work_unit.id)
     if month is not None:
@@ -41,11 +49,11 @@ async def list_periods(
         return []
 
     period_ids = [p.id for p in periods]
-    by_rule = await _counts_by_rule(session, period_ids)
+    by_rule = await _counts_by_rule(session, period_ids, stream_id)
     made_by = {rule_id for (_, rule_id) in by_rule if rule_id is not None}
-    rules = await _rules(session, made_by | await _active_rule_ids(session, work_unit))
+    rules = await _rules(session, made_by | await _active_rule_ids(session, work_unit, stream_id))
     titles = await _rule_titles(session, rules.values())
-    carried_over = await _carried_over(session, work_unit.id)
+    carried_over = await _carried_over(session, work_unit.id, stream_id)
     project_paused = work_unit.status in ONGOING_PAUSES_RULES
 
     responses = []
@@ -106,9 +114,10 @@ async def list_periods(
 
 
 async def _counts_by_rule(
-    session: AsyncSession, period_ids: list[uuid.UUID]
+    session: AsyncSession, period_ids: list[uuid.UUID], stream_id: Optional[uuid.UUID] = None
 ) -> dict[tuple[uuid.UUID, Optional[uuid.UUID]], tuple[int, int, int]]:
-    """(period, rule) -> (tasks, done, cancelled)."""
+    """(period, rule) -> (tasks, done, cancelled); only one workstream's tasks with `stream_id`."""
+    of_stream = [Task.work_unit_id == stream_id] if stream_id is not None else []
     rows = (
         await session.execute(
             select(
@@ -118,18 +127,23 @@ async def _counts_by_rule(
                 func.sum(case((Task.status == "done", 1), else_=0)),
                 func.sum(case((Task.status == "cancelled", 1), else_=0)),
             )
-            .where(Task.period_id.in_(period_ids))
+            .where(Task.period_id.in_(period_ids), *of_stream)
             .group_by(Task.period_id, Task.recurring_rule_id)
         )
     ).all()
     return {(pid, rid): (int(total), int(done or 0), int(cancelled or 0)) for pid, rid, total, done, cancelled in rows}
 
 
-async def _active_rule_ids(session: AsyncSession, work_unit: WorkUnit) -> set[uuid.UUID]:
-    stream_ids = (
-        await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == work_unit.id))
-    ).all()
-    subject_ids = [work_unit.id, *stream_ids]
+async def _active_rule_ids(
+    session: AsyncSession, work_unit: WorkUnit, stream_id: Optional[uuid.UUID] = None
+) -> set[uuid.UUID]:
+    if stream_id is not None:
+        subject_ids = [stream_id]
+    else:
+        stream_ids = (
+            await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == work_unit.id))
+        ).all()
+        subject_ids = [work_unit.id, *stream_ids]
     return set(
         (
             await session.execute(
@@ -175,8 +189,9 @@ async def _rule_titles(session: AsyncSession, rules) -> dict[uuid.UUID, str]:
     return {r.id: (r.blueprint or {}).get("title") or templates.get(r.template_id) or "" for r in rules}
 
 
-async def _carried_over(session: AsyncSession, work_unit_id: uuid.UUID) -> int:
-    """Tasks still open from months that are over."""
+async def _carried_over(session: AsyncSession, work_unit_id: uuid.UUID, stream_id: Optional[uuid.UUID] = None) -> int:
+    """Tasks still open from months that are over (only one workstream's with `stream_id`)."""
+    of_stream = [Task.work_unit_id == stream_id] if stream_id is not None else []
     return int(
         await session.scalar(
             select(func.count())
@@ -186,6 +201,7 @@ async def _carried_over(session: AsyncSession, work_unit_id: uuid.UUID) -> int:
                 WorkUnitPeriod.work_unit_id == work_unit_id,
                 Task.status.notin_(FINISHED_TASK_STATUSES),
                 WorkUnitPeriod.status == "closed",
+                *of_stream,
             )
         )
         or 0

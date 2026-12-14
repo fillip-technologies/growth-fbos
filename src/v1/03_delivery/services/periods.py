@@ -117,6 +117,53 @@ async def attach_project_period(
     return None
 
 
+async def attach_current_period(
+    session: AsyncSession, work_unit: WorkUnit, target_day: date, today: Optional[date] = None
+) -> Optional[WorkUnitPeriod]:
+    """
+    The month a manual or template task joins: never one that is over and never one ahead.
+    A task dated in an earlier month joins this month (it is still to do now); one dated in a
+    later month gets none yet and joins its month when that month opens (`attach_waiting_tasks`).
+    """
+    today = today or date.today()
+    first, last = month_of(today)
+    if target_day > last:
+        return None
+    return await attach_project_period(session, work_unit, max(target_day, first), today)
+
+
+def task_day(task: Task) -> Optional[date]:
+    """The day a task belongs to for its month: when it starts, else when it is due, else when it was made."""
+    moment = task.start_at or task.due_at or task.created_at
+    return moment.date() if moment is not None else None
+
+
+async def attach_waiting_tasks(session: AsyncSession, owner: WorkUnit, period: WorkUnitPeriod) -> int:
+    """
+    Put the open tasks of `owner` and its workstreams that have no month yet into `period`, when
+    they belong to it or to an earlier month (nothing earlier holds them). Returns how many.
+    """
+    if period.status != "open":
+        return 0
+    stream_ids = (await session.scalars(select(WorkUnit.id).where(WorkUnit.parent_work_unit_id == owner.id))).all()
+    waiting = (
+        await session.scalars(
+            select(Task).where(
+                Task.work_unit_id.in_([owner.id, *stream_ids]),
+                Task.period_id.is_(None),
+                Task.status.notin_(FINISHED_TASK_STATUSES),
+            )
+        )
+    ).all()
+    attached = 0
+    for task in waiting:
+        day = task_day(task)
+        if day is not None and day <= period.ends_on:
+            task.period_id = period.id
+            attached += 1
+    return attached
+
+
 async def sync_periods(session_factory: async_sessionmaker[AsyncSession], today: Optional[date] = None) -> int:
     """Close the periods that are over and open this month's; returns how many were opened."""
     today = today or date.today()
@@ -139,6 +186,8 @@ async def sync_periods(session_factory: async_sessionmaker[AsyncSession], today:
             await session.execute(
                 select(WorkUnit.id).where(
                     WorkUnit.work_unit_type_id.in_(ongoing_type_ids()),
+                    # A workstream's tasks belong to its retainer's months, never its own.
+                    WorkUnit.parent_work_unit_id.is_(None),
                     WorkUnit.status.in_(PERIOD_STATUSES),
                     or_(WorkUnit.planned_start.is_(None), WorkUnit.planned_start <= today),
                     or_(WorkUnit.planned_end.is_(None), WorkUnit.planned_end >= today),
@@ -146,13 +195,30 @@ async def sync_periods(session_factory: async_sessionmaker[AsyncSession], today:
                 )
             )
         ).scalars().all()
+        # This month may already have been opened by a repeating task: those projects still take
+        # in the tasks that were waiting for this month.
+        already_open = (
+            await session.execute(
+                select(WorkUnitPeriod.work_unit_id)
+                .join(WorkUnit, WorkUnit.id == WorkUnitPeriod.work_unit_id)
+                .where(
+                    WorkUnitPeriod.month == month,
+                    WorkUnitPeriod.status == "open",
+                    WorkUnit.status.in_(PERIOD_STATUSES),
+                    WorkUnit.parent_work_unit_id.is_(None),
+                )
+            )
+        ).scalars().all()
 
     opened = 0
-    for work_unit_id in due:
+    for work_unit_id in [*due, *already_open]:
         async with session_factory() as session:
             work_unit = await session.get(WorkUnit, work_unit_id)
-            if work_unit is not None and await period_for(session, work_unit, today, today) is not None:
-                opened += 1
+            period = await period_for(session, work_unit, today, today) if work_unit is not None else None
+            if period is not None:
+                if work_unit_id in due:
+                    opened += 1
+                await attach_waiting_tasks(session, work_unit, period)
             await session.commit()
     if opened:
         logger.info("Opened %d project periods", opened)
