@@ -38,7 +38,8 @@ from schemas.project_import import (
 )
 from services.codes import next_work_unit_code, reserve_work_unit_codes
 from services.identity_client import Actor, IdentityClient, OrgUnit
-from services.revenue_client import CustomerRef, RevenueClient
+from services.revenue_client import ContractRef, CustomerRef, RevenueClient
+from services.work_units import LINKABLE_CONTRACT_STATUSES
 
 MAX_FILE_ROWS = 10_000
 MAX_BATCH_ROWS = 500
@@ -126,6 +127,9 @@ PROJECT_COLUMNS: list[ColumnFormat] = [
                  example="project", description="Work unit type code; defaults to project."),
     ColumnFormat(key="customer_code", label="Customer code", required="no", example="ACME-001",
                  description="Customer code (or external_ref); required for client projects."),
+    ColumnFormat(key="contract_no", label="Contract number", required="no", example="CT-2026-0001",
+                 description="The customer's contract this project delivers (waiting for signature or active, "
+                             "and no other project's). Links its billing, sale and monthly progress."),
     ColumnFormat(key="owning_unit_code", label="Team / unit code", required="no", example="DEL-WEB",
                  description="Code of the department or team that owns this project."),
     ColumnFormat(key="manager_email", label="Project manager email", required="no", example="ananya@company.in",
@@ -192,10 +196,11 @@ PROJECT_FORMAT = ProjectImportFormat(
         "Dates must be YYYY-MM-DD or DD/MM/YYYY.",
         "Other columns are saved under attributes.imported.",
         "Import customers before client projects; use GET /project-imports/format?kind=milestones for milestones.",
+        "contract_no links the project to the customer's contract once; a project already linked keeps its contract.",
     ],
     template_csv="\n".join([
-        "external_ref,code,name,type_code,customer_code,owning_unit_code,manager_email,planned_start,planned_end,status,priority,billable,currency,progress_pct",
-        "PRJ-101,PRJ-ACME,Acme Portal,project,ACME-001,DEL-WEB,ananya@company.in,2026-01-15,2026-06-30,active,high,yes,INR,25",
+        "external_ref,code,name,type_code,customer_code,contract_no,owning_unit_code,manager_email,planned_start,planned_end,status,priority,billable,currency,progress_pct",
+        "PRJ-101,PRJ-ACME,Acme Portal,project,ACME-001,,DEL-WEB,ananya@company.in,2026-01-15,2026-06-30,active,high,yes,INR,25",
     ]) + "\n",
 )
 
@@ -331,6 +336,9 @@ def check_project_values(values: dict[str, Optional[str]], today: date) -> Check
     data["type_code"] = (cells.get("type_code") or "project").lower()
     data["customer_code"] = _text(row, cells, "customer_code", 100)
     data["client_id"] = None
+    data["contract_no"] = _text(row, cells, "contract_no", 100)
+    data["contract_id"] = None
+    data["deal_id"] = None
     data["owning_unit_code"] = _text(row, cells, "owning_unit_code", 100)
     data["owning_unit_id"] = None
 
@@ -603,6 +611,74 @@ async def _lookup_customers(revenue: RevenueClient, org_id: uuid.UUID, codes: se
     return found
 
 
+async def _lookup_contracts(revenue: RevenueClient, org_id: uuid.UUID, numbers: set[str]) -> dict[str, ContractRef]:
+    found: dict[str, ContractRef] = {}
+    ordered = sorted(numbers)
+    for start_at in range(0, len(ordered), LOOKUP_BATCH_SIZE):
+        found.update(await revenue.contracts_by_number(org_id, ordered[start_at : start_at + LOOKUP_BATCH_SIZE]))
+    return found
+
+
+async def _projects_by_contract(session: AsyncSession, org_id: uuid.UUID, contract_ids: set[uuid.UUID]) -> dict[uuid.UUID, WorkUnit]:
+    """The project (not a workstream) already delivering each contract."""
+    if not contract_ids:
+        return {}
+    found = (
+        await session.execute(
+            select(WorkUnit).where(
+                WorkUnit.organization_id == org_id,
+                WorkUnit.contract_id.in_(contract_ids),
+                WorkUnit.parent_work_unit_id.is_(None),
+            )
+        )
+    ).scalars()
+    return {w.contract_id: w for w in found}
+
+
+def _check_contract(
+    row: CheckedRow,
+    data: dict,
+    contract: Optional[ContractRef],
+    existing: Optional[WorkUnit],
+    holder: Optional[WorkUnit],
+    other_row: Optional[int],
+) -> None:
+    """The rules of linking a project to its contract (as PUT /work-units/{id}/contract), for one
+    row: `existing` is the project the row updates, `holder` the project already delivering the
+    contract, `other_row` an earlier row of the file naming the same contract."""
+    number = data["contract_no"]
+    if contract is None:
+        row.error("contract_no", f"No contract has number '{number}'.")
+        return
+    data["contract_no"] = contract.contract_no
+    if not data["client_id"]:
+        row.error("contract_no", "A project linked to a contract needs the contract's customer in customer_code.")
+        return
+    if str(contract.client_id) != data["client_id"]:
+        row.error("contract_no", f"Contract {contract.contract_no} is another customer's.")
+        return
+    if contract.status not in LINKABLE_CONTRACT_STATUSES:
+        row.error(
+            "contract_no",
+            f"Contract {contract.contract_no} is {contract.status.replace('_', ' ')}: only a contract waiting for "
+            "signature or active can be linked.",
+        )
+        return
+    if existing is not None and existing.contract_id is not None:
+        if existing.contract_id != contract.id:
+            row.error("contract_no", f"{existing.code} is already linked to another contract; it keeps that one.")
+        return
+    if holder is not None and (existing is None or holder.id != existing.id):
+        row.error("contract_no", f"Contract {contract.contract_no} already has a project ({holder.code}).")
+        return
+    if other_row is not None:
+        row.error("contract_no", f"Row {other_row} already links contract {contract.contract_no}.")
+        return
+    data["contract_id"] = str(contract.id)
+    deal_id = contract.deal_id or contract.opportunity_id
+    data["deal_id"] = str(deal_id) if deal_id else None
+
+
 async def check_rows(
     session: AsyncSession,
     identity: IdentityClient,
@@ -661,6 +737,10 @@ async def _check_project_rows(
     people = await _lookup_people(
         identity, org_id, {c.data["manager_email"] for c in checked.values() if c.data["manager_email"]}
     )
+    contracts = await _lookup_contracts(
+        revenue, org_id, {c.data["contract_no"] for c in checked.values() if c.data["contract_no"]}
+    )
+    contract_holders = await _projects_by_contract(session, org_id, {c.id for c in contracts.values()})
 
     refs = {c.data["external_ref"] for c in checked.values() if c.data["external_ref"]}
     codes_lower = {c.data["code"].lower() for c in checked.values() if c.data["code"]}
@@ -682,7 +762,8 @@ async def _check_project_rows(
     # Prior rows in this import file for intra-file duplicate detection across batches.
     prior_refs: dict[str, int] = {}
     prior_codes: dict[str, int] = {}
-    if refs or codes_lower:
+    prior_contracts: dict[str, int] = {}
+    if refs or codes_lower or contracts:
         prior = (
             await session.execute(
                 select(ProjectImportRow)
@@ -696,9 +777,13 @@ async def _check_project_rows(
             pcode = ((pr.data or {}).get("code") or "").lower()
             if pcode and pcode in codes_lower:
                 prior_codes.setdefault(pcode, pr.row_no)
+            pcontract = (pr.data or {}).get("contract_id")
+            if pcontract and pr.action != "error":
+                prior_contracts.setdefault(pcontract, pr.row_no)
 
     first_ref: dict[str, int] = {}
     first_code: dict[str, int] = {}
+    first_contract: dict[str, int] = {}
     kept: list[ProjectImportRow] = []
 
     for row_no in sorted(checked):
@@ -763,6 +848,20 @@ async def _check_project_rows(
             existing_c = existing_by_code.get(code_lower)
             if existing_c and (not ref or existing_c.id != getattr(existing_by_ref.get(ref), "id", None)):
                 row.error("code", f"Project code '{data['code']}' already belongs to '{existing_c.name}'.")
+
+        # A skipped row changes nothing, so its contract isn't checked.
+        if data["contract_no"] and action != "skip":
+            contract = contracts.get(data["contract_no"].lower())
+            existing_unit = existing_by_ref.get(ref) if ref and action == "update" else None
+            other_row = None
+            if contract is not None:
+                other_row = prior_contracts.get(str(contract.id)) or first_contract.get(str(contract.id))
+            _check_contract(
+                row, data, contract, existing_unit,
+                contract_holders.get(contract.id) if contract else None, other_row,
+            )
+            if data["contract_id"]:
+                first_contract.setdefault(data["contract_id"], row_no)
 
         kept.append(
             ProjectImportRow(
@@ -913,6 +1012,26 @@ def _d(val: Optional[str]) -> Optional[date]:
     return date.fromisoformat(val) if val else None
 
 
+async def _link_contract(session: AsyncSession, unit: WorkUnit, data: dict) -> str:
+    """An updated project not yet linked takes the row's contract, and so do its workstreams, each
+    keeping a sale it already has (as PUT /work-units/{id}/contract). Returns the history's words."""
+    if not data.get("contract_id") or unit.contract_id is not None:
+        return ""
+    contract_id = uuid.UUID(data["contract_id"])
+    deal_id = uuid.UUID(data["deal_id"]) if data.get("deal_id") else None
+    workstreams = (
+        await session.execute(
+            select(WorkUnit).where(WorkUnit.organization_id == unit.organization_id, WorkUnit.parent_work_unit_id == unit.id)
+        )
+    ).scalars().all()
+    for linked in (unit, *workstreams):
+        linked.contract_id = contract_id
+        linked.deal_id = linked.deal_id or deal_id
+        if linked is not unit:
+            linked.version += 1
+    return f" Linked to contract {data['contract_no']}."
+
+
 async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImport) -> tuple[int, int, int]:
     rows = list(
         (
@@ -968,6 +1087,7 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
             if data.get("billable") is not None:
                 unit.billable = bool(data["billable"])
             unit.attributes = {**(unit.attributes or {}), "imported": {"file": job.file_name, "row": row.row_no, **(data.get("imported") or {})}}
+            linked = await _link_contract(session, unit, data)
             unit.version += 1
             session.add(
                 StatusHistory(
@@ -975,7 +1095,7 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
                     from_status=unit.status,
                     to_status=unit.status,
                     changed_by=actor.user_id,
-                    reason=f"Updated from {job.file_name} (row {row.row_no}, old ref {row.external_ref}).",
+                    reason=f"Updated from {job.file_name} (row {row.row_no}, old ref {row.external_ref}).{linked}",
                 )
             )
             row.work_unit_id = unit.id
@@ -1000,6 +1120,8 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
             setup_requested_at=None,
             owning_unit_id=uuid.UUID(data["owning_unit_id"]) if data.get("owning_unit_id") else None,
             client_id=uuid.UUID(data["client_id"]) if data.get("client_id") else None,
+            contract_id=uuid.UUID(data["contract_id"]) if data.get("contract_id") else None,
+            deal_id=uuid.UUID(data["deal_id"]) if data.get("deal_id") else None,
             manager_user_id=uuid.UUID(data["manager_user_id"]) if data.get("manager_user_id") else None,
             planned_start=_d(data.get("planned_start")),
             planned_end=_d(data.get("planned_end")),
@@ -1023,7 +1145,11 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
                 from_status=None,
                 to_status=unit.status,
                 changed_by=actor.user_id,
-                reason=f"Imported from {job.file_name} (row {row.row_no}{', old ref ' + row.external_ref if row.external_ref else ''}).",
+                reason=(
+                    f"Imported from {job.file_name} (row {row.row_no}"
+                    f"{', old ref ' + row.external_ref if row.external_ref else ''})."
+                    f"{' Linked to contract ' + data['contract_no'] + '.' if data.get('contract_id') else ''}"
+                ),
             )
         )
         row.work_unit_id = unit.id

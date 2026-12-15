@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 from dependencies import CurrentActor, DatabaseSession, Delivery, Identity, verify_internal_caller
 from exceptions import InvalidDateRangeError, SubjectNotFoundError
 from models.client import Client
+from models.contract import Contract
 from models.invoice import Invoice
 from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
@@ -168,6 +169,53 @@ async def list_clients_by_code(
         data=[
             InternalClientRef(id=c.id, code=c.code, external_ref=c.external_ref, name=c.name, status=c.status)
             for c in clients
+        ]
+    )
+
+
+class InternalContractRef(BaseModel):
+    id: uuid.UUID
+    contract_no: str
+    status: str
+    client_id: uuid.UUID
+    deal_id: Optional[uuid.UUID] = None
+    opportunity_id: Optional[uuid.UUID] = None
+
+
+class InternalContractListResponse(BaseModel):
+    data: list[InternalContractRef]
+
+
+@router.get(
+    "/contracts/by-number",
+    response_model=InternalContractListResponse,
+    summary="Contracts of an organization looked up by contract number (internal)",
+)
+async def list_contracts_by_number(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    number: list[str] = Query(...),
+) -> InternalContractListResponse:
+    """Delivery links imported projects to their contracts by the contract_no column (matched
+    case-insensitively). At most 200 numbers per call; unknown numbers are left out."""
+    wanted = {n.strip().lower() for n in number if n.strip()}
+    if not wanted:
+        return InternalContractListResponse(data=[])
+    wanted = set(sorted(wanted)[:200])
+    contracts = (
+        await session.execute(
+            select(Contract).where(
+                Contract.organization_id == organization_id, func.lower(Contract.contract_no).in_(wanted)
+            )
+        )
+    ).scalars().all()
+    return InternalContractListResponse(
+        data=[
+            InternalContractRef(
+                id=c.id, contract_no=c.contract_no, status=c.status, client_id=c.client_id,
+                deal_id=c.deal_id, opportunity_id=c.opportunity_id,
+            )
+            for c in contracts
         ]
     )
 
