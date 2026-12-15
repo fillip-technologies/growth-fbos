@@ -55,7 +55,7 @@ class Lead(Base):
 class LeadEvent(Base):
     """
     What happened to a lead, in order: who added it, claimed it, passed it on, called, qualified,
-    disqualified or reopened it, and when. Rows are only ever added.
+    disqualified or reopened it, corrected its details, and when. Rows are only ever added.
     """
 
     __tablename__ = "lead_events"
@@ -66,7 +66,7 @@ class LeadEvent(Base):
         UUIDType, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True
     )
     # created | claimed | transferred | released | contacted | qualified | disqualified
-    # | reopened | converted
+    # | reopened | converted | details_changed
     event: Mapped[str] = mapped_column(String(30), nullable=False)
     # Who did it; None when the system did (a website enquiry imported).
     actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
@@ -79,3 +79,5 @@ class LeadEvent(Base):
     to_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     # The reason given (a transfer, a disqualification).
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # details_changed: {field: {"from": old, "to": new}} for each corrected detail.
+    changes: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

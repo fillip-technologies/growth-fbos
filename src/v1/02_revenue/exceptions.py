@@ -778,6 +778,18 @@ class LeadReopenNotAllowedError(RevenueServiceError):
         )
 
 
+class LeadDetailsFrozenError(RevenueServiceError):
+    """409: A qualified or converted lead's details stay as they were; the customer's are corrected instead."""
+
+    def __init__(self, lead_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "LEAD_DETAILS_FROZEN",
+            "This lead is already qualified, so its contact details can't be changed here. Correct them on its customer instead.",
+            meta={"status": lead_status},
+        )
+
+
 class PeopleUnavailableError(RevenueServiceError):
     """503: Identity could not say who may take leads."""
 
