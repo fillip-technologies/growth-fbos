@@ -60,6 +60,14 @@ class OnboardingResponse(BaseModel):
     complete: bool
 
 
+class PhotoLinkResponse(BaseModel):
+    """A link to the employee's photograph, valid for 60 seconds."""
+
+    url: str
+    expires_at: str
+    file_name: str
+
+
 class RequirementItem(BaseModel):
     code: str
     label: str

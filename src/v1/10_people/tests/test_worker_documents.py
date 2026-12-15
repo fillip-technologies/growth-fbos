@@ -260,3 +260,104 @@ async def test_employee_sees_only_own_record_through_me_endpoints(async_client):
     assert (await async_client.get("/v1/workers/me/bank-accounts")).status_code == 200
     # Other people's files still need the permission.
     assert (await async_client.get(f"/v1/workers/{mine.json()['id']}")).status_code == 403
+
+
+class FakeDocuments:
+    """Stands in for the documents service's internal download route."""
+
+    def __init__(self, link=None, down=False):
+        self.link = link
+        self.down = down
+        self.calls = []
+
+    async def employee_file_link(self, organization_id, worker_id, document_id, for_user_id):
+        from exceptions import DocumentsUnavailableError
+
+        self.calls.append((organization_id, worker_id, document_id, for_user_id))
+        if self.down:
+            raise DocumentsUnavailableError()
+        return self.link
+
+
+@pytest.mark.asyncio
+async def test_my_photo_gives_only_the_callers_own_photograph(async_client):
+    from dependencies import get_documents_client
+    from services.documents_client import FileLink
+    from tests.conftest import TEST_USER_ID
+
+    created = await async_client.post(
+        "/v1/workers",
+        json={
+            "first_name": "Me", "last_name": "Self", "work_email": "photo.self@company.com", "user_id": str(TEST_USER_ID),
+            "designation": "Engineer", "date_of_joining": "2024-01-01",
+        },
+    )
+    worker_id = created.json()["id"]
+    photo_id = uuid.uuid4()
+    docs = FakeDocuments(FileLink(url="https://files.example/photo.png?sig=1", expires_at="2026-12-15T10:00:00Z", file_name="photo.png"))
+    app.dependency_overrides[get_documents_client] = lambda: docs
+    me = Actor(user_id=TEST_USER_ID, organization_id=TEST_ORG_ID, user_type="employee", name="Me", permissions=frozenset())
+
+    hr = app.dependency_overrides[get_actor]  # the default test actor: an HR admin
+    # HR has not put a photo on the file yet.
+    app.dependency_overrides[get_actor] = lambda: me
+    none_yet = await async_client.get("/v1/workers/me/photo")
+    assert none_yet.status_code == 404 and none_yet.json()["code"] == "PHOTO_NOT_FOUND"
+    assert docs.calls == []
+
+    # HR uploads it; the employee, holding no permission, gets a link to that one file.
+    app.dependency_overrides[get_actor] = hr
+    saved = await async_client.put(
+        f"/v1/workers/{worker_id}/documents/photo", json={"document_id": str(photo_id), "file_name": "photo.png"}
+    )
+    assert saved.status_code == 200, saved.text
+    app.dependency_overrides[get_actor] = lambda: me
+    got = await async_client.get("/v1/workers/me/photo")
+    assert got.status_code == 200, got.text
+    assert got.json() == {"url": "https://files.example/photo.png?sig=1", "expires_at": "2026-12-15T10:00:00Z", "file_name": "photo.png"}
+    assert docs.calls == [(TEST_ORG_ID, uuid.UUID(worker_id), photo_id, TEST_USER_ID)]
+
+    # The store no longer has it: no photo. The store is down: 503, said plainly.
+    docs.link = None
+    assert (await async_client.get("/v1/workers/me/photo")).json()["code"] == "PHOTO_NOT_FOUND"
+    docs.down = True
+    down = await async_client.get("/v1/workers/me/photo")
+    assert down.status_code == 503 and down.json()["code"] == "DOCUMENTS_UNAVAILABLE"
+    app.dependency_overrides.pop(get_documents_client)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_photo_is_not_shown(async_client):
+    from dependencies import get_documents_client
+    from services.documents_client import FileLink
+    from tests.conftest import TEST_USER_ID
+
+    created = await async_client.post(
+        "/v1/workers",
+        json={
+            "first_name": "Me", "last_name": "Self", "work_email": "photo.rejected@company.com", "user_id": str(TEST_USER_ID),
+            "designation": "Engineer", "date_of_joining": "2024-01-01",
+        },
+    )
+    base = f"/v1/workers/{created.json()['id']}/documents/photo"
+    await async_client.put(base, json={"document_id": str(uuid.uuid4()), "file_name": "photo.png"})
+    await async_client.post(f"{base}/reject", json={"reason": "Not a passport photo"})
+    docs = FakeDocuments(FileLink(url="u", expires_at="e", file_name="f"))
+    app.dependency_overrides[get_documents_client] = lambda: docs
+    app.dependency_overrides[get_actor] = lambda: Actor(
+        user_id=TEST_USER_ID, organization_id=TEST_ORG_ID, user_type="employee", name="Me", permissions=frozenset(),
+    )
+    res = await async_client.get("/v1/workers/me/photo")
+    assert res.status_code == 404 and res.json()["code"] == "PHOTO_NOT_FOUND"
+    assert docs.calls == []
+    app.dependency_overrides.pop(get_documents_client)
+
+
+@pytest.mark.asyncio
+async def test_my_photo_without_an_employee_record_is_404(async_client):
+    from dependencies import get_documents_client
+
+    app.dependency_overrides[get_documents_client] = lambda: FakeDocuments()
+    act_as()
+    assert (await async_client.get("/v1/workers/me/photo")).status_code == 404
+    app.dependency_overrides.pop(get_documents_client)

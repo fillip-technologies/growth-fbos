@@ -163,7 +163,42 @@ class DocumentService:
         version = next((v for v in doc.versions if v.version_no == version_no), None)
         if not version:
             raise VersionNotFoundError(version_no)
+        return await self._issue_download(session, doc, version, caller.user_id, client_ip)
 
+    async def get_service_download_url(
+        self,
+        session: AsyncSession,
+        organization_id: uuid.UUID,
+        document_id: uuid.UUID,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        actor_user_id: uuid.UUID,
+    ) -> DownloadUrlResponse:
+        """
+        A link to a document's current version for the service that owns `subject`, which has already
+        decided the user may see it (e.g. People giving an employee their own photo). The document must
+        be linked to that record, so a service can only hand out files of its own records.
+        """
+        doc = (await session.execute(document_query(document_id, organization_id))).scalar_one_or_none()
+        linked = doc is not None and any(
+            link.subject_type == subject_type and link.subject_id == subject_id for link in doc.links
+        )
+        if not linked:
+            raise DocumentNotFoundError(str(document_id))
+        version = next((v for v in doc.versions if v.id == doc.current_version_id), None)
+        if version is None:
+            raise DocumentNotFoundError(str(document_id))
+        return await self._issue_download(session, doc, version, actor_user_id, None)
+
+    async def _issue_download(
+        self,
+        session: AsyncSession,
+        doc: Document,
+        version: DocumentVersion,
+        actor_user_id: uuid.UUID,
+        client_ip: Optional[str],
+    ) -> DownloadUrlResponse:
+        """Refuse unscanned or infected files, log the download, and sign a 60-second link."""
         storage_obj = version.storage_object
         scan_status = storage_obj.scan_status if storage_obj else "clean"
         if scan_status == "pending":
@@ -171,23 +206,22 @@ class DocumentService:
         if scan_status == "infected":
             raise DocumentInfectedError()
 
-        # Audit log access
         now = datetime.now(timezone.utc)
-        access_log = DocumentAccessLog(
-            id=uuid.uuid4(),
-            document_id=doc.id,
-            version_id=version.id,
-            actor_user_id=caller.user_id,
-            action="download",
-            ip=client_ip,
-            occurred_at=now,
+        session.add(
+            DocumentAccessLog(
+                id=uuid.uuid4(),
+                document_id=doc.id,
+                version_id=version.id,
+                actor_user_id=actor_user_id,
+                action="download",
+                ip=client_ip,
+                occurred_at=now,
+            )
         )
-        session.add(access_log)
         await session.commit()
 
         object_key = storage_obj.object_key if storage_obj else f"org/{doc.organization_id.hex[:8]}/{version.id}"
         download_url, expires_at = storage_service.generate_download_url(object_key=object_key, expires_seconds=60)
-
         return DownloadUrlResponse(
             url=download_url,
             expires_at=expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),

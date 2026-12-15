@@ -92,6 +92,7 @@ class Settings(BaseSettings):
     control_service_url: str = "http://localhost:8004"
     control_timeout_seconds: float = 5.0
     documents_service_url: str = "http://localhost:8005"
+    documents_timeout_seconds: float = 5.0
     communication_service_url: str = "http://localhost:8006"
     management_service_url: str = "http://localhost:8007"
 
