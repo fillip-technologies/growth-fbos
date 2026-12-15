@@ -5,6 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response, status
 
 import services.mail_service as mail_service
 import services.notification_service as service
+import services.subject_cleanup as subject_cleanup
 import services.webhook_service as webhook_service
 from dependencies import DatabaseSession, verify_internal_caller
 from schemas.emails import EmailCreate, EmailSender, EmailSent
@@ -56,3 +57,25 @@ async def get_email_sender(
 async def send_email(payload: EmailCreate, session: DatabaseSession) -> EmailSent:
     """Send one email now. Answers only once the mail server has accepted it."""
     return await mail_service.send_email(payload, session=session)
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_notifications(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

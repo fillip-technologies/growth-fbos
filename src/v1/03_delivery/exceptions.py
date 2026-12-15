@@ -1105,3 +1105,42 @@ class QaDefectNotFoundError(DeliveryServiceError):
     def __init__(self, defect_id: Optional[str] = None) -> None:
         msg = f"Defect '{defect_id}' not found" if defect_id else "Defect not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "QA_DEFECT_NOT_FOUND", msg)
+
+
+# --- Admin deletion (client admin only) -------------------------------------
+
+
+class ClientAdminRequiredError(DeliveryServiceError):
+    """403: Only a client administrator may delete records."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "CLIENT_ADMIN_REQUIRED",
+            "Only a client administrator can delete this.",
+        )
+
+
+class DeleteBlockedError(DeliveryServiceError):
+    """409: Financial or signed contract records prevent deletion."""
+
+    def __init__(self, blockers: list[Any], message: Optional[str] = None) -> None:
+        serialized = [b.model_dump() if hasattr(b, "model_dump") else dict(b) for b in blockers]
+        first = serialized[0]["message"] if serialized else "This record cannot be deleted."
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DELETE_BLOCKED",
+            message or first,
+            meta={"blockers": serialized},
+        )
+
+
+class DeleteIncompleteError(DeliveryServiceError):
+    """503: Cleanup in another service failed before local deletion."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DELETE_INCOMPLETE",
+            "Some linked records couldn't be removed. Nothing here was deleted; try again.",
+        )

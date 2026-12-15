@@ -6,11 +6,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database.session import get_db_session
-from exceptions import AuthenticationRequiredError, IdempotencyKeyRequiredError, PermissionDeniedError
+from exceptions import (
+    AuthenticationRequiredError,
+    ClientAdminRequiredError,
+    IdempotencyKeyRequiredError,
+    PermissionDeniedError,
+)
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
 from services.identity_client import Actor, IdentityClient
+from services.subject_cleanup_client import SubjectCleanupClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -27,6 +33,10 @@ def get_delivery_client(request: Request) -> DeliveryClient:
 
 def get_control_client(request: Request) -> ControlClient:
     return request.app.state.control_client
+
+
+def get_subject_cleanup_client(request: Request) -> SubjectCleanupClient:
+    return request.app.state.subject_cleanup_client
 
 
 def get_authorization(authorization: Optional[str] = Header(None)) -> str:
@@ -54,6 +64,7 @@ Authorization = Annotated[str, Depends(get_authorization)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
+SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
 
 
 def verify_internal_caller(x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token")) -> None:
@@ -77,6 +88,16 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
 
     guard.__name__ = f"require_{permission.replace('.', '_')}"
     return guard
+
+
+async def require_client_admin(actor: CurrentActor) -> Actor:
+    """Route guard: only a client admin (identity's superuser) may do this."""
+    if not actor.is_superuser:
+        raise ClientAdminRequiredError()
+    return actor
+
+
+CLIENT_ADMIN = Depends(require_client_admin)
 
 
 async def get_organization_id(actor: CurrentActor) -> uuid.UUID:
@@ -118,5 +139,9 @@ __all__ = [
     "get_organization_id",
     "get_current_user_id",
     "require_permission",
+    "require_client_admin",
+    "CLIENT_ADMIN",
+    "get_subject_cleanup_client",
+    "SubjectCleanup",
     "require_idempotency_key",
 ]

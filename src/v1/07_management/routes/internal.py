@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 
 import services.budget_service as budget_service
 import services.meeting_service as meeting_service
+import services.subject_cleanup as subject_cleanup
 from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
 from schemas.budget import BudgetActualResponse, InternalBudgetActualCreate
 from schemas.subject_access import SubjectAccessResponse
@@ -36,3 +37,25 @@ async def mirror_budget_actual(
     if not created:
         response.status_code = status.HTTP_200_OK
     return actual
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_records(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

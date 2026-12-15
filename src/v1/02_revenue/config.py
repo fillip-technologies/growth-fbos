@@ -57,6 +57,15 @@ class Settings(BaseSettings):
     control_service_url: str = "http://localhost:8004"
     control_timeout_seconds: float = 5.0
 
+    # Peer services notified when a lead or customer is deleted by a client admin.
+    management_service_url: str = "http://management:8000"
+    assets_service_url: str = "http://assets:8000"
+    cleanup_timeout_seconds: float = 5.0
+    # Deletions are recorded in the audit trail through insight's /internal/audit-events (F3).
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://insight:8000"
+
     # In-app notifications (lead assigned, quotation approved...) go to the communication
     # service's /internal/notifications. Empty turns them off.
     communication_service_url: str = ""

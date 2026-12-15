@@ -3,10 +3,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
+from dependencies import CLIENT_ADMIN, CurrentActor, DatabaseSession, OrgId, SubjectCleanup, require_permission
 from schemas.client import ClientCreate, ClientMatch, ClientResponse, ClientUpdate, ContactCreate, ContactResponse
 from schemas.common import PageResponse
+from schemas.deletion import DeletionImpact
 from services import client_matches, notifications
+from services.client_deletion import client_deletion_impact, delete_client as remove_client
 from services.client_service import ClientService
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -125,3 +127,26 @@ async def add_client_contact(
     )
     await session.commit()
     return contact
+
+
+@router.get("/{client_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_client_deletion_impact(
+    client_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    cleanup: SubjectCleanup,
+) -> DeletionImpact:
+    """Preview blockers and records that will be deleted or unlinked if this customer is deleted."""
+    return await client_deletion_impact(session, org_id, client_id, cleanup)
+
+
+@router.delete("/{client_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_client(
+    client_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    cleanup: SubjectCleanup,
+) -> Response:
+    """Permanently delete a customer with no financial/signed-contract history and cascade cleanup."""
+    await remove_client(session, actor, client_id, cleanup)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

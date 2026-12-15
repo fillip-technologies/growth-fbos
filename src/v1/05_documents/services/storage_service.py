@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import logging
 import posixpath
 import uuid
 
@@ -9,6 +10,8 @@ import httpx
 
 from config import settings
 from exceptions import ChecksumMismatchError, StorageUnavailableError
+
+logger = logging.getLogger("documents.storage")
 
 IMAGEKIT_UPLOAD_URL = "https://upload.imagekit.io/api/v1/files/upload"
 # ImageKit rejects client-upload tokens that expire more than one hour ahead.
@@ -158,6 +161,32 @@ class StorageService:
         response.raise_for_status()
         if int(response.headers.get("content-length", -1)) != size_bytes:
             raise ChecksumMismatchError()
+
+    async def delete_object(self, object_key: str) -> None:
+        """Best-effort delete of an unreferenced blob from ImageKit (no-op in stub mode)."""
+        if not self.is_configured:
+            return
+        folder, file_name = self._split_key(object_key)
+        exact_path = "/" + object_key.strip("/")
+        auth = (settings.imagekit_private_key, "")
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                # Every file of an organization shares one folder, so the listing is only a
+                # candidate set: a file is deleted only when its full path is this exact key.
+                listing = await client.get(
+                    "https://api.imagekit.io/v1/files",
+                    params={"path": folder, "searchQuery": f'name = "{file_name}"', "type": "file"},
+                    auth=auth,
+                )
+                if listing.status_code >= 400:
+                    logger.warning("ImageKit list for delete %s returned %s", object_key, listing.status_code)
+                    return
+                for item in listing.json() or []:
+                    file_id = item.get("fileId")
+                    if file_id and item.get("filePath") == exact_path:
+                        await client.delete(f"https://api.imagekit.io/v1/files/{file_id}", auth=auth)
+        except httpx.HTTPError as exc:
+            logger.warning("ImageKit delete %s failed: %s", object_key, exc)
 
 
 storage_service = StorageService()

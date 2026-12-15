@@ -13,6 +13,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import services.approvals as service
+import services.subject_cleanup as subject_cleanup
 from dependencies import DatabaseSession, Identity, verify_internal_caller
 from schemas.approvals import (
     ApprovalRequestCreate,
@@ -128,5 +129,32 @@ async def end_delegation(
 ) -> Response:
     """End one of the user's delegations (404 when it isn't theirs)."""
     await service.end_delegation(session, organization_id, from_user_id, delegation_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+subjects_router = APIRouter(
+    prefix="/internal/subjects", tags=["internal"], dependencies=[Depends(verify_internal_caller)]
+)
+
+
+@subjects_router.get("/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@subjects_router.delete("/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_records(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

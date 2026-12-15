@@ -3,13 +3,14 @@ from fastapi import APIRouter, Depends
 from dependencies import DatabaseSession, OrgId, UserId, require_permission
 import permissions
 from routes.approvals import router as approvals_router
-from routes.internal import router as internal_router
+from routes.internal import router as internal_router, subjects_router
 import services.approvals as approval_service
 
 core_router = APIRouter()
 core_router.include_router(approvals_router)
 # Control SLA routes retired per Q4/C8 (Delivery owns SLA alerts); tables kept until D1 counts / D2 drop.
 core_router.include_router(internal_router)
+core_router.include_router(subjects_router)
 
 
 @core_router.get("/approval-requests/summary", dependencies=[Depends(require_permission(permissions.APPROVAL_READ))])

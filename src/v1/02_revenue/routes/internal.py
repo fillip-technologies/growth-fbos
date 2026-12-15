@@ -15,7 +15,7 @@ from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, 
 from schemas.activity import ActivityResponse, InternalActivityCreate
 from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
 from schemas.subject_access import SubjectAccessResponse
-from services import notifications
+from services import notifications, subject_cleanup
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
 from services.invoice_service import InvoiceService
@@ -399,3 +399,25 @@ async def get_record_owner(
         if row is not None:
             owner_id = row[0] or row[1]
     return RecordOwnerResponse(owner_user_id=owner_id)
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_records(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

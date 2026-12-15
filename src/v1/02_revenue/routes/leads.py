@@ -5,11 +5,22 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 from pydantic import BaseModel
 
-from dependencies import Authorization, CurrentActor, DatabaseSession, Delivery, Identity, OrgId, require_permission
+from dependencies import (
+    CLIENT_ADMIN,
+    Authorization,
+    CurrentActor,
+    DatabaseSession,
+    Delivery,
+    Identity,
+    OrgId,
+    SubjectCleanup,
+    require_permission,
+)
 from exceptions import PermissionDeniedError
 from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE
 from schemas.activity import ActivityResponse
 from schemas.common import PageResponse
+from schemas.deletion import DeletionImpact
 from schemas.lead import (
     LeadBulkAssign,
     LeadBulkAssignResult,
@@ -27,6 +38,7 @@ from schemas.lead import (
 )
 from services import notifications
 from services.activity_tasks import DeliveryCaller
+from services.lead_deletion import delete_lead as remove_lead, lead_deletion_impact
 from services.lead_service import LeadService
 from services.website_leads_client import website_leads_client
 
@@ -346,3 +358,34 @@ async def reopen_lead(
     website_leads_client.push_status(org_id, lead)
     _etag(response, lead)
     return lead
+
+
+@router.get(
+    "/{lead_id}/deletion-impact",
+    response_model=DeletionImpact,
+    dependencies=[CLIENT_ADMIN],
+)
+async def get_lead_deletion_impact(
+    lead_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    cleanup: SubjectCleanup,
+) -> DeletionImpact:
+    """Preview everything that will be deleted or unlinked if this lead is permanently deleted."""
+    return await lead_deletion_impact(session, org_id, lead_id, cleanup)
+
+
+@router.delete(
+    "/{lead_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[CLIENT_ADMIN],
+)
+async def delete_lead(
+    lead_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    cleanup: SubjectCleanup,
+) -> Response:
+    """Permanently delete a lead and its history, keeping any converted opportunity or customer."""
+    await remove_lead(session, actor, lead_id, cleanup)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

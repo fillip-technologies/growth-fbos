@@ -6,14 +6,28 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.stats as stats
+import services.template_deletion as template_deletion
 import services.template_installs as installs
+import services.work_unit_deletion as work_unit_deletion
 import services.work_units as service
 from services.project_categories import prefetch_category_context
 from services.revenue_client import CONTRACT_UNAVAILABLE, RevenueUnavailableError
 from services.views import project_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, Revenue, UserId, require_permission
+from dependencies import (
+    CLIENT_ADMIN,
+    CurrentActor,
+    DatabaseSession,
+    NameUsers,
+    OrgId,
+    People,
+    Revenue,
+    SubjectCleanup,
+    UserId,
+    require_permission,
+)
 from exceptions import WorkBudgetsMovedError
 from schemas.common import PageResponse
+from schemas.deletion import DeletionImpact
 from schemas.stats import ProjectStats
 from schemas.template_installs import InstallPreview, ProjectPlan, TemplateChoice, TemplateInstall
 from schemas.work_units import (
@@ -231,6 +245,29 @@ async def get_work_unit(
     work_unit = await service.get_work_unit(session, org_id, work_unit_id)
     response.headers["ETag"] = f'"{work_unit.version}"'
     return await names(work_unit)
+
+
+@router.get("/work-units/{work_unit_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_work_unit_deletion_impact(
+    work_unit_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    cleanup: SubjectCleanup,
+) -> DeletionImpact:
+    """Preview everything deleted, unlinked, or blocking if this project is permanently deleted (client admin only)."""
+    return await work_unit_deletion.work_unit_deletion_impact(session, org_id, work_unit_id, cleanup)
+
+
+@router.delete("/work-units/{work_unit_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_work_unit(
+    work_unit_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    cleanup: SubjectCleanup,
+) -> Response:
+    """Permanently delete a project, its sub-projects, tasks, and linked records (client admin only)."""
+    await work_unit_deletion.delete_work_unit(session, actor, work_unit_id, cleanup)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
@@ -572,6 +609,27 @@ async def update_template(
     template = await service.update_template(session, org_id, template_code, payload)
     await session.commit()
     return template
+
+
+@router.get("/templates/{template_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_template_deletion_impact(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> DeletionImpact:
+    """Preview template versions deleted and projects unlinked if this project template is deleted (client admin only)."""
+    return await template_deletion.work_template_deletion_impact(session, org_id, template_id)
+
+
+@router.delete("/templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_template(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    """Permanently delete a project template and its versions; projects keep everything (client admin only)."""
+    await template_deletion.delete_work_template(session, actor, template_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(

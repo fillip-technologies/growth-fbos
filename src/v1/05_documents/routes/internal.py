@@ -2,11 +2,12 @@ from datetime import datetime
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from dependencies import CurrentCaller, DatabaseSession, verify_internal_caller
 from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, ServiceStoredFileCreate, StoredFileCreate, SubjectDocumentsResponse
 from services.document_service import document_service
+from services import subject_cleanup
 from services.subject_documents import subject_documents
 from services.upload_service import upload_service
 
@@ -81,3 +82,26 @@ async def list_subject_documents(
     linked_since: Optional[datetime] = Query(None, description="Only documents attached at or after this moment"),
 ) -> SubjectDocumentsResponse:
     return await subject_documents(session, organization_id, subject_type, subject_id, linked_since)
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_links(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    keys = await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
+    await session.commit()
+    await subject_cleanup.purge_storage_keys(keys)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
