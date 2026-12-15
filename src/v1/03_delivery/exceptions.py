@@ -1,3 +1,4 @@
+import uuid
 from typing import Any, Optional
 
 from fastapi import HTTPException, status
@@ -897,6 +898,75 @@ class NotReviewerError(DeliveryServiceError):
             status.HTTP_403_FORBIDDEN,
             "NOT_REVIEWER",
             "Caller is not the task's reviewer and lacks review permission in scope.",
+        )
+
+
+# --- Linking a project to its contract ----------------------------------------
+
+
+class WorkstreamFollowsProjectError(DeliveryServiceError):
+    """422: A workstream takes its contract from its project; link the project instead."""
+
+    def __init__(self, project_id: Optional[uuid.UUID] = None) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "WORKSTREAM_FOLLOWS_PROJECT",
+            "A workstream follows its project's contract. Link the project instead.",
+            meta={"project_id": str(project_id)} if project_id else None,
+        )
+
+
+class ProjectAlreadyHasContractError(DeliveryServiceError):
+    """409: The project is linked to a contract already; it cannot be changed or removed."""
+
+    def __init__(self, contract_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROJECT_ALREADY_HAS_CONTRACT",
+            "This project is linked to a contract already.",
+            meta={"contract_id": str(contract_id)},
+        )
+
+
+class ContractNotFoundError(DeliveryServiceError):
+    """404: No such contract, or the caller may not see it."""
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "CONTRACT_NOT_FOUND", "Contract not found")
+
+
+class ContractCustomerMismatchError(DeliveryServiceError):
+    """422: The contract belongs to another customer than the project."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "CONTRACT_CUSTOMER_MISMATCH",
+            "The contract is for another customer than this project.",
+        )
+
+
+class ContractNotLinkableError(DeliveryServiceError):
+    """409: Only a contract waiting for signature or running can be linked."""
+
+    def __init__(self, contract_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONTRACT_NOT_LINKABLE",
+            f"A contract that is '{contract_status}' cannot be linked to a project.",
+            meta={"status": contract_status},
+        )
+
+
+class ContractAlreadyHasProjectError(DeliveryServiceError):
+    """409: Another project delivers this contract already."""
+
+    def __init__(self, work_unit_id: uuid.UUID, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONTRACT_ALREADY_HAS_PROJECT",
+            f"Project {code} is linked to this contract already.",
+            meta={"work_unit_id": str(work_unit_id), "code": code},
         )
 
 

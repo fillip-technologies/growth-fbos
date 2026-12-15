@@ -1,44 +1,62 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    ContractAlreadyBilledError,
+    ContractDatesInvalidError,
+    ContractHasProjectError,
     ContractNotFoundError,
+    ContractPaymentReadyError,
+    DeliveryServiceUnavailableError,
     DocumentNotLinkedError,
     InvalidStateTransitionError,
     OneTimeTermsNotNeededError,
     PaymentTermsTotalError,
     PreconditionRequiredError,
+    QuotationHasContractError,
     QuotationNotAcceptedError,
     SignedCopyRequiredError,
     VersionConflictError,
 )
 from models.activity import Activity
+from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
+from models.invoice import Invoice
 from models.offering import Offering
 from models.quotation import QuotationItem
-from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
+    CONTRACT_STATUSES,
+    ContractCancel,
     ContractInclusion,
     PaymentTermInput,
     ContractCreate,
     ContractResponse,
+    ContractUpdate,
     PaymentTermResponse,
 )
 from schemas.opportunity import ClientRef
 from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
-from services.billing_schedule_service import build_schedule
+from services.billing_schedule_service import build_schedule, replan_schedule, skipped_periods
+from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.outbox_tasks import queue_linked_task_close
 from services.pagination import count_rows, page_offset
 from services.quotation_service import get_quote_in_org
+from services.versioning import check_version
 
 # Statuses in which the signed copy can still be (re)attached.
 SIGNABLE_STATUSES = ("draft", "pending_signature")
+# A contract can be corrected or cancelled until something of it is invoiced (B3).
+CORRECTABLE_STATUSES = ("pending_signature", "active")
+NOT_BILLED_LINES = ("planned", "ready", "no_spend")
+# What counts as billing the customer; a proforma is only a request.
+BILLING_DOCUMENTS = ("tax_invoice", "debit_note")
 TIMELINE_SUBJECTS = ("commercial.contract", "commercial.opportunity")
 
 
@@ -135,7 +153,7 @@ def format_contract_response(
         deal_id=contract.deal_id,
         accepted_quotation_id=contract.accepted_quotation_id,
         opportunity_id=contract.opportunity_id,
-        status=contract.status if contract.status in ("draft", "pending_signature", "active", "completed", "terminated", "expired") else "active",
+        status=contract.status if contract.status in CONTRACT_STATUSES else "active",
         start_date=contract.start_date,
         end_date=contract.end_date,
         total_value=Money(amount=float(contract.total_value), currency=contract.currency),
@@ -145,6 +163,8 @@ def format_contract_response(
         version=contract.version,
         notice_given_on=contract.notice_given_on,
         end_reason=contract.end_reason,
+        customer_po_number=contract.customer_po_number,
+        customer_po_date=contract.customer_po_date,
         fulfilment=fulfilment or [],
     )
 
@@ -181,6 +201,126 @@ def _recurring_term_for(item: QuotationItem, seq: int, currency: str) -> Payment
     )
 
 
+async def _quoted_items(session: AsyncSession, quotation_id: Optional[uuid.UUID]) -> List[QuotationItem]:
+    if quotation_id is None:
+        return []
+    return list((await session.execute(
+        select(QuotationItem).where(QuotationItem.quotation_id == quotation_id).order_by(QuotationItem.line_no)
+    )).scalars().all())
+
+
+def check_payment_terms(quoted_items: List[QuotationItem], payment_terms: List[PaymentTermInput]) -> None:
+    """One-time terms only for a quotation with one-time lines, and then needed; percentages total 100."""
+    has_one_time = any(not item.terms for item in quoted_items) or not quoted_items
+    one_time_terms = [pt for pt in payment_terms if pt.trigger_type != "recurring"]
+    if one_time_terms and not has_one_time:
+        raise OneTimeTermsNotNeededError()
+    if has_one_time and not payment_terms:
+        raise PaymentTermsTotalError(0)
+    percent_terms = [pt.percent for pt in payment_terms if pt.percent is not None]
+    if percent_terms:
+        total_pct = sum(percent_terms)
+        if abs(total_pct - 100.0) > 0.01:
+            raise PaymentTermsTotalError(total_pct)
+
+
+def _with_recurring_terms(
+    payment_terms: List[PaymentTermInput], quoted_items: List[QuotationItem], currency: str
+) -> List[PaymentTermInput]:
+    """Each recurring quotation line gets its own fee term unless recurring terms were given."""
+    terms_in = list(payment_terms)
+    if any(pt.trigger_type == "recurring" for pt in terms_in):
+        return terms_in
+    recurring_items = [item for item in quoted_items if item.terms]
+    return terms_in + [
+        _recurring_term_for(item, len(terms_in) + index, currency) for index, item in enumerate(recurring_items, start=1)
+    ]
+
+
+def _payment_term_rows(contract_id: uuid.UUID, terms_in: List[PaymentTermInput]) -> List[ContractPaymentTerm]:
+    return [
+        ContractPaymentTerm(
+            contract_id=contract_id,
+            seq=pt.seq,
+            trigger_type=pt.trigger_type,
+            milestone_code=pt.milestone_code,
+            percent=pt.percent,
+            amount=pt.amount.amount if pt.amount else None,
+            due_offset_days=pt.due_offset_days,
+            billing_period=pt.billing_period,
+            bill_timing=pt.bill_timing,
+            prorate=pt.prorate,
+            quotation_line_no=pt.quotation_line_no,
+            fee_type=pt.fee_type,
+            fee_percent=pt.fee_percent,
+            minimum_fee=pt.minimum_fee.amount if pt.minimum_fee else None,
+        )
+        for pt in terms_in
+    ]
+
+
+def _number(value) -> Optional[float]:
+    return float(value) if value is not None else None
+
+
+def _row_key(term: ContractPaymentTerm) -> tuple:
+    return (
+        term.seq, term.trigger_type, term.milestone_code, _number(term.percent), _number(term.amount),
+        term.due_offset_days, term.billing_period, term.bill_timing, term.prorate, term.quotation_line_no,
+        term.fee_type or "fixed", _number(term.fee_percent), _number(term.minimum_fee), term.start_date, term.end_date,
+    )
+
+
+def _terms_label(terms: List[ContractPaymentTerm]) -> str:
+    """The terms in a line of history: "50% advance, 50% milestone DESIGN, 30000 recurring per month"."""
+    parts = []
+    for term in sorted(terms, key=lambda item: item.seq):
+        share = f"{float(term.percent):g}%" if term.percent is not None else (
+            f"{float(term.amount):g}" if term.amount is not None else (term.fee_type or "")
+        )
+        part = " ".join(bit for bit in (share, term.trigger_type.replace("_", " "), term.milestone_code) if bit)
+        parts.append(part + (f" per {term.billing_period}" if term.billing_period else ""))
+    return ", ".join(parts) or "none"
+
+
+def _day(value: Optional[date]) -> str:
+    return value.isoformat() if value else "none"
+
+
+async def _ensure_not_billed(session: AsyncSession, contract: Contract) -> None:
+    """Nothing of the contract is invoiced: no invoice made against it (a cancelled one or a proforma
+    doesn't count) and no schedule line invoiced."""
+    invoice_id = await session.scalar(
+        select(Invoice.id).where(
+            Invoice.organization_id == contract.organization_id,
+            Invoice.contract_id == contract.id,
+            Invoice.doc_type.in_(BILLING_DOCUMENTS),
+            Invoice.status != "cancelled",
+        ).limit(1)
+    )
+    if invoice_id is None:
+        billed_line = (await session.execute(
+            select(BillingScheduleLine.invoice_id)
+            .join(BillingSchedule, BillingSchedule.id == BillingScheduleLine.schedule_id)
+            .where(BillingSchedule.context_id == contract.id, BillingScheduleLine.status == "invoiced")
+            .limit(1)
+        )).first()
+        if billed_line is None:
+            return
+        invoice_id = billed_line[0]
+    raise ContractAlreadyBilledError(invoice_id)
+
+
+async def _schedule_of(session: AsyncSession, contract: Contract) -> Optional[BillingSchedule]:
+    return await session.scalar(select(BillingSchedule).where(BillingSchedule.context_id == contract.id))
+
+
+async def _schedule_lines(session: AsyncSession, schedule: BillingSchedule) -> List[BillingScheduleLine]:
+    return list((await session.execute(
+        select(BillingScheduleLine).where(BillingScheduleLine.schedule_id == schedule.id)
+    )).scalars().all())
+
+
 class ContractService:
     @staticmethod
     async def create_contract(
@@ -194,23 +334,18 @@ class ContractService:
         if quote.status != "accepted":
             raise QuotationNotAcceptedError(quote.status)
 
-        quoted_items = list((await session.execute(
-            select(QuotationItem).where(QuotationItem.quotation_id == quote.id).order_by(QuotationItem.line_no)
-        )).scalars().all())
-        recurring_items = [item for item in quoted_items if item.terms]
-        has_one_time = any(not item.terms for item in quoted_items) or not quoted_items
-        one_time_terms = [pt for pt in payload.payment_terms if pt.trigger_type != "recurring"]
-        if one_time_terms and not has_one_time:
-            raise OneTimeTermsNotNeededError()
-        if has_one_time and not payload.payment_terms:
-            raise PaymentTermsTotalError(0)
+        existing = await session.scalar(
+            select(Contract).where(
+                Contract.organization_id == org_id,
+                Contract.accepted_quotation_id == quote.id,
+                Contract.status != "cancelled",
+            ).limit(1)
+        )
+        if existing is not None:
+            raise QuotationHasContractError(existing.id, existing.contract_no)
 
-        # Validate payment term percentages total 100
-        percent_terms = [pt.percent for pt in payload.payment_terms if pt.percent is not None]
-        if percent_terms:
-            total_pct = sum(percent_terms)
-            if abs(total_pct - 100.0) > 0.01:
-                raise PaymentTermsTotalError(total_pct)
+        quoted_items = await _quoted_items(session, quote.id)
+        check_payment_terms(quoted_items, payload.payment_terms)
 
         client = await session.get(Client, quote.client_id)
 
@@ -230,6 +365,8 @@ class ContractService:
             contract_type=payload.contract_type,
             status="pending_signature",
             sla_tier=payload.sla_tier,
+            customer_po_number=payload.customer_po_number,
+            customer_po_date=payload.customer_po_date,
             start_date=payload.start_date,
             end_date=payload.end_date,
             total_value=quote.grand_total,
@@ -239,30 +376,10 @@ class ContractService:
         session.add(contract)
         await session.flush()
 
-        # Add payment terms; each recurring line gets its own unless recurring terms were given.
-        terms_in = list(payload.payment_terms)
-        if not any(pt.trigger_type == "recurring" for pt in terms_in):
-            terms_in += [_recurring_term_for(item, len(terms_in) + index, quote.currency) for index, item in enumerate(recurring_items, start=1)]
-        persisted_terms = []
-        for pt in terms_in:
-            c_pt = ContractPaymentTerm(
-                contract_id=contract.id,
-                seq=pt.seq,
-                trigger_type=pt.trigger_type,
-                milestone_code=pt.milestone_code,
-                percent=pt.percent,
-                amount=pt.amount.amount if pt.amount else None,
-                due_offset_days=pt.due_offset_days,
-                billing_period=pt.billing_period,
-                bill_timing=pt.bill_timing,
-                prorate=pt.prorate,
-                quotation_line_no=pt.quotation_line_no,
-                fee_type=pt.fee_type,
-                fee_percent=pt.fee_percent,
-                minimum_fee=pt.minimum_fee.amount if pt.minimum_fee else None,
-            )
-            session.add(c_pt)
-            persisted_terms.append(c_pt)
+        persisted_terms = _payment_term_rows(
+            contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, quote.currency)
+        )
+        session.add_all(persisted_terms)
 
         # Copy line items from quote
         for qi in quoted_items:
@@ -417,6 +534,146 @@ class ContractService:
         await build_schedule(session, contract)
         await log_on_timeline(session, contract, actor_user_id, f"Contract {contract.contract_no} activated.", "activated")
 
+        return await ContractService.get_contract(session, contract_id, org_id)
+
+    @staticmethod
+    async def correct_contract(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        contract_id: uuid.UUID,
+        payload: ContractUpdate,
+        if_match: Optional[str],
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> ContractResponse:
+        """
+        Fix the dates, payment terms or SLA tier of a contract before anything of it is invoiced.
+        A running contract's planned payments are made again from the corrected dates and terms;
+        refused while a payment is ready to bill. The customer's PO fields alone may change after
+        invoicing too. A save that changes nothing changes nothing.
+        """
+        contract = await get_contract_in_org(session, org_id, contract_id)
+        check_version(if_match, contract.version)
+        if contract.status not in CORRECTABLE_STATUSES:
+            raise InvalidStateTransitionError(contract.status, "correct")
+        fields = payload.model_fields_set
+        # The customer's PO changes no payment, so it may still be set once invoices exist.
+        if fields - CUSTOMER_PO_FIELDS:
+            await _ensure_not_billed(session, contract)
+
+        start_date = payload.start_date if "start_date" in fields else contract.start_date
+        end_date = payload.end_date if "end_date" in fields else contract.end_date
+        sla_tier = payload.sla_tier if "sla_tier" in fields else contract.sla_tier
+        if end_date is not None and end_date < start_date:
+            raise ContractDatesInvalidError()
+
+        changes: List[str] = []
+        if start_date != contract.start_date:
+            changes.append(f"start date {_day(contract.start_date)} → {_day(start_date)}")
+        if end_date != contract.end_date:
+            changes.append(f"end date {_day(contract.end_date)} → {_day(end_date)}")
+        dates_changed = bool(changes)
+
+        old_terms = list((await session.execute(
+            select(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract.id)
+        )).scalars().all())
+        new_terms: Optional[List[ContractPaymentTerm]] = None
+        if payload.payment_terms is not None:
+            quoted_items = await _quoted_items(session, contract.accepted_quotation_id)
+            check_payment_terms(quoted_items, payload.payment_terms)
+            candidate = _payment_term_rows(
+                contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, contract.currency)
+            )
+            if sorted(map(_row_key, candidate), key=repr) != sorted(map(_row_key, old_terms), key=repr):
+                new_terms = candidate
+                changes.append(f"payment terms {_terms_label(old_terms)} → {_terms_label(new_terms)}")
+        if sla_tier != contract.sla_tier:
+            changes.append(f"SLA tier {contract.sla_tier or 'none'} → {sla_tier or 'none'}")
+        po_number = payload.customer_po_number if "customer_po_number" in fields else contract.customer_po_number
+        po_date = payload.customer_po_date if "customer_po_date" in fields else contract.customer_po_date
+        if po_number != contract.customer_po_number:
+            changes.append(f"PO number {contract.customer_po_number or 'none'} → {po_number or 'none'}")
+        if po_date != contract.customer_po_date:
+            changes.append(f"PO date {_day(contract.customer_po_date)} → {_day(po_date)}")
+        if not changes:
+            return await ContractService.get_contract(session, contract_id, org_id)
+
+        schedule = await _schedule_of(session, contract) if dates_changed or new_terms is not None else None
+        skipped = set()
+        if schedule is not None:
+            ready = [line.id for line in await _schedule_lines(session, schedule) if line.status == "ready"]
+            if ready:
+                raise ContractPaymentReadyError(ready)
+            skipped = await skipped_periods(session, schedule)
+
+        contract.start_date, contract.end_date, contract.sla_tier = start_date, end_date, sla_tier
+        contract.customer_po_number, contract.customer_po_date = po_number, po_date
+        if new_terms is not None:
+            await session.execute(delete(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract.id))
+            session.add_all(new_terms)
+        contract.version += 1
+        await session.flush()
+        if schedule is not None:
+            await replan_schedule(session, schedule, contract, skipped)
+        await log_on_timeline(
+            session, contract, actor_user_id,
+            f"Contract {contract.contract_no} corrected: " + "; ".join(changes) + ".", "corrected",
+        )
+        return await ContractService.get_contract(session, contract_id, org_id)
+
+    @staticmethod
+    async def cancel_contract(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        contract_id: uuid.UUID,
+        payload: ContractCancel,
+        if_match: Optional[str],
+        delivery: DeliveryClient,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> ContractResponse:
+        """
+        Undo a contract made by mistake: nothing of it invoiced and no project linked to it. Its
+        payments not yet billed are cancelled, and its quotation can be made into a contract again.
+        """
+        contract = await get_contract_in_org(session, org_id, contract_id)
+        check_version(if_match, contract.version)
+        if contract.status not in CORRECTABLE_STATUSES:
+            raise InvalidStateTransitionError(contract.status, "cancel")
+        await _ensure_not_billed(session, contract)
+        try:
+            project_ids = await delivery.contract_project_ids(org_id, contract.id)
+        except DeliveryServiceUnavailableError as exc:
+            # Never cancel unchecked: a project working on the contract would lose its billing.
+            raise DeliveryServiceUnavailableError(
+                "Projects could not be checked right now, so the contract wasn't cancelled. Try again shortly."
+            ) from exc
+        if project_ids:
+            raise ContractHasProjectError(project_ids[0])
+
+        was_awaiting_signature = contract.status in SIGNABLE_STATUSES
+        contract.status = "cancelled"
+        contract.end_reason = payload.reason
+        contract.version += 1
+        schedule = await _schedule_of(session, contract)
+        if schedule is not None:
+            schedule.status = "cancelled"
+            for line in await _schedule_lines(session, schedule):
+                if line.status in NOT_BILLED_LINES:
+                    line.status = "cancelled"
+                    line.version += 1
+        if was_awaiting_signature:
+            queue_linked_task_close(
+                session,
+                org_id,
+                aggregate_type="contract",
+                aggregate_id=contract.id,
+                link_key=f"revenue.contract:{contract.id}:sign",
+                outcome="cancelled",
+                actor_user_id=actor_user_id,
+            )
+        await session.flush()
+        await log_on_timeline(
+            session, contract, actor_user_id, f"Contract {contract.contract_no} cancelled: {payload.reason}", "cancelled",
+        )
         return await ContractService.get_contract(session, contract_id, org_id)
 
     @staticmethod

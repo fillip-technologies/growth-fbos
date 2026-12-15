@@ -192,7 +192,9 @@ async def update_lead(
 ) -> LeadResponse:
     """
     Update the lead's score and details. A claimed lead's are changed by whoever handles it or a
-    sales manager. Status and who handles it have their own actions.
+    sales manager. Status and who handles it have their own actions. The contact, company,
+    business line and source are corrected until the lead is qualified (then 409
+    LEAD_DETAILS_FROZEN); each correction is a `details_changed` event with old and new values.
     """
     lead = await LeadService.update_lead(
         session=session, lead_id=lead_id, org_id=org_id, payload=payload, if_match=if_match, actor=actor

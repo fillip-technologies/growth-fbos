@@ -4,7 +4,7 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finance.billing.strategies import SPEND_FEES
-from schemas.common import Money
+from schemas.common import CustomerPoNumber, Money
 from schemas.customer_email import CustomerEmailSent
 from schemas.opportunity import ClientRef
 
@@ -94,6 +94,50 @@ class ContractCreate(BaseModel):
     # only recurring lines no other term is needed.
     payment_terms: List[PaymentTermInput] = Field(default_factory=list)
     sla_tier: Optional[str] = None
+    # The customer's purchase order / work order: copied onto every invoice drafted for the contract.
+    customer_po_number: Optional[CustomerPoNumber] = None
+    customer_po_date: Optional[date] = None
+
+
+ContractStatus = Literal["draft", "pending_signature", "active", "completed", "terminated", "expired", "cancelled"]
+CONTRACT_STATUSES: tuple[str, ...] = ContractStatus.__args__
+
+
+class ContractUpdate(BaseModel):
+    """A correction made before anything is invoiced. Only the fields sent change; `payment_terms`
+    replaces all the terms, checked as on create (recurring quotation lines get their own term
+    unless recurring terms are given). `end_date: null` makes the contract open-ended. The
+    customer's PO fields alone may also change once invoices exist (`null` clears them); invoices
+    already drafted keep theirs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    payment_terms: Optional[List[PaymentTermInput]] = None
+    sla_tier: Optional[str] = Field(None, max_length=50)
+    customer_po_number: Optional[CustomerPoNumber] = None
+    customer_po_date: Optional[date] = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "ContractUpdate":
+        if not self.model_fields_set:
+            raise ValueError(
+                "Send at least one of start_date, end_date, payment_terms, sla_tier, customer_po_number or customer_po_date"
+            )
+        if "start_date" in self.model_fields_set and self.start_date is None:
+            raise ValueError("A contract always has a start date")
+        if "payment_terms" in self.model_fields_set and self.payment_terms is None:
+            raise ValueError("Send the payment terms as a list")
+        return self
+
+
+class ContractCancel(BaseModel):
+    """Why a contract made by mistake is cancelled (shown on the contract as `end_reason`)."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(..., min_length=1, max_length=1000)
 
 
 class ContractInclusion(BaseModel):
@@ -117,7 +161,7 @@ class ContractResponse(BaseModel):
     deal_id: Optional[uuid.UUID] = None
     accepted_quotation_id: Optional[uuid.UUID] = None
     opportunity_id: Optional[uuid.UUID] = None
-    status: Literal["draft", "pending_signature", "active", "completed", "terminated", "expired"]
+    status: ContractStatus
     start_date: date
     end_date: Optional[date] = None
     total_value: Money
@@ -125,9 +169,12 @@ class ContractResponse(BaseModel):
     signed_at: Optional[datetime] = None
     signed_document_id: Optional[uuid.UUID] = None
     version: int
-    # "End retainer" (B7): when notice was given and why; end_date is when it ends.
+    # "End retainer" (B7): when notice was given and why; end_date is when it ends. A cancelled
+    # contract keeps the reason it was cancelled in end_reason.
     notice_given_on: Optional[date] = None
     end_reason: Optional[str] = None
+    customer_po_number: Optional[str] = None
+    customer_po_date: Optional[date] = None
     # What each period of its recurring lines includes (only on a single contract's read).
     inclusions: List[ContractInclusion] = []
     # What its offerings are delivered as ("project", "service"): the next steps once active.

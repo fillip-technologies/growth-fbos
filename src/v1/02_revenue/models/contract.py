@@ -48,6 +48,9 @@ class Contract(Base):
     # "End retainer" (B7): the day notice was given and why; `end_date` is when it ends.
     notice_given_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     end_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The customer's purchase order / work order (B4, sale → project): copied onto its invoices.
+    customer_po_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    customer_po_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 

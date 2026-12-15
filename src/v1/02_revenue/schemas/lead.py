@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.activity import ActivityTaskChoice, ActivityTaskRef
 from schemas.client import ClientResponse, ProspectCreate
@@ -16,10 +16,13 @@ class CampaignRef(BaseModel):
     platform: Optional[str] = None
 
 
+LeadSource = Literal["website", "referral", "campaign", "walk_in", "partner", "other"]
+
+
 class LeadCreate(BaseModel):
     # The business line (vertical): optional, a tag for reports (C1.1).
     vertical_id: Optional[uuid.UUID] = None
-    source: Literal["website", "referral", "campaign", "walk_in", "partner", "other"] = "website"
+    source: LeadSource = "website"
     contact_name: str = Field(..., min_length=1, max_length=255)
     contact_email: Optional[str] = Field(None, max_length=255)
     contact_phone: Optional[str] = Field(None, max_length=50)
@@ -33,17 +36,37 @@ class LeadCreate(BaseModel):
     created_on: Optional[PastDate] = None
 
 
+# The lead's own details: corrected only until it is qualified, each change written to its history.
+LEAD_DETAIL_FIELDS = ("contact_name", "contact_email", "contact_phone", "company_name", "vertical_id", "source")
+
+
 class LeadUpdate(BaseModel):
     """
     The lead's details. Its status and who handles it change only through their own actions
     (claim, transfer, calls, qualify, disqualify, reopen), each written to its history.
+    The contact, company, business line and source (`LEAD_DETAIL_FIELDS`) can be corrected
+    until the lead is qualified; `null` clears an optional one, a blank text counts as `null`.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     score: Optional[int] = Field(None, ge=0, le=100)
     campaign_id: Optional[uuid.UUID] = None
     attributes: Optional[dict] = None
+    # Not null: every lead has a contact name and a source.
+    contact_name: Optional[str] = Field(None, min_length=1, max_length=255)
+    contact_email: Optional[str] = Field(None, max_length=255)
+    contact_phone: Optional[str] = Field(None, max_length=50)
+    company_name: Optional[str] = Field(None, max_length=255)
+    vertical_id: Optional[uuid.UUID] = None
+    source: Optional[LeadSource] = None
+
+    @model_validator(mode="after")
+    def _required_details_not_cleared(self) -> "LeadUpdate":
+        cleared = [name for name in ("contact_name", "source") if name in self.model_fields_set and getattr(self, name) is None]
+        if cleared:
+            raise ValueError(f"{', '.join(cleared)} can't be empty")
+        return self
 
 
 class LeadTransfer(BaseModel):
@@ -135,8 +158,27 @@ class LeadResponse(BaseModel):
 
 
 LeadEventType = Literal[
-    "created", "claimed", "transferred", "released", "contacted", "qualified", "disqualified", "reopened", "converted"
+    "created",
+    "claimed",
+    "transferred",
+    "released",
+    "contacted",
+    "qualified",
+    "disqualified",
+    "reopened",
+    "converted",
+    "details_changed",
 ]
+
+
+class LeadDetailChange(BaseModel):
+    """One corrected detail: its value before and after."""
+
+    # `from` is a Python keyword, so the field is named `from_` and sent as "from".
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: Optional[str] = Field(None, alias="from")
+    to: Optional[str] = None
 
 
 class LeadEventResponse(BaseModel):
@@ -149,6 +191,8 @@ class LeadEventResponse(BaseModel):
     from_status: Optional[str] = None
     to_status: Optional[str] = None
     note: Optional[str] = None
+    # details_changed only: each corrected field (see LEAD_DETAIL_FIELDS) with its old and new value.
+    changes: Optional[dict[str, LeadDetailChange]] = None
 
 
 class LeadPerson(BaseModel):

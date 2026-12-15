@@ -126,6 +126,7 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/templates/STANDARD-PROJECT/versions", permissions.TEMPLATE_MANAGE),
         ("patch", "/templates/STANDARD-PROJECT", permissions.TEMPLATE_MANAGE),
         ("get", f"/work-units/{uuid.uuid4()}/work-packages", permissions.WORK_UNIT_READ),
+        ("put", f"/work-units/{uuid.uuid4()}/contract", permissions.WORK_UNIT_WRITE),
         ("post", f"/work-units/{uuid.uuid4()}/template-installs/preview", permissions.WORK_UNIT_INSTALL_TEMPLATE),
         ("post", f"/work-units/{uuid.uuid4()}/template-installs", permissions.WORK_UNIT_INSTALL_TEMPLATE),
         ("get", f"/work-units/{uuid.uuid4()}/plan", permissions.WORK_UNIT_READ),

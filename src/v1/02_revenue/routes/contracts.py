@@ -5,11 +5,11 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 from dependencies import Authorization, CurrentActor, DatabaseSession, Delivery, Documents, OrgId, require_permission
 from schemas.common import PageResponse
-from schemas.contract import ContractCreate, ContractEmailSent, ContractResponse, SignedDocumentSet
+from schemas.contract import ContractCancel, ContractCreate, ContractEmailSent, ContractResponse, ContractUpdate, SignedDocumentSet
 from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft
 from models.contract import Contract
 from services import contract_email_service
-from services.retainer_changes import sync_review_task
+from services.retainer_changes import end_review_task, sync_review_task
 from services.contract_service import ContractService
 
 router = APIRouter(prefix="/contracts", tags=["contracts"])
@@ -28,7 +28,9 @@ async def list_contracts(
     org_id: OrgId,
     client_id: Optional[uuid.UUID] = Query(None, description="Filter by client id"),
     opportunity_id: Optional[uuid.UUID] = Query(None, description="Filter by opportunity id"),
-    status: Optional[str] = Query(None, description="Filter by status: pending_signature, active, ..."),
+    status: Optional[str] = Query(
+        None, description="Filter by status: pending_signature, active, completed, terminated, expired, cancelled"
+    ),
     q: Optional[str] = Query(None, description="Contract number, customer or opportunity name contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
@@ -91,6 +93,73 @@ async def get_contract(
         contract_id=contract_id,
         org_id=org_id,
     )
+    response.headers["ETag"] = f'"{contract.version}"'
+    return contract
+
+
+@router.patch(
+    "/{contract_id}", response_model=ContractResponse,
+    dependencies=[CAN_WRITE],
+)
+async def correct_contract(
+    contract_id: uuid.UUID,
+    payload: ContractUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    delivery: Delivery,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> ContractResponse:
+    """
+    Correct the dates, payment terms or SLA tier before anything is invoiced (pending signature or
+    active). An active contract's planned payments are made again; refused while one is ready to bill.
+    The customer's PO number and date may be set or corrected even after invoicing.
+    """
+    contract = await ContractService.correct_contract(
+        session=session,
+        org_id=org_id,
+        contract_id=contract_id,
+        payload=payload,
+        if_match=if_match,
+        actor_user_id=actor.user_id,
+    )
+    await session.commit()
+    # A corrected start date moves the yearly review of an open-ended retainer (best effort).
+    await sync_review_task(delivery, session, await session.get(Contract, contract_id))
+    response.headers["ETag"] = f'"{contract.version}"'
+    return contract
+
+
+@router.post(
+    "/{contract_id}/cancel", response_model=ContractResponse,
+    dependencies=[CAN_WRITE],
+)
+async def cancel_contract(
+    contract_id: uuid.UUID,
+    payload: ContractCancel,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+    delivery: Delivery,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> ContractResponse:
+    """
+    Cancel a contract made by mistake: nothing invoiced and no project linked. Its unbilled payments
+    are cancelled and its quotation can be made into a contract again.
+    """
+    contract = await ContractService.cancel_contract(
+        session=session,
+        org_id=org_id,
+        contract_id=contract_id,
+        payload=payload,
+        if_match=if_match,
+        delivery=delivery,
+        actor_user_id=actor.user_id,
+    )
+    await session.commit()
+    await end_review_task(delivery, session, await session.get(Contract, contract_id))
     response.headers["ETag"] = f'"{contract.version}"'
     return contract
 

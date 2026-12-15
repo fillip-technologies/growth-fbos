@@ -43,7 +43,7 @@ def _response(row: Optional[DeliverySettings]) -> DeliverySettingsResponse:
     if row is None:
         return DeliverySettingsResponse(
             team_assignment_only=False, team_visibility=False, team_alerts=False, working_hours=False,
-            revenue_activities=False, maker_checker=False, rework_to_previous=False,
+            revenue_activities=False, billing_milestones=False, maker_checker=False, rework_to_previous=False,
             automatic_tasks=_auto_tasks_response(None),
             automatic_task_catalog=_catalog_items(),
             version=0,
@@ -54,6 +54,7 @@ def _response(row: Optional[DeliverySettings]) -> DeliverySettingsResponse:
         team_alerts=row.team_alerts,
         working_hours=row.working_hours,
         revenue_activities=row.revenue_activities,
+        billing_milestones=bool(row.billing_milestones),
         maker_checker=bool(row.maker_checker),
         rework_to_previous=bool(row.rework_to_previous),
         automatic_tasks=_auto_tasks_response(row.automatic_tasks),
@@ -93,6 +94,11 @@ async def revenue_activities(session: AsyncSession, org_id: uuid.UUID) -> bool:
     return row is not None and row.revenue_activities
 
 
+async def billing_milestones(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    row = await _settings_row(session, org_id)
+    return row is not None and bool(row.billing_milestones)
+
+
 async def maker_checker(session: AsyncSession, org_id: uuid.UUID) -> bool:
     row = await _settings_row(session, org_id)
     return row is not None and bool(row.maker_checker)
@@ -122,7 +128,8 @@ async def update_settings(
     if row is None:
         row = DeliverySettings(
             organization_id=org_id, team_assignment_only=False, team_visibility=False, team_alerts=False,
-            working_hours=False, revenue_activities=False, maker_checker=False, rework_to_previous=False,
+            working_hours=False, revenue_activities=False, billing_milestones=False, maker_checker=False,
+            rework_to_previous=False,
         )
         session.add(row)
     if data.team_assignment_only is not None:
@@ -135,6 +142,8 @@ async def update_settings(
         row.working_hours = data.working_hours
     if data.revenue_activities is not None:
         row.revenue_activities = data.revenue_activities
+    if data.billing_milestones is not None:
+        row.billing_milestones = data.billing_milestones
     if data.maker_checker is not None:
         row.maker_checker = data.maker_checker
     if data.rework_to_previous is not None:
@@ -171,6 +180,7 @@ async def initialize_new_organization(session: AsyncSession, org_id: uuid.UUID) 
         team_alerts=False,
         working_hours=False,
         revenue_activities=True,
+        billing_milestones=False,
         maker_checker=False,
         rework_to_previous=False,
     )

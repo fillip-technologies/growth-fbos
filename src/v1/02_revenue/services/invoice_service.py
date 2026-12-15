@@ -49,7 +49,7 @@ from models.invoice import Invoice, InvoiceLine
 from models.offering import Offering
 from models.receivables import InvoiceWriteOff
 from models.tax_registration import OrgTaxRegistration
-from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.invoice import (
     CreditNoteCreate,
     DebitNoteCreate,
@@ -60,6 +60,7 @@ from schemas.invoice import (
     InvoiceLineResponse,
     InvoiceResponse,
     InvoiceTotals,
+    InvoiceUpdate,
     WriteOffCreate,
 )
 from schemas.opportunity import ClientRef
@@ -86,6 +87,14 @@ from services.tax_service import (
 TAX_DOCUMENT = "invoice"  # DocumentTaxLine.document_type for every invoice doc_type
 CREDITABLE_STATUSES = ("issued", "partially_paid", "paid", "overdue")
 PROFORMA = "proforma"
+
+
+@dataclass(frozen=True)
+class CustomerPo:
+    """The customer's purchase order / work order a document bills against (B4)."""
+
+    number: Optional[str] = None
+    dated: Optional[date] = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +329,8 @@ def format_invoice_response(
         sent_at=invoice.sent_at,
         converted_to_id=invoice.converted_to_id,
         converted_from_id=invoice.converted_from_id,
+        customer_po_number=invoice.customer_po_number,
+        customer_po_date=invoice.customer_po_date,
     )
 
 
@@ -614,11 +625,37 @@ class InvoiceService:
             policies.require_schedule_line(settings, scheduled.first() is not None, schedule_line_given=False)
 
         offerings = await _offerings_for(session, org_id, (line.offering_id for line in payload.lines))
+        sent_po = payload.model_fields_set & CUSTOMER_PO_FIELDS
         return await create_draft(
             session, org_id, user_id, client, draft_lines_from_inputs(payload.lines, offerings),
             contract_id=payload.contract_id, due_date=payload.due_date, registration_id=payload.tax_registration_id,
             doc_type=payload.doc_type,
+            customer_po=CustomerPo(payload.customer_po_number, payload.customer_po_date) if sent_po else None,
         )
+
+    @staticmethod
+    async def update_draft(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        invoice_id: uuid.UUID,
+        payload: InvoiceUpdate,
+        if_match: Optional[str],
+    ) -> InvoiceResponse:
+        """Set or correct the customer's PO on a draft (a tax invoice or a proforma); fixed once it leaves draft."""
+        invoice = await _invoice_in_org(session, org_id, invoice_id)
+        _check_version(if_match, invoice.version)
+        if invoice.status != "draft":
+            raise InvalidStateTransitionError(invoice.status, "edit")
+        fields = payload.model_fields_set
+        changed = False
+        for field in CUSTOMER_PO_FIELDS & fields:
+            if getattr(payload, field) != getattr(invoice, field):
+                setattr(invoice, field, getattr(payload, field))
+                changed = True
+        if changed:
+            invoice.version += 1
+            await session.flush()
+        return await InvoiceService.get_invoice(session, invoice_id, org_id)
 
     @staticmethod
     async def get_invoice(session: AsyncSession, invoice_id: uuid.UUID, org_id: uuid.UUID) -> InvoiceResponse:
@@ -778,12 +815,16 @@ async def create_draft(
     doc_type: str = "tax_invoice",
     converted_from_id: Optional[uuid.UUID] = None,
     service_period: Optional[tuple[date, date]] = None,
+    customer_po: Optional[CustomerPo] = None,
 ) -> InvoiceResponse:
     """
     A draft tax invoice, taxed as of today (it is taxed again as of its issue date). A proforma
     is taxed the same way to show the customer, numbered now in its own series, and owes nothing.
+    Without `customer_po`, a contract's draft carries the contract's PO number and date.
     """
     require_billing_address(client, "invoicing them")
+    if customer_po is None:
+        customer_po = await _contract_po(session, org_id, contract_id)
     today = date.today()
     calculation = await calculate_document(
         session, org_id, client, [draft.spec for draft in drafted], today, "tax_invoice", currency, registration_id
@@ -794,6 +835,7 @@ async def create_draft(
         issued_by=user_id, schedule_line_id=schedule_line_id, converted_from_id=converted_from_id, version=1,
         service_period_start=service_period[0] if service_period else None,
         service_period_end=service_period[1] if service_period else None,
+        customer_po_number=customer_po.number, customer_po_date=customer_po.dated,
     )
     _write_header(invoice, calculation, client, today)
     invoice.balance_due = invoice.grand_total
@@ -808,6 +850,13 @@ async def create_draft(
     await replace_tax_lines(session, org_id, TAX_DOCUMENT, invoice.id, calculation.result)
     await session.flush()
     return format_invoice_response(invoice, client, lines, await load_tax_lines(session, TAX_DOCUMENT, [invoice.id]))
+
+
+async def _contract_po(session: AsyncSession, org_id: uuid.UUID, contract_id: Optional[uuid.UUID]) -> CustomerPo:
+    contract = await session.get(Contract, contract_id) if contract_id else None
+    if contract is None or contract.organization_id != org_id:
+        return CustomerPo()
+    return CustomerPo(contract.customer_po_number, contract.customer_po_date)
 
 
 async def _note_from_lines(
@@ -878,6 +927,7 @@ def _new_note(original: Invoice, doc_type: str, user_id: uuid.UUID, today: date)
         exchange_rate=original.exchange_rate, supplier_gstin=original.supplier_gstin, place_of_supply=original.place_of_supply,
         client_snapshot=original.client_snapshot, supplier_snapshot=original.supplier_snapshot, amount_settled=ZERO,
         balance_due=ZERO, issued_by=user_id, version=1,
+        customer_po_number=original.customer_po_number, customer_po_date=original.customer_po_date,
     )
 
 

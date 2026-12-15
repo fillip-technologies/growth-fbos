@@ -12,8 +12,11 @@ from models.client import Client
 from models.invoice import Invoice
 from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
+from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
 from schemas.subject_access import SubjectAccessResponse
+from services import notifications
 from services.activity_service import log_from_source
+from services.billing_schedule_service import BillingScheduleService
 from services.invoice_service import InvoiceService
 from services.revenue_rules import REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.subject_access_service import check_subject_access
@@ -57,6 +60,27 @@ async def log_activity_from_source(payload: InternalActivityCreate, session: Dat
         response.status_code = status.HTTP_200_OK
     await session.commit()
     return activity
+
+
+@router.post(
+    "/billing-milestones/reached",
+    response_model=BillingMilestoneReachedResponse,
+    summary="A project's billing milestone was reached: its payments are ready to bill (internal)",
+    description=(
+        "Delivery says a billing milestone of the contract's project was accepted (milestone_type milestone, "
+        "with its code), or the project was completed (on_completion). The contract's planned payments due on "
+        "that milestone (code matched trimmed, case-insensitive) or on completion become ready to bill, and "
+        "whoever may edit billing schedules is told. Ready, invoiced and cancelled payments are left alone, so "
+        "the same event again changes nothing. Answers the payments it changed (none is not an error)."
+    ),
+)
+async def billing_milestone_reached(
+    payload: BillingMilestoneReached, session: DatabaseSession, identity: Identity
+) -> BillingMilestoneReachedResponse:
+    lines = await BillingScheduleService.mark_milestone_reached(session, payload)
+    await session.commit()
+    await notifications.payments_ready_to_bill(session, identity, payload, lines)
+    return BillingMilestoneReachedResponse(data=lines)
 
 
 @router.get(

@@ -20,7 +20,7 @@ from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, Te
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, OrgUnit, Person
 from services.names import name_cache
-from services.revenue_client import CustomerRef, RevenueUnavailableError
+from services.revenue_client import CONTRACT_UNAVAILABLE, ContractRef, CustomerRef, RevenueUnavailableError
 from utils.timing import track_queries
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
@@ -175,12 +175,39 @@ def people() -> Iterator[FakePeopleDirectory]:
 
 
 class FakeRevenueDirectory:
-    """Stands in for revenue's /internal/clients/by-code and /internal/record-owner during delivery tests."""
+    """Stands in for revenue's /internal/clients/by-code, /internal/record-owner and the contract read
+    as the caller (/contracts/{id}) during delivery tests."""
 
     def __init__(self) -> None:
         self.customers: dict[str, CustomerRef] = {}
         self.owners: dict[tuple[str, uuid.UUID], uuid.UUID] = {}
         self.unavailable = False
+        # Contracts the caller may read; the ones they may not are simply absent.
+        self.contracts: dict[uuid.UUID, ContractRef] = {}
+        self.contract_calls: list[tuple[str, uuid.UUID, uuid.UUID]] = []
+
+    def add_contract(
+        self,
+        client_id: uuid.UUID,
+        status: str = "active",
+        contract_no: str = "CT-2026-0001",
+        deal_id: Optional[uuid.UUID] = None,
+        opportunity_id: Optional[uuid.UUID] = None,
+    ) -> ContractRef:
+        ref = ContractRef(
+            id=uuid.uuid4(), contract_no=contract_no, status=status, client_id=client_id,
+            deal_id=deal_id, opportunity_id=opportunity_id,
+        )
+        self.contracts[ref.id] = ref
+        return ref
+
+    async def contract(
+        self, authorization: str, organization_id: uuid.UUID, contract_id: uuid.UUID
+    ) -> Optional[ContractRef]:
+        self.contract_calls.append((authorization, organization_id, contract_id))
+        if self.unavailable:
+            raise RevenueUnavailableError(CONTRACT_UNAVAILABLE)
+        return self.contracts.get(contract_id)
 
     def add_customer(
         self, code: str, name: str = "Acme Ltd", status: str = "active", client_id: Optional[uuid.UUID] = None

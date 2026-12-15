@@ -1,9 +1,9 @@
 import uuid
 from datetime import date, datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from schemas.common import Money, PastDate
+from schemas.common import CustomerPoNumber, Money, PastDate
 from schemas.opportunity import ClientRef
 from schemas.tax import DeadlineInfo, LineTax, TaxAmount, WithholdingPreview
 
@@ -32,6 +32,25 @@ class InvoiceDraftCreate(BaseModel):
     due_date: Optional[date] = None
     lines: List[InvoiceLineInput] = Field(..., min_length=1)
     notes: Optional[str] = None
+    # The customer's purchase order / work order. Sending either field sets both (an omitted one is
+    # empty); sending neither copies the contract's.
+    customer_po_number: Optional[CustomerPoNumber] = None
+    customer_po_date: Optional[date] = None
+
+
+class InvoiceUpdate(BaseModel):
+    """What can change on a draft (B4): the customer's PO fields; `null` clears one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_po_number: Optional[CustomerPoNumber] = None
+    customer_po_date: Optional[date] = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "InvoiceUpdate":
+        if not self.model_fields_set:
+            raise ValueError("Send customer_po_number or customer_po_date")
+        return self
 
 
 class InvoiceIssue(BaseModel):
@@ -141,6 +160,8 @@ class InvoiceResponse(BaseModel):
     sent_at: Optional[datetime] = None
     converted_to_id: Optional[uuid.UUID] = None
     converted_from_id: Optional[uuid.UUID] = None
+    customer_po_number: Optional[str] = None
+    customer_po_date: Optional[date] = None
 
 
 class DownloadUrl(BaseModel):

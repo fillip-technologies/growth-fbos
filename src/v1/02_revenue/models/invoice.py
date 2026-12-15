@@ -94,6 +94,10 @@ class Invoice(Base):
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     converted_to_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     converted_from_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # The customer's purchase order / work order it bills against; a contract's invoices copy the
+    # contract's (migration `d6e7f8a9b0c2`).
+    customer_po_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    customer_po_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 

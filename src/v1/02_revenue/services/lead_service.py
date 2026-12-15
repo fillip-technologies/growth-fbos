@@ -12,6 +12,7 @@ from exceptions import (
     LeadAlreadyClaimedError,
     LeadAssigneeNotAllowedError,
     LeadCallRequiredError,
+    LeadDetailsFrozenError,
     LeadNotClaimedError,
     LeadNotFoundError,
     LeadReopenNotAllowedError,
@@ -32,6 +33,7 @@ from permissions import LEAD_ASSIGN, LEAD_WRITE
 from schemas.activity import ActivityResponse
 from schemas.common import PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.lead import (
+    LEAD_DETAIL_FIELDS,
     CampaignRef,
     LeadBulkAssign,
     LeadCallCreate,
@@ -59,6 +61,8 @@ LEAD_SUBJECT = "commercial.lead"
 # Statuses a lead is still being worked in; converted and disqualified are closed.
 OPEN_STATUSES = ("new", "contacted", "qualified")
 OPEN_OPPORTUNITY = ("qualification", "proposal", "negotiation", "open")
+# From here on the lead's contact lives on its customer, so the lead's own details stay as they were.
+DETAILS_FROZEN_STATUSES = ("qualified", "converted")
 
 
 def now_utc() -> datetime:
@@ -157,6 +161,7 @@ def record_event(
     to_status: Optional[str] = None,
     note: Optional[str] = None,
     occurred_at: Optional[datetime] = None,
+    changes: Optional[dict] = None,
 ) -> None:
     """One line of the lead's history; the caller flushes."""
     session.add(
@@ -171,6 +176,7 @@ def record_event(
             from_status=from_status,
             to_status=to_status,
             note=note,
+            changes=changes,
         )
     )
 
@@ -196,6 +202,25 @@ def _ensure_can_work(actor: Actor, lead: Lead) -> None:
     if actor.has(LEAD_ASSIGN) or lead.owner_user_id == actor.user_id:
         return
     raise NotLeadOwnerError()
+
+
+def _detail_text(value: object) -> Optional[str]:
+    return None if value is None else str(value)
+
+
+def _corrected_details(lead: Lead, payload: LeadUpdate) -> dict[str, dict[str, Optional[str]]]:
+    """The details the update changes, {field: {"from": old, "to": new}}; blank text counts as none."""
+    changes: dict[str, dict[str, Optional[str]]] = {}
+    for field in LEAD_DETAIL_FIELDS:
+        if field not in payload.model_fields_set:
+            continue
+        new = getattr(payload, field)
+        if isinstance(new, str):
+            new = new or None
+        old = getattr(lead, field)
+        if old != new:
+            changes[field] = {"from": _detail_text(old), "to": _detail_text(new)}
+    return changes
 
 
 def _ensure_claimed_and_workable(actor: Actor, lead: Lead) -> None:
@@ -458,11 +483,23 @@ class LeadService:
         if_match: Optional[str] = None,
         actor: Optional[Actor] = None,
     ) -> LeadResponse:
-        """A claimed lead's details are changed by whoever handles it, or a sales manager."""
+        """
+        A claimed lead's details are changed by whoever handles it, or a sales manager. Its
+        contact, company, business line and source only until it is qualified; each save that
+        corrects any of them writes one `details_changed` event with the old and new values.
+        """
         lead = await _lead_in_org(session, org_id, lead_id)
         _check_version(lead, if_match)
         if actor is not None and lead.owner_user_id is not None:
             _ensure_can_work(actor, lead)
+
+        corrected = _corrected_details(lead, payload)
+        if corrected and lead.status in DETAILS_FROZEN_STATUSES:
+            raise LeadDetailsFrozenError(lead.status)
+        for field, change in corrected.items():
+            setattr(lead, field, payload.vertical_id if field == "vertical_id" else change["to"])
+        if corrected:
+            record_event(session, lead, "details_changed", actor.user_id if actor else None, changes=corrected)
 
         if "campaign_id" in payload.model_fields_set:
             if payload.campaign_id is not None:
@@ -956,6 +993,7 @@ class LeadService:
                 from_status=row.from_status,
                 to_status=row.to_status,
                 note=row.note,
+                changes=row.changes,
             )
             for row in rows
         ]

@@ -39,6 +39,7 @@ class DeliverySettingsResponse(BaseModel):
     team_alerts: bool
     working_hours: bool
     revenue_activities: bool
+    billing_milestones: bool = False
     maker_checker: bool = False
     rework_to_previous: bool = False
     automatic_tasks: dict[str, AutomaticTaskRuleConfig] = Field(default_factory=dict)
@@ -57,6 +58,7 @@ class DeliverySettingsUpdate(BaseModel):
     team_alerts: Optional[bool] = None
     working_hours: Optional[bool] = None
     revenue_activities: Optional[bool] = None
+    billing_milestones: Optional[bool] = None
     maker_checker: Optional[bool] = None
     rework_to_previous: Optional[bool] = None
     automatic_tasks: Optional[dict[str, AutomaticTaskRulePatch]] = None

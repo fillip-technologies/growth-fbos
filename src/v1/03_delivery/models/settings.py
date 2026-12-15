@@ -42,6 +42,10 @@ class DeliverySettings(Base):
     # is logged on its activity timeline in revenue (services/revenue_activities.py). Off: people
     # log them there by hand. Added by the migration `f1b6d4a8c2e7`.
     revenue_activities: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # A billing milestone accepted in a project made from a contract, or such a project completed,
+    # marks the contract's matching payment ready to bill in revenue (services/billing_milestones.py).
+    # Off: someone marks it reached on the billing schedule. Added by the migration `c9d0e1f2a3b9`.
+    billing_milestones: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Review rules (services/maker_checker.py, B1): nobody checks work they did (named
     # reviewer, team lead, manager or anyone allowed to review alike), a team task's reviewer
     # can't be its assignee, and a team task with a named reviewer always goes to them. Off:
