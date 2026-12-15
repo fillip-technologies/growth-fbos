@@ -3,6 +3,7 @@
 from datetime import date, datetime, timezone
 import uuid
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +26,9 @@ from models.workflow_instance import StageRun, WorkflowInstance
 from models.workflow_stage import Stage
 import permissions
 from schemas.deletion import ImpactRow
+from main import app
 from services.audit_client import audit_client
+from services.subject_cleanup_client import SubjectCleanupClient
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_permissions import client_as  # noqa: F811 — pytest fixture
 
@@ -467,3 +470,22 @@ async def test_project_delete_non_admin_403(client_as, db_session):  # noqa: F81
     assert del_res.status_code == 403
     assert del_res.json()["detail"]["code"] == "CLIENT_ADMIN_REQUIRED"
     assert (await db_session.get(WorkUnit, own_ids["root"])) is not None
+
+
+async def test_project_delete_fails_closed_when_revenue_is_not_configured(async_client, db_session):
+    """Without Revenue nobody can say the project has no invoices, so nothing is deleted."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(204 if request.method == "DELETE" else 200, json={"deletes": [], "unlinks": []})
+
+    ids = await _seed_project_graph(db_session)
+    app.state.subject_cleanup_client = SubjectCleanupClient(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        {"control": "http://control/api/control/v1", "revenue": ""},
+        "token",
+    )
+
+    res = await async_client.delete(f"{BASE}/work-units/{ids['root']}")
+
+    assert res.status_code == 503
+    assert res.json()["detail"]["code"] == "DELETE_INCOMPLETE"
+    assert (await db_session.get(WorkUnit, ids["root"])) is not None

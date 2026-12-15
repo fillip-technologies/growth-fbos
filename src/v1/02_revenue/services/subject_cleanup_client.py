@@ -80,8 +80,13 @@ class SubjectCleanupClient:
         services: Optional[Sequence[str]] = None,
     ) -> CleanupImpact:
         targets = self._targets(services)
-        if not targets or not subjects:
+        # A service asked for by name but not configured can't be asked, so its count is unknown:
+        # callers that must hear from it (a project's invoices in Revenue) then fail closed.
+        not_configured = [name for name in services or () if name not in self._service_urls]
+        if not subjects:
             return CleanupImpact()
+        if not targets:
+            return CleanupImpact(unavailable_services=not_configured)
 
         semaphore = asyncio.Semaphore(10)
 
@@ -124,7 +129,7 @@ class SubjectCleanupClient:
         unlinks_map: dict[tuple[str, str], int] = {}
         svc_deletes: dict[str, dict[tuple[str, str], int]] = {}
         svc_unlinks: dict[str, dict[tuple[str, str], int]] = {}
-        unavailable: list[str] = []
+        unavailable: list[str] = list(not_configured)
 
         for service_name, parsed in results:
             if parsed is None:
