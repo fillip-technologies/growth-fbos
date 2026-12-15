@@ -34,6 +34,27 @@ class ApprovalsUnavailableError(PeopleServiceError):
         )
 
 
+class DocumentsUnavailableError(PeopleServiceError):
+    """503: the documents store could not be reached, so the file can't be fetched now."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DOCUMENTS_UNAVAILABLE",
+            "Files could not be reached right now. Try again shortly.",
+        )
+
+
+class PhotoNotFoundError(HTTPException):
+    """404: the employee file has no usable photograph (none uploaded, or it was rejected)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "PHOTO_NOT_FOUND", "message": "No photograph is on this employee file yet.", "status": 404},
+        )
+
+
 class AuthenticationRequiredError(HTTPException):
     def __init__(self) -> None:
         super().__init__(

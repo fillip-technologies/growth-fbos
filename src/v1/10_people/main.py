@@ -16,6 +16,7 @@ from database.base import Base
 from database.session import dispose_engine, engine
 from router import router
 from services.control_client import ControlClient
+from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
 from services.audit_client import audit_client
 from services.notification_client import notification_client
@@ -40,9 +41,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
     ) as insight_http, httpx.AsyncClient(
         base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
-    ) as delivery_http:
+    ) as delivery_http, httpx.AsyncClient(
+        base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
+    ) as documents_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
+        app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         if settings.notifications_enabled:
             notification_client.start(communication_http, settings.internal_service_token)
         if settings.audit_enabled:

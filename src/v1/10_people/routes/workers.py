@@ -7,6 +7,7 @@ from dependencies import (
     CurrentActor,
     DatabaseSession,
     OrgId,
+    get_documents_client,
     get_identity_client,
     require_any_permission,
     require_permission,
@@ -32,7 +33,8 @@ import services.payroll_service as payroll
 import services.worker_documents as worker_docs
 from exceptions import WorkerNotFoundError
 from schemas.payroll import PayslipResponse, SalaryStructureResponse
-from schemas.worker_documents import BankAccountResponse, OnboardingResponse
+from schemas.worker_documents import BankAccountResponse, OnboardingResponse, PhotoLinkResponse
+from services.documents_client import DocumentsClient
 from sqlalchemy import select
 from models.worker import Worker
 from services.access_scope import NOBODY, worker_in_scope, worker_scope
@@ -191,6 +193,19 @@ async def get_my_worker(session: DatabaseSession, actor: CurrentActor):
 async def get_my_onboarding(session: DatabaseSession, actor: CurrentActor):
     """The caller's own document checklist; ID numbers stay masked unless they hold the usual rights."""
     return await worker_docs.get_onboarding(session, actor, await _own_worker_id(session, actor))
+
+
+@router.get("/me/photo", response_model=PhotoLinkResponse)
+async def get_my_photo(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    documents: Annotated[DocumentsClient, Depends(get_documents_client)],
+):
+    """
+    A 60-second link to the caller's own Photograph from their employee file, for their ID card.
+    404 PHOTO_NOT_FOUND when there is none (or it was rejected); no permission needed.
+    """
+    return await worker_docs.own_photo_link(session, actor, await _own_worker_id(session, actor), documents)
 
 
 @router.get("/me/bank-accounts", response_model=list[BankAccountResponse])

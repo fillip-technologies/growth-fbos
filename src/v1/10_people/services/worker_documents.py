@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import permissions
-from exceptions import ConflictError, ValidationFailedError, WorkerDocumentNotFoundError, WorkerNotFoundError
+from exceptions import ConflictError, PhotoNotFoundError, ValidationFailedError, WorkerDocumentNotFoundError, WorkerNotFoundError
 from models.worker import (
     OnboardingRequirement,
     SensitiveAccessLog,
@@ -33,6 +33,7 @@ from services.document_catalog import (
     normalize_number,
 )
 from services.identity_client import Actor
+from services.documents_client import DocumentsClient, FileLink
 from services.audit_client import stage as audit_stage
 
 PENDING, UPLOADED, VERIFIED, REJECTED = "pending", "uploaded", "verified", "rejected"
@@ -288,3 +289,23 @@ async def get_onboarding(session: AsyncSession, actor: Actor, worker_id: uuid.UU
         "required_done": done,
         "complete": done == len(required_items),
     }
+
+
+PHOTO_TYPE = "photo"
+
+
+async def own_photo_link(
+    session: AsyncSession, actor: Actor, worker_id: uuid.UUID, documents: DocumentsClient
+) -> FileLink:
+    """
+    A short-lived link to the caller's own Photograph (the passport photo HR keeps on their file),
+    for their ID card. Only this one file is handed out; the rest of the file stays HR's. A rejected
+    photo is not shown.
+    """
+    row = await _find(session, actor.organization_id, worker_id, PHOTO_TYPE)
+    if row is None or row.document_id is None or row.status == "rejected":
+        raise PhotoNotFoundError()
+    link = await documents.employee_file_link(actor.organization_id, worker_id, row.document_id, actor.user_id)
+    if link is None:
+        raise PhotoNotFoundError()
+    return link

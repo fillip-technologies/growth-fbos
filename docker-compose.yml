@@ -264,6 +264,8 @@ services:
     environment:
       # Service-to-service URL inside the compose network (overrides the .env's localhost default)
       IDENTITY_SERVICE_URL: http://identity:8000
+      # Employees' own photo for their ID card (GET /workers/me/photo)
+      DOCUMENTS_SERVICE_URL: http://documents:8000
     depends_on:
       db:
         condition: service_healthy

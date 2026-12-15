@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from dependencies import CurrentCaller, DatabaseSession, verify_internal_caller
-from schemas.document import DocumentResponse, LinkCopyCreate, LinkCopyResult, ServiceStoredFileCreate, StoredFileCreate, SubjectDocumentsResponse
+from schemas.document import DocumentResponse, DownloadUrlResponse, LinkCopyCreate, LinkCopyResult, ServiceStoredFileCreate, StoredFileCreate, SubjectDocumentsResponse
 from services.document_service import document_service
 from services import subject_cleanup
 from services.subject_documents import subject_documents
@@ -63,6 +63,35 @@ async def store_file(data: StoredFileCreate, session: DatabaseSession, caller: C
 )
 async def store_service_file(data: ServiceStoredFileCreate, session: DatabaseSession) -> DocumentResponse:
     return await upload_service.store_service_file(session=session, data=data)
+
+
+@router.get(
+    "/service-documents/{document_id}/download",
+    response_model=DownloadUrlResponse,
+    summary="A download link for a record's file, for the service that owns the record (internal)",
+    description=(
+        "For a service that has already decided the user may see one file of its own record, e.g. "
+        "People giving an employee their own photo. Internal token only; the document must be linked "
+        "to `subject_type` / `subject_id` in `organization_id`, else 404. The current version's link "
+        "is valid for 60 seconds and the download is logged under `user_id`."
+    ),
+)
+async def get_service_download_url(
+    document_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(..., description="The organization the record belongs to"),
+    subject_type: str = Query(..., description="The record the file is linked to, e.g. people.employee"),
+    subject_id: uuid.UUID = Query(..., description="That record's id"),
+    user_id: uuid.UUID = Query(..., description="The person the link is for (written to the access log)"),
+) -> DownloadUrlResponse:
+    return await document_service.get_service_download_url(
+        session=session,
+        organization_id=organization_id,
+        document_id=document_id,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        actor_user_id=user_id,
+    )
 
 
 @router.get(

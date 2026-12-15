@@ -126,3 +126,44 @@ async def test_stored_report_file_readable_by_runner_and_report_reader_only(
     caller_control.act_as(outsider_id, permissions=("document.read",))
     assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}")).status_code == 404
     assert (await async_client.get(f"/api/documents/v1/documents/{doc_id}/versions/1/download")).status_code == 404
+
+
+async def test_service_download_link_only_for_a_file_of_the_named_record(db_session: AsyncSession, monkeypatch):
+    """GET /internal/service-documents/{id}/download: People hands an employee their own photo."""
+
+    async def override_get_db():
+        yield db_session
+
+    monkeypatch.setattr(settings, "internal_service_token", "svc-secret")
+    app.dependency_overrides[get_db_session] = override_get_db
+    token = {"X-FBOS-Internal-Token": "svc-secret"}
+    try:
+        worker_id = uuid.uuid4()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            stored = await client.post(
+                SERVICE_STORE,
+                json=_payload(worker_id, file_name="photo.png", mime_type="image/png", title="Photograph",
+                              subject={"type": "people.employee", "id": str(worker_id)}),
+                headers=token,
+            )
+            assert stored.status_code == 201, stored.json()
+            doc_id = stored.json()["id"]
+            download = f"{SERVICE_STORE}/{doc_id}/download"
+            params = {
+                "organization_id": str(TEST_ORG_ID), "subject_type": "people.employee",
+                "subject_id": str(worker_id), "user_id": str(TEST_USER_ID),
+            }
+
+            assert (await client.get(download, params=params)).status_code == 403  # no internal token
+
+            ok = await client.get(download, params=params, headers=token)
+            assert ok.status_code == 200, ok.json()
+            assert ok.json()["url"] and ok.json()["file_name"] == "photo.png"
+
+            # Another record, or another organization, never gets the file.
+            other = params | {"subject_id": str(uuid.uuid4())}
+            assert (await client.get(download, params=other, headers=token)).status_code == 404
+            other_org = params | {"organization_id": str(uuid.uuid4())}
+            assert (await client.get(download, params=other_org, headers=token)).status_code == 404
+    finally:
+        app.dependency_overrides.clear()
