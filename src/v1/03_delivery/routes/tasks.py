@@ -8,11 +8,13 @@ import permissions
 import services.performance as performance
 import services.task_activity as task_activity
 import services.stats as stats
+import services.task_deletion as task_deletion
 import services.tasks as service
 from services.project_categories import prefetch_category_context
 from services.stage_board import stage_board
 from services.views import task_view
 from dependencies import (
+    CLIENT_ADMIN,
     CurrentActor,
     DatabaseSession,
     NameUsers,
@@ -20,12 +22,14 @@ from dependencies import (
     People,
     PeopleHr,
     Revenue,
+    SubjectCleanup,
     UserId,
     require_any_permission,
     require_permission,
 )
 from exceptions import ValidationFailedError
 from schemas.common import PageMeta, PageResponse
+from schemas.deletion import DeletionImpact
 from schemas.performance import TaskPerformance, TeamAverage
 from schemas.task_activity import ActivityItem
 from schemas.stats import TaskStats, TimeSummary
@@ -389,6 +393,29 @@ async def get_task(
     task = await service.get_task(session, org_id, task_id)
     response.headers["ETag"] = f'"{task.version}"'
     return await names(task)
+
+
+@router.get("/tasks/{task_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_task_deletion_impact(
+    task_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    cleanup: SubjectCleanup,
+) -> DeletionImpact:
+    """Preview everything deleted or unlinked if this task is permanently deleted (client admin only)."""
+    return await task_deletion.task_deletion_impact(session, org_id, task_id, cleanup)
+
+
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_task(
+    task_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    cleanup: SubjectCleanup,
+) -> Response:
+    """Permanently delete a task and its sub-tasks, review tasks and linked records (client admin only)."""
+    await task_deletion.delete_task(session, actor, task_id, cleanup)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # CAN_READ: the assignee may fill in their own task; services.tasks.update_task checks the rest.
