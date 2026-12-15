@@ -9,8 +9,9 @@ import services.stats as stats
 import services.template_installs as installs
 import services.work_units as service
 from services.project_categories import prefetch_category_context
+from services.revenue_client import CONTRACT_UNAVAILABLE, RevenueUnavailableError
 from services.views import project_view
-from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, NameUsers, OrgId, People, Revenue, UserId, require_permission
 from exceptions import WorkBudgetsMovedError
 from schemas.common import PageResponse
 from schemas.stats import ProjectStats
@@ -41,6 +42,7 @@ from schemas.work_units import (
     WorkTemplateVersionResponse,
     WorkPackageResponse,
     WorkUnitCategoryAttributesUpdate,
+    WorkUnitContractLink,
     WorkUnitCreate,
     WorkUnitResponse,
     WorkUnitStatusChange,
@@ -257,6 +259,35 @@ async def update_work_unit(
     await session.commit()
     response.headers["ETag"] = f'"{work_unit.version}"'
     return await names(work_unit)
+
+
+@router.put("/work-units/{work_unit_id}/contract", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
+async def link_work_unit_contract(
+    names: NameUsers,
+    work_unit_id: uuid.UUID,
+    payload: WorkUnitContractLink,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    revenue: Revenue,
+    response: Response,
+    authorization: str = Header(...),
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> WorkUnitResponse:
+    """
+    Link a project made without its contract to it, once: the project and its workstreams then
+    deliver that contract, as if made from it. The contract is read as the caller, so someone who
+    may not see it can't link it; it must be the project's customer's, waiting for signature or
+    running, and no other project's.
+    """
+    work_unit = await service.project_to_link(session, org_id, work_unit_id, if_match)
+    if revenue is None:
+        raise RevenueUnavailableError(CONTRACT_UNAVAILABLE)
+    contract = await revenue.contract(authorization, org_id, payload.contract_id)
+    linked = await service.link_contract(session, org_id, work_unit, payload, contract, actor_user_id=actor.user_id)
+    await session.commit()
+    response.headers["ETag"] = f'"{linked.version}"'
+    return await names(linked)
 
 
 @router.patch(

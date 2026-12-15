@@ -166,6 +166,14 @@ class WorkUnitUpdate(BaseModel):
     partner_organization_id: Optional[uuid.UUID] = None
 
 
+class WorkUnitContractLink(BaseModel):
+    """The contract a project delivers, for a project made without one (B1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contract_id: uuid.UUID
+
+
 class WorkUnitCategoryAttributesUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

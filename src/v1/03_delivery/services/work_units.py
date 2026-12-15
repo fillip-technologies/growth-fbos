@@ -34,11 +34,16 @@ from exceptions import (
     BuiltInReadOnlyError,
     ChangeRequestNotFoundError,
     ClientRequiredError,
+    ContractAlreadyHasProjectError,
+    ContractCustomerMismatchError,
+    ContractNotFoundError,
+    ContractNotLinkableError,
     DuplicateCodeError,
     InvalidStateTransitionError,
     MilestoneNotFoundError,
     PhaseNotFoundError,
     PreconditionRequiredError,
+    ProjectAlreadyHasContractError,
     RiskNotFoundError,
     TaskTypeNotFoundError,
     TemplateInvalidError,
@@ -52,6 +57,7 @@ from exceptions import (
     WorkUnitHasOpenItemsError,
     WorkUnitNotFoundError,
     WorkUnitTypeNotFoundError,
+    WorkstreamFollowsProjectError,
 )
 from models.control_register import ChangeRequest, Closure, Risk
 from models.delivery import Deliverable, Milestone, Phase, WorkPackage
@@ -93,6 +99,7 @@ from schemas.work_units import (
     WorkTemplateVersionResponse,
     WorkPackageResponse,
     WorkUnitCategoryAttributesUpdate,
+    WorkUnitContractLink,
     WorkUnitCreate,
     WorkUnitRef,
     WorkUnitResponse,
@@ -110,6 +117,7 @@ from services.pagination import paginate
 from services.period_summary import list_periods
 from services.periods import attach_waiting_tasks, period_for, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
+from services.revenue_client import ContractRef
 from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
 
@@ -1025,6 +1033,85 @@ async def update_work_unit(
             actor_user_id=actor_user_id,
             create_missing=False,
         )
+    return await _work_unit_response(session, work_unit)
+
+
+# A contract can be linked while it waits for its signature or runs (B1).
+LINKABLE_CONTRACT_STATUSES = ("pending_signature", "active")
+
+
+async def project_to_link(
+    session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID, if_match: Optional[str]
+) -> WorkUnit:
+    """The project about to be linked to its contract, checked before revenue is asked about the
+    contract: a project (not a workstream) without one, at the version the caller saw."""
+    work_unit = await _get_work_unit(session, org_id, work_unit_id)
+    _check_if_match(if_match, work_unit.version)
+    if work_unit.parent_work_unit_id is not None:
+        raise WorkstreamFollowsProjectError(work_unit.parent_work_unit_id)
+    if work_unit.contract_id is not None:
+        raise ProjectAlreadyHasContractError(work_unit.contract_id)
+    return work_unit
+
+
+async def link_contract(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    work_unit: WorkUnit,
+    data: WorkUnitContractLink,
+    contract: Optional[ContractRef],
+    *,
+    actor_user_id: Optional[uuid.UUID] = None,
+) -> WorkUnitResponse:
+    """
+    Link a project made without its contract (from the customer page, Projects or an import) to
+    it, as a project made from the contract is: the project and its workstreams carry the
+    contract and its sale. `contract` is revenue's answer read as the caller; None when they may
+    not see it. Repeating work and monthly progress find the project by its contract, so nothing
+    else is started here.
+    """
+    if contract is None or contract.id != data.contract_id:
+        raise ContractNotFoundError()
+    if work_unit.client_id != contract.client_id:
+        raise ContractCustomerMismatchError()
+    if contract.status not in LINKABLE_CONTRACT_STATUSES:
+        raise ContractNotLinkableError(contract.status)
+    # Checked here, not by the database: workstreams share their project's contract_id, so it can't
+    # be unique. Two links of the same contract at the same moment could both pass.
+    other = (
+        await session.execute(
+            select(WorkUnit.id, WorkUnit.code).where(
+                WorkUnit.organization_id == org_id,
+                WorkUnit.contract_id == contract.id,
+                WorkUnit.parent_work_unit_id.is_(None),
+                WorkUnit.id != work_unit.id,
+            ).limit(1)
+        )
+    ).first()
+    if other is not None:
+        raise ContractAlreadyHasProjectError(other.id, other.code)
+
+    # The sale as the website names it (an opportunity's deal, else the opportunity); a sale the
+    # project was given when it was made is kept.
+    deal_id = contract.deal_id or contract.opportunity_id
+    workstreams = (
+        await session.execute(
+            select(WorkUnit).where(WorkUnit.organization_id == org_id, WorkUnit.parent_work_unit_id == work_unit.id)
+        )
+    ).scalars().all()
+    now = datetime.now(timezone.utc)
+    for unit in (work_unit, *workstreams):
+        unit.contract_id = contract.id
+        unit.deal_id = unit.deal_id or deal_id
+        unit.updated_at = now
+        unit.version += 1
+    session.add(
+        StatusHistory(
+            work_unit_id=work_unit.id, from_status=work_unit.status, to_status=work_unit.status,
+            changed_by=actor_user_id, reason=f"Linked to contract {contract.contract_no}",
+        )
+    )
+    await session.flush()
     return await _work_unit_response(session, work_unit)
 
 
