@@ -63,6 +63,7 @@ from models.control_register import ChangeRequest, Closure, Risk
 from models.delivery import Deliverable, Milestone, Phase, WorkPackage
 from models.financial import WorkBudget
 from models.task import Task
+from models.task_tracking import TaskReview, TimeEntry
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod
 from services.project_categories import (
     PrefetchedCategoryContext,
@@ -81,6 +82,7 @@ from schemas.work_units import (
     DeliverableResponse,
     MemberResponse,
     MembersReplace,
+    TeamMemberResponse,
     MilestoneAccept,
     MilestoneCreate,
     MilestoneReject,
@@ -119,7 +121,7 @@ from services.period_summary import list_periods
 from services.periods import attach_waiting_tasks, period_for, require_no_missed_tasks
 from services.refs import client_ref, unit_ref, user_ref, vertical_ref
 from services.revenue_client import ContractRef
-from services.tasks import PROJECT_ENDS_RULES, end_project_rules, own_tasks, task_type_by_code
+from services.tasks import PROJECT_ENDS_RULES, WORK_UNIT_SUBJECT, end_project_rules, own_tasks, task_type_by_code
 from schemas.template_structure import TemplateStructure, is_structure_v2
 
 logger = logging.getLogger(__name__)
@@ -1845,6 +1847,127 @@ async def list_members(session: AsyncSession, org_id: uuid.UUID, work_unit_id: u
         )
         for m in members.scalars().all()
     ]
+
+
+def project_tasks(org_id: uuid.UUID, work_unit: WorkUnit) -> ColumnElement[bool]:
+    """The tasks linked to a project, by the rule of its Tasks tab (GET /tasks?work_unit_id=): linked
+    to it, or for a top-level project also to one of its workstreams (include_workstreams)."""
+    ids = [work_unit.id]
+    units = (
+        select(WorkUnit.id).where(WorkUnit.organization_id == org_id, WorkUnit.parent_work_unit_id == work_unit.id)
+        if work_unit.parent_work_unit_id is None
+        else None
+    )
+
+    def linked(column) -> ColumnElement[bool]:
+        return or_(column.in_(ids), column.in_(units)) if units is not None else column.in_(ids)
+
+    return and_(
+        Task.organization_id == org_id,
+        or_(linked(Task.work_unit_id), and_(Task.subject_type == WORK_UNIT_SUBJECT, linked(Task.subject_id))),
+    )
+
+
+async def list_team(session: AsyncSession, org_id: uuid.UUID, work_unit_id: uuid.UUID) -> list[TeamMemberResponse]:
+    """The project's team, worked out when asked: its manager, the people added by hand, and everyone
+    with a task of the project (assigned to them, or time logged on it), each with what they did in
+    it. The tasks are the ones its Tasks tab lists, its workstreams' included for a top-level
+    project. Nothing is stored, so moving a task to someone else moves them on the team too."""
+    work_unit = await _get_work_unit(session, org_id, work_unit_id)
+    today = date.today()
+    now = datetime.now(timezone.utc)
+    counted = and_(project_tasks(org_id, work_unit), Task.status != "cancelled")
+    rows: dict[uuid.UUID, TeamMemberResponse] = {}
+
+    def row(user_id: uuid.UUID) -> TeamMemberResponse:
+        if user_id not in rows:
+            rows[user_id] = TeamMemberResponse(user=user_ref(user_id), sources=[])
+        return rows[user_id]
+
+    def add_source(member: TeamMemberResponse, source: str) -> None:
+        if source not in member.sources:
+            member.sources.append(source)
+
+    def touch(member: TeamMemberResponse, when: Optional[datetime]) -> None:
+        if when is None:
+            return
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)  # SQLite drops the zone
+        if member.last_active_at is None or when > member.last_active_at:
+            member.last_active_at = when
+
+    if work_unit.manager_user_id is not None:
+        add_source(row(work_unit.manager_user_id), "manager")
+
+    manual = await session.execute(
+        select(WorkUnitMember)
+        .where(
+            WorkUnitMember.work_unit_id == work_unit_id,
+            or_(WorkUnitMember.valid_to.is_(None), WorkUnitMember.valid_to >= today),
+        )
+        .order_by(WorkUnitMember.valid_from)
+    )
+    for m in manual.scalars().all():
+        member = row(m.user_id)
+        add_source(member, "manual")
+        member.member_role = m.member_role
+        member.allocation_pct = float(m.allocation_pct)
+        member.valid_from = m.valid_from
+
+    done = Task.status == "done"
+    late = and_(Task.status != "done", Task.due_at.is_not(None), Task.due_at < now)
+    task_rows = await session.execute(
+        select(
+            Task.assignee_user_id,
+            func.count(),
+            func.sum(case((done, 1), else_=0)),
+            func.sum(case((late, 1), else_=0)),
+            func.max(Task.updated_at),
+        )
+        .where(counted, Task.assignee_user_id.is_not(None))
+        .group_by(Task.assignee_user_id)
+    )
+    for user_id, total, done_count, late_count, last in task_rows.all():
+        member = row(user_id)
+        add_source(member, "tasks")
+        member.tasks_total = int(total or 0)
+        member.tasks_done = int(done_count or 0)
+        member.tasks_open = member.tasks_total - member.tasks_done
+        member.tasks_late = int(late_count or 0)
+        touch(member, last)
+
+    time_rows = await session.execute(
+        select(TimeEntry.user_id, func.sum(TimeEntry.minutes), func.max(TimeEntry.created_at))
+        .join(Task, Task.id == TimeEntry.task_id)
+        .where(counted, TimeEntry.organization_id == org_id)
+        .group_by(TimeEntry.user_id)
+    )
+    for user_id, minutes, last in time_rows.all():
+        member = row(user_id)
+        add_source(member, "tasks")
+        member.logged_minutes = int(minutes or 0)
+        touch(member, last)
+
+    # Reviews add to what someone did, but checking work alone doesn't put them on the team.
+    review_rows = (
+        await session.execute(
+            select(TaskReview.reviewer_id, func.count(), func.max(TaskReview.reviewed_at))
+            .join(Task, Task.id == TaskReview.task_id)
+            .where(counted, TaskReview.reviewer_id.in_(list(rows)))
+            .group_by(TaskReview.reviewer_id)
+        )
+        if rows
+        else None
+    )
+    for user_id, count, last in review_rows.all() if review_rows is not None else []:
+        member = rows[user_id]
+        member.reviews_done = int(count or 0)
+        touch(member, last)
+
+    order = {"manager": 0, "manual": 1, "tasks": 2}
+    return sorted(
+        rows.values(),
+        key=lambda m: (min(order[s] for s in m.sources), -m.tasks_total, -m.logged_minutes, str(m.user.id)),
+    )
 
 
 async def replace_members(

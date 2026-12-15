@@ -37,6 +37,7 @@ from schemas.work_units import (
     ChangeRequestResponse,
     MemberResponse,
     MembersReplace,
+    TeamMemberResponse,
     MilestoneAccept,
     MilestoneCreate,
     MilestoneReject,
@@ -654,6 +655,13 @@ async def list_template_versions(
 async def list_members(names: NameUsers, work_unit_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> list[MemberResponse]:
     """The work unit's team."""
     return await names(await service.list_members(session, org_id, work_unit_id))
+
+
+@router.get("/work-units/{work_unit_id}/team", response_model=list[TeamMemberResponse], dependencies=[CAN_READ, IN_VIEW])
+async def list_team(names: NameUsers, work_unit_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> list[TeamMemberResponse]:
+    """The project's team: its manager, people added by hand, and everyone with a task of the
+    project, each with what they did in it (tasks, hours, reviews)."""
+    return await names(await service.list_team(session, org_id, work_unit_id))
 
 
 @router.post(

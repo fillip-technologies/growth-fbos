@@ -535,5 +535,28 @@ class MemberResponse(BaseModel):
     valid_to: Optional[date] = None
 
 
+TeamSource = Literal["manager", "manual", "tasks"]
+
+
+class TeamMemberResponse(BaseModel):
+    """One person on a project's team and what they did in it. Someone is on the team because they
+    manage the project, were added by hand, or have a task of the project (assigned to them, or time
+    logged on it). The counts cover only tasks linked to this project; cancelled tasks don't count."""
+
+    user: UserRef
+    sources: list[TeamSource]
+    # Set only for people added by hand.
+    member_role: Optional[str] = None
+    allocation_pct: Optional[float] = None
+    valid_from: Optional[date] = None
+    tasks_total: int = 0
+    tasks_done: int = 0
+    tasks_open: int = 0
+    tasks_late: int = 0
+    logged_minutes: int = 0
+    reviews_done: int = 0
+    last_active_at: Optional[datetime] = None
+
+
 WorkUnitResponse.model_rebuild()
 WorkUnitSummaryResponse.model_rebuild()
