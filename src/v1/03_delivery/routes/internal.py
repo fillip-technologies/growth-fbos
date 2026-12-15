@@ -2,11 +2,11 @@ from datetime import date
 from typing import Literal, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
-from dependencies import CurrentActor, DatabaseSession, People, PeopleHr, Revenue, verify_internal_caller
+from dependencies import CurrentActor, DatabaseSession, People, PeopleHr, Revenue, SubjectCleanup, verify_internal_caller
 from exceptions import SubjectNotFoundError, ValidationFailedError
 from models.financial import CostEntry
 from models.task_tracking import TimeEntry
@@ -21,8 +21,9 @@ from schemas.linked_tasks import (
     LinkedTaskUpsertRequest,
 )
 from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
+from schemas.deletion import InternalSubjectImpact
 from schemas.subject_access import SubjectAccessResponse
-from services import activity_tasks
+from services import activity_tasks, subject_cleanup
 from services.assignee_rules import reassign_tasks_for_holder_change
 from services.linked_tasks import close_linked_task, upsert_linked_task
 from services.contract_end import ContractWorkEnd, ContractWorkEnded, end_contract_work
@@ -462,3 +463,27 @@ async def sync_subject_recurring_rules_endpoint(
     res = await sync_subject_recurring_rules(session, payload)
     await session.commit()
     return res
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact", response_model=InternalSubjectImpact)
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    cleanup: SubjectCleanup,
+    organization_id: uuid.UUID = Query(...),
+) -> InternalSubjectImpact:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id, cleanup)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_subject_records(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    cleanup: SubjectCleanup,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id, cleanup)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

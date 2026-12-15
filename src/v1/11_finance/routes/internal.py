@@ -3,13 +3,13 @@ from datetime import date
 from typing import Literal, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from dependencies import CurrentActor, DatabaseSession, get_delivery_client, get_identity_client, verify_internal_caller
 from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedError
 import permissions
 from schemas.finance import ReportRowsResponse, SubjectAccessResponse
-from services import expense_service, investment_service
+from services import expense_service, investment_service, subject_cleanup
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 
@@ -97,3 +97,25 @@ async def list_report_rows(
         limit=limit,
     )
     return ReportRowsResponse(rows=rows, next_after=next_after)
+
+
+@router.get("/subjects/{subject_type}/{subject_id}/impact")
+async def get_subject_impact(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> dict:
+    return await subject_cleanup.get_subject_impact(session, organization_id, subject_type, subject_id)
+
+
+@router.delete("/subjects/{subject_type}/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unlink_subject_expenses(
+    subject_type: str,
+    subject_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
