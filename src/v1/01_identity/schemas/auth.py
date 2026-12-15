@@ -45,6 +45,8 @@ class Me(BaseModel):
     id: uuid.UUID
     name: str
     email: str
+    phone: Optional[str] = None
+    employee_code: Optional[str] = None
     user_type: str
     client_id: Optional[uuid.UUID] = None
     # None only for the platform super-admin, which belongs to no organization.

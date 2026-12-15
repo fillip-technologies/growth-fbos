@@ -160,6 +160,8 @@ class AuthService:
             id=user.id,
             name=user.name,
             email=user.email,
+            phone=user.phone,
+            employee_code=user.employee_code,
             user_type=user.user_type,
             client_id=org.client_id if org else None,
             organization=org_ref,
