@@ -53,6 +53,16 @@ class Settings(BaseSettings):
     revenue_service_url: str = ""
     # People (HR) /internal/positions/{id}/holders lookup for position-based task assignment.
     people_service_url: str = ""
+    # Peer services notified when a task or project is deleted by a client admin.
+    control_service_url: str = "http://control:8000"
+    management_service_url: str = "http://management:8000"
+    assets_service_url: str = "http://assets:8000"
+    finance_service_url: str = "http://finance:8000"
+    cleanup_timeout_seconds: float = 5.0
+    # Deletions are recorded in the audit trail through insight's /internal/audit-events (F3).
+    audit_enabled: bool = False
+    audit_timeout_seconds: float = 3.0
+    insight_service_url: str = "http://insight:8000"
     # Seconds between the worker's runs; 0 = off. Every environment shares the database, so
     # only the live server turns it on (docker-compose.aapanel.yml): one worker sends each event.
     worker_interval_seconds: int = 0

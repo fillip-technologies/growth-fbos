@@ -7,11 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database.session import get_db_session
-from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from exceptions import AuthenticationRequiredError, ClientAdminRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
 from services.names import UserNamer
 from services.people_hr_client import PeopleHrClient
 from services.revenue_client import RevenueClient
+from services.subject_cleanup_client import SubjectCleanupClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -24,6 +25,10 @@ def get_revenue_client(request: Request) -> Optional[RevenueClient]:
 
 def get_people_hr_client(request: Request) -> Optional[PeopleHrClient]:
     return getattr(request.app.state, "people_hr_client", None)
+
+
+def get_subject_cleanup_client(request: Request) -> SubjectCleanupClient:
+    return request.app.state.subject_cleanup_client
 
 
 async def get_actor(
@@ -68,6 +73,16 @@ def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Actor]]
     return guard
 
 
+async def require_client_admin(actor: CurrentActor) -> Actor:
+    """Route guard: only a client admin (identity's superuser) may do this."""
+    if not actor.is_superuser:
+        raise ClientAdminRequiredError()
+    return actor
+
+
+CLIENT_ADMIN = Depends(require_client_admin)
+
+
 async def get_organization_id(actor: CurrentActor) -> uuid.UUID:
     return actor.organization_id
 
@@ -81,6 +96,7 @@ DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 People = Annotated[IdentityClient, Depends(get_identity_client)]
 PeopleHr = Annotated[Optional[PeopleHrClient], Depends(get_people_hr_client)]
 Revenue = Annotated[Optional[RevenueClient], Depends(get_revenue_client)]
+SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 
@@ -116,6 +132,10 @@ __all__ = [
     "get_current_user_id",
     "require_permission",
     "require_any_permission",
+    "require_client_admin",
+    "CLIENT_ADMIN",
+    "get_subject_cleanup_client",
+    "SubjectCleanup",
     "verify_internal_caller",
     "People",
     "NameUsers",

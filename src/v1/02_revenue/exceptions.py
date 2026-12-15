@@ -1203,3 +1203,39 @@ class ProposalServicesRequiredError(RevenueServiceError):
             "Add the services and their prices before sending the proposal. They give the opportunity's value "
             "and the quotation's lines.",
         )
+
+
+class ClientAdminRequiredError(RevenueServiceError):
+    """403: Only a client administrator may delete records."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "CLIENT_ADMIN_REQUIRED",
+            "Only a client administrator can delete this.",
+        )
+
+
+class DeleteBlockedError(RevenueServiceError):
+    """409: Financial or signed contract records prevent deletion."""
+
+    def __init__(self, blockers: list[Any], message: Optional[str] = None) -> None:
+        serialized = [b.model_dump() if hasattr(b, "model_dump") else dict(b) for b in blockers]
+        first = serialized[0]["message"] if serialized else "This record cannot be deleted."
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DELETE_BLOCKED",
+            message or first,
+            meta={"blockers": serialized},
+        )
+
+
+class DeleteIncompleteError(RevenueServiceError):
+    """503: Cleanup in another service failed before local deletion."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DELETE_INCOMPLETE",
+            "Some linked records couldn't be removed. Nothing here was deleted; try again.",
+        )

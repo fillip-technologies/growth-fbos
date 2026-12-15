@@ -13,9 +13,11 @@ from router import router
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
+from services.audit_client import audit_client
 from services.identity_client import IdentityClient
 from services.mail_client import mail_client
 from services.notification_client import notification_client
+from services.subject_cleanup_client import SubjectCleanupClient
 from services.outbox_tasks import start_task_outbox_loop
 from services.recurring_billing import start_loop as start_recurring_billing
 from services.service_renewal_reminders import start_reminder_loop
@@ -37,6 +39,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as communication_http, httpx.AsyncClient(
         base_url=settings.control_service_url, timeout=settings.control_timeout_seconds
     ) as control_http, httpx.AsyncClient(
+        timeout=settings.cleanup_timeout_seconds
+    ) as cleanup_http, httpx.AsyncClient(
+        base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
+    ) as insight_http, httpx.AsyncClient(
         headers={"Authorization": f"Bearer {settings.website_leads_api_key}"},
         timeout=settings.website_leads_timeout_seconds,
     ) as website_http:
@@ -44,6 +50,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
+        app.state.subject_cleanup_client = SubjectCleanupClient(
+            cleanup_http,
+            {
+                "control": f"{settings.control_service_url.rstrip('/')}/api/control/v1" if settings.control_service_url else "",
+                "documents": f"{settings.documents_service_url.rstrip('/')}/api/documents/v1" if settings.documents_service_url else "",
+                "communication": settings.communication_service_url.rstrip("/") if settings.communication_service_url else "",
+                "management": f"{settings.management_service_url.rstrip('/')}/api/management/v1" if settings.management_service_url else "",
+                "assets": f"{settings.assets_service_url.rstrip('/')}/api/assets/v1" if settings.assets_service_url else "",
+                "delivery": f"{settings.delivery_service_url.rstrip('/')}/api/delivery/v1" if settings.delivery_service_url else "",
+            },
+            settings.internal_service_token,
+        )
+        if settings.audit_enabled:
+            audit_client.start(insight_http, settings.internal_service_token, "revenue")
         if settings.communication_service_url:
             notification_client.start(communication_http, settings.internal_service_token)
             mail_client.start(communication_http, settings.internal_service_token)
@@ -87,7 +107,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await website_leads_client.drain()
         notification_client.stop()
         mail_client.stop()
+        audit_client.stop()
         await notification_client.drain()
+        await audit_client.drain()
 
 
 app = FastAPI(title="Revenue Service", version="1.0.0", lifespan=lifespan)

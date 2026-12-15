@@ -16,11 +16,18 @@ from database.session import get_db_session
 from dependencies import get_actor
 from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
-from exceptions import OrgUnitsUnavailableError, PeopleNamesUnavailableError, TeamMembersUnavailableError
+from exceptions import (
+    DeleteIncompleteError,
+    OrgUnitsUnavailableError,
+    PeopleNamesUnavailableError,
+    TeamMembersUnavailableError,
+)
+from schemas.deletion import ImpactRow, InternalSubjectImpact
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, OrgUnit, Person
 from services.names import name_cache
 from services.revenue_client import CONTRACT_UNAVAILABLE, ContractRef, CustomerRef, RevenueUnavailableError
+from services.subject_cleanup_client import CleanupImpact
 from utils.timing import track_queries
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
@@ -261,6 +268,124 @@ def fake_people_hr() -> Iterator[FakePeopleHrDirectory]:
     app.state.people_hr_client = directory
     yield directory
     del app.state.people_hr_client
+
+
+class FakeSubjectCleanupClient:
+    """Stands in for SubjectCleanupClient in delivery tests: records calls and can simulate failures."""
+
+    def __init__(self) -> None:
+        self.impact_calls: list[tuple[uuid.UUID, str, uuid.UUID, Optional[tuple[str, ...]]]] = []
+        self.delete_calls: list[tuple[uuid.UUID, str, uuid.UUID, Optional[tuple[str, ...]]]] = []
+        self.impacts: dict[tuple[str, str, uuid.UUID], InternalSubjectImpact] = {}
+        self.unavailable_services: set[str] = set()
+        self.fail_on_delete: bool = False
+        self.fail_on_delete_services: set[str] = set()
+
+    def add_impact(
+        self,
+        service: str,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        *,
+        deletes: Optional[list[ImpactRow]] = None,
+        unlinks: Optional[list[ImpactRow]] = None,
+    ) -> None:
+        self.impacts[(service, subject_type, subject_id)] = InternalSubjectImpact(
+            deletes=deletes or [],
+            unlinks=unlinks or [],
+        )
+
+    async def get_impact(
+        self,
+        organization_id: uuid.UUID,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        *,
+        services: Optional[list[str]] = None,
+    ) -> CleanupImpact:
+        return await self.get_impacts_for_subjects(
+            organization_id, [(subject_type, subject_id)], services=services
+        )
+
+    async def get_impacts_for_subjects(
+        self,
+        organization_id: uuid.UUID,
+        subjects: list[tuple[str, uuid.UUID]],
+        *,
+        services: Optional[list[str]] = None,
+    ) -> CleanupImpact:
+        scope = tuple(services) if services is not None else None
+        deletes_map: dict[tuple[str, str], int] = {}
+        unlinks_map: dict[tuple[str, str], int] = {}
+        by_service: dict[str, InternalSubjectImpact] = {}
+        unavailable: list[str] = []
+
+        target_services = list(services) if services is not None else [
+            "control", "documents", "communication", "management", "assets", "finance", "revenue"
+        ]
+        for stype, sid in subjects:
+            self.impact_calls.append((organization_id, stype, sid, scope))
+            for svc in target_services:
+                if svc in self.unavailable_services:
+                    if svc not in unavailable:
+                        unavailable.append(svc)
+                    continue
+                item = self.impacts.get((svc, stype, sid))
+                if item is None:
+                    continue
+                svc_entry = by_service.setdefault(svc, InternalSubjectImpact())
+                for row in item.deletes:
+                    if row.count > 0:
+                        key = (row.kind, row.label)
+                        deletes_map[key] = deletes_map.get(key, 0) + row.count
+                        svc_entry.deletes.append(row)
+                for row in item.unlinks:
+                    if row.count > 0:
+                        key = (row.kind, row.label)
+                        unlinks_map[key] = unlinks_map.get(key, 0) + row.count
+                        svc_entry.unlinks.append(row)
+
+        return CleanupImpact(
+            deletes=[ImpactRow(kind=k, label=lbl, count=c) for (k, lbl), c in deletes_map.items()],
+            unlinks=[ImpactRow(kind=k, label=lbl, count=c) for (k, lbl), c in unlinks_map.items()],
+            by_service=by_service,
+            unavailable_services=unavailable,
+        )
+
+    async def delete_subject(
+        self,
+        organization_id: uuid.UUID,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        *,
+        services: Optional[list[str]] = None,
+    ) -> None:
+        await self.delete_subjects(organization_id, [(subject_type, subject_id)], services=services)
+
+    async def delete_subjects(
+        self,
+        organization_id: uuid.UUID,
+        subjects: list[tuple[str, uuid.UUID]],
+        *,
+        services: Optional[list[str]] = None,
+    ) -> None:
+        scope = tuple(services) if services is not None else None
+        for stype, sid in subjects:
+            self.delete_calls.append((organization_id, stype, sid, scope))
+        if self.fail_on_delete:
+            raise DeleteIncompleteError()
+        if services is not None and any(svc in self.fail_on_delete_services for svc in services):
+            raise DeleteIncompleteError()
+        if services is None and self.fail_on_delete_services:
+            raise DeleteIncompleteError()
+
+
+@pytest.fixture(autouse=True)
+def fake_subject_cleanup() -> Iterator[FakeSubjectCleanupClient]:
+    client = FakeSubjectCleanupClient()
+    app.state.subject_cleanup_client = client
+    yield client
+    del app.state.subject_cleanup_client
 
 
 @pytest_asyncio.fixture(scope="function")
