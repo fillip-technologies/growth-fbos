@@ -6,13 +6,21 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from config import settings
 
 
+def _is_sqlite() -> bool:
+    return settings.database_url.startswith("sqlite")
+
+
 def _build_connect_args() -> dict:
-    if not settings.db_ssl:
+    if _is_sqlite():
         return {}
-    ssl_ctx = ssl.create_default_context()
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
-    return {"ssl": ssl_ctx}
+    # Outlive the hosted database's 20 s idle timeout (see config.db_session_wait_timeout).
+    connect_args: dict = {"init_command": f"SET SESSION wait_timeout={settings.db_session_wait_timeout}"}
+    if settings.db_ssl:
+        ssl_ctx = ssl.create_default_context()
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        connect_args["ssl"] = ssl_ctx
+    return connect_args
 
 
 def _build_engine() -> AsyncEngine:
@@ -21,7 +29,7 @@ def _build_engine() -> AsyncEngine:
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
-        pool_pre_ping=True,
+        pool_pre_ping=settings.db_pool_pre_ping,
         pool_recycle=settings.db_pool_recycle,
         echo=settings.debug,
         connect_args=_build_connect_args(),
