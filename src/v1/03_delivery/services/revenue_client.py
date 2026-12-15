@@ -13,6 +13,7 @@ from exceptions import DeliveryServiceError
 CLIENTS_BY_CODE_PATH = "/api/revenue/v1/internal/clients/by-code"
 RECORD_OWNER_PATH = "/api/revenue/v1/internal/record-owner"
 CONTRACT_PATH = "/api/revenue/v1/contracts/{contract_id}"
+CONTRACTS_BY_NUMBER_PATH = "/api/revenue/v1/internal/contracts/by-number"
 
 
 class RevenueUnavailableError(DeliveryServiceError):
@@ -79,6 +80,37 @@ class RevenueClient:
                 result[ref.code.lower()] = ref
                 if ref.external_ref:
                     result.setdefault(ref.external_ref.lower(), ref)
+            return result
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RevenueUnavailableError() from exc
+
+    async def contracts_by_number(self, organization_id: uuid.UUID, numbers: list[str]) -> dict[str, ContractRef]:
+        """Lower-cased contract number -> ContractRef for the organization's contracts (the project import)."""
+        if not numbers:
+            return {}
+        if self._http is None:
+            raise RevenueUnavailableError()
+        params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+        params.extend(("number", n) for n in numbers)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(CONTRACTS_BY_NUMBER_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise RevenueUnavailableError() from exc
+        if response.status_code >= 400:
+            raise RevenueUnavailableError()
+        try:
+            result: dict[str, ContractRef] = {}
+            for c in response.json()["data"]:
+                ref = ContractRef(
+                    id=uuid.UUID(c["id"]),
+                    contract_no=c["contract_no"],
+                    status=c["status"],
+                    client_id=uuid.UUID(c["client_id"]),
+                    deal_id=_optional_uuid(c.get("deal_id")),
+                    opportunity_id=_optional_uuid(c.get("opportunity_id")),
+                )
+                result[ref.contract_no.lower()] = ref
             return result
         except (ValueError, KeyError, TypeError) as exc:
             raise RevenueUnavailableError() from exc

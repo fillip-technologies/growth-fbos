@@ -175,8 +175,8 @@ def people() -> Iterator[FakePeopleDirectory]:
 
 
 class FakeRevenueDirectory:
-    """Stands in for revenue's /internal/clients/by-code, /internal/record-owner and the contract read
-    as the caller (/contracts/{id}) during delivery tests."""
+    """Stands in for revenue's /internal/clients/by-code, /internal/contracts/by-number,
+    /internal/record-owner and the contract read as the caller (/contracts/{id}) during delivery tests."""
 
     def __init__(self) -> None:
         self.customers: dict[str, CustomerRef] = {}
@@ -208,6 +208,12 @@ class FakeRevenueDirectory:
         if self.unavailable:
             raise RevenueUnavailableError(CONTRACT_UNAVAILABLE)
         return self.contracts.get(contract_id)
+
+    async def contracts_by_number(self, organization_id: uuid.UUID, numbers: list[str]) -> dict[str, ContractRef]:
+        if self.unavailable:
+            raise RevenueUnavailableError()
+        wanted = {n.strip().lower() for n in numbers}
+        return {c.contract_no.lower(): c for c in self.contracts.values() if c.contract_no.lower() in wanted}
 
     def add_customer(
         self, code: str, name: str = "Acme Ltd", status: str = "active", client_id: Optional[uuid.UUID] = None

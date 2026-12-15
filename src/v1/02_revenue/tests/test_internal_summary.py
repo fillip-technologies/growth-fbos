@@ -88,3 +88,40 @@ async def test_clients_by_code_matches_code_or_external_ref_within_org(async_cli
         params={"organization_id": str(TEST_ORG_ID), "code": ["EXT-A"]},
     )
     assert res_ext.status_code == 200 and [row["id"] for row in res_ext.json()["data"]] == [str(acme.id)]
+
+
+async def test_contracts_by_number_matches_within_org_ignoring_case(async_client, db_session, monkeypatch):
+    """Delivery's project import links rows to contracts by their number."""
+    import uuid
+    from datetime import date
+
+    from models.client import Client
+    from models.contract import Contract
+    from tests.conftest import TEST_USER_ID
+
+    acme = Client(organization_id=TEST_ORG_ID, code="ACME", name="Acme", client_type="company", owner_user_id=TEST_USER_ID)
+    elsewhere_client = Client(organization_id=uuid.uuid4(), code="ACME", name="Acme", client_type="company", owner_user_id=TEST_USER_ID)
+    db_session.add_all([acme, elsewhere_client])
+    await db_session.flush()
+    deal = uuid.uuid4()
+    mine = Contract(
+        organization_id=TEST_ORG_ID, client_id=acme.id, contract_no="CT-2026-0001", contract_type="project",
+        status="active", start_date=date(2026, 1, 1), deal_id=deal,
+    )
+    other = Contract(
+        organization_id=elsewhere_client.organization_id, client_id=elsewhere_client.id, contract_no="CT-2026-0001",
+        contract_type="project", status="active", start_date=date(2026, 1, 1),
+    )
+    db_session.add_all([mine, other])
+    await db_session.commit()
+
+    path = "/api/revenue/v1/internal/contracts/by-number"
+    res = await async_client.get(path, params={"organization_id": str(TEST_ORG_ID), "number": [" ct-2026-0001 ", "CT-NOPE"]})
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == [{
+        "id": str(mine.id), "contract_no": "CT-2026-0001", "status": "active", "client_id": str(acme.id),
+        "deal_id": str(deal), "opportunity_id": None,
+    }]
+
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    assert (await async_client.get(path, params={"organization_id": str(TEST_ORG_ID), "number": ["x"]})).status_code == 403
