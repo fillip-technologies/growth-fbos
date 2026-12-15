@@ -312,3 +312,15 @@ async def sync_review_task(delivery: Optional[DeliveryClient], session: AsyncSes
         )
     except (DeliveryServiceUnavailableError, RevenueServiceError):
         logger.warning("Yearly review task not synced for contract %s: Delivery unreachable", contract.id)
+
+
+async def end_review_task(delivery: Optional[DeliveryClient], session: AsyncSession, contract: Contract) -> None:
+    """A cancelled retainer is never reviewed: its yearly review stops. Best effort, like the sync."""
+    if delivery is None or not await _recurring_terms(session, contract.id):
+        return
+    try:
+        await delivery.sync_subject_recurring_rules(
+            contract.organization_id, subject_type=REVIEW_SUBJECT, subject_id=contract.id, target_status="ended",
+        )
+    except (DeliveryServiceUnavailableError, RevenueServiceError):
+        logger.warning("Yearly review task not ended for contract %s: Delivery unreachable", contract.id)

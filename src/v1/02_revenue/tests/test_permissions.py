@@ -116,6 +116,8 @@ TAX_ROUTES = [
     ("GET", "/client-imports/format", permissions.CLIENT_IMPORT),
     ("POST", "/client-imports", permissions.CLIENT_IMPORT),
     ("GET", f"/activities/history?client_id={SOME_ID}", "revenue.activity.read"),
+    ("PATCH", f"/contracts/{SOME_ID}", "revenue.contract.write"),
+    ("POST", f"/contracts/{SOME_ID}/cancel", "revenue.contract.write"),
 ]
 
 

@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import logging
@@ -22,6 +22,7 @@ from finance import policies
 from finance.billing.strategies import (
     SPEND_FEES,
     ContractFacts,
+    PlannedLine,
     TermFacts,
     plan_recurring,
     plan_schedule,
@@ -166,28 +167,86 @@ async def build_schedule(session: AsyncSession, contract: Contract) -> Optional[
         return None
 
     basis = await _basis_amount(session, contract)
-    terms = await _term_facts(session, contract.id)
-    planned = plan_schedule(
-        ContractFacts(contract.start_date, contract.end_date, basis, contract.currency, plan_through=plan_through(date.today())),
-        terms,
-        upfront=policies.bills_everything_upfront(settings),
-    )
     schedule = BillingSchedule(
         organization_id=contract.organization_id, context_id=contract.id, client_id=contract.client_id,
         currency=contract.currency, status="active", basis_amount=basis,
     )
     session.add(schedule)
     await session.flush()
-    session.add_all([
-        BillingScheduleLine(
-            schedule_id=schedule.id, seq=line.seq, milestone_type=line.milestone_type, milestone_code=line.milestone_code,
-            due_date=line.due_date, amount=line.amount, percent=line.percent, description=line.description,
-            payment_term_id=line.payment_term_id, status="planned", period_start=line.period_start, period_end=line.period_end,
-        )
-        for line in planned
-    ])
+    session.add_all(_planned_lines(schedule, await _plan(session, contract, settings, basis)))
     await session.flush()
     return schedule
+
+
+async def _plan(session: AsyncSession, contract: Contract, settings, basis: Decimal) -> list[PlannedLine]:
+    return plan_schedule(
+        ContractFacts(contract.start_date, contract.end_date, basis, contract.currency, plan_through=plan_through(date.today())),
+        await _term_facts(session, contract.id),
+        upfront=policies.bills_everything_upfront(settings),
+    )
+
+
+def _planned_lines(schedule: BillingSchedule, planned: list[PlannedLine], first_seq: int = 0) -> list[BillingScheduleLine]:
+    return [
+        BillingScheduleLine(
+            schedule_id=schedule.id, seq=first_seq + line.seq, milestone_type=line.milestone_type,
+            milestone_code=line.milestone_code, due_date=line.due_date, amount=line.amount, percent=line.percent,
+            description=line.description, payment_term_id=line.payment_term_id, status="planned",
+            period_start=line.period_start, period_end=line.period_end,
+        )
+        for line in planned
+    ]
+
+
+# A recurring period is told apart by the quotation line its fee bills, since a corrected
+# contract's fee terms are new rows.
+SkippedPeriod = tuple[Optional[int], date]
+# Lines a correction makes again: not billed, not ready, not skipped by a person.
+REPLANNED_STATUSES = ("planned", "no_spend")
+
+
+async def _quotation_line_nos(session: AsyncSession, contract_id: uuid.UUID) -> dict[uuid.UUID, Optional[int]]:
+    rows = await session.execute(
+        select(ContractPaymentTerm.id, ContractPaymentTerm.quotation_line_no).where(ContractPaymentTerm.contract_id == contract_id)
+    )
+    return dict(rows.all())
+
+
+async def skipped_periods(session: AsyncSession, schedule: BillingSchedule) -> set[SkippedPeriod]:
+    """The recurring periods a person skipped (cancelled lines), read before the terms change."""
+    line_nos = await _quotation_line_nos(session, schedule.context_id)
+    rows = await session.execute(
+        select(BillingScheduleLine.payment_term_id, BillingScheduleLine.period_start).where(
+            BillingScheduleLine.schedule_id == schedule.id,
+            BillingScheduleLine.status == "cancelled",
+            BillingScheduleLine.period_start.is_not(None),
+        )
+    )
+    return {(line_nos.get(term_id), period_start) for term_id, period_start in rows.all()}
+
+
+async def replan_schedule(
+    session: AsyncSession, schedule: BillingSchedule, contract: Contract, skipped: set[SkippedPeriod]
+) -> None:
+    """A corrected contract's schedule: its planned lines are made again from the contract's
+    dates and terms as they are now. Called only when nothing is invoiced or ready, so the lines
+    kept are the cancelled ones; a skipped recurring period stays skipped."""
+    settings = await policies.load_settings(session, contract.organization_id)
+    await session.execute(
+        delete(BillingScheduleLine).where(
+            BillingScheduleLine.schedule_id == schedule.id, BillingScheduleLine.status.in_(REPLANNED_STATUSES)
+        )
+    )
+    kept_seq = await session.scalar(
+        select(func.max(BillingScheduleLine.seq)).where(BillingScheduleLine.schedule_id == schedule.id)
+    )
+    line_nos = await _quotation_line_nos(session, contract.id)
+    planned = [
+        line for line in await _plan(session, contract, settings, to_decimal(schedule.basis_amount))
+        if line.period_start is None or (line_nos.get(line.payment_term_id), line.period_start) not in skipped
+    ]
+    session.add_all(_planned_lines(schedule, planned, first_seq=kept_seq or 0))
+    await session.flush()
 
 
 def plan_through(today: date) -> date:

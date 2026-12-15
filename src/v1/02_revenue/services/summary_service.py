@@ -195,7 +195,7 @@ class SummaryService:
                 .group_by(Contract.status)
             )
         ).all()
-        order = ("draft", "pending_signature", "active", "completed", "terminated", "expired")
+        order = ("draft", "pending_signature", "active", "completed", "terminated", "expired", "cancelled")
         by_key = {status: (int(count), value) for status, count, value in rows}
         keys = [k for k in order if k in by_key] + sorted(k for k in by_key if k not in order)
         return ContractSummary(

@@ -96,6 +96,41 @@ class ContractCreate(BaseModel):
     sla_tier: Optional[str] = None
 
 
+ContractStatus = Literal["draft", "pending_signature", "active", "completed", "terminated", "expired", "cancelled"]
+CONTRACT_STATUSES: tuple[str, ...] = ContractStatus.__args__
+
+
+class ContractUpdate(BaseModel):
+    """A correction made before anything is invoiced. Only the fields sent change; `payment_terms`
+    replaces all the terms, checked as on create (recurring quotation lines get their own term
+    unless recurring terms are given). `end_date: null` makes the contract open-ended."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    payment_terms: Optional[List[PaymentTermInput]] = None
+    sla_tier: Optional[str] = Field(None, max_length=50)
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "ContractUpdate":
+        if not self.model_fields_set:
+            raise ValueError("Send at least one of start_date, end_date, payment_terms or sla_tier")
+        if "start_date" in self.model_fields_set and self.start_date is None:
+            raise ValueError("A contract always has a start date")
+        if "payment_terms" in self.model_fields_set and self.payment_terms is None:
+            raise ValueError("Send the payment terms as a list")
+        return self
+
+
+class ContractCancel(BaseModel):
+    """Why a contract made by mistake is cancelled (shown on the contract as `end_reason`)."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
 class ContractInclusion(BaseModel):
     """What one period of a recurring line includes ("12 Instagram posts"), from the quotation's copy
     of the offering's terms. `task_key` names the project template's repeating task that delivers
@@ -117,7 +152,7 @@ class ContractResponse(BaseModel):
     deal_id: Optional[uuid.UUID] = None
     accepted_quotation_id: Optional[uuid.UUID] = None
     opportunity_id: Optional[uuid.UUID] = None
-    status: Literal["draft", "pending_signature", "active", "completed", "terminated", "expired"]
+    status: ContractStatus
     start_date: date
     end_date: Optional[date] = None
     total_value: Money
@@ -125,7 +160,8 @@ class ContractResponse(BaseModel):
     signed_at: Optional[datetime] = None
     signed_document_id: Optional[uuid.UUID] = None
     version: int
-    # "End retainer" (B7): when notice was given and why; end_date is when it ends.
+    # "End retainer" (B7): when notice was given and why; end_date is when it ends. A cancelled
+    # contract keeps the reason it was cancelled in end_reason.
     notice_given_on: Optional[date] = None
     end_reason: Optional[str] = None
     # What each period of its recurring lines includes (only on a single contract's read).

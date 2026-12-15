@@ -297,6 +297,67 @@ class QuotationNotAcceptedError(RevenueServiceError):
         )
 
 
+class QuotationHasContractError(RevenueServiceError):
+    """409: The quotation already has a contract that isn't cancelled."""
+
+    def __init__(self, contract_id: uuid.UUID, contract_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "QUOTATION_HAS_CONTRACT",
+            f"This quotation already has contract {contract_no}. Correct that contract, or cancel it first.",
+            meta={"contract_id": str(contract_id), "contract_no": contract_no},
+        )
+
+
+class ContractAlreadyBilledError(RevenueServiceError):
+    """409: Something of the contract is invoiced, so it can no longer be corrected or cancelled."""
+
+    def __init__(self, invoice_id: Optional[uuid.UUID]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONTRACT_ALREADY_BILLED",
+            "Part of this contract is already invoiced, so it can't be corrected or cancelled. "
+            "Cancel or credit the invoice first.",
+            meta={"invoice_id": str(invoice_id) if invoice_id else None},
+        )
+
+
+class ContractPaymentReadyError(RevenueServiceError):
+    """409: A payment of the contract is ready to bill; changing its terms or dates would move it."""
+
+    def __init__(self, line_ids: list[uuid.UUID]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONTRACT_PAYMENT_READY",
+            "A payment of this contract is ready to bill. Bill it, or put it back to planned, before changing "
+            "the dates or payment terms.",
+            meta={"line_ids": [str(line_id) for line_id in line_ids]},
+        )
+
+
+class ContractHasProjectError(RevenueServiceError):
+    """409: A project is linked to the contract, so it can't be cancelled."""
+
+    def __init__(self, work_unit_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONTRACT_HAS_PROJECT",
+            "A project is linked to this contract, so it can't be cancelled.",
+            meta={"work_unit_id": str(work_unit_id)},
+        )
+
+
+class ContractDatesInvalidError(RevenueServiceError):
+    """422: The contract would end before it starts."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CONTRACT_DATES_INVALID",
+            "The contract's end date must be on or after its start date.",
+        )
+
+
 class QuotationFrozenError(RevenueServiceError):
     """409: Quotation revision is frozen; a new revision must be created instead."""
 
@@ -492,12 +553,11 @@ class DocumentsServiceUnavailableError(RevenueServiceError):
 class DeliveryServiceUnavailableError(RevenueServiceError):
     """503: The delivery service (tasks) could not be reached."""
 
-    def __init__(self) -> None:
-        super().__init__(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "DELIVERY_SERVICE_UNAVAILABLE",
-            "Tasks could not be reached right now, so the call wasn't saved. Try again shortly, or log it without a task.",
-        )
+    def __init__(
+        self,
+        message: str = "Tasks could not be reached right now, so the call wasn't saved. Try again shortly, or log it without a task.",
+    ) -> None:
+        super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "DELIVERY_SERVICE_UNAVAILABLE", message)
 
 
 class SignedCopyRequiredError(RevenueServiceError):
