@@ -10,6 +10,7 @@ import services.task_activity as task_activity
 import services.stats as stats
 import services.task_deletion as task_deletion
 import services.tasks as service
+import services.template_deletion as template_deletion
 from services.project_categories import prefetch_category_context
 from services.stage_board import stage_board
 from services.views import task_view
@@ -1152,3 +1153,24 @@ async def update_task_template(
     template = await service.update_task_template(session, org_id, template_id, payload, if_match)
     await session.commit()
     return template
+
+
+@router.get("/task-templates/{template_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_task_template_deletion_impact(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> DeletionImpact:
+    """Preview tasks unlinked and recurring rules deleted if this task template is deleted (client admin only)."""
+    return await template_deletion.task_template_deletion_impact(session, org_id, template_id)
+
+
+@router.delete("/task-templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_task_template(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    """Permanently delete a task template and its recurring rules; existing tasks stay (client admin only)."""
+    await template_deletion.delete_task_template(session, actor, template_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

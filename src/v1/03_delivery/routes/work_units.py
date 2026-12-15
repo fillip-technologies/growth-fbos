@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
 import services.stats as stats
+import services.template_deletion as template_deletion
 import services.template_installs as installs
 import services.work_unit_deletion as work_unit_deletion
 import services.work_units as service
@@ -608,6 +609,27 @@ async def update_template(
     template = await service.update_template(session, org_id, template_code, payload)
     await session.commit()
     return template
+
+
+@router.get("/templates/{template_id}/deletion-impact", response_model=DeletionImpact, dependencies=[CLIENT_ADMIN])
+async def get_template_deletion_impact(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> DeletionImpact:
+    """Preview template versions deleted and projects unlinked if this project template is deleted (client admin only)."""
+    return await template_deletion.work_template_deletion_impact(session, org_id, template_id)
+
+
+@router.delete("/templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CLIENT_ADMIN])
+async def delete_template(
+    template_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+) -> Response:
+    """Permanently delete a project template and its versions; projects keep everything (client admin only)."""
+    await template_deletion.delete_work_template(session, actor, template_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(
