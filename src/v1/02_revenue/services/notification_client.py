@@ -52,11 +52,35 @@ class NotificationClient:
         told about their own action. Does nothing while the client is not started
         (COMMUNICATION_SERVICE_URL unset, or in tests).
         """
-        recipients = sorted({str(user_id) for user_id in recipient_ids if user_id and user_id != actor.user_id})
+        self.send(
+            actor.organization_id,
+            [user_id for user_id in recipient_ids if user_id != actor.user_id],
+            event_type=event_type, title=title, body=body, action_url=action_url,
+            subject_type=subject_type, subject_id=subject_id, urgency=urgency,
+        )
+
+    def send(
+        self,
+        organization_id: uuid.UUID,
+        recipient_ids: Iterable[Optional[uuid.UUID]],
+        *,
+        event_type: str,
+        title: str,
+        body: str,
+        action_url: str,
+        subject_type: str,
+        subject_id: uuid.UUID,
+        urgency: str = "normal",
+    ) -> None:
+        """
+        Tells `recipient_ids` about something that happened in their organization without a
+        person doing it here (another service's event). Does nothing while the client is not started.
+        """
+        recipients = sorted({str(user_id) for user_id in recipient_ids if user_id})
         if not recipients or self._http is None:
             return
         payload = {
-            "organization_id": str(actor.organization_id),
+            "organization_id": str(organization_id),
             "recipient_user_ids": recipients,
             "event_type": event_type,
             "title": title,

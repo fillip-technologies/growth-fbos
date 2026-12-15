@@ -34,7 +34,12 @@ from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.offering import Offering
 from models.quotation import Quotation, QuotationItem
-from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
+from schemas.billing import (
+    BillingMilestoneReached,
+    BillingScheduleLineResponse,
+    BillingScheduleLineUpdate,
+    BillingScheduleResponse,
+)
 from schemas.common import Money
 from schemas.invoice import InvoiceResponse
 from services import campaign_service
@@ -55,6 +60,28 @@ class NoSpendToBillError(FinanceConflictError):
 class SpendNeedsDeliveryError(FinanceConflictError):
     def __init__(self) -> None:
         super().__init__("SPEND_LOOKUP_UNAVAILABLE", "This fee is worked out from ad spend, which can't be looked up right now.")
+
+
+class ScheduleLineNotPlannedError(FinanceConflictError):
+    def __init__(self, line_status: str) -> None:
+        super().__init__(
+            "SCHEDULE_LINE_NOT_PLANNED",
+            f"This payment is {line_status}: its milestone can only be changed while it is planned.",
+            meta={"status": line_status},
+        )
+
+
+class ScheduleLineNotMilestoneError(FinanceError):
+    def __init__(self, milestone_type: str) -> None:
+        super().__init__(
+            "SCHEDULE_LINE_NOT_MILESTONE",
+            "Only a payment due on a milestone can be pointed at a project milestone.",
+            meta={"milestone_type": milestone_type},
+        )
+
+
+def _same_milestone_code(line_code: Optional[str], reached_code: str) -> bool:
+    return line_code is not None and line_code.strip().lower() == reached_code.strip().lower()
 
 
 def _billable(line: BillingScheduleLine, today: date) -> bool:
@@ -336,12 +363,50 @@ class BillingScheduleService:
     ) -> BillingScheduleLineResponse:
         schedule, line = await BillingScheduleService._line(session, org_id, schedule_id, line_id)
         check_version(if_match, line.version)
-        if line.status == "invoiced":
-            raise InvalidStateTransitionError(line.status, payload.status)
-        line.status = payload.status
+        if payload.milestone_code is not None:
+            if line.status != "planned":
+                raise ScheduleLineNotPlannedError(line.status)
+            if line.milestone_type != "milestone":
+                raise ScheduleLineNotMilestoneError(line.milestone_type)
+            line.milestone_code = payload.milestone_code
+        if payload.status is not None:
+            if line.status == "invoiced":
+                raise InvalidStateTransitionError(line.status, payload.status)
+            line.status = payload.status
         line.version += 1
         await session.flush()
         return _line_response(line, schedule.currency, date.today())
+
+    @staticmethod
+    async def mark_milestone_reached(
+        session: AsyncSession, reached: BillingMilestoneReached
+    ) -> list[BillingScheduleLineResponse]:
+        """
+        Makes the contract's planned payments for this milestone ready to bill: lines due on a
+        milestone with the same code, or the lines due on completion. Ready, invoiced and cancelled
+        lines are left as they are, so the same milestone again changes nothing.
+        """
+        rows = await session.execute(
+            select(BillingScheduleLine, BillingSchedule.currency)
+            .join(BillingSchedule, BillingSchedule.id == BillingScheduleLine.schedule_id)
+            .where(
+                BillingSchedule.organization_id == reached.organization_id,
+                BillingSchedule.context_id == reached.contract_id,
+                BillingScheduleLine.status == "planned",
+                BillingScheduleLine.milestone_type == reached.milestone_type,
+            )
+            .order_by(BillingScheduleLine.seq)
+        )
+        matched = [
+            (line, currency) for line, currency in rows.all()
+            if reached.milestone_type == "on_completion" or _same_milestone_code(line.milestone_code, reached.milestone_code)
+        ]
+        for line, _currency in matched:
+            line.status = "ready"
+            line.version += 1
+        await session.flush()
+        today = date.today()
+        return [_line_response(line, currency, today) for line, currency in matched]
 
     @staticmethod
     async def bill_line(

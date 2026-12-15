@@ -1,7 +1,8 @@
 """
 The background worker: sends the outbox (models/outbox.py) every `worker_interval_seconds`:
-notifications to the communication service's /internal/notifications, and activities for revenue's
-timelines (services/revenue_activities.py) to revenue's /internal/activities.
+notifications to the communication service's /internal/notifications, activities for revenue's
+timelines (services/revenue_activities.py) to revenue's /internal/activities, and billing milestones
+reached (services/billing_milestones.py) to revenue's /internal/billing-milestones/reached.
 
 Every environment shares one database, so only the live server runs it (the interval is 0
 elsewhere): a worker on each developer's machine would send everyone's notifications several
@@ -18,9 +19,10 @@ the outcomes in a new one, so no database transaction waits on the network.
 - nobody left to tell (a team without a head, or only the person who acted): skipped.
 Sent, failed and skipped events are deleted after two weeks.
 
-An activity is a record, not an alert: it is never dropped for being old, it is tried for longer,
-and a 404 without an error code (a revenue that doesn't know the route yet, mid-deploy) is tried
-again rather than given up. Without a revenue client the activities wait.
+An event for revenue (an activity, a billing milestone) is a record, not an alert: it is never
+dropped for being old, it is tried for longer, and a 404 without an error code (a revenue that
+doesn't know the route yet, mid-deploy) is tried again rather than given up. Without a revenue
+client they wait.
 
 An event may name a unit instead of people (`unit_heads`): its head (or the n-th head up the
 chain) is asked of identity just before sending, outside any transaction; identity being down
@@ -44,6 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from exceptions import TeamMembersUnavailableError
 from models.outbox import OutboxEvent
 from services.assignees import PeopleDirectory
+from services.billing_milestones import BILLING_MILESTONE_REACHED
 from services.periods import sync_periods
 from services.recurring import run_due_rules
 from services.sla_alerts import check_time_limits
@@ -52,6 +55,9 @@ logger = logging.getLogger("delivery.outbox")
 
 NOTIFICATIONS_PATH = "/internal/notifications"
 ACTIVITIES_PATH = "/api/revenue/v1/internal/activities"
+BILLING_MILESTONES_PATH = "/api/revenue/v1/internal/billing-milestones/reached"
+# Where in revenue each kind of event goes; any other is an activity.
+_REVENUE_PATHS = {BILLING_MILESTONE_REACHED: BILLING_MILESTONES_PATH}
 PENDING, SENT, FAILED, SKIPPED = "pending", "sent", "failed", "skipped"
 COMMUNICATION, REVENUE = "communication", "revenue"
 BATCH_SIZE = 50
@@ -138,7 +144,7 @@ async def _deliver_activity(revenue: httpx.AsyncClient, internal_token: str, eve
     payload = {**event.payload, "organization_id": str(event.organization_id), "source_event_id": str(event.id)}
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
     try:
-        response = await revenue.post(ACTIVITIES_PATH, json=payload, headers=headers)
+        response = await revenue.post(_REVENUE_PATHS.get(event.event_type, ACTIVITIES_PATH), json=payload, headers=headers)
     except httpx.HTTPError as exc:
         return Outcome(PENDING, f"{type(exc).__name__}: {exc}"[:500])
     if response.status_code < 300:

@@ -8,11 +8,15 @@ import logging
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from exceptions import PeopleUnavailableError
+from models.contract import Contract
 from models.opportunity import Opportunity
+import permissions
+from schemas.billing import BillingMilestoneReached, BillingScheduleLineResponse
 from schemas.client import ClientResponse
 from schemas.lead import LeadResponse
 from schemas.quotation import QuotationResponse
-from services.identity_client import Actor
+from services.identity_client import Actor, IdentityClient
 from services.notification_client import notification_client
 from services import quotation_events
 
@@ -116,6 +120,46 @@ async def deal_won(session: AsyncSession, actor: Actor, quotation: QuotationResp
         subject_type="opportunity",
         subject_id=opportunity.id,
         urgency="high",
+    )
+
+
+async def payments_ready_to_bill(
+    session: AsyncSession,
+    identity: IdentityClient,
+    reached: BillingMilestoneReached,
+    lines: list[BillingScheduleLineResponse],
+) -> None:
+    """Whoever looks after billing schedules hears that a project milestone made payments billable.
+    Runs after the commit: identity or the database failing costs only the notification."""
+    if not lines:
+        return
+    try:
+        recipients = [person.id for person in await identity.people(reached.organization_id, permissions.BILLING_SCHEDULE_WRITE)]
+    except PeopleUnavailableError:
+        logger.warning("Notification skipped: identity couldn't name who bills contract %s", reached.contract_id)
+        return
+    try:
+        contract = await session.get(Contract, reached.contract_id)
+    except SQLAlchemyError as exc:
+        logger.warning("Notification skipped: contract %s not loaded: %s", reached.contract_id, exc)
+        return
+    contract_no = contract.contract_no if contract else "a contract"
+    what = (
+        f"The project was completed on {reached.reached_on:%d %b %Y}."
+        if reached.milestone_type == "on_completion"
+        else f"Milestone {reached.milestone_code} was reached on {reached.reached_on:%d %b %Y}."
+    )
+    total = sum(line.amount.amount for line in lines)
+    payments = "1 payment" if len(lines) == 1 else f"{len(lines)} payments"
+    notification_client.send(
+        reached.organization_id,
+        recipients,
+        event_type="revenue.billing_schedule.ready_to_bill.v1",
+        title=f"Payment ready to bill: {contract_no}",
+        body=f"{what} {payments} of {total:,.2f} {lines[0].amount.currency} can be invoiced now.",
+        action_url=f"/contracts/{reached.contract_id}",
+        subject_type="contract",
+        subject_id=reached.contract_id,
     )
 
 

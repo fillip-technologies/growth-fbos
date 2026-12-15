@@ -111,6 +111,7 @@ from schemas.work_units import (
     WorkUnitTypeUpdate,
     WorkUnitUpdate,
 )
+from services import billing_milestones
 from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
@@ -1230,6 +1231,8 @@ async def change_work_unit_status(
         work_unit.actual_start = effective_on
     if data.to_status in ("completed", "closed") and work_unit.actual_end is None:
         work_unit.actual_end = effective_on
+    if data.to_status == "completed":
+        await billing_milestones.project_completed(session, work_unit, work_unit.actual_end)
 
     if ongoing and work_unit.parent_work_unit_id is None and data.to_status == "active":
         today = date.today()
@@ -1571,6 +1574,7 @@ async def accept_milestone(
         deliverable.accepted_by = data.accepted_by_name
         deliverable.accepted_at = datetime.now(timezone.utc)
 
+    await billing_milestones.milestone_reached(session, milestone)
     await session.flush()
     return await _milestone_response(session, milestone)
 
