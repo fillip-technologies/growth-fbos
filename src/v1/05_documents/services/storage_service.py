@@ -167,12 +167,15 @@ class StorageService:
         if not self.is_configured:
             return
         folder, file_name = self._split_key(object_key)
+        exact_path = "/" + object_key.strip("/")
         auth = (settings.imagekit_private_key, "")
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
+                # Every file of an organization shares one folder, so the listing is only a
+                # candidate set: a file is deleted only when its full path is this exact key.
                 listing = await client.get(
                     "https://api.imagekit.io/v1/files",
-                    params={"path": folder, "name": file_name},
+                    params={"path": folder, "searchQuery": f'name = "{file_name}"', "type": "file"},
                     auth=auth,
                 )
                 if listing.status_code >= 400:
@@ -180,7 +183,7 @@ class StorageService:
                     return
                 for item in listing.json() or []:
                     file_id = item.get("fileId")
-                    if file_id:
+                    if file_id and item.get("filePath") == exact_path:
                         await client.delete(f"https://api.imagekit.io/v1/files/{file_id}", auth=auth)
         except httpx.HTTPError as exc:
             logger.warning("ImageKit delete %s failed: %s", object_key, exc)
