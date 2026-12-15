@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -19,6 +19,7 @@ from models.client import Client, ClientContact
 from schemas.client import ClientCreate, ClientResponse, ClientUpdate, ContactCreate, ContactResponse, ProspectCreate
 from schemas.common import Address, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.opportunity import UserRef
+from services.list_search import contains, search_term
 from services.pagination import count_rows, page_offset
 from services.tax_service import parse_address
 
@@ -98,10 +99,19 @@ class ClientService:
         limit: int = 25,
         cursor: Optional[str] = None,
         page: Optional[int] = None,
+        q: Optional[str] = None,
     ) -> PageResponse[ClientResponse]:
         query = select(Client).where(Client.organization_id == org_id)
         if status:
             query = query.where(Client.status == status)
+        term = search_term(q)
+        if term:
+            by_contact = select(ClientContact.client_id).where(
+                contains(term, ClientContact.name, ClientContact.email, ClientContact.phone)
+            )
+            query = query.where(
+                or_(contains(term, Client.code, Client.name, Client.legal_name, Client.gstin), Client.id.in_(by_contact))
+            )
 
         total = None
         if page is not None:

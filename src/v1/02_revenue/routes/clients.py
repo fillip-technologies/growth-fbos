@@ -22,6 +22,11 @@ async def list_clients(
     session: DatabaseSession,
     org_id: OrgId,
     status: Optional[str] = Query(None, description="Filter by status: prospect, active, inactive"),
+    q: Optional[str] = Query(
+        None,
+        max_length=100,
+        description="Code, name, legal name, GSTIN, or a contact's name, email or phone contains (2 characters or more)",
+    ),
     limit: int = Query(25, ge=1, le=100, description="Page limit (1-100)"),
     cursor: Optional[str] = Query(None, description="Opaque cursor token"),
     page: Optional[int] = Query(
@@ -33,6 +38,7 @@ async def list_clients(
         session=session,
         org_id=org_id,
         status=status,
+        q=q,
         limit=limit,
         cursor=cursor,
         page=page,

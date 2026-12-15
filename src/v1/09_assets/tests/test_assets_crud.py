@@ -102,3 +102,24 @@ async def test_the_asset_list_pages_by_number(async_client):
     assert (first["page"]["total"], first["page"]["page"], first["page"]["has_more"]) == (3, 1, True)
     assert (second["page"]["total"], second["page"]["has_more"]) == (3, False)
     assert everything["page"]["total"] is None
+
+
+async def test_the_asset_list_searches_tag_name_and_serial(async_client):
+    made = []
+    for name, serial in (("Dell Latitude", "SN-DL-1"), ("HP Printer", "SN-HP-9")):
+        res = await async_client.post(
+            "/v1/assets", json={"name": name, "type_code": "laptop", "serial_no": serial, "owner_unit_id": str(uuid.uuid4())}
+        )
+        assert res.status_code == 201, res.text
+        made.append(res.json())
+
+    async def names(q):
+        res = await async_client.get("/v1/assets", params={"q": q, "page": 1})
+        assert res.status_code == 200, res.text
+        return [a["name"] for a in res.json()["data"]]
+
+    assert await names("latitude") == ["Dell Latitude"]
+    assert await names("sn-hp") == ["HP Printer"]
+    assert await names(made[0]["asset_tag"].lower()) == ["Dell Latitude"]
+    assert len(await names("d")) == 2  # under 2 characters narrows nothing
+    assert await names("%%") == []

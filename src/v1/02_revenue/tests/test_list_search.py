@@ -67,3 +67,26 @@ async def test_opportunities_by_expected_close_and_invoices_by_type(db_session: 
     assert len(await found(me, "invoices", doc_type="tax_invoice")) == 3
     assert await found(me, "invoices", doc_type="proforma") == []
     assert (await me.get(f"{BASE}/invoices", params={"doc_type": "receipt"})).status_code == 422
+
+
+async def test_customers_list_finds_by_code_name_gstin_or_contact(db_session: AsyncSession, client_as):
+    from models.client import ClientContact
+
+    acme = Client(organization_id=TEST_ORG_ID, code="C-ACM", name="Acme", legal_name="Acme Traders Pvt Ltd",
+                  gstin="10ABCDE1234F1Z5", client_type="company", owner_user_id=TEST_USER_ID)
+    db_session.add(acme)
+    await db_session.flush()
+    db_session.add(ClientContact(client_id=acme.id, name="Ravi Kumar", email="ravi@acme.in", phone="9876500000"))
+    await db_session.commit()
+    await other_customer(db_session)
+    me = client_as("revenue.client.read")
+
+    assert await found(me, "clients", q="acme") == ["Acme"]
+    assert await found(me, "clients", q="c-glx") == ["Globex"]
+    assert await found(me, "clients", q="globex industries") == ["Globex"]
+    assert await found(me, "clients", q="abcde1234") == ["Acme"]
+    assert await found(me, "clients", q="ravi@") == ["Acme"]
+    assert await found(me, "clients", q="98765") == ["Acme"]
+    assert len(await found(me, "clients", q="a")) == 2  # under 2 characters narrows nothing
+    assert await found(me, "clients", q="%%") == []
+    assert await found(me, "clients", q="acme", page=1, limit=10) == ["Acme"]

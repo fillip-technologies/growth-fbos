@@ -39,6 +39,7 @@ async def list_assets(
     owner_unit_id: Optional[uuid.UUID] = Query(None),
     custodian_user_id: Optional[uuid.UUID] = Query(None),
     expiring_within_days: Optional[int] = Query(None),
+    q: Optional[str] = Query(None, max_length=100, description="Tag, name or serial number contains (2 characters or more)"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
     page: Optional[int] = Query(
@@ -57,6 +58,7 @@ async def list_assets(
         limit,
         cursor,
         page=page,
+        q=q,
     )
 
 
