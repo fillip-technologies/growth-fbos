@@ -29,7 +29,7 @@ from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.invoice import Invoice
 from models.offering import Offering
 from models.quotation import QuotationItem
-from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
     CONTRACT_STATUSES,
     ContractCancel,
@@ -163,6 +163,8 @@ def format_contract_response(
         version=contract.version,
         notice_given_on=contract.notice_given_on,
         end_reason=contract.end_reason,
+        customer_po_number=contract.customer_po_number,
+        customer_po_date=contract.customer_po_date,
         fulfilment=fulfilment or [],
     )
 
@@ -363,6 +365,8 @@ class ContractService:
             contract_type=payload.contract_type,
             status="pending_signature",
             sla_tier=payload.sla_tier,
+            customer_po_number=payload.customer_po_number,
+            customer_po_date=payload.customer_po_date,
             start_date=payload.start_date,
             end_date=payload.end_date,
             total_value=quote.grand_total,
@@ -544,15 +548,18 @@ class ContractService:
         """
         Fix the dates, payment terms or SLA tier of a contract before anything of it is invoiced.
         A running contract's planned payments are made again from the corrected dates and terms;
-        refused while a payment is ready to bill. A save that changes nothing changes nothing.
+        refused while a payment is ready to bill. The customer's PO fields alone may change after
+        invoicing too. A save that changes nothing changes nothing.
         """
         contract = await get_contract_in_org(session, org_id, contract_id)
         check_version(if_match, contract.version)
         if contract.status not in CORRECTABLE_STATUSES:
             raise InvalidStateTransitionError(contract.status, "correct")
-        await _ensure_not_billed(session, contract)
-
         fields = payload.model_fields_set
+        # The customer's PO changes no payment, so it may still be set once invoices exist.
+        if fields - CUSTOMER_PO_FIELDS:
+            await _ensure_not_billed(session, contract)
+
         start_date = payload.start_date if "start_date" in fields else contract.start_date
         end_date = payload.end_date if "end_date" in fields else contract.end_date
         sla_tier = payload.sla_tier if "sla_tier" in fields else contract.sla_tier
@@ -581,6 +588,12 @@ class ContractService:
                 changes.append(f"payment terms {_terms_label(old_terms)} → {_terms_label(new_terms)}")
         if sla_tier != contract.sla_tier:
             changes.append(f"SLA tier {contract.sla_tier or 'none'} → {sla_tier or 'none'}")
+        po_number = payload.customer_po_number if "customer_po_number" in fields else contract.customer_po_number
+        po_date = payload.customer_po_date if "customer_po_date" in fields else contract.customer_po_date
+        if po_number != contract.customer_po_number:
+            changes.append(f"PO number {contract.customer_po_number or 'none'} → {po_number or 'none'}")
+        if po_date != contract.customer_po_date:
+            changes.append(f"PO date {_day(contract.customer_po_date)} → {_day(po_date)}")
         if not changes:
             return await ContractService.get_contract(session, contract_id, org_id)
 
@@ -593,6 +606,7 @@ class ContractService:
             skipped = await skipped_periods(session, schedule)
 
         contract.start_date, contract.end_date, contract.sla_tier = start_date, end_date, sla_tier
+        contract.customer_po_number, contract.customer_po_date = po_number, po_date
         if new_terms is not None:
             await session.execute(delete(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract.id))
             session.add_all(new_terms)

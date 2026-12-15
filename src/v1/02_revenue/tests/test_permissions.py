@@ -118,6 +118,7 @@ TAX_ROUTES = [
     ("GET", f"/activities/history?client_id={SOME_ID}", "revenue.activity.read"),
     ("PATCH", f"/contracts/{SOME_ID}", "revenue.contract.write"),
     ("POST", f"/contracts/{SOME_ID}/cancel", "revenue.contract.write"),
+    ("PATCH", f"/invoices/{SOME_ID}", "revenue.invoice.write"),
 ]
 
 

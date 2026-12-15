@@ -37,6 +37,7 @@ from services.invoice_service import (
     _check_version,
     _lines_of,
     _specs_from_stored,
+    CustomerPo,
     create_draft,
 )
 
@@ -107,6 +108,7 @@ async def convert(
         session, org_id, user_id, client, _draft_lines(await _lines_of(session, proforma.id)),
         contract_id=proforma.contract_id, registration_id=proforma.tax_registration_id, currency=proforma.currency,
         converted_from_id=proforma.id,
+        customer_po=CustomerPo(proforma.customer_po_number, proforma.customer_po_date),
     )
     proforma.status = "converted"
     proforma.converted_to_id = created.id

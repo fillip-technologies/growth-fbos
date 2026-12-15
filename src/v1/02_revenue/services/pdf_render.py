@@ -314,6 +314,14 @@ def quotation_html(
     return _page(f"Quotation {number}", body, draft, images)
 
 
+def customer_po_line(number: Optional[str], dated: Optional[date]) -> str:
+    """ "PO No. 4500012 dated 02 Dec 2026": the customer's order the document bills against (B4)."""
+    if not number:
+        return ""
+    when = f" dated {dated:%d %b %Y}" if dated else ""
+    return f"<p>PO No. {escape(number)}{when}</p>"
+
+
 def proforma_html(
     org: Optional[Party],
     to: Party,
@@ -348,6 +356,7 @@ def proforma_html(
     body = (
         _head(org, "PROFORMA INVOICE", number, dated, show_org=not (images and images.header))
         + f'<div class="parties">{_party("From", org)}{_party("Bill to", to)}</div>'
+        + customer_po_line(invoice.customer_po_number, invoice.customer_po_date)
         + '<table><thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Rate</th>'
         '<th class="num">Taxable</th><th class="num">Tax</th><th class="num">Amount</th></tr></thead>'
         f"<tbody>{rows}"

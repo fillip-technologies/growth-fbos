@@ -114,6 +114,7 @@ async def correct_contract(
     """
     Correct the dates, payment terms or SLA tier before anything is invoiced (pending signature or
     active). An active contract's planned payments are made again; refused while one is ready to bill.
+    The customer's PO number and date may be set or corrected even after invoicing.
     """
     contract = await ContractService.correct_contract(
         session=session,

@@ -14,6 +14,7 @@ from schemas.invoice import (
     InvoiceDraftCreate,
     InvoiceIssue,
     InvoiceResponse,
+    InvoiceUpdate,
     WriteOffCreate,
 )
 from services import proforma_service
@@ -104,6 +105,27 @@ async def get_invoice(
         invoice_id=invoice_id,
         org_id=org_id,
     )
+    response.headers["ETag"] = f'"{invoice.version}"'
+    return invoice
+
+
+@router.patch(
+    "/{invoice_id}", response_model=InvoiceResponse,
+    dependencies=[CAN_WRITE],
+)
+async def update_draft_invoice(
+    invoice_id: uuid.UUID,
+    payload: InvoiceUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> InvoiceResponse:
+    """Set or correct the customer's PO number and date on a draft invoice or proforma."""
+    invoice = await InvoiceService.update_draft(
+        session=session, org_id=org_id, invoice_id=invoice_id, payload=payload, if_match=if_match,
+    )
+    await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'
     return invoice
 

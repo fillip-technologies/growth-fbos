@@ -2,7 +2,7 @@ import base64
 import json
 from datetime import date, datetime, timezone
 from typing import Annotated, Any, Generic, List, Optional, TypeVar
-from pydantic import AfterValidator, BaseModel, Field, field_serializer
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_serializer
 
 T = TypeVar("T")
 
@@ -16,6 +16,10 @@ def _not_in_future(v: date) -> date:
 # A date that may be back-dated but never set in the future. Used for the
 # optional "*_on" fields that let users record past data.
 PastDate = Annotated[date, AfterValidator(_not_in_future)]
+
+# The customer's purchase order / work order number (B4), trimmed; printed on their invoices.
+CustomerPoNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+CUSTOMER_PO_FIELDS = frozenset({"customer_po_number", "customer_po_date"})
 
 
 class Address(BaseModel):
