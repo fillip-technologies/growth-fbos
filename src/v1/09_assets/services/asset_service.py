@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 import uuid
 
-from sqlalchemy import Select, and_, false, select
+from sqlalchemy import Select, and_, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -199,8 +199,15 @@ async def list_assets(
     limit: int = 25,
     cursor: Optional[str] = None,
     page: Optional[int] = None,
+    q: Optional[str] = None,
 ) -> PageResponse[AssetResponse]:
     query = select(Asset).where(Asset.organization_id == org_id)
+    # Search: a case-blind "contains" over tag, name and serial number, from 2 characters.
+    term = (q or "").strip().lower()
+    if len(term) >= 2:
+        query = query.where(
+            or_(*(func.lower(column).contains(term, autoescape=True) for column in (Asset.asset_tag, Asset.name, Asset.serial_no)))
+        )
 
     if type_code is not None:
         at = await _asset_type_by_code(session, org_id, type_code)
