@@ -6,7 +6,10 @@ from config import settings
 
 
 def _build_connect_args() -> dict:
-    connect_args: dict = {}
+    if settings.database_url.startswith("sqlite"):
+        return {}
+    # Outlive the hosted database's 20 s idle timeout (see config.db_session_wait_timeout).
+    connect_args: dict = {"init_command": f"SET SESSION wait_timeout={settings.db_session_wait_timeout}"}
     if settings.db_ssl:
         connect_args["ssl"] = True
     return connect_args
@@ -25,6 +28,7 @@ def _build_engine():
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
+        pool_pre_ping=settings.db_pool_pre_ping,
         pool_recycle=settings.db_pool_recycle,
         echo=settings.debug,
     )
