@@ -16,9 +16,11 @@ from schemas.retainers import RetainersScreen
 from services.retainers_screen import load_retainers
 import permissions
 from schemas.ceo import CeoScreen
+from schemas.departments import DepartmentsScreen
 from schemas.home import HomeSummary
 from services.aggregation_service import aggregation_service
 from services.ceo_service import load_ceo_screen
+from services.departments_screen import load_departments_screen
 from services.identity_client import Actor, IdentityClient
 
 router = APIRouter()
@@ -42,6 +44,20 @@ async def get_ceo_screen(
     """The CEO Command Center: every company's revenue, delivery, people, health, costs and alerts,
     added up, each card with the period before. Sensitive figures need the financials permission."""
     return await load_ceo_screen(actor, authorization, identity, http, from_date, to_date)
+
+
+@router.get("/screens/departments", response_model=DepartmentsScreen, tags=["aggregated-screens"])
+async def get_departments_screen(
+    authorization: Authorization,
+    actor: Annotated[Actor, Depends(require_permission(permissions.CEO_DASHBOARD_READ))],
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    from_date: Optional[date] = Query(None, alias="from", description="First day; defaults to the 1st of this month"),
+    to_date: Optional[date] = Query(None, alias="to", description="Last day; defaults to today"),
+) -> DepartmentsScreen:
+    """Consolidated department view across every active company: headcount, task workload,
+    time-limit rate, KPI attainment, and budget spent."""
+    return await load_departments_screen(actor, authorization, identity, http, from_date, to_date)
 
 
 @router.get("/screens/projects/{project_id}/profit", response_model=ProjectProfit, tags=["aggregated-screens"])

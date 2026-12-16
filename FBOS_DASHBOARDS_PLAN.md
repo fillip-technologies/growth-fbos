@@ -243,9 +243,9 @@ Reuse P3.1's service. Keep every existing field; tests in the summary's existing
 | P3.3 workload tab | Reviewed | `feat/dashboards` (frontend) | `Department dashboard` + `?unit=`/`?tab=` + period picker + stats-driven Workload tab + `TeamDrawer` on-demand query |
 | P3.4 time limits tab | Reviewed | `feat/dashboards` (frontend) | `DepartmentTimeLimits.jsx` + `departmentDashboard.js` + `tests/department_dashboard.test.mjs` |
 | P4 department KPIs | Reviewed | `feat/dashboards` (frontend) | `DepartmentKpis.jsx` + `management/departmentKpis.js` + `tests/department_kpis.test.mjs`; people list from `teamApi.members` and fetch `kpisApi.results(period_id, user_id)` on row open because Management sets person targets with `scope_user_id` only (`scope_unit_id` null) and `/kpi-results?unit_id=` filters `scope_key` by `u<unit_id>`. |
-| P5.1 delivery departments | Not started | `feat/dashboards` | |
-| P5.2 departments screen | Not started | `feat/dashboards` | |
-| P5.3 CEO departments tab | Not started | `feat/dashboards` (frontend) | |
+| P5.1 delivery departments | Reviewed | `feat/dashboards` | |
+| P5.2 departments screen | Reviewed | `feat/dashboards` | |
+| P5.3 CEO departments tab | Reviewed | `feat/dashboards` (frontend) | |
 
 **Review of P3 (Claude, 2026-12-16).** Checked: Delivery tests (702 pass), website lint, build and Node
 tests (470 pass). Not checked in a browser (the databases are shared with live). Fixed in the review:
@@ -279,5 +279,32 @@ the Targets screen files a person's target with `scope_user_id` only. Fixed in t
   `delivery` and `management` (no cycle).
 - Left as it is: the child-unit rows read "Loading…" as text while their request runs (one row each, a
   skeleton per row would be noisier); a unit+vertical target counts as the unit's own.
+
+**Review of P5 (Claude, 2026-12-16).** Checked: Delivery tests (705 pass), gateway tests (80 pass), website lint,
+build and Node tests (483 pass). Identity's `/internal/org-units` does return `unit_type`. Not checked in a
+browser. Fixed in the review:
+- **Departments only when asked.** Every Delivery summary call (the CEO screen on each load, Insight's nightly
+  snapshots) had started scanning up to 5000 tasks with their time-limit clocks and asking Identity for units.
+  Now only `?departments=true` does (both the public and the internal route), and only the departments screen
+  sends it.
+- **Long periods broke the whole summary.** The department rows used the time-limit summary's period check (at
+  most 366 days) while the summary takes three years, so a long CEO period answered 422. The rows now build
+  their own window. Test added.
+- **Counts cut off by the scan's cap.** Open, overdue and finished came from the 5000-task scan (open first),
+  so in a big company finished work was the first to drop out. They are now exact SQL counts per owning team.
+  Only the time-limit rate and "open over the limit" use the scan; `departments_truncated` (Delivery) and
+  `time_limits_truncated` (gateway) say when it was capped, and the tab says so. Test added.
+- **A person's KPI target counted for the department** (same as P4: Management's `unit_id` filter matches any
+  scope naming the unit). The gateway keeps only results whose scope is the unit with no person. Test fake
+  updated to carry `scope`.
+- **Budget % across currencies.** A department with budgets in two currencies now gets no budget % instead of
+  a sum of both. The budget summary is read for the fiscal year the period ends in (Management's default is
+  today's year). Tests added.
+- **Website:** the KPI average used its own 60/80 levels; it now uses the Scorecard's (`DEFAULT_GREEN` /
+  `DEFAULT_AMBER` from `management/kpis.js`). A department of another company (client admin) is not a link,
+  because the department dashboard shows the company picked in the top bar; its tooltip says to switch.
+- Left as it is: departments with no tasks come only from Identity's unit list, read with the caller's token
+  (without `identity.org_unit.read` only departments with tasks show). Time-limit % per cell is coloured at
+  70/90 with no icon.
 
 **Deploy order when merged:** Delivery, then the gateway, then the website. No migrations, no new permission codes.

@@ -54,6 +54,7 @@ class OrgUnit:
     status: str
     code: str = ""
     path: Optional[str] = None
+    unit_type: str = "team"
 
 
 @dataclass(frozen=True)
@@ -288,6 +289,7 @@ class IdentityClient:
                     status=u["status"],
                     code=u.get("code", ""),
                     path=u.get("path"),
+                    unit_type=u.get("unit_type") or "team",
                 )
                 for u in response.json()["data"]
             }
@@ -340,6 +342,7 @@ class IdentityClient:
                     status=u["status"],
                     code=u["code"],
                     path=u.get("path"),
+                    unit_type=u.get("unit_type") or "team",
                 )
                 for u in response.json()["data"]
             }

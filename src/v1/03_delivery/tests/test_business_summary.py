@@ -162,3 +162,123 @@ async def test_workload_route_needs_the_internal_token(act_as, monkeypatch):
     res = await client.post(path, json=body, headers={"X-FBOS-Internal-Token": "s3cret"})
     assert res.status_code == 200, res.text
     assert res.json() == {"working_user_ids": [], "running_projects": 0}
+
+
+async def test_summary_groups_tasks_by_top_level_department(act_as, db_session: AsyncSession, people):
+    from datetime import datetime, timedelta, timezone
+    from models.task import Task
+    from tests.test_smoke import create_task, ok
+
+    admin = act_as(ADMIN)
+    branch = people.add_unit("HQ", unit_type="branch")
+    eng = people.add_unit("Engineering", parent_id=branch, unit_type="department")
+    sub_dept = people.add_unit("Platform", parent_id=eng, unit_type="department")
+    backend = people.add_unit("Backend", parent_id=sub_dept, unit_type="team")
+    sales = people.add_unit("Sales", parent_id=branch, unit_type="department")
+
+    await ok(await admin.post(
+        f"{BASE}/task-types",
+        json={"code": "dept_sla", "name": "Dept SLA", "resolution_sla_minutes": {"p3": 120}},
+    ), 201)
+
+    now = datetime.now(timezone.utc)
+    # 1. Open, overdue and breached task under nested Platform -> Backend: rolls up to top-level Engineering.
+    t_eng_open = await create_task(admin, task_type_code="dept_sla", owning_unit_id=str(backend))
+    await db_session.execute(
+        update(Task).where(Task.id == uuid.UUID(t_eng_open["id"])).values(
+            created_at=now - timedelta(hours=5),
+            due_at=now - timedelta(hours=1),
+        )
+    )
+    # 2. Finished in period on Engineering directly, met SLA (60 min < 120).
+    t_eng_done = await create_task(admin, task_type_code="dept_sla", owning_unit_id=str(eng))
+    await db_session.execute(
+        update(Task).where(Task.id == uuid.UUID(t_eng_done["id"])).values(
+            status="done",
+            created_at=now - timedelta(hours=2),
+            completed_at=now - timedelta(hours=1),
+        )
+    )
+    # 3. Finished in period on Sales, missed SLA (300 min > 120).
+    t_sales_done = await create_task(admin, task_type_code="dept_sla", owning_unit_id=str(sales))
+    await db_session.execute(
+        update(Task).where(Task.id == uuid.UUID(t_sales_done["id"])).values(
+            status="done",
+            created_at=now - timedelta(hours=6),
+            completed_at=now - timedelta(hours=1),
+        )
+    )
+    # 4. Branch-only task (not inside any department): excluded from department rows.
+    await create_task(admin, task_type_code="dept_sla", owning_unit_id=str(branch))
+    await db_session.commit()
+
+    period_from = (now.date() - timedelta(days=5)).isoformat()
+    period_to = now.date().isoformat()
+    pub = await ok(await admin.get(f"{BASE}/summaries/delivery", params={"from": period_from, "to": period_to, "departments": "true"}))
+    internal = await ok(
+        await admin.get(
+            f"{BASE}/internal/summaries/delivery",
+            params={"organization_id": str(TEST_ORG_ID), "from": period_from, "to": period_to, "departments": "true"},
+        )
+    )
+    for body in (pub, internal):
+        assert len(body["departments"]) == 2
+        by_id = {d["unit_id"]: d for d in body["departments"]}
+        assert by_id[str(eng)] == {
+            "unit_id": str(eng),
+            "name": "Engineering",
+            "open": 1,
+            "overdue": 1,
+            "finished": 1,
+            "met_pct": 100.0,
+            "open_over_limit": 1,
+        }
+        assert by_id[str(sales)] == {
+            "unit_id": str(sales),
+            "name": "Sales",
+            "open": 0,
+            "overdue": 0,
+            "finished": 1,
+            "met_pct": 0.0,
+            "open_over_limit": 0,
+        }
+        assert str(sub_dept) not in by_id
+        assert str(branch) not in by_id
+
+    # Identity unavailable -> `departments` is null, rest of summary still succeeds.
+    people.units_unavailable = True
+    degraded = await ok(await admin.get(f"{BASE}/summaries/delivery", params={"from": period_from, "to": period_to, "departments": "true"}))
+    assert degraded["departments"] is None
+    assert "projects" in degraded
+    assert degraded["departments_truncated"] is False
+
+
+async def test_departments_only_when_asked_and_long_periods_still_work(act_as, people):
+    admin = act_as(ADMIN)
+    eng = people.add_unit("Engineering", unit_type="department")
+    from tests.test_smoke import create_task, ok
+
+    await create_task(admin, owning_unit_id=str(eng))
+    plain = await ok(await admin.get(f"{BASE}/summaries/delivery", params={"from": "2026-01-01", "to": "2026-12-31"}))
+    assert plain["departments"] is None
+    # Three years: more than the time-limit summary takes, still one summary with departments.
+    long = await ok(
+        await admin.get(f"{BASE}/summaries/delivery", params={"from": "2024-01-02", "to": "2026-12-31", "departments": "true"})
+    )
+    assert [d["name"] for d in long["departments"]] == ["Engineering"]
+    assert long["departments"][0]["open"] == 1
+
+
+async def test_department_counts_are_exact_past_the_scan_cap(act_as, people, monkeypatch):
+    from services import time_limit_stats
+    from tests.test_smoke import create_task, ok
+
+    admin = act_as(ADMIN)
+    eng = people.add_unit("Engineering", unit_type="department")
+    for _ in range(3):
+        await create_task(admin, owning_unit_id=str(eng))
+    monkeypatch.setattr(time_limit_stats, "SCAN_LIMIT", 2)
+    today = date.today().isoformat()
+    body = await ok(await admin.get(f"{BASE}/summaries/delivery", params={"from": today, "to": today, "departments": "true"}))
+    assert body["departments"][0]["open"] == 3
+    assert body["departments_truncated"] is True

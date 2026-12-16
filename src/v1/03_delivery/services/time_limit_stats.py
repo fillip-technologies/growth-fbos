@@ -1,6 +1,6 @@
 """Time-limit (SLA) summary over open tasks and tasks finished in a period (GET /tasks/time-limits/summary)."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Optional
 import uuid
@@ -18,9 +18,9 @@ from schemas.stats import (
     UnitTimeLimits,
 )
 from services.calendars import OrgCalendars, working_calendars
-from services.performance import period_of
+from services.performance import Period, period_of
 from services.settings import working_hours
-from services.task_profiles import load_profiles, resolution_sla, responded_at_of, response_sla
+from services.task_profiles import Profile, load_profiles, resolution_sla, responded_at_of, response_sla
 from services.tasks import _OPEN_TASK_STATUSES, TaskFilters, _filtered_tasks
 
 SCAN_LIMIT = 5000
@@ -87,24 +87,13 @@ def _worst_first_key(counts: ClockCounts) -> tuple:
     )
 
 
-async def time_limit_summary(
+async def _fetch_tasks_for_limits(
     session: AsyncSession,
     org_id: uuid.UUID,
     caller_user_id: uuid.UUID,
     filters: TaskFilters,
-    date_from: date,
-    date_to: date,
-    now: Optional[datetime] = None,
-) -> TimeLimitSummary:
-    period = period_of(date_from, date_to)
-    now = now or datetime.now(timezone.utc)
-    if filters.view is not None:
-        filters = replace(filters, view=filters.view.for_writing())
-
-    calendars: Optional[OrgCalendars] = None
-    if await working_hours(session, org_id):
-        calendars = await working_calendars.of(org_id)
-
+    period: Period,
+) -> tuple[list[Task], bool]:
     query = (
         _filtered_tasks(org_id, caller_user_id, filters)
         .where(
@@ -120,7 +109,15 @@ async def time_limit_summary(
     truncated = len(rows) > SCAN_LIMIT
     if truncated:
         rows = rows[:SCAN_LIMIT]
+    return rows, truncated
 
+
+async def _prepare_sla_context(
+    session: AsyncSession, org_id: uuid.UUID, rows: list[Task]
+) -> tuple[Optional[OrgCalendars], dict[uuid.UUID, Profile], dict[uuid.UUID, TaskType]]:
+    calendars: Optional[OrgCalendars] = None
+    if await working_hours(session, org_id):
+        calendars = await working_calendars.of(org_id)
     type_ids = {t.task_type_id for t in rows}
     profiles = await load_profiles(session, type_ids)
     task_types_by_id: dict[uuid.UUID, TaskType] = {}
@@ -129,6 +126,63 @@ async def time_limit_summary(
             row.id: row
             for row in (await session.execute(select(TaskType).where(TaskType.id.in_(type_ids)))).scalars().all()
         }
+    return calendars, profiles, task_types_by_id
+
+
+@dataclass(frozen=True)
+class TaskLimitRow:
+    owning_unit_id: Optional[uuid.UUID]
+    scope_path: Optional[str]
+    resolution: Optional[dict]
+
+
+def clock_counter() -> _ClockCounter:
+    return _ClockCounter()
+
+
+async def company_resolution_clocks(
+    session: AsyncSession, org_id: uuid.UUID, period: Period, now: Optional[datetime] = None
+) -> tuple[list[TaskLimitRow], bool]:
+    """
+    The resolution clock of every task company-wide that is open now or was finished in `period`
+    (no visibility applied: for company-wide summaries behind delivery.summary.read). Capped at
+    SCAN_LIMIT, oldest open first; the second value says whether the cap was hit.
+    """
+    now = now or datetime.now(timezone.utc)
+    # No filter names a person, so the caller id is never read.
+    rows, truncated = await _fetch_tasks_for_limits(session, org_id, uuid.UUID(int=0), TaskFilters(), period)
+    if not rows:
+        return [], False
+    calendars, profiles, _ = await _prepare_sla_context(session, org_id, rows)
+    out: list[TaskLimitRow] = []
+    for task in rows:
+        calendar = calendars.for_unit(task.owning_unit_id) if calendars is not None else None
+        out.append(
+            TaskLimitRow(
+                owning_unit_id=task.owning_unit_id,
+                scope_path=task.scope_path,
+                resolution=resolution_sla(task, profiles[task.task_type_id], now, calendar),
+            )
+        )
+    return out, truncated
+
+
+async def time_limit_summary(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    caller_user_id: uuid.UUID,
+    filters: TaskFilters,
+    date_from: date,
+    date_to: date,
+    now: Optional[datetime] = None,
+) -> TimeLimitSummary:
+    period = period_of(date_from, date_to)
+    now = now or datetime.now(timezone.utc)
+    if filters.view is not None:
+        filters = replace(filters, view=filters.view.for_writing())
+
+    rows, truncated = await _fetch_tasks_for_limits(session, org_id, caller_user_id, filters, period)
+    calendars, profiles, task_types_by_id = await _prepare_sla_context(session, org_id, rows)
 
     total_res = _ClockCounter()
     total_resp = _ClockCounter()

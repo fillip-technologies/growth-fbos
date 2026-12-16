@@ -4,7 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query
 
-from dependencies import DatabaseSession, OrgId, require_permission, verify_internal_caller
+from dependencies import DatabaseSession, OrgId, People, require_permission, verify_internal_caller
 from exceptions import ValidationFailedError
 import permissions
 from schemas.business_summary import DeliveryBusinessSummary, Workload, WorkloadQuery
@@ -31,12 +31,14 @@ def check_period(from_date: date, to_date: date) -> None:
 async def get_delivery_summary(
     session: DatabaseSession,
     org_id: OrgId,
+    people: People,
     from_date: date = Query(..., alias="from", description="First day of the period"),
     to_date: date = Query(..., alias="to", description="Last day of the period"),
+    departments: bool = Query(False, description="Also one row per top-level department (`departments`)"),
 ) -> DeliveryBusinessSummary:
-    """Running and at-risk projects today, and cost entries by category in the period and the one before."""
+    """Running and at-risk projects today, cost entries by category, and (asked) top-level department work."""
     check_period(from_date, to_date)
-    return await delivery_summary(session, org_id, from_date, to_date)
+    return await delivery_summary(session, org_id, from_date, to_date, identity=people if departments else None)
 
 
 @router.get(
@@ -47,14 +49,18 @@ async def get_delivery_summary(
 )
 async def get_delivery_summary_internal(
     session: DatabaseSession,
+    people: People,
     organization_id: uuid.UUID = Query(..., description="The organization to summarise"),
     from_date: date = Query(..., alias="from", description="First day of the period"),
     to_date: date = Query(..., alias="to", description="Last day of the period"),
+    departments: bool = Query(False, description="Also one row per top-level department (`departments`)"),
 ) -> DeliveryBusinessSummary:
     """The same summary for another FBOS service with no user signed in (the gateway's nightly
     CEO Command Center snapshots)."""
     check_period(from_date, to_date)
-    return await delivery_summary(session, organization_id, from_date, to_date)
+    return await delivery_summary(
+        session, organization_id, from_date, to_date, identity=people if departments else None
+    )
 
 
 @router.post(
