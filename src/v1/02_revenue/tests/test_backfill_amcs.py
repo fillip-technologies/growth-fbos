@@ -2,7 +2,9 @@
 
 from datetime import date
 import os
+from pathlib import Path
 import subprocess
+import sys
 import uuid
 
 import pytest
@@ -15,6 +17,9 @@ from models.client import Client
 from models.contract import Contract, ContractTerm
 from models.offering import Offering
 from services.amc_backfill import IMPORTED_PLAN_NAME, backfill_amcs
+
+# The service folder, where backfill_amcs.py lives; the script runs with the same Python as pytest.
+SERVICE_DIR = Path(__file__).resolve().parent.parent
 
 
 @pytest.mark.asyncio
@@ -135,7 +140,8 @@ async def test_backfill_report_apply_validation_and_idempotency(tmp_path):
         env = os.environ.copy()
         env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_file}"
         cli_report = subprocess.run(
-            ["../../../.venv/bin/python", "backfill_amcs.py"],
+            [sys.executable, "backfill_amcs.py"],
+            cwd=SERVICE_DIR,
             env=env,
             capture_output=True,
             text=True,
@@ -144,7 +150,8 @@ async def test_backfill_report_apply_validation_and_idempotency(tmp_path):
         assert "3 would be created" in cli_report.stdout
 
         cli_apply = subprocess.run(
-            ["../../../.venv/bin/python", "backfill_amcs.py", "--apply"],
+            [sys.executable, "backfill_amcs.py", "--apply"],
+            cwd=SERVICE_DIR,
             env=env,
             capture_output=True,
             text=True,
