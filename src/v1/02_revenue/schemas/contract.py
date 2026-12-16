@@ -120,7 +120,6 @@ class ContractUpdate(BaseModel):
     sla_tier: Optional[str] = Field(None, max_length=50)
     customer_po_number: Optional[CustomerPoNumber] = None
     customer_po_date: Optional[date] = None
-    amcs: List[AmcChoice] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _something_to_change(self) -> "ContractUpdate":

@@ -349,3 +349,14 @@ async def test_correct_contract_refuses_amc_contracts(async_client, db_session, 
     assert res.status_code == 409, res.text
     assert res.json()["detail"]["code"] == "AMC_CONTRACT_MANAGED_ON_AMC"
     assert res.json()["detail"]["message"] == "Change it on the AMC page."
+
+
+@pytest.mark.asyncio
+async def test_contract_update_rejects_removed_amcs_field(async_client, db_session, fake_documents):
+    _, sale, _ = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    res = await async_client.patch(
+        f"{BASE}/contracts/{sale['id']}",
+        headers={"If-Match": f'"{sale["version"]}"'},
+        json={"amcs": []},
+    )
+    assert res.status_code == 422
