@@ -171,12 +171,13 @@ async def get_amc_coverage(
     session: DatabaseSession,
     org_id: OrgId,
     kind: Optional[str] = Query(None),
+    counted_by: Optional[str] = Query(None),
     on: Optional[date] = Query(None),
     priority: Optional[str] = Query(None),
 ) -> AmcCoverageResponse:
     """Check whether an AMC covers an entitlement kind on a given date and return its service level."""
     return await amc_usage.check_coverage(
-        session, org_id, amc_id, kind=kind, on_date=on, priority=priority
+        session, org_id, amc_id, kind=kind, counted_by=counted_by, on_date=on, priority=priority
     )
 
 

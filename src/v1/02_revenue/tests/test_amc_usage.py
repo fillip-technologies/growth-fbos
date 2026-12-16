@@ -356,6 +356,17 @@ async def test_internal_usage_idempotency_and_coverage_reasons(async_client, db_
     assert over_cov["billable_price"]["amount"] == "800.00"
     assert over_cov["service_level"]["on_site"] is False
 
+    # Public coverage endpoint with counted_by=tickets matches ticket resolution without explicit kind.
+    by_tickets = (
+        await async_client.get(
+            f"{BASE}/amcs/{amc_id}/coverage",
+            params={"counted_by": "tickets", "priority": "low"},
+        )
+    ).json()
+    assert by_tickets["kind"] == "breakdown_call"
+    assert by_tickets["over_limit"] is True
+    assert by_tickets["reason"] == "over_limit"
+
 
 @pytest.mark.asyncio
 async def test_over_limit_without_schedule_keeps_billable_true_and_guards(async_client, db_session, fake_documents):
