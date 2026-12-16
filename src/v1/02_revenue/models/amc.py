@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, UniqueConstraint, func, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -36,4 +36,55 @@ class AmcSettingsItem(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         server_default=func.now(),
         nullable=False,
+    )
+
+
+class AmcPlan(Base):
+    """AMC plan catalogue entry belonging to an organization."""
+
+    __tablename__ = "amc_plans"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "code", name="uq_amc_plans_org_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(50), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    billed_as_offering_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("offerings.id", ondelete="RESTRICT"), nullable=False
+    )
+    current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", server_default="active")
+    attributes: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class AmcPlanVersion(Base):
+    """Immutable snapshot of an AMC plan's terms at a given version number."""
+
+    __tablename__ = "amc_plan_versions"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "version_no", name="uq_amc_plan_versions_plan_ver"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("amc_plans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    terms: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )

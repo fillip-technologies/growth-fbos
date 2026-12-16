@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import AmcSettingInUseError, AmcSettingsInvalidError
-from models.amc import AmcSettingsItem
+from models.amc import AmcPlan, AmcPlanVersion, AmcSettingsItem
 from schemas.amc import AmcSettingItem, AmcSettingsListUpdate, AmcSettingsResponse
 
 KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_]{0,49}$")
@@ -103,8 +103,31 @@ def _validate_items(list_name: str, items: list[AmcSettingItem]) -> list[AmcSett
 
 
 async def _keys_in_use(session: AsyncSession, org_id: uuid.UUID, list_name: str) -> set[str]:
-    """Return setting keys referenced by any AMC plan version of this organization (wired in A2)."""
-    return set()
+    """Return setting keys referenced by any AMC plan version of this organization."""
+    rows = (
+        await session.execute(
+            select(AmcPlanVersion.terms)
+            .join(AmcPlan, AmcPlan.id == AmcPlanVersion.plan_id)
+            .where(AmcPlan.organization_id == org_id)
+        )
+    ).scalars().all()
+
+    used: set[str] = set()
+    for terms in rows:
+        if not isinstance(terms, dict):
+            continue
+        if list_name == "coverage_type":
+            if key := terms.get("coverage_type"):
+                used.add(str(key))
+        elif list_name == "entitlement_kind":
+            for ent in terms.get("entitlements") or []:
+                if isinstance(ent, dict) and ent.get("kind"):
+                    used.add(str(ent["kind"]))
+        elif list_name == "exclusion":
+            for key in terms.get("exclusions") or []:
+                if key:
+                    used.add(str(key))
+    return used
 
 
 def _check_in_use(

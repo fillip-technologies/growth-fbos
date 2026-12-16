@@ -1259,3 +1259,30 @@ class AmcSettingInUseError(RevenueServiceError):
             "One or more AMC settings are used by existing AMC plans. Deactivate them instead of removing or changing them.",
             meta={"keys": keys},
         )
+
+
+class AmcPlanNotFoundError(RevenueServiceError):
+    """404: AMC plan or version not found."""
+
+    def __init__(self, plan_id: Optional[str] = None) -> None:
+        message = f"AMC plan '{plan_id}' not found" if plan_id else "AMC plan not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_PLAN_NOT_FOUND", message)
+
+
+class AmcPlanOfferingInvalidError(RevenueServiceError):
+    """422: Billed-as offering for an AMC plan must be an active offering in the same org with product_line 'amc'."""
+
+    def __init__(self, message: str = "Choose an active offering with product line 'amc'.") -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_PLAN_OFFERING_INVALID", message)
+
+
+class AmcPlanTermsInvalidError(RevenueServiceError):
+    """422: AMC plan terms failed validation."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_PLAN_TERMS_INVALID",
+            message,
+            meta={"field": field},
+        )

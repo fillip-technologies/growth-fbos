@@ -121,6 +121,12 @@ TAX_ROUTES = [
     ("PATCH", f"/invoices/{SOME_ID}", "revenue.invoice.write"),
     ("GET", "/amc-settings", permissions.AMC_READ),
     ("PUT", "/amc-settings/exclusions", permissions.AMC_PLAN_MANAGE),
+    ("POST", "/amc-plans", permissions.AMC_PLAN_MANAGE),
+    ("GET", "/amc-plans", permissions.AMC_READ),
+    ("GET", f"/amc-plans/{SOME_ID}", permissions.AMC_READ),
+    ("GET", f"/amc-plans/{SOME_ID}/versions/1", permissions.AMC_READ),
+    ("PUT", f"/amc-plans/{SOME_ID}", permissions.AMC_PLAN_MANAGE),
+    ("PATCH", f"/amc-plans/{SOME_ID}", permissions.AMC_PLAN_MANAGE),
 ]
 
 

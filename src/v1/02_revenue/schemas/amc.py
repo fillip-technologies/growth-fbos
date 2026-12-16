@@ -1,6 +1,10 @@
-from typing import List, Optional
+from datetime import datetime
+from typing import Any, List, Literal, Optional
+import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from schemas.common import Money
 
 
 class AmcSettingItem(BaseModel):
@@ -22,3 +26,134 @@ class AmcSettingsResponse(BaseModel):
 
 class AmcSettingsListUpdate(BaseModel):
     items: List[AmcSettingItem]
+
+
+class AmcStartRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["with_sale", "after_months"] = "with_sale"
+    months: Optional[int] = Field(None, ge=1, le=60)
+
+
+class AmcPricing(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["flat", "per_item", "percent_of_line"]
+    amount: Optional[Money] = None
+    percent: Optional[float] = None
+
+
+class AmcServiceLevel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    priority: Literal["critical", "high", "medium", "low"]
+    response_hours: int = Field(..., ge=1, le=720)
+    resolution_hours: int = Field(..., ge=1, le=2160)
+    on_site: bool = True
+
+
+class AmcEntitlement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(..., min_length=1, max_length=50)
+    quantity: Optional[int] = Field(None, ge=1, le=10000)
+    per: Literal["term", "period"] = "term"
+    overage_price: Optional[Money] = None
+
+
+class AmcRenewalRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reminder_days: int = Field(30, ge=0, le=180)
+    uplift_percent: float = Field(0, ge=0, le=100)
+    make_quotation: bool = True
+
+
+class AmcPlanTerms(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    coverage_type: str = Field(..., min_length=1, max_length=50)
+    term_months: int = Field(12, ge=1, le=60)
+    start_rule: AmcStartRule = Field(default_factory=AmcStartRule)
+    billing_period: Literal["month", "quarter", "year"] = "year"
+    bill_timing: Literal["advance", "arrears"] = "advance"
+    covers: Literal["devices", "sites", "software", "other"] = "devices"
+    pricing: AmcPricing
+    service_hours: Literal["business_hours", "extended", "24x7"] = "business_hours"
+    service_levels: List[AmcServiceLevel] = Field(default_factory=list)
+    entitlements: List[AmcEntitlement] = Field(default_factory=list)
+    exclusions: List[str] = Field(default_factory=list)
+    extra_exclusions: List[str] = Field(default_factory=list, max_length=30)
+    renewal: AmcRenewalRule = Field(default_factory=AmcRenewalRule)
+    notes: Optional[str] = Field(None, max_length=5000)
+
+
+class AmcBilledAsOffering(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    tax_category_code: Optional[str] = None
+    sac_code: Optional[str] = None
+
+
+class AmcPlanCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., min_length=1, max_length=50)
+    name: str = Field(..., min_length=1, max_length=160)
+    billed_as_offering_id: uuid.UUID
+    terms: Any
+    attributes: Optional[dict[str, Any]] = None
+
+
+class AmcPlanUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1, max_length=160)
+    billed_as_offering_id: uuid.UUID
+    terms: Any
+    attributes: Optional[dict[str, Any]] = None
+
+
+class AmcPlanStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["active", "retired"]
+
+
+class AmcPlanVersionSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    version_no: int
+    created_at: datetime
+    created_by: Optional[uuid.UUID] = None
+
+
+class AmcPlanVersionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    version_no: int
+    terms: AmcPlanTerms
+    created_at: datetime
+
+
+class AmcPlanResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+    status: Literal["active", "retired"]
+    billed_as: AmcBilledAsOffering
+    current_version: int
+    terms: AmcPlanTerms
+    attributes: Optional[dict[str, Any]] = None
+    version: int
+    used_by_offerings: int = 0
+    active_amcs: int = 0
+
+
+class AmcPlanDetailResponse(AmcPlanResponse):
+    versions: List[AmcPlanVersionSummary] = Field(default_factory=list)
