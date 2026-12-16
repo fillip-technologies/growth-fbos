@@ -2045,7 +2045,10 @@ async def stage_entry_issues(session: AsyncSession, task: Task, category: Option
         attr_context = await _task_attribute_context(session, task, profile.fields)
         missing = missing_on_submit(profile.fields, task.attributes or {}, context=attr_context)
         if missing:
-            reasons.append("Fill in first: " + ", ".join(issue["field"] for issue in missing))
+            # Name the fields as the form does ("Asset link"), not by key; a row inside a list
+            # field has no label of its own here, so its message says what is missing.
+            labels = {f"attributes.{f.key}": f.label for f in profile.fields}
+            reasons.append("Fill in first: " + ", ".join(labels.get(issue["field"], issue["issue"]) for issue in missing))
         open_items = await session.execute(
             select(func.count()).select_from(ChecklistItem).where(
                 ChecklistItem.task_id == task.id, ChecklistItem.mandatory == True, ChecklistItem.done_at.is_(None),  # noqa: E712
