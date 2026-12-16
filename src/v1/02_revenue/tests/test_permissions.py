@@ -119,6 +119,8 @@ TAX_ROUTES = [
     ("PATCH", f"/contracts/{SOME_ID}", "revenue.contract.write"),
     ("POST", f"/contracts/{SOME_ID}/cancel", "revenue.contract.write"),
     ("PATCH", f"/invoices/{SOME_ID}", "revenue.invoice.write"),
+    ("GET", "/amc-settings", permissions.AMC_READ),
+    ("PUT", "/amc-settings/exclusions", permissions.AMC_PLAN_MANAGE),
 ]
 
 

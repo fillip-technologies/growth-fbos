@@ -504,3 +504,15 @@ async def test_form_categories_round_trip_validation_and_more_details_fallback(a
         },
     )
     assert raw_secret.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_amc_forms_are_registered(async_client):
+    for object_type in ("revenue.amc_plan", "revenue.amc"):
+        url = f"{API}/field-definitions/forms/{object_type}"
+        res = await async_client.get(url)
+        assert res.status_code == 200, res.text
+        assert res.json()["object_type"] == object_type
+        saved = await save(async_client, url, [{"key": "site_code", "label": "Site code"}], 0)
+        assert saved.status_code == 200, saved.text
+        assert [f["key"] for f in saved.json()["fields"]] == ["site_code"]

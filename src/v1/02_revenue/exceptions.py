@@ -1239,3 +1239,23 @@ class DeleteIncompleteError(RevenueServiceError):
             "DELETE_INCOMPLETE",
             "Some linked records couldn't be removed. Nothing here was deleted; try again.",
         )
+
+
+class AmcSettingsInvalidError(RevenueServiceError):
+    """422: AMC settings list or item is invalid."""
+
+    def __init__(self, message: str, field: Optional[str] = None) -> None:
+        meta = {"field": field} if field else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_SETTINGS_INVALID", message, meta=meta)
+
+
+class AmcSettingInUseError(RevenueServiceError):
+    """409: An AMC setting key is already used by a plan version."""
+
+    def __init__(self, keys: list[str]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_SETTING_IN_USE",
+            "One or more AMC settings are used by existing AMC plans. Deactivate them instead of removing or changing them.",
+            meta={"keys": keys},
+        )
