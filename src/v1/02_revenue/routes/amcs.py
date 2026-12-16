@@ -12,6 +12,7 @@ from schemas.amc import (
     AmcCoveredItemResponse,
     AmcCoveredItemUpdate,
     AmcDeclineResponse,
+    AmcRenewRequest,
     AmcResponse,
     AmcSummary,
     AmcUpdate,
@@ -20,7 +21,7 @@ from schemas.amc import (
     AmcUsageResponse,
 )
 from schemas.common import PageResponse
-from services import amc_service, amc_usage
+from services import amc_renewals, amc_service, amc_usage
 
 router = APIRouter(tags=["amc"])
 
@@ -209,3 +210,19 @@ async def delete_amc_usage(
     await amc_usage.delete_manual_usage(session, org_id, amc_id, entry_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/amcs/{amc_id}/renew", response_model=AmcResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
+async def renew_amc(
+    amc_id: uuid.UUID,
+    payload: AmcRenewRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    response: Response,
+) -> AmcResponse:
+    """Renew an AMC into a new term, carrying over covered items and linking the previous/next contracts."""
+    amc = await amc_renewals.renew_amc(session, org_id, amc_id, payload, user_id)
+    await session.commit()
+    response.headers["ETag"] = f'"{amc.version}"'
+    return amc

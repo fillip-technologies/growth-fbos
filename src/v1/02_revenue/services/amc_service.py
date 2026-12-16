@@ -31,6 +31,7 @@ from models.invoice import Invoice
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.quotation import Quotation, QuotationItem
+from models.renewal import Renewal
 from schemas.amc import (
     AmcAddRequest,
     AmcChoice,
@@ -645,6 +646,24 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
         ).all()
     }
     warnings = await usage_warning_map(session, amcs)
+    amc_contract_ids = [a.amc_contract_id for a in amcs]
+    renewals_by_contract: dict[uuid.UUID, Renewal] = {}
+    for ren in (
+        await session.execute(select(Renewal).where(Renewal.contract_id.in_(amc_contract_ids)))
+    ).scalars().all():
+        renewals_by_contract.setdefault(ren.contract_id, ren)
+    renewal_opp_ids = {ren.new_opportunity_id for ren in renewals_by_contract.values() if ren.new_opportunity_id}
+    renewal_quotes_by_opp: dict[uuid.UUID, Quotation] = {}
+    if renewal_opp_ids:
+        quote_rows = (
+            await session.execute(
+                select(Quotation)
+                .where(Quotation.opportunity_id.in_(renewal_opp_ids), Quotation.status != "withdrawn")
+                .order_by(Quotation.is_main.desc(), Quotation.revision_no.desc(), Quotation.created_at.desc())
+            )
+        ).scalars().all()
+        for q in quote_rows:
+            renewal_quotes_by_opp.setdefault(q.opportunity_id, q)
 
     out: list[AmcResponse] = []
     for amc in amcs:
@@ -652,6 +671,12 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
         plan = plans[amc.plan_id]
         amc_contract = contracts[amc.amc_contract_id]
         sale_contract = contracts.get(amc.sale_contract_id) if amc.sale_contract_id else None
+        renewal = renewals_by_contract.get(amc.amc_contract_id)
+        ren_quote = (
+            renewal_quotes_by_opp.get(renewal.new_opportunity_id)
+            if renewal is not None and renewal.new_opportunity_id is not None
+            else None
+        )
         out.append(
             AmcResponse(
                 id=amc.id,
@@ -675,6 +700,9 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
                 quotation_line_no=amc.quotation_line_no,
                 previous_amc_id=amc.previous_amc_id,
                 renewed_by_amc_id=amc.renewed_by_amc_id,
+                renewal_opportunity_id=renewal.new_opportunity_id if renewal else None,
+                renewal_quotation_id=ren_quote.id if ren_quote else None,
+                renewal_quotation_no=ren_quote.quote_no if ren_quote else None,
                 attributes=amc.attributes,
                 version=amc.version,
             )

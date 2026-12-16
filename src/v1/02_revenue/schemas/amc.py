@@ -244,8 +244,19 @@ class AmcResponse(AmcSummary):
     sale_contract_no: Optional[str] = None
     previous_amc_id: Optional[uuid.UUID] = None
     renewed_by_amc_id: Optional[uuid.UUID] = None
+    renewal_opportunity_id: Optional[uuid.UUID] = None
+    renewal_quotation_id: Optional[uuid.UUID] = None
+    renewal_quotation_no: Optional[str] = None
     attributes: Optional[dict[str, Any]] = None
     version: int
+
+
+class AmcRenewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: Optional[uuid.UUID] = None
+    start_date: Optional[date] = None
+    price: Optional[Money] = None
 
 
 class AmcUpdate(BaseModel):

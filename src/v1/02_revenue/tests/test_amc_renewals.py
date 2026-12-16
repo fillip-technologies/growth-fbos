@@ -1,0 +1,258 @@
+"""Tests for A8: daily AMC renewal transitions, idempotency, renewal quotation, CEO renewals_due, and POST /amcs/{id}/renew."""
+
+from datetime import date, timedelta
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from models.amc import Amc
+from models.outbox import Outbox
+from models.quotation import Quotation, QuotationItem
+from models.renewal import Renewal
+from services.amc_renewals import process_amc_renewals, renewal_link_key
+from services.business_summary import BusinessSummaryService
+from services.outbox_tasks import CLOSE_EVENT, UPSERT_EVENT
+from tests.conftest import TEST_ORG_ID
+from tests.test_amc_onboarding import _make_accepted_quote, _setup_catalog
+from tests.test_amc_plans import _base_terms
+from tests.test_amcs import _onboard_with_amc
+from tests.test_finance_flow import TODAY
+from tests.test_sales_flow import BASE
+
+
+@pytest.mark.asyncio
+async def test_daily_renewal_transitions_idempotency_quote_and_ceo_count(
+    async_client, db_session, fake_documents
+):
+    future_start = TODAY + timedelta(days=5)
+    cat, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=future_start)
+    amc_id = uuid.UUID(amc_sum["id"])
+
+    # Set deterministic renewal rules: reminder 30 days, uplift 10%, make_quotation True.
+    amc = await db_session.get(Amc, amc_id)
+    assert amc is not None
+    assert amc.status == "scheduled"
+    terms = dict(amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 10, "make_quotation": True}
+    amc.terms = terms
+    await db_session.commit()
+
+    # Before start_date -> stays scheduled.
+    c0 = await process_amc_renewals(db_session, today=future_start - timedelta(days=1))
+    await db_session.commit()
+    assert c0 == {"activated": 0, "expiring": 0, "expired": 0}
+    await db_session.refresh(amc)
+    assert amc.status == "scheduled"
+
+    # On start_date -> becomes active.
+    c1 = await process_amc_renewals(db_session, today=future_start)
+    await db_session.commit()
+    assert c1["activated"] == 1
+    await db_session.refresh(amc)
+    assert amc.status == "active"
+
+    # Inside reminder_days window (10 days before end_date) -> becomes expiring, creates Renewal, task, draft quote.
+    window_day = amc.end_date - timedelta(days=10)
+    c2 = await process_amc_renewals(db_session, today=window_day)
+    await db_session.commit()
+    assert c2["expiring"] == 1
+    await db_session.refresh(amc)
+    assert amc.status == "expiring"
+
+    renewals = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
+    ).scalars().all()
+    assert len(renewals) == 1
+    ren = renewals[0]
+    assert ren.status == "pending"
+    assert ren.date == amc.end_date
+    assert ren.new_opportunity_id is not None
+
+    quotes = (
+        await db_session.execute(select(Quotation).where(Quotation.opportunity_id == ren.new_opportunity_id))
+    ).scalars().all()
+    assert len(quotes) == 1
+    quote = quotes[0]
+    assert quote.status == "draft"
+    q_items = (
+        await db_session.execute(select(QuotationItem).where(QuotationItem.quotation_id == quote.id))
+    ).scalars().all()
+    assert len(q_items) == 1
+    expected_price = round(float(amc.price) * 1.10, 2)
+    assert float(q_items[0].unit_price) == expected_price
+    assert q_items[0].offering_id == uuid.UUID(cat["amc_off"]["id"])
+    assert q_items[0].description == f"Renewal of {amc.amc_no} ({cat['gold_plan']['name']})"
+
+    outbox_rows = (
+        await db_session.execute(
+            select(Outbox).where(
+                Outbox.aggregate_type == "amc",
+                Outbox.aggregate_id == amc.id,
+                Outbox.event_type == UPSERT_EVENT,
+            )
+        )
+    ).scalars().all()
+    assert len(outbox_rows) == 1
+    assert outbox_rows[0].payload["link_key"] == renewal_link_key(amc.id)
+
+    # GET /amcs/{id} exposes the renewal quotation link for the website banner.
+    detail = await async_client.get(f"{BASE}/amcs/{amc.id}")
+    assert detail.status_code == 200
+    assert detail.json()["renewal_quotation_id"] == str(quote.id)
+    assert detail.json()["renewal_quotation_no"] == quote.quote_no
+
+    # CEO business summary counts this pending renewal as due.
+    summary = await BusinessSummaryService.revenue(
+        db_session, TEST_ORG_ID, window_day - timedelta(days=30), window_day, today=window_day
+    )
+    assert summary.amc.renewals_due == 1
+
+    # Second run on the next day inside the window is idempotent: no duplicates created.
+    c3 = await process_amc_renewals(db_session, today=window_day + timedelta(days=1))
+    await db_session.commit()
+    assert c3 == {"activated": 0, "expiring": 0, "expired": 0}
+    assert len((await db_session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))).scalars().all()) == 1
+    assert len((await db_session.execute(select(Outbox).where(Outbox.aggregate_id == amc.id))).scalars().all()) == 1
+
+    # Past end_date with no renewal -> expires.
+    after_end = amc.end_date + timedelta(days=1)
+    c4 = await process_amc_renewals(db_session, today=after_end)
+    await db_session.commit()
+    assert c4["expired"] == 1
+    await db_session.refresh(amc)
+    assert amc.status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_renewal_skips_quotation_when_disabled_in_terms(async_client, db_session, fake_documents):
+    cat, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    amc = await db_session.get(Amc, uuid.UUID(amc_sum["id"]))
+    assert amc is not None
+    terms = dict(amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 0, "make_quotation": False}
+    amc.terms = terms
+    await db_session.commit()
+
+    await process_amc_renewals(db_session, today=amc.end_date - timedelta(days=5))
+    await db_session.commit()
+    await db_session.refresh(amc)
+    assert amc.status == "expiring"
+
+    ren = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
+    ).scalars().one()
+    assert ren.new_opportunity_id is None
+
+
+@pytest.mark.asyncio
+async def test_post_amc_renew_creates_linked_amc_copies_items_and_wins_renewal(
+    async_client, db_session, fake_documents
+):
+    cat, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    old_id = uuid.UUID(amc_sum["id"])
+    dev_id = uuid.uuid4()
+
+    # Add a specific covered device with inventory_device_id + serial_no, and another removed item.
+    added_dev = await async_client.post(
+        f"{BASE}/amcs/{old_id}/items",
+        json={"kind": "device", "inventory_device_id": str(dev_id), "name": "Lobby NVR", "serial_no": "SN-900"},
+    )
+    assert added_dev.status_code == 201
+    removed_dev = await async_client.post(
+        f"{BASE}/amcs/{old_id}/items",
+        json={"kind": "device", "name": "Decommissioned Cam"},
+    )
+    assert removed_dev.status_code == 201
+    await async_client.delete(f"{BASE}/amcs/{old_id}/items/{removed_dev.json()['id']}")
+
+    # Configure 15% uplift and enter expiring state so Renewal row is created.
+    old_amc = await db_session.get(Amc, old_id)
+    assert old_amc is not None
+    terms = dict(old_amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 15, "make_quotation": False}
+    old_amc.terms = terms
+    await db_session.commit()
+
+    window_day = old_amc.end_date - timedelta(days=5)
+    await process_amc_renewals(db_session, today=window_day)
+    await db_session.commit()
+
+    summary_before = await BusinessSummaryService.revenue(
+        db_session, TEST_ORG_ID, window_day - timedelta(days=10), window_day, today=window_day
+    )
+    assert summary_before.amc.renewals_due == 1
+
+    # Default renew: same plan current version, start = old end + 1 day, price = old * 1.15.
+    res = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert res.status_code == 201, res.text
+    new_amc = res.json()
+    assert new_amc["status"] == "pending_signature"
+    assert new_amc["previous_amc_id"] == str(old_id)
+    assert new_amc["amc_contract_id"] != str(old_amc.amc_contract_id)
+    assert date.fromisoformat(new_amc["start_date"]) == old_amc.end_date + timedelta(days=1)
+    assert float(new_amc["price"]["amount"]) == round(float(old_amc.price) * 1.15, 2)
+
+    # Covered items carried over (only active ones, preserving inventory_device_id).
+    new_items = await async_client.get(f"{BASE}/amcs/{new_amc['id']}/items")
+    assert new_items.status_code == 200
+    names = {i["name"] for i in new_items.json()}
+    assert "Lobby NVR" in names
+    assert "Decommissioned Cam" not in names
+
+    # Old AMC marked renewed + linked; Renewal marked won; CEO renewals_due drops to 0; outbox close queued.
+    old_detail = await async_client.get(f"{BASE}/amcs/{old_id}")
+    assert old_detail.json()["status"] == "renewed"
+    assert old_detail.json()["renewed_by_amc_id"] == new_amc["id"]
+
+    ren = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == old_amc.amc_contract_id))
+    ).scalars().one()
+    assert ren.status == "won"
+
+    summary_after = await BusinessSummaryService.revenue(
+        db_session, TEST_ORG_ID, window_day - timedelta(days=10), window_day, today=window_day
+    )
+    assert summary_after.amc.renewals_due == 0
+
+    close_events = (
+        await db_session.execute(
+            select(Outbox).where(Outbox.aggregate_id == old_id, Outbox.event_type == CLOSE_EVENT)
+        )
+    ).scalars().all()
+    assert len(close_events) == 1
+
+    # Cannot renew an already renewed AMC again.
+    again = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert again.status_code == 409
+
+    # New AMC can later be renewed with explicit overrides (another plan, date, price) once active.
+    other_plan = await async_client.post(
+        f"{BASE}/amc-plans",
+        json={
+            "code": f"SIL-{uuid.uuid4().hex[:5]}",
+            "name": "Silver Care",
+            "billed_as_offering_id": cat["amc_off"]["id"],
+            "terms": _base_terms(),
+        },
+    )
+    assert other_plan.status_code == 201
+    new_row = await db_session.get(Amc, uuid.UUID(new_amc["id"]))
+    assert new_row is not None
+    new_row.status = "active"
+    await db_session.commit()
+
+    custom_start = date(2028, 1, 1)
+    override_res = await async_client.post(
+        f"{BASE}/amcs/{new_amc['id']}/renew",
+        json={
+            "plan_id": other_plan.json()["id"],
+            "start_date": custom_start.isoformat(),
+            "price": {"amount": 25000, "currency": "INR"},
+        },
+    )
+    assert override_res.status_code == 201, override_res.text
+    ov = override_res.json()
+    assert ov["plan"]["id"] == other_plan.json()["id"]
+    assert ov["start_date"] == custom_start.isoformat()
+    assert float(ov["price"]["amount"]) == 25000.0
