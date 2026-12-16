@@ -20,8 +20,13 @@ class Settings(BaseSettings):
 
     database_url: str = "mysql+aiomysql://root:fbos_root_password@db:3306/fbos_people"
     db_ssl: bool = False
-    db_pool_size: int = 5
-    db_max_overflow: int = 5
+    # Each service has its own database user on the hosted MariaDB: at most 75 connections open
+    # at once, and 500 new connections an hour (max_connections_per_hour). Every connection
+    # is kept (no overflow): QueuePool keeps at most pool_size, so overflow connections got
+    # closed after each burst and reopened on the next, using up the hourly allowance. A call
+    # beyond the pool waits up to db_pool_timeout for a free connection instead.
+    db_pool_size: int = 15
+    db_max_overflow: int = 0
     db_pool_timeout: int = 30
     db_session_wait_timeout: int = 3600
     db_pool_recycle: int = 3300  # must stay below db_session_wait_timeout

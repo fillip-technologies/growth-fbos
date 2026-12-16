@@ -7,6 +7,11 @@
 #
 # Links in identity's emails (invitation, password reset, sign in) point at the public site;
 # `environment` wins over the server's untracked .env, so they never fall back to localhost.
+#
+# DB_POOL_SIZE / DB_MAX_OVERFLOW (every service, here so they win over the server's .env too):
+# each service's Hostinger user allows 75 connections open at once and 500 new ones an hour.
+# Pools keep every connection (no overflow): overflow connections were closed after each burst
+# and reopened on the next, which ran identity out of its hourly allowance (2026-12-15).
 name: fbos
 services:
   db:            { restart: always, ports: !reset [], profiles: ["local-db"] }
@@ -23,7 +28,9 @@ services:
     depends_on: !override { redis: { condition: service_started } }
     environment:
       CLIENT_ADMIN_BASE_URL: https://fbos.fillipsoftware.com
-  revenue:       { restart: always, ports: !reset [], depends_on: !reset {} }
+      DB_POOL_SIZE: "15"
+      DB_MAX_OVERFLOW: "0"
+  revenue:       { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "15", DB_MAX_OVERFLOW: "0" } }
   delivery:
     restart: always
     ports: !reset []
@@ -34,7 +41,9 @@ services:
       COMMUNICATION_SERVICE_URL: http://communication:8000
       REVENUE_SERVICE_URL: http://revenue:8000
       WORKER_INTERVAL_SECONDS: "30"
-  control:       { restart: always, ports: !reset [], depends_on: !reset {} }
+      DB_POOL_SIZE: "15"
+      DB_MAX_OVERFLOW: "0"
+  control:       { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }
   documents:
     restart: always
     ports: !reset []
@@ -43,14 +52,13 @@ services:
     environment:
       CLIENT_ADMIN_BASE_URL: https://fbos.fillipsoftware.com
       SUBJECT_SERVICES: '{"revenue": "http://revenue:8000/api/revenue/v1", "delivery": "http://delivery:8000/api/delivery/v1", "inventory": "https://fixly-backend.fillipsoftware.com/api/inventory/v1", "management": "http://management:8000/api/management/v1", "insight": "http://insight:8000/api/insight/v1", "people": "http://people:8000/api/people/v1", "finance": "http://finance:8000/api/finance/v1"}'
-      # Small pool on the shared Hostinger database user, recycled before the per-connection
-      # idle timeout (DB_SESSION_WAIT_TIMEOUT) — wins over older values in the server's .env.
-      DB_POOL_SIZE: "5"
-      DB_MAX_OVERFLOW: "5"
+      # Recycled before the per-connection idle timeout (DB_SESSION_WAIT_TIMEOUT).
+      DB_POOL_SIZE: "10"
+      DB_MAX_OVERFLOW: "0"
       DB_POOL_RECYCLE: "3300"
-  communication: { restart: always, ports: !reset [], depends_on: !reset {} }
-  management:    { restart: always, ports: !reset [], depends_on: !reset {} }
-  insight:       { restart: always, ports: !reset [], depends_on: !reset {} }
-  assets:        { restart: always, ports: !reset [], depends_on: !reset {} }
-  people:        { restart: always, ports: !reset [], depends_on: !reset {} }
-  finance:       { restart: always, ports: !reset [], depends_on: !reset {} }
+  communication: { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }
+  management:    { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }
+  insight:       { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }
+  assets:        { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }
+  people:        { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "15", DB_MAX_OVERFLOW: "0" } }
+  finance:       { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "10", DB_MAX_OVERFLOW: "0" } }

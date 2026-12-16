@@ -15,10 +15,13 @@ class Settings(BaseSettings):
 
     database_url: str = ""
     db_ssl: bool = False
-    # The database user is shared by every service (75 connections in all on the hosted
-    # MariaDB), so pools stay small; kept connections make up for it.
-    db_pool_size: int = 5
-    db_max_overflow: int = 5
+    # Each service has its own database user on the hosted MariaDB: at most 75 connections open
+    # at once, and 500 new connections an hour (max_connections_per_hour). Every connection
+    # is kept (no overflow): QueuePool keeps at most pool_size, so overflow connections got
+    # closed after each burst and reopened on the next, using up the hourly allowance. A call
+    # beyond the pool waits up to db_pool_timeout for a free connection instead.
+    db_pool_size: int = 15
+    db_max_overflow: int = 0
     db_pool_timeout: int = 30
     # The hosted MariaDB drops connections idle for 20 s. Each connection raises its own
     # idle timeout to this value so the pool can keep it for minutes instead of paying a
