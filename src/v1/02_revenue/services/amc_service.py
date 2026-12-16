@@ -5,37 +5,52 @@ from decimal import Decimal
 import uuid
 from typing import Any, Awaitable, Callable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    AmcAlreadyBilledError,
     AmcAlreadyExistsError,
     AmcChoiceInvalidError,
     AmcChoiceMissingError,
+    AmcDeviceAlreadyCoveredError,
     AmcNotFoundError,
     AmcPlanNotOfferedError,
     AmcRequiredError,
+    ContractPaymentReadyError,
     InvalidStateTransitionError,
+    PreconditionRequiredError,
+    VersionConflictError,
 )
 from finance.money import as_float, round_money, to_decimal
 from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcPlan, AmcPlanVersion, OfferingAmcOption
+from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
+from models.invoice import Invoice
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.quotation import Quotation, QuotationItem
 from schemas.amc import (
     AmcAddRequest,
     AmcChoice,
+    AmcCoveredItemCreate,
+    AmcCoveredItemResponse,
+    AmcCoveredItemUpdate,
+    AmcDeclineOfferingRef,
+    AmcDeclineResponse,
     AmcPlanRef,
     AmcPlanTerms,
     AmcResponse,
     AmcStatus,
+    AmcSummary,
+    AmcUpdate,
 )
-from schemas.common import Money
+from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import ContractAmcOf, ContractAmcSummary
 from schemas.opportunity import ClientRef
 from services.amc_plans import PERIOD_MONTHS, add_months_preserving_day, quote_amc
+from services.billing_schedule_service import replan_schedule, skipped_periods
 
 NextContractNoFn = Callable[[AsyncSession, uuid.UUID], Awaitable[str]]
 LogTimelineFn = Callable[[AsyncSession, Contract, Optional[uuid.UUID], str, str], Awaitable[None]]
@@ -663,3 +678,391 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
             )
         )
     return out
+
+
+def _check_amc_if_match(if_match: Optional[str], current_version: int) -> None:
+    if if_match is None:
+        raise PreconditionRequiredError()
+    cleaned = if_match.strip().strip('"').replace("W/", "")
+    if not cleaned.isdigit() or int(cleaned) != current_version:
+        raise VersionConflictError(current_version)
+
+
+async def get_amc_in_org(session: AsyncSession, org_id: uuid.UUID, amc_id: uuid.UUID) -> Amc:
+    amc = await session.get(Amc, amc_id)
+    if amc is None or amc.organization_id != org_id:
+        raise AmcNotFoundError(str(amc_id))
+    return amc
+
+
+async def _ensure_amc_not_billed(session: AsyncSession, org_id: uuid.UUID, amc_contract_id: uuid.UUID) -> None:
+    invoice_id = await session.scalar(
+        select(Invoice.id)
+        .where(
+            Invoice.organization_id == org_id,
+            Invoice.contract_id == amc_contract_id,
+            Invoice.doc_type.in_(("tax_invoice", "debit_note")),
+            Invoice.status != "cancelled",
+        )
+        .limit(1)
+    )
+    if invoice_id is None:
+        billed_line = (
+            await session.execute(
+                select(BillingScheduleLine.invoice_id)
+                .join(BillingSchedule, BillingSchedule.id == BillingScheduleLine.schedule_id)
+                .where(
+                    BillingSchedule.context_id == amc_contract_id,
+                    BillingScheduleLine.status == "invoiced",
+                )
+                .limit(1)
+            )
+        ).first()
+        if billed_line is None:
+            return
+        invoice_id = billed_line[0]
+    raise AmcAlreadyBilledError(invoice_id)
+
+
+async def _ensure_device_not_covered(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    inventory_device_id: uuid.UUID,
+    *,
+    exclude_item_id: Optional[uuid.UUID] = None,
+) -> None:
+    query = (
+        select(Amc.amc_no)
+        .join(AmcCoveredItem, AmcCoveredItem.amc_id == Amc.id)
+        .where(
+            Amc.organization_id == org_id,
+            Amc.status.in_(("pending_signature", "scheduled", "active", "expiring")),
+            AmcCoveredItem.inventory_device_id == inventory_device_id,
+            AmcCoveredItem.removed_on.is_(None),
+        )
+    )
+    if exclude_item_id is not None:
+        query = query.where(AmcCoveredItem.id != exclude_item_id)
+    row = (await session.execute(query.limit(1))).first()
+    if row is not None:
+        raise AmcDeviceAlreadyCoveredError(row[0])
+
+
+async def list_amcs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    client_id: Optional[uuid.UUID] = None,
+    status: Optional[str] = None,
+    plan_id: Optional[uuid.UUID] = None,
+    ending_within_days: Optional[int] = None,
+    q: Optional[str] = None,
+    limit: int = 25,
+    cursor: Optional[str] = None,
+) -> PageResponse[AmcSummary]:
+    query = (
+        select(Amc)
+        .join(Client, Client.id == Amc.client_id)
+        .join(AmcPlan, AmcPlan.id == Amc.plan_id)
+        .where(Amc.organization_id == org_id)
+    )
+    if client_id is not None:
+        query = query.where(Amc.client_id == client_id)
+    if status:
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            query = query.where(Amc.status == statuses[0])
+        elif statuses:
+            query = query.where(Amc.status.in_(statuses))
+    if plan_id is not None:
+        query = query.where(Amc.plan_id == plan_id)
+    if ending_within_days is not None:
+        today = date.today()
+        cutoff = today + timedelta(days=ending_within_days)
+        query = query.where(
+            Amc.status.in_(("scheduled", "active", "expiring")),
+            Amc.end_date >= today,
+            Amc.end_date <= cutoff,
+        )
+    if q and q.strip():
+        needle = f"%{q.strip()}%"
+        query = query.where(
+            or_(
+                Amc.amc_no.ilike(needle),
+                Client.name.ilike(needle),
+                AmcPlan.name.ilike(needle),
+            )
+        )
+    if cursor:
+        last_no = decode_cursor(cursor).get("last_amc_no")
+        if last_no:
+            query = query.where(Amc.amc_no > last_no)
+
+    rows = list(
+        (await session.execute(query.order_by(Amc.amc_no.asc(), Amc.id.asc()).limit(limit + 1)))
+        .scalars()
+        .all()
+    )
+    has_more = len(rows) > limit
+    data_rows = rows[:limit]
+    next_cursor = encode_cursor({"last_amc_no": data_rows[-1].amc_no}) if has_more and data_rows else None
+    formatted = await format_amc_responses(session, data_rows)
+    return PageResponse(
+        data=[AmcSummary.model_validate(item.model_dump()) for item in formatted],
+        page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
+    )
+
+
+async def get_amc(session: AsyncSession, org_id: uuid.UUID, amc_id: uuid.UUID) -> AmcResponse:
+    amc = await get_amc_in_org(session, org_id, amc_id)
+    return (await format_amc_responses(session, [amc]))[0]
+
+
+async def update_amc(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    payload: AmcUpdate,
+    if_match: Optional[str],
+) -> AmcResponse:
+    amc = await get_amc_in_org(session, org_id, amc_id)
+    _check_amc_if_match(if_match, amc.version)
+    fields = payload.model_fields_set
+
+    if "start_date" in fields and payload.start_date is None:
+        raise AmcChoiceInvalidError("start_date cannot be null.")
+    if "price" in fields:
+        if payload.price is None:
+            raise AmcChoiceInvalidError("price cannot be null.")
+        if payload.price.amount < 0:
+            raise AmcChoiceInvalidError("price cannot be negative.")
+
+    dates_or_price_changed = (
+        ("start_date" in fields and payload.start_date != amc.start_date)
+        or ("price" in fields and round_money(to_decimal(payload.price.amount), amc.currency) != to_decimal(amc.price))
+    )
+    if dates_or_price_changed:
+        await _ensure_amc_not_billed(session, org_id, amc.amc_contract_id)
+        amc_contract = await session.get(Contract, amc.amc_contract_id)
+        assert amc_contract is not None
+        schedule = (
+            await session.execute(select(BillingSchedule).where(BillingSchedule.context_id == amc_contract.id))
+        ).scalars().first()
+        if schedule is not None:
+            ready = [
+                line.id
+                for line in (
+                    await session.execute(
+                        select(BillingScheduleLine).where(
+                            BillingScheduleLine.schedule_id == schedule.id,
+                            BillingScheduleLine.status == "ready",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+            if ready:
+                raise ContractPaymentReadyError(ready)
+
+        terms = AmcPlanTerms.model_validate(amc.terms)
+        if "start_date" in fields and payload.start_date is not None:
+            amc.start_date = payload.start_date
+            amc.end_date = add_months_preserving_day(amc.start_date, terms.term_months) - timedelta(days=1)
+        if "price" in fields and payload.price is not None:
+            amc.price = round_money(to_decimal(payload.price.amount), amc.currency)
+
+        amc_contract.start_date = amc.start_date
+        amc_contract.end_date = amc.end_date
+        amc_contract.total_value = amc.price
+        amc_contract.version += 1
+
+        contract_terms = (
+            await session.execute(select(ContractTerm).where(ContractTerm.contract_id == amc_contract.id))
+        ).scalars().all()
+        for ct in contract_terms:
+            ct.unit_price = amc.price
+
+        periods_per_term = terms.term_months // PERIOD_MONTHS[terms.billing_period]
+        period_amount = round_money(to_decimal(amc.price) / Decimal(periods_per_term), amc.currency)
+        payment_terms = (
+            await session.execute(select(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == amc_contract.id))
+        ).scalars().all()
+        for pt in payment_terms:
+            pt.amount = period_amount
+
+        if amc_contract.status == "active" and amc.status in ("active", "scheduled"):
+            amc.status = "scheduled" if amc.start_date > date.today() else "active"
+
+        await session.flush()
+        if schedule is not None:
+            schedule.basis_amount = amc.price
+            skipped = await skipped_periods(session, schedule)
+            await replan_schedule(session, schedule, amc_contract, skipped)
+
+    if "owner_user_id" in fields:
+        amc.owner_user_id = payload.owner_user_id
+    if "attributes" in fields:
+        amc.attributes = payload.attributes
+
+    amc.version += 1
+    await session.flush()
+    return (await format_amc_responses(session, [amc]))[0]
+
+
+async def list_covered_items(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    *,
+    include_removed: bool = False,
+) -> list[AmcCoveredItemResponse]:
+    await get_amc_in_org(session, org_id, amc_id)
+    query = select(AmcCoveredItem).where(
+        AmcCoveredItem.organization_id == org_id,
+        AmcCoveredItem.amc_id == amc_id,
+    )
+    if not include_removed:
+        query = query.where(AmcCoveredItem.removed_on.is_(None))
+    rows = (
+        await session.execute(query.order_by(AmcCoveredItem.added_on.asc(), AmcCoveredItem.name.asc()))
+    ).scalars().all()
+    return [AmcCoveredItemResponse.model_validate(row) for row in rows]
+
+
+async def add_covered_item(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    payload: AmcCoveredItemCreate,
+) -> AmcCoveredItemResponse:
+    await get_amc_in_org(session, org_id, amc_id)
+    if payload.inventory_device_id is not None:
+        await _ensure_device_not_covered(session, org_id, payload.inventory_device_id)
+    item = AmcCoveredItem(
+        organization_id=org_id,
+        amc_id=amc_id,
+        kind=payload.kind,
+        inventory_device_id=payload.inventory_device_id,
+        name=payload.name.strip(),
+        serial_no=(payload.serial_no or "").strip() or None,
+        model=(payload.model or "").strip() or None,
+        location=(payload.location or "").strip() or None,
+        added_on=date.today(),
+    )
+    session.add(item)
+    await session.flush()
+    return AmcCoveredItemResponse.model_validate(item)
+
+
+async def update_covered_item(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    item_id: uuid.UUID,
+    payload: AmcCoveredItemUpdate,
+) -> AmcCoveredItemResponse:
+    await get_amc_in_org(session, org_id, amc_id)
+    item = await session.get(AmcCoveredItem, item_id)
+    if item is None or item.organization_id != org_id or item.amc_id != amc_id:
+        raise AmcNotFoundError(str(item_id))
+
+    fields = payload.model_fields_set
+    if "inventory_device_id" in fields and payload.inventory_device_id is not None:
+        await _ensure_device_not_covered(session, org_id, payload.inventory_device_id, exclude_item_id=item.id)
+        item.inventory_device_id = payload.inventory_device_id
+    elif "inventory_device_id" in fields and payload.inventory_device_id is None:
+        item.inventory_device_id = None
+
+    if "kind" in fields and payload.kind is not None:
+        item.kind = payload.kind
+    if "name" in fields and payload.name is not None:
+        item.name = payload.name.strip()
+    if "serial_no" in fields:
+        item.serial_no = (payload.serial_no or "").strip() or None
+    if "model" in fields:
+        item.model = (payload.model or "").strip() or None
+    if "location" in fields:
+        item.location = (payload.location or "").strip() or None
+
+    await session.flush()
+    return AmcCoveredItemResponse.model_validate(item)
+
+
+async def remove_covered_item(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    item_id: uuid.UUID,
+) -> None:
+    await get_amc_in_org(session, org_id, amc_id)
+    item = await session.get(AmcCoveredItem, item_id)
+    if item is None or item.organization_id != org_id or item.amc_id != amc_id:
+        raise AmcNotFoundError(str(item_id))
+    if item.removed_on is None:
+        item.removed_on = date.today()
+        await session.flush()
+
+
+async def list_declines(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    client_id: Optional[uuid.UUID] = None,
+    converted: Optional[bool] = None,
+    limit: int = 25,
+    cursor: Optional[str] = None,
+) -> PageResponse[AmcDeclineResponse]:
+    query = select(AmcDecline).where(AmcDecline.organization_id == org_id)
+    if client_id is not None:
+        query = query.where(AmcDecline.client_id == client_id)
+    if converted is False:
+        query = query.where(AmcDecline.converted_amc_id.is_(None))
+    elif converted is True:
+        query = query.where(AmcDecline.converted_amc_id.is_not(None))
+    if cursor:
+        last_id = decode_cursor(cursor).get("last_id")
+        if last_id:
+            query = query.where(AmcDecline.id > uuid.UUID(last_id))
+
+    rows = list(
+        (await session.execute(query.order_by(AmcDecline.declined_on.desc(), AmcDecline.id.asc()).limit(limit + 1)))
+        .scalars()
+        .all()
+    )
+    has_more = len(rows) > limit
+    data_rows = rows[:limit]
+    next_cursor = encode_cursor({"last_id": str(data_rows[-1].id)}) if has_more and data_rows else None
+
+    if not data_rows:
+        return PageResponse(data=[], page=PageMeta(next_cursor=None, has_more=False, limit=limit))
+
+    client_ids = {d.client_id for d in data_rows}
+    offering_ids = {d.offering_id for d in data_rows}
+    contract_ids = {d.sale_contract_id for d in data_rows if d.sale_contract_id}
+
+    clients = {
+        c.id: c for c in (await session.execute(select(Client).where(Client.id.in_(client_ids)))).scalars().all()
+    }
+    offerings = {
+        o.id: o for o in (await session.execute(select(Offering).where(Offering.id.in_(offering_ids)))).scalars().all()
+    }
+    contracts = {
+        c.id: c for c in (await session.execute(select(Contract).where(Contract.id.in_(contract_ids)))).scalars().all()
+    } if contract_ids else {}
+
+    out = [
+        AmcDeclineResponse(
+            id=d.id,
+            client=ClientRef(id=d.client_id, name=clients[d.client_id].name),
+            sale_contract_id=d.sale_contract_id,
+            sale_contract_no=contracts[d.sale_contract_id].contract_no if d.sale_contract_id in contracts else None,
+            quotation_line_no=d.quotation_line_no,
+            offering=AmcDeclineOfferingRef(id=d.offering_id, name=offerings[d.offering_id].name),
+            declined_on=d.declined_on,
+            reason=d.reason,
+            converted_amc_id=d.converted_amc_id,
+        )
+        for d in data_rows
+    ]
+    return PageResponse(data=out, page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit))

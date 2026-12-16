@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from routes.activities import router as activities_router
 from routes.amc_plans import router as amc_plans_router
 from routes.amc_settings import router as amc_settings_router
+from routes.amcs import router as amcs_router
 from routes.client_services import router as client_services_router
 from routes.billing_schedules import router as billing_schedules_router
 from routes.retainers import router as retainers_router
@@ -66,6 +67,7 @@ core_router.include_router(retainers_router)
 core_router.include_router(receivables_router)
 core_router.include_router(amc_settings_router)
 core_router.include_router(amc_plans_router)
+core_router.include_router(amcs_router)
 core_router.include_router(internal_router)
 
 # Mount both /v1 and /api/revenue/v1 for complete compatibility

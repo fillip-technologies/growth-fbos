@@ -130,6 +130,14 @@ TAX_ROUTES = [
     ("PUT", f"/offerings/{SOME_ID}/amc-options", permissions.AMC_PLAN_MANAGE),
     ("GET", f"/quotations/{SOME_ID}/amc-choices", "revenue.opportunity.read"),
     ("POST", f"/contracts/{SOME_ID}/amcs", permissions.AMC_WRITE),
+    ("GET", "/amcs", permissions.AMC_READ),
+    ("GET", f"/amcs/{SOME_ID}", permissions.AMC_READ),
+    ("PATCH", f"/amcs/{SOME_ID}", permissions.AMC_WRITE),
+    ("GET", f"/amcs/{SOME_ID}/items", permissions.AMC_READ),
+    ("POST", f"/amcs/{SOME_ID}/items", permissions.AMC_WRITE),
+    ("PATCH", f"/amcs/{SOME_ID}/items/{SOME_ID}", permissions.AMC_WRITE),
+    ("DELETE", f"/amcs/{SOME_ID}/items/{SOME_ID}", permissions.AMC_WRITE),
+    ("GET", "/amc-declines", permissions.AMC_READ),
 ]
 
 

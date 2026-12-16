@@ -246,3 +246,69 @@ class AmcResponse(AmcSummary):
     renewed_by_amc_id: Optional[uuid.UUID] = None
     attributes: Optional[dict[str, Any]] = None
     version: int
+
+
+class AmcUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner_user_id: Optional[uuid.UUID] = None
+    attributes: Optional[dict[str, Any]] = None
+    start_date: Optional[date] = None
+    price: Optional[Money] = None
+
+
+AmcCoveredItemKind = Literal["device", "site", "item"]
+
+
+class AmcCoveredItemCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: AmcCoveredItemKind = "item"
+    inventory_device_id: Optional[uuid.UUID] = None
+    name: str = Field(..., min_length=1, max_length=160)
+    serial_no: Optional[str] = Field(None, max_length=120)
+    model: Optional[str] = Field(None, max_length=160)
+    location: Optional[str] = Field(None, max_length=255)
+
+
+class AmcCoveredItemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Optional[AmcCoveredItemKind] = None
+    inventory_device_id: Optional[uuid.UUID] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=160)
+    serial_no: Optional[str] = Field(None, max_length=120)
+    model: Optional[str] = Field(None, max_length=160)
+    location: Optional[str] = Field(None, max_length=255)
+
+
+class AmcCoveredItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    amc_id: uuid.UUID
+    kind: AmcCoveredItemKind
+    inventory_device_id: Optional[uuid.UUID] = None
+    name: str
+    serial_no: Optional[str] = None
+    model: Optional[str] = None
+    location: Optional[str] = None
+    added_on: date
+    removed_on: Optional[date] = None
+
+
+class AmcDeclineOfferingRef(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class AmcDeclineResponse(BaseModel):
+    id: uuid.UUID
+    client: ClientRef
+    sale_contract_id: Optional[uuid.UUID] = None
+    sale_contract_no: Optional[str] = None
+    quotation_line_no: int
+    offering: AmcDeclineOfferingRef
+    declined_on: date
+    reason: Optional[str] = None
+    converted_amc_id: Optional[uuid.UUID] = None

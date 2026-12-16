@@ -1361,3 +1361,27 @@ class AmcNotFoundError(RevenueServiceError):
     def __init__(self, amc_id: Optional[str] = None) -> None:
         message = f"AMC '{amc_id}' not found" if amc_id else "AMC not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "AMC_NOT_FOUND", message)
+
+
+class AmcAlreadyBilledError(RevenueServiceError):
+    """409: Part of this AMC is already invoiced, so start date or price can no longer change."""
+
+    def __init__(self, invoice_id: Optional[uuid.UUID] = None) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_ALREADY_BILLED",
+            "Part of this AMC is already invoiced, so its start date and price can no longer be changed.",
+            meta={"invoice_id": str(invoice_id)} if invoice_id else None,
+        )
+
+
+class AmcDeviceAlreadyCoveredError(RevenueServiceError):
+    """409: This Inventory device is already covered by another active AMC."""
+
+    def __init__(self, amc_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_DEVICE_ALREADY_COVERED",
+            f"This device is already covered by active AMC {amc_no}.",
+            meta={"amc_no": amc_no},
+        )
