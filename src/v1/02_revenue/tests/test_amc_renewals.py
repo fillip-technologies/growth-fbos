@@ -7,12 +7,18 @@ import pytest
 from sqlalchemy import select
 
 from models.amc import Amc, AmcPlan
+from models.client import Client
 from models.contract import Contract
 from models.opportunity import Opportunity
 from models.outbox import Outbox
 from models.quotation import Quotation, QuotationItem
 from models.renewal import Renewal
-from services.amc_renewals import process_amc_renewals, renewal_link_key
+from services.amc_renewals import (
+    SYSTEM_USER_ID,
+    _resolve_renewal_owner,
+    process_amc_renewals,
+    renewal_link_key,
+)
 from services.business_summary import BusinessSummaryService
 from services.outbox_tasks import CLOSE_EVENT, UPSERT_EVENT
 from tests.conftest import TEST_ORG_ID
@@ -396,3 +402,51 @@ async def test_failing_amc_uses_savepoint_and_does_not_stop_other_renewals(
         await db_session.execute(select(Opportunity).where(Opportunity.name == f"Renewal of {bad_amc_no}"))
     ).scalars().all()
     assert bad_opps == []
+
+
+@pytest.mark.asyncio
+async def test_unowned_amc_renewal_never_uses_customer_id_as_owner(
+    async_client, db_session, fake_documents
+):
+    _, _, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    amc = await db_session.get(Amc, uuid.UUID(amc_sum["id"]))
+    assert amc is not None
+    client = await db_session.get(Client, amc.client_id)
+    assert client is not None
+
+    # Remove user owners from both AMC and customer record.
+    amc.owner_user_id = None
+    client.owner_user_id = SYSTEM_USER_ID
+    terms = dict(amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 0, "make_quotation": True}
+    amc.terms = terms
+    await db_session.commit()
+
+    assert _resolve_renewal_owner(amc, None) == (None, SYSTEM_USER_ID)
+    assert _resolve_renewal_owner(amc, client) == (None, SYSTEM_USER_ID)
+
+    await process_amc_renewals(db_session, today=amc.end_date - timedelta(days=5))
+    await db_session.commit()
+
+    ren = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
+    ).scalars().one()
+    assert ren.owner_user_id == SYSTEM_USER_ID
+    assert ren.owner_user_id != amc.client_id
+
+    opp = await db_session.get(Opportunity, ren.new_opportunity_id)
+    assert opp is not None
+    assert opp.owner_user_id == SYSTEM_USER_ID
+    assert opp.owner_user_id != amc.client_id
+
+    task_outbox = (
+        await db_session.execute(
+            select(Outbox).where(
+                Outbox.aggregate_type == "amc",
+                Outbox.aggregate_id == amc.id,
+                Outbox.event_type == UPSERT_EVENT,
+            )
+        )
+    ).scalars().one()
+    assert task_outbox.payload.get("assignee_user_id") is None
+    assert task_outbox.payload["assignee_rule"] == {"type": "record_owner"}

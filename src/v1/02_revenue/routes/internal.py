@@ -399,6 +399,21 @@ async def get_record_owner(
         ).first()
         if row is not None:
             owner_id = row[0] or row[1]
+    elif kind == "amc":
+        from models.amc import Amc
+
+        row = (
+            await session.execute(
+                select(Amc.owner_user_id, Client.owner_user_id)
+                .select_from(Amc)
+                .join(Client, Client.id == Amc.client_id)
+                .where(Amc.id == subject_id, Amc.organization_id == organization_id)
+            )
+        ).first()
+        if row is not None:
+            owner_id = row[0] or row[1]
+            if owner_id == uuid.UUID(int=0):
+                owner_id = None
     return RecordOwnerResponse(owner_user_id=owner_id)
 
 

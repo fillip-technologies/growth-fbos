@@ -45,6 +45,16 @@ from services.quotation_service import WITHDRAWABLE, QuotationService
 logger = logging.getLogger("revenue.amc_renewals")
 
 RENEWAL_LINK_EVENT = "revenue.amc.renew"
+# Matches service_renewal_reminders.SYSTEM_USER_ID when an unowned record triggers an automated renewal.
+SYSTEM_USER_ID = uuid.UUID(int=0)
+
+
+def _resolve_renewal_owner(amc: Amc, client: Optional[Client]) -> tuple[Optional[uuid.UUID], uuid.UUID]:
+    """Return `(user_owner, persisted_owner)`. Never substitutes a customer id for a user id."""
+    owner = amc.owner_user_id or (client.owner_user_id if client else None)
+    if owner == SYSTEM_USER_ID:
+        owner = None
+    return owner, owner or SYSTEM_USER_ID
 
 
 def renewal_link_key(amc_id: uuid.UUID) -> str:
@@ -80,6 +90,7 @@ async def _create_renewal_quote(
     client: Client,
     terms: AmcPlanTerms,
     owner_id: uuid.UUID,
+    actor_user_id: Optional[uuid.UUID],
     renewal_price: Decimal,
     today: date,
 ) -> uuid.UUID:
@@ -112,7 +123,7 @@ async def _create_renewal_quote(
                 )
             ],
         ),
-        actor_user_id=owner_id,
+        actor_user_id=actor_user_id,
     )
     return opp.id
 
@@ -182,7 +193,7 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
             async with session.begin_nested():
                 client = await session.get(Client, amc.client_id)
                 plan = await session.get(AmcPlan, amc.plan_id)
-                owner_id = amc.owner_user_id or (client.owner_user_id if client else None) or amc.client_id
+                user_owner, persisted_owner = _resolve_renewal_owner(amc, client)
 
                 existing_renewal = (
                     await session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
@@ -197,7 +208,7 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
                         and plan is not None
                     ):
                         opp_id = await _create_renewal_quote(
-                            session, amc, plan, client, terms, owner_id, renewal_price, current_day
+                            session, amc, plan, client, terms, persisted_owner, user_owner, renewal_price, current_day
                         )
                     session.add(
                         Renewal(
@@ -205,7 +216,7 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
                             new_opportunity_id=opp_id,
                             date=amc.end_date,
                             status="pending",
-                            owner_user_id=owner_id,
+                            owner_user_id=persisted_owner,
                         )
                     )
 
@@ -226,7 +237,7 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
                         subject_type="revenue.amc",
                         subject_id=amc.id,
                         task_type_code="task",
-                        assignee_user_id=amc.owner_user_id or (client.owner_user_id if client else None),
+                        assignee_user_id=user_owner,
                         assignee_rule={"type": "record_owner"},
                         due_at=datetime.combine(due_day, time(17, 0), tzinfo=timezone.utc),
                     )
