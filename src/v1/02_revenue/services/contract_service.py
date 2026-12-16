@@ -6,6 +6,8 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    AmcChoiceInvalidError,
+    AmcContractManagedOnAmcError,
     ContractAlreadyBilledError,
     ContractDatesInvalidError,
     ContractHasProjectError,
@@ -29,6 +31,7 @@ from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.invoice import Invoice
 from models.offering import Offering
 from models.quotation import QuotationItem
+from schemas.amc import AmcAddRequest, AmcRenewRequest, AmcResponse
 from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
     CONTRACT_STATUSES,
@@ -41,6 +44,7 @@ from schemas.contract import (
     PaymentTermResponse,
 )
 from schemas.opportunity import ClientRef
+from services import amc_service
 from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule, replan_schedule, skipped_periods
 from services.delivery_client import DeliveryClient
@@ -321,6 +325,79 @@ async def _schedule_lines(session: AsyncSession, schedule: BillingSchedule) -> L
     )).scalars().all())
 
 
+async def _next_contract_no(session: AsyncSession, org_id: uuid.UUID) -> str:
+    current_year = datetime.now(timezone.utc).year
+    count_res = await session.execute(
+        select(func.count(Contract.id)).where(Contract.organization_id == org_id)
+    )
+    c_count = (count_res.scalar_one() or 0) + 1
+    while True:
+        candidate = f"CT-{current_year}-{c_count:04d}"
+        exists = (
+            await session.execute(
+                select(Contract.id).where(Contract.organization_id == org_id, Contract.contract_no == candidate).limit(1)
+            )
+        ).first()
+        if exists is None:
+            return candidate
+        c_count += 1
+
+
+async def _activate_single_contract(
+    session: AsyncSession,
+    contract: Contract,
+    actor_user_id: Optional[uuid.UUID],
+) -> None:
+    contract.status = "active"
+    contract.version += 1
+    queue_linked_task_close(
+        session,
+        contract.organization_id,
+        aggregate_type="contract",
+        aggregate_id=contract.id,
+        link_key=f"revenue.contract:{contract.id}:sign",
+        outcome="signed",
+        actor_user_id=actor_user_id,
+    )
+    await session.flush()
+    # Staged billing: the contract's money is invoiced line by line from its schedule.
+    await build_schedule(session, contract)
+    await log_on_timeline(session, contract, actor_user_id, f"Contract {contract.contract_no} activated.", "activated")
+
+
+async def _cancel_single_contract(
+    session: AsyncSession,
+    contract: Contract,
+    reason: str,
+    actor_user_id: Optional[uuid.UUID],
+) -> None:
+    was_awaiting_signature = contract.status in SIGNABLE_STATUSES
+    contract.status = "cancelled"
+    contract.end_reason = reason
+    contract.version += 1
+    schedule = await _schedule_of(session, contract)
+    if schedule is not None:
+        schedule.status = "cancelled"
+        for line in await _schedule_lines(session, schedule):
+            if line.status in NOT_BILLED_LINES:
+                line.status = "cancelled"
+                line.version += 1
+    if was_awaiting_signature:
+        queue_linked_task_close(
+            session,
+            contract.organization_id,
+            aggregate_type="contract",
+            aggregate_id=contract.id,
+            link_key=f"revenue.contract:{contract.id}:sign",
+            outcome="cancelled",
+            actor_user_id=actor_user_id,
+        )
+    await session.flush()
+    await log_on_timeline(
+        session, contract, actor_user_id, f"Contract {contract.contract_no} cancelled: {reason}", "cancelled",
+    )
+
+
 class ContractService:
     @staticmethod
     async def create_contract(
@@ -345,16 +422,21 @@ class ContractService:
             raise QuotationHasContractError(existing.id, existing.contract_no)
 
         quoted_items = await _quoted_items(session, quote.id)
-        check_payment_terms(quoted_items, payload.payment_terms)
+        from services import amc_renewals
+
+        renewal_amc = await amc_renewals.find_pending_renewal_amc(session, org_id, quote.opportunity_id)
+        if renewal_amc is not None:
+            # An AMC renewal bills on the plan's own fee term, not the quotation line's or the request's terms.
+            if len(quoted_items) != 1:
+                raise AmcChoiceInvalidError("A renewal quotation must hold only the AMC renewal line.")
+            renewal_line = quoted_items[0]
+            validated_amcs = None
+        else:
+            check_payment_terms(quoted_items, payload.payment_terms)
+            validated_amcs = await amc_service.validate_onboarding_choices(session, org_id, quoted_items, payload.amcs)
 
         client = await session.get(Client, quote.client_id)
-
-        current_year = datetime.now(timezone.utc).year
-        count_res = await session.execute(
-            select(func.count(Contract.id)).where(Contract.organization_id == org_id)
-        )
-        c_count = (count_res.scalar_one() or 0) + 1
-        contract_no = f"CT-{current_year}-{c_count:04d}"
+        contract_no = await _next_contract_no(session, org_id)
 
         contract = Contract(
             organization_id=org_id,
@@ -362,7 +444,7 @@ class ContractService:
             accepted_quotation_id=quote.id,
             opportunity_id=quote.opportunity_id,
             contract_no=contract_no,
-            contract_type=payload.contract_type,
+            contract_type="amc" if renewal_amc is not None else payload.contract_type,
             status="pending_signature",
             sla_tier=payload.sla_tier,
             customer_po_number=payload.customer_po_number,
@@ -376,8 +458,12 @@ class ContractService:
         session.add(contract)
         await session.flush()
 
-        persisted_terms = _payment_term_rows(
-            contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, quote.currency)
+        persisted_terms = (
+            []
+            if renewal_amc is not None
+            else _payment_term_rows(
+                contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, quote.currency)
+            )
         )
         session.add_all(persisted_terms)
 
@@ -408,7 +494,45 @@ class ContractService:
             session, contract, actor_user_id,
             f"Contract {contract.contract_no} created from quotation {quote.quote_no} rev {quote.revision_no}.", "created",
         )
-        return format_contract_response(contract, client, persisted_terms, await _fulfilment(session, contract.id))
+        if renewal_amc is not None:
+            await amc_renewals.renew_amc(
+                session,
+                org_id,
+                renewal_amc.id,
+                AmcRenewRequest(
+                    start_date=contract.start_date,
+                    price=Money(amount=float(renewal_line.net_price), currency=quote.currency),
+                ),
+                actor_user_id=actor_user_id,
+                existing_contract=contract,
+                quotation_line_no=renewal_line.line_no,
+            )
+            await session.flush()
+            persisted_terms = list(
+                (
+                    await session.execute(
+                        select(ContractPaymentTerm)
+                        .where(ContractPaymentTerm.contract_id == contract.id)
+                        .order_by(ContractPaymentTerm.seq)
+                    )
+                ).scalars().all()
+            )
+        else:
+            await amc_service.create_from_onboarding(
+                session,
+                org_id,
+                contract,
+                quote,
+                quoted_items,
+                payload.amcs,
+                actor_user_id,
+                validated=validated_amcs,
+                next_contract_no_fn=_next_contract_no,
+                log_fn=log_on_timeline,
+            )
+        response = format_contract_response(contract, client, persisted_terms, await _fulfilment(session, contract.id))
+        response.amcs, response.amc_of = await amc_service.contract_amc_context(session, contract)
+        return response
 
     @staticmethod
     async def list_contracts(
@@ -495,7 +619,27 @@ class ContractService:
 
         response = format_contract_response(contract, client, payment_terms, await _fulfilment(session, contract.id))
         response.inclusions = await _inclusions(session, contract)
+        response.amcs, response.amc_of = await amc_service.contract_amc_context(session, contract)
         return response
+
+    @staticmethod
+    async def add_amc(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        contract_id: uuid.UUID,
+        payload: AmcAddRequest,
+        actor_user_id: Optional[uuid.UUID] = None,
+    ) -> AmcResponse:
+        sale_contract = await get_contract_in_org(session, org_id, contract_id)
+        return await amc_service.add_amc_to_contract(
+            session,
+            org_id,
+            sale_contract,
+            payload,
+            actor_user_id,
+            next_contract_no_fn=_next_contract_no,
+            log_fn=log_on_timeline,
+        )
 
     @staticmethod
     async def activate_contract(
@@ -518,21 +662,8 @@ class ContractService:
         if contract.signed_document_id is None:
             raise SignedCopyRequiredError()
 
-        contract.status = "active"
-        contract.version += 1
-        queue_linked_task_close(
-            session,
-            org_id,
-            aggregate_type="contract",
-            aggregate_id=contract.id,
-            link_key=f"revenue.contract:{contract.id}:sign",
-            outcome="signed",
-            actor_user_id=actor_user_id,
-        )
-        await session.flush()
-        # Staged billing: the contract's money is invoiced line by line from its schedule.
-        await build_schedule(session, contract)
-        await log_on_timeline(session, contract, actor_user_id, f"Contract {contract.contract_no} activated.", "activated")
+        await _activate_single_contract(session, contract, actor_user_id)
+        await amc_service.on_contract_activated(session, contract, actor_user_id, _activate_single_contract)
 
         return await ContractService.get_contract(session, contract_id, org_id)
 
@@ -553,6 +684,8 @@ class ContractService:
         """
         contract = await get_contract_in_org(session, org_id, contract_id)
         check_version(if_match, contract.version)
+        if contract.contract_type == "amc":
+            raise AmcContractManagedOnAmcError()
         if contract.status not in CORRECTABLE_STATUSES:
             raise InvalidStateTransitionError(contract.status, "correct")
         fields = payload.model_fields_set
@@ -649,30 +782,9 @@ class ContractService:
         if project_ids:
             raise ContractHasProjectError(project_ids[0])
 
-        was_awaiting_signature = contract.status in SIGNABLE_STATUSES
-        contract.status = "cancelled"
-        contract.end_reason = payload.reason
-        contract.version += 1
-        schedule = await _schedule_of(session, contract)
-        if schedule is not None:
-            schedule.status = "cancelled"
-            for line in await _schedule_lines(session, schedule):
-                if line.status in NOT_BILLED_LINES:
-                    line.status = "cancelled"
-                    line.version += 1
-        if was_awaiting_signature:
-            queue_linked_task_close(
-                session,
-                org_id,
-                aggregate_type="contract",
-                aggregate_id=contract.id,
-                link_key=f"revenue.contract:{contract.id}:sign",
-                outcome="cancelled",
-                actor_user_id=actor_user_id,
-            )
-        await session.flush()
-        await log_on_timeline(
-            session, contract, actor_user_id, f"Contract {contract.contract_no} cancelled: {payload.reason}", "cancelled",
+        await _cancel_single_contract(session, contract, payload.reason, actor_user_id)
+        await amc_service.on_contract_cancelled(
+            session, contract, payload.reason, actor_user_id, _cancel_single_contract
         )
         return await ContractService.get_contract(session, contract_id, org_id)
 

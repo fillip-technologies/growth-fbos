@@ -5,15 +5,23 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import DuplicateCodeError, OfferingNotFoundError, OfferingTermsInvalidError
+from exceptions import AmcOptionsInvalidError, DuplicateCodeError, OfferingNotFoundError, OfferingTermsInvalidError
 from finance.errors import TaxConfigError
 from finance.money import as_float
 from finance.tax.snapshot import ConfigSnapshot
 from finance.tax.store import load_snapshot
 from models.offering import Offering
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
-from schemas.offering import Inclusion, OfferingCreate, OfferingResponse, OfferingUpdate, SellingTerms
+from schemas.offering import (
+    Inclusion,
+    OfferingAmcOptionResponse,
+    OfferingCreate,
+    OfferingResponse,
+    OfferingUpdate,
+    SellingTerms,
+)
 from schemas.opportunity import VerticalRef
+from services.amc_plans import load_offering_amc_options
 from services.tax_service import legacy_rate
 
 
@@ -34,7 +42,11 @@ async def _snapshot_if_needed(session: AsyncSession, org_id: uuid.UUID, offering
     return await load_snapshot(session, org_id, date.today())
 
 
-def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapshot] = None) -> OfferingResponse:
+def format_offering_response(
+    offering: Offering,
+    snapshot: Optional[ConfigSnapshot] = None,
+    amc_options: Optional[list[OfferingAmcOptionResponse]] = None,
+) -> OfferingResponse:
     price = Money(amount=float(offering.list_price or 0), currency="INR")
     gst_rate = _gst_rate(offering, snapshot)
     valid_units = {"project", "hour", "month", "unit"}
@@ -54,6 +66,8 @@ def format_offering_response(offering: Offering, snapshot: Optional[ConfigSnapsh
         default_work_template_code=offering.default_work_template_code,
         fulfilment=offering.fulfilment or "none",
         product_line=offering.product_line,
+        amc_requirement=(offering.amc_requirement or "none"),  # type: ignore[arg-type]
+        amc_options=amc_options if amc_options is not None else [],
         status=offering.status,
         billing_period=offering.billing_period,
         bill_timing=offering.bill_timing,
@@ -150,8 +164,9 @@ class OfferingService:
             next_cursor = encode_cursor({"last_code": data_rows[-1].code})
 
         snapshot = await _snapshot_if_needed(session, org_id, data_rows)
+        amc_map = await load_offering_amc_options(session, [o.id for o in data_rows])
         return PageResponse(
-            data=[format_offering_response(o, snapshot) for o in data_rows],
+            data=[format_offering_response(o, snapshot, amc_map.get(o.id, [])) for o in data_rows],
             page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit),
         )
 
@@ -204,7 +219,12 @@ class OfferingService:
         offering = res.scalars().first()
         if not offering:
             raise OfferingNotFoundError(str(offering_id))
-        return format_offering_response(offering, await _snapshot_if_needed(session, org_id, [offering]))
+        amc_map = await load_offering_amc_options(session, [offering.id])
+        return format_offering_response(
+            offering,
+            await _snapshot_if_needed(session, org_id, [offering]),
+            amc_map.get(offering.id, []),
+        )
 
     @staticmethod
     async def update_offering(
@@ -221,6 +241,11 @@ class OfferingService:
         if payload.fulfilment is not None:
             offering.fulfilment = payload.fulfilment
         if "product_line" in payload.model_fields_set:
+            if payload.product_line == "amc" and (offering.amc_requirement or "none") != "none":
+                raise AmcOptionsInvalidError(
+                    "Clear AMC options before switching an offering to product line 'amc'.",
+                    field="product_line",
+                )
             offering.product_line = payload.product_line
         if "tax_category_code" in payload.model_fields_set:
             code = (payload.tax_category_code or "").strip() or None
@@ -231,7 +256,12 @@ class OfferingService:
             offering.sac_code = (payload.sac_code or "").strip() or None
         _update_selling(offering, payload)
         await session.flush()
-        return format_offering_response(offering, await _snapshot_if_needed(session, org_id, [offering]))
+        amc_map = await load_offering_amc_options(session, [offering.id])
+        return format_offering_response(
+            offering,
+            await _snapshot_if_needed(session, org_id, [offering]),
+            amc_map.get(offering.id, []),
+        )
 
 
 def _update_selling(offering: Offering, payload: OfferingUpdate) -> None:

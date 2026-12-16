@@ -75,6 +75,8 @@ DEFAULT_OBJECT_TYPES = [
     ("approval.request", "approval", "Approval request"),
     ("revenue.client", "revenue", "Customer"),
     ("revenue.client_service", "revenue", "Client service"),
+    ("revenue.amc_plan", "revenue", "AMC plan"),
+    ("revenue.amc", "revenue", "AMC"),
     ("revenue.opportunity", "revenue", "Opportunity"),
     ("revenue.quotation", "revenue", "Quotation"),
     ("billing.payment", "billing", "Payment"),

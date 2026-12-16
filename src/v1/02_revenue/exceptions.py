@@ -1239,3 +1239,180 @@ class DeleteIncompleteError(RevenueServiceError):
             "DELETE_INCOMPLETE",
             "Some linked records couldn't be removed. Nothing here was deleted; try again.",
         )
+
+
+class AmcSettingsInvalidError(RevenueServiceError):
+    """422: AMC settings list or item is invalid."""
+
+    def __init__(self, message: str, field: Optional[str] = None) -> None:
+        meta = {"field": field} if field else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_SETTINGS_INVALID", message, meta=meta)
+
+
+class AmcSettingInUseError(RevenueServiceError):
+    """409: An AMC setting key is already used by a plan version."""
+
+    def __init__(self, keys: list[str]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_SETTING_IN_USE",
+            "One or more AMC settings are used by existing AMC plans. Deactivate them instead of removing or changing them.",
+            meta={"keys": keys},
+        )
+
+
+class AmcPlanNotFoundError(RevenueServiceError):
+    """404: AMC plan or version not found."""
+
+    def __init__(self, plan_id: Optional[str] = None) -> None:
+        message = f"AMC plan '{plan_id}' not found" if plan_id else "AMC plan not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_PLAN_NOT_FOUND", message)
+
+
+class AmcPlanOfferingInvalidError(RevenueServiceError):
+    """422: Billed-as offering for an AMC plan must be an active offering in the same org with product_line 'amc'."""
+
+    def __init__(self, message: str = "Choose an active offering with product line 'amc'.") -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_PLAN_OFFERING_INVALID", message)
+
+
+class AmcPlanTermsInvalidError(RevenueServiceError):
+    """422: AMC plan terms failed validation."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_PLAN_TERMS_INVALID",
+            message,
+            meta={"field": field},
+        )
+
+
+class AmcOptionsInvalidError(RevenueServiceError):
+    """422: Offering AMC options configuration is invalid."""
+
+    def __init__(self, message: str, field: Optional[str] = None) -> None:
+        meta = {"field": field} if field else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_OPTIONS_INVALID", message, meta=meta)
+
+
+class AmcChoiceMissingError(RevenueServiceError):
+    """422: One or more quotation lines requiring an AMC choice were not answered."""
+
+    def __init__(self, quotation_line_nos: list[int]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_CHOICE_MISSING",
+            "Choose an AMC plan or 'No AMC' for every quotation line that offers an AMC.",
+            meta={"quotation_line_nos": quotation_line_nos},
+        )
+
+
+class AmcChoiceInvalidError(RevenueServiceError):
+    """422: An AMC choice is malformed or refers to a line without AMC options."""
+
+    def __init__(self, message: str, quotation_line_no: Optional[int] = None) -> None:
+        meta = {"quotation_line_no": quotation_line_no} if quotation_line_no is not None else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_CHOICE_INVALID", message, meta=meta)
+
+
+class AmcRequiredError(RevenueServiceError):
+    """422: A quotation line requires an AMC and cannot be declined."""
+
+    def __init__(self, quotation_line_no: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_REQUIRED",
+            f"Line {quotation_line_no} requires an AMC plan.",
+            meta={"quotation_line_no": quotation_line_no},
+        )
+
+
+class AmcPlanNotOfferedError(RevenueServiceError):
+    """422: The chosen AMC plan is not an active AMC option for that offering."""
+
+    def __init__(self, plan_id: uuid.UUID, quotation_line_no: Optional[int] = None) -> None:
+        meta: dict[str, Any] = {"plan_id": str(plan_id)}
+        if quotation_line_no is not None:
+            meta["quotation_line_no"] = quotation_line_no
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_PLAN_NOT_OFFERED",
+            "That AMC plan is not offered for this line.",
+            meta=meta,
+        )
+
+
+class AmcAlreadyExistsError(RevenueServiceError):
+    """409: This quotation line already has an active/pending AMC."""
+
+    def __init__(self, quotation_line_no: int, amc_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_ALREADY_EXISTS",
+            f"Line {quotation_line_no} already has AMC {amc_no}.",
+            meta={"quotation_line_no": quotation_line_no, "amc_no": amc_no},
+        )
+
+
+class AmcNotFoundError(RevenueServiceError):
+    """404: AMC not found."""
+
+    def __init__(self, amc_id: Optional[str] = None) -> None:
+        message = f"AMC '{amc_id}' not found" if amc_id else "AMC not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_NOT_FOUND", message)
+
+
+class AmcAlreadyBilledError(RevenueServiceError):
+    """409: Part of this AMC is already invoiced, so start date or price can no longer change."""
+
+    def __init__(self, invoice_id: Optional[uuid.UUID] = None) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_ALREADY_BILLED",
+            "Part of this AMC is already invoiced, so its start date and price can no longer be changed.",
+            meta={"invoice_id": str(invoice_id)} if invoice_id else None,
+        )
+
+
+class AmcDeviceAlreadyCoveredError(RevenueServiceError):
+    """409: This Inventory device is already covered by another active AMC."""
+
+    def __init__(self, amc_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_DEVICE_ALREADY_COVERED",
+            f"This device is already covered by active AMC {amc_no}.",
+            meta={"amc_no": amc_no},
+        )
+
+
+class AmcUsageNotFoundError(RevenueServiceError):
+    """404: AMC usage entry not found."""
+
+    def __init__(self, entry_id: Optional[str] = None) -> None:
+        message = f"AMC usage entry '{entry_id}' not found" if entry_id else "AMC usage entry not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_USAGE_NOT_FOUND", message)
+
+
+class AmcNotActiveError(RevenueServiceError):
+    """409: Usage can only be recorded on an active or expiring AMC."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_NOT_ACTIVE",
+            f"Usage can only be recorded on an active or expiring AMC (current status: {current_status}).",
+            meta={"status": current_status},
+        )
+
+
+class AmcContractManagedOnAmcError(RevenueServiceError):
+    """409: AMC contracts are changed from the AMC screen so the AMC stays in sync."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_CONTRACT_MANAGED_ON_AMC",
+            "Change it on the AMC page.",
+        )

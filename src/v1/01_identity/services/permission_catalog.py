@@ -85,6 +85,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.campaign.read", "revenue", "View marketing campaigns, daily ad results and lead performance"),
     ("revenue.campaign.manage", "revenue", "Create, edit, import daily results for, launch and manage marketing campaigns"),
     ("revenue.summary.read", "revenue", "View company-wide revenue, receivables, pipeline and AMC totals (CEO Command Center)"),
+    ("revenue.amc.read", "revenue", "View AMCs, coverage, usage, declines and AMC settings"),
+    ("revenue.amc.write", "revenue", "Choose AMCs at onboarding, add and edit AMCs, covered items and manual usage"),
+    ("revenue.amc_plan.manage", "revenue", "Set up AMC settings, AMC plans and AMC options on offerings"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),

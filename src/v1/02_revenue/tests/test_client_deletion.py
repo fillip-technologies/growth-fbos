@@ -15,6 +15,7 @@ from database.session import get_db_session
 from dependencies import get_actor, get_control_client, get_delivery_client, get_documents_client, get_identity_client
 from main import app
 from models.activity import Activity
+from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcPlan, AmcPlanVersion, AmcUsageEntry
 from models.billing import BillingSchedule
 from models.campaign import AdCampaign
 from models.client import Client, ClientContact
@@ -199,6 +200,57 @@ async def _seed_rich_client_graph(db: AsyncSession, org_id: uuid.UUID = TEST_ORG
     db.add(ContractPaymentTerm(contract_id=c_parent.id, seq=1, trigger_type="advance", amount=100))
     db.add(Renewal(contract_id=c_parent.id, new_opportunity_id=opp.id, owner_user_id=TEST_USER_ID))
 
+    amc_plan = AmcPlan(
+        organization_id=org_id,
+        code=f"PLAN-{uuid.uuid4().hex[:6]}",
+        name="Gold AMC",
+        billed_as_offering_id=offering.id,
+    )
+    db.add(amc_plan)
+    await db.flush()
+    db.add(AmcPlanVersion(plan_id=amc_plan.id, version_no=1, terms={"term_months": 12}))
+    amc = Amc(
+        organization_id=org_id,
+        amc_no=f"AMC-{uuid.uuid4().hex[:6]}",
+        client_id=client.id,
+        sale_contract_id=c_parent.id,
+        quotation_line_no=1,
+        amc_contract_id=c_child.id,
+        plan_id=amc_plan.id,
+        plan_version_no=1,
+        terms={"term_months": 12},
+        start_date=today,
+        end_date=today,
+        price=100,
+        status="pending_signature",
+        owner_user_id=TEST_USER_ID,
+    )
+    db.add(amc)
+    await db.flush()
+    db.add(AmcCoveredItem(organization_id=org_id, amc_id=amc.id, name="Firewall 1", added_on=today))
+    db.add(
+        AmcUsageEntry(
+            organization_id=org_id,
+            amc_id=amc.id,
+            kind="preventive_visit",
+            quantity=1,
+            source="manual",
+            used_on=today,
+            period_start=today,
+        )
+    )
+    db.add(
+        AmcDecline(
+            organization_id=org_id,
+            client_id=client.id,
+            sale_contract_id=c_parent.id,
+            quotation_line_no=2,
+            offering_id=offering.id,
+            declined_on=today,
+            declined_by=TEST_USER_ID,
+        )
+    )
+
     tender = Tender(
         organization_id=org_id,
         tender_no=f"TD-{uuid.uuid4().hex[:6]}",
@@ -331,6 +383,8 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
                 assert deletes["proposals"] == 2
                 assert deletes["quotations"] == 2
                 assert deletes["contracts"] == 2
+                assert deletes["amcs"] == 1
+                assert deletes["amc_declines"] == 1
                 assert deletes["renewals"] == 1
                 assert deletes["contacts"] == 1
                 assert deletes["client_services"] == 1
@@ -346,13 +400,15 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
             # Shared deal still referenced by bystander opportunity is preserved!
             assert (await fk_session.get(Deal, seeded["deal_shared_id"])) is not None
 
-            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Opportunity, ClientContact, ClientTaxProfile, ClientServiceRecord):
+            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Amc, AmcDecline, Opportunity, ClientContact, ClientTaxProfile, ClientServiceRecord):
                 if cls is Client:
                     continue
                 if hasattr(cls, "client_id"):
                     assert (
                         await fk_session.execute(select(func.count()).select_from(cls).where(cls.client_id == cid))
                     ).scalar_one() == 0
+            assert (await fk_session.execute(select(func.count()).select_from(AmcCoveredItem))).scalar_one() == 0
+            assert (await fk_session.execute(select(func.count()).select_from(AmcUsageEntry))).scalar_one() == 0
 
             tender = await fk_session.get(Tender, seeded["tender_id"])
             assert tender is not None and tender.client_id is None and tender.opportunity_id is None

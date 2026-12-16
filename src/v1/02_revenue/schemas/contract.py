@@ -4,6 +4,7 @@ from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finance.billing.strategies import SPEND_FEES
+from schemas.amc import AmcChoice
 from schemas.common import CustomerPoNumber, Money
 from schemas.customer_email import CustomerEmailSent
 from schemas.opportunity import ClientRef
@@ -97,6 +98,7 @@ class ContractCreate(BaseModel):
     # The customer's purchase order / work order: copied onto every invoice drafted for the contract.
     customer_po_number: Optional[CustomerPoNumber] = None
     customer_po_date: Optional[date] = None
+    amcs: List[AmcChoice] = Field(default_factory=list)
 
 
 ContractStatus = Literal["draft", "pending_signature", "active", "completed", "terminated", "expired", "cancelled"]
@@ -151,6 +153,25 @@ class ContractInclusion(BaseModel):
     task_key: Optional[str] = None
 
 
+class ContractAmcSummary(BaseModel):
+    id: uuid.UUID
+    amc_no: str
+    plan_name: str
+    status: str
+    start_date: date
+    end_date: date
+    price: Money
+    amc_contract_id: uuid.UUID
+    amc_contract_no: str
+    quotation_line_no: Optional[int] = None
+
+
+class ContractAmcOf(BaseModel):
+    amc_id: uuid.UUID
+    amc_no: str
+    sale_contract_id: Optional[uuid.UUID] = None
+
+
 class ContractResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -179,6 +200,8 @@ class ContractResponse(BaseModel):
     inclusions: List[ContractInclusion] = []
     # What its offerings are delivered as ("project", "service"): the next steps once active.
     fulfilment: List[Literal["project", "service"]] = []
+    amcs: List[ContractAmcSummary] = Field(default_factory=list)
+    amc_of: Optional[ContractAmcOf] = None
 
 
 class SignedDocumentSet(BaseModel):

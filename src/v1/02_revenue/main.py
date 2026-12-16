@@ -19,6 +19,7 @@ from services.mail_client import mail_client
 from services.notification_client import notification_client
 from services.subject_cleanup_client import SubjectCleanupClient
 from services.outbox_tasks import start_task_outbox_loop
+from services.amc_renewals import start_loop as start_amc_renewal_loop
 from services.recurring_billing import start_loop as start_recurring_billing
 from services.service_renewal_reminders import start_reminder_loop
 from services.website_lead_import import start_import_loop
@@ -96,8 +97,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings.internal_service_token,
                 settings.task_outbox_interval_seconds,
             )
+        amc_renewal_task = None
+        if settings.amc_renewal_interval_seconds > 0:
+            amc_renewal_task = start_amc_renewal_loop(settings.amc_renewal_interval_seconds)
         yield
-        for task in (import_task, reminder_task, task_outbox_task, recurring_billing_task):
+        for task in (import_task, reminder_task, task_outbox_task, recurring_billing_task, amc_renewal_task):
             if task is None:
                 continue
             task.cancel()

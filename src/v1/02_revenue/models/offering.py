@@ -31,6 +31,8 @@ class Offering(Base):
     fulfilment: Mapped[str] = mapped_column(String(20), nullable=False, default="none", server_default="none")
     # What kind of business the offering is: hardware, software, services, amc, training or other.
     product_line: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    # Whether onboarding asks for an AMC when this offering is sold: none, optional, or required.
+    amc_requirement: Mapped[str] = mapped_column(String(10), nullable=False, default="none", server_default="none")
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active")
 
     # Selling terms of an ongoing (recurring) offering; defaults for the quotations and contracts

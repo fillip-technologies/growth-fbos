@@ -47,3 +47,8 @@ TENDER_WRITE = "revenue.tender.write"
 # Marketing / Ads campaigns (W3 / AD-1).
 CAMPAIGN_READ = "revenue.campaign.read"
 CAMPAIGN_MANAGE = "revenue.campaign.manage"
+
+# AMC (Annual Maintenance Contracts): settings, plans, customer AMCs, usage and declines.
+AMC_READ = "revenue.amc.read"
+AMC_WRITE = "revenue.amc.write"
+AMC_PLAN_MANAGE = "revenue.amc_plan.manage"

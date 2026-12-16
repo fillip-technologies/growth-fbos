@@ -234,7 +234,9 @@ async def replan_schedule(
     settings = await policies.load_settings(session, contract.organization_id)
     await session.execute(
         delete(BillingScheduleLine).where(
-            BillingScheduleLine.schedule_id == schedule.id, BillingScheduleLine.status.in_(REPLANNED_STATUSES)
+            BillingScheduleLine.schedule_id == schedule.id,
+            BillingScheduleLine.status.in_(REPLANNED_STATUSES),
+            BillingScheduleLine.milestone_type != "extra_use",
         )
     )
     kept_seq = await session.scalar(
@@ -507,9 +509,13 @@ class BillingScheduleService:
         return invoice
 
 
-def _items_billed_by(items: list[_Item], term: Optional[ContractPaymentTerm]) -> list[_Item]:
-    """A recurring fee bills its own quotation line; any other term the one-time lines."""
+def _items_billed_by(
+    items: list[_Item], term: Optional[ContractPaymentTerm], *, from_quotation: bool = True
+) -> list[_Item]:
+    """A recurring fee bills its own quotation line; on an unquoted contract, all items."""
     if term is not None and term.trigger_type == "recurring":
+        if not from_quotation and term.quotation_line_no is None:
+            return items
         return [item for item in items if term.quotation_line_no is not None and item.line_no == term.quotation_line_no]
     if any(item.recurring for item in items):
         return [item for item in items if not item.recurring]
@@ -520,7 +526,9 @@ async def _draft_lines_for(
     session: AsyncSession, org_id: uuid.UUID, contract: Contract, line: BillingScheduleLine, currency: str,
     term: Optional[ContractPaymentTerm] = None,
 ) -> list[DraftLine]:
-    items = _items_billed_by(await _contract_items(session, contract), term)
+    items = _items_billed_by(
+        await _contract_items(session, contract), term, from_quotation=contract.accepted_quotation_id is not None
+    )
     total = sum((item.value for item in items), ZERO)
     amount = to_decimal(line.amount)
     offering_ids = {item.offering_id for item in items if item.offering_id}

@@ -26,7 +26,15 @@ from schemas.deletion import ImpactRow, InternalSubjectImpact
 from services.builtins import ensure_builtin_types
 from services.identity_client import Actor, OrgUnit, Person
 from services.names import name_cache
-from services.revenue_client import CONTRACT_UNAVAILABLE, ContractRef, CustomerRef, RevenueUnavailableError
+from services.revenue_client import (
+    AMC_UNAVAILABLE,
+    CONTRACT_UNAVAILABLE,
+    AmcCoverageRef,
+    AmcServiceLevelRef,
+    ContractRef,
+    CustomerRef,
+    RevenueUnavailableError,
+)
 from services.subject_cleanup_client import CleanupImpact
 from utils.timing import track_queries
 
@@ -192,6 +200,103 @@ class FakeRevenueDirectory:
         # Contracts the caller may read; the ones they may not are simply absent.
         self.contracts: dict[uuid.UUID, ContractRef] = {}
         self.contract_calls: list[tuple[str, uuid.UUID, uuid.UUID]] = []
+        self.amcs: dict[uuid.UUID, AmcCoverageRef] = {}
+        self.amc_service_levels: dict[tuple[uuid.UUID, str], AmcServiceLevelRef] = {}
+        self.amc_usage_calls: list[dict] = []
+        self.amc_usage_unavailable = False
+
+    def add_amc(
+        self,
+        client_id: Optional[uuid.UUID] = None,
+        *,
+        amc_id: Optional[uuid.UUID] = None,
+        amc_no: str = "AMC-2026-0001",
+        kind: Optional[str] = "tickets",
+        covered: bool = True,
+        over_limit: bool = False,
+        reason: Optional[str] = None,
+        response_hours: Optional[int] = None,
+        resolution_hours: Optional[int] = None,
+        on_site: bool = False,
+        service_levels: Optional[dict[str, tuple[int, int, bool]]] = None,
+    ) -> AmcCoverageRef:
+        aid = amc_id or uuid.uuid4()
+        sl = (
+            AmcServiceLevelRef(
+                response_hours=response_hours,
+                resolution_hours=resolution_hours,
+                on_site=on_site,
+            )
+            if response_hours is not None and resolution_hours is not None
+            else None
+        )
+        ref = AmcCoverageRef(
+            amc_id=aid,
+            amc_no=amc_no,
+            client_id=client_id,
+            kind=kind,
+            covered=covered,
+            over_limit=over_limit,
+            reason=reason,
+            service_level=sl,
+        )
+        self.amcs[aid] = ref
+        if service_levels:
+            for prio, (resp_h, res_h, site) in service_levels.items():
+                self.amc_service_levels[(aid, prio)] = AmcServiceLevelRef(
+                    response_hours=resp_h, resolution_hours=res_h, on_site=site
+                )
+        return ref
+
+    async def amc_coverage(
+        self,
+        organization_id: uuid.UUID,
+        amc_id: uuid.UUID,
+        *,
+        priority: Optional[str] = None,
+        counted_by: str = "tickets",
+    ) -> Optional[AmcCoverageRef]:
+        if self.unavailable:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)
+        ref = self.amcs.get(amc_id)
+        if ref is None:
+            return None
+        sl = self.amc_service_levels.get((amc_id, priority), ref.service_level) if priority else ref.service_level
+        return AmcCoverageRef(
+            amc_id=ref.amc_id,
+            amc_no=ref.amc_no,
+            client_id=ref.client_id,
+            kind=ref.kind,
+            covered=ref.covered,
+            over_limit=ref.over_limit,
+            reason=ref.reason,
+            service_level=sl,
+        )
+
+    async def record_amc_usage(
+        self,
+        organization_id: uuid.UUID,
+        amc_id: uuid.UUID,
+        *,
+        kind: str,
+        source_id: uuid.UUID,
+        used_on: str,
+        quantity: float = 1.0,
+        source: str = "ticket",
+    ) -> None:
+        if self.unavailable or self.amc_usage_unavailable:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)
+        self.amc_usage_calls.append(
+            {
+                "organization_id": organization_id,
+                "amc_id": amc_id,
+                "kind": kind,
+                "source_id": source_id,
+                "used_on": used_on,
+                "quantity": quantity,
+                "source": source,
+            }
+        )
 
     def add_contract(
         self,

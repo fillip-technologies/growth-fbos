@@ -2,10 +2,12 @@ import uuid
 from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
+from schemas.amc import AmcPricing, AmcStartRule
 from schemas.common import Money
 from schemas.opportunity import VerticalRef
 
 Fulfilment = Literal["project", "service", "none"]
+AmcRequirement = Literal["none", "optional", "required"]
 # The kind of business an offering is, for revenue by product line.
 ProductLine = Literal["hardware", "software", "services", "amc", "training", "other"]
 Unit = Literal["project", "hour", "month", "unit"]
@@ -60,6 +62,30 @@ class OfferingCreate(SellingTerms):
     fee_type: FeeType = "fixed"
 
 
+class OfferingAmcOptionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: uuid.UUID
+    is_default: bool = False
+
+
+class OfferingAmcOptionsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    requirement: AmcRequirement
+    options: list[OfferingAmcOptionInput] = Field(default_factory=list)
+
+
+class OfferingAmcOptionResponse(BaseModel):
+    plan_id: uuid.UUID
+    code: str
+    name: str
+    is_default: bool
+    term_months: int
+    pricing: AmcPricing
+    start_rule: AmcStartRule
+
+
 class OfferingResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -77,6 +103,8 @@ class OfferingResponse(BaseModel):
     default_work_template_code: Optional[str] = None
     fulfilment: Fulfilment = "none"
     product_line: Optional[ProductLine] = None
+    amc_requirement: AmcRequirement = "none"
+    amc_options: list[OfferingAmcOptionResponse] = Field(default_factory=list)
     status: Literal["active", "retired"]
     billing_period: Optional[BillingPeriod] = None
     bill_timing: Optional[BillTiming] = None

@@ -83,6 +83,7 @@ async def _retainers(
         .join(ContractPaymentTerm, ContractPaymentTerm.contract_id == Contract.id)
         .where(
             Contract.organization_id == org_id,
+            Contract.contract_type != "amc",
             Contract.status.in_(COUNTED_STATUSES),
             ContractPaymentTerm.trigger_type == "recurring",
         )
