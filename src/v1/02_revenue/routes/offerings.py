@@ -4,14 +4,17 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, status
 
 from dependencies import DatabaseSession, OrgId, require_permission
+import permissions
 from schemas.common import PageResponse
-from schemas.offering import OfferingCreate, OfferingResponse, OfferingUpdate
+from schemas.offering import OfferingAmcOptionsUpdate, OfferingCreate, OfferingResponse, OfferingUpdate
+from services.amc_plans import AmcPlanService
 from services.offering_service import OfferingService
 
 router = APIRouter(prefix="/offerings", tags=["offerings"])
 
 CAN_READ = Depends(require_permission("revenue.offering.read"))
 CAN_WRITE = Depends(require_permission("revenue.offering.write"))
+CAN_MANAGE_AMC = Depends(require_permission(permissions.AMC_PLAN_MANAGE))
 
 
 @router.get(
@@ -82,3 +85,22 @@ async def update_offering(
     offering = await OfferingService.update_offering(session, offering_id, org_id, payload)
     await session.commit()
     return offering
+
+
+@router.put(
+    "/{offering_id}/amc-options",
+    response_model=OfferingResponse,
+    dependencies=[CAN_MANAGE_AMC],
+)
+async def set_offering_amc_options(
+    offering_id: uuid.UUID,
+    payload: OfferingAmcOptionsUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> OfferingResponse:
+    """Configure AMC requirement and offered AMC plans for a non-AMC offering."""
+    await AmcPlanService.set_offering_amc_options(
+        session=session, org_id=org_id, offering_id=offering_id, payload=payload
+    )
+    await session.commit()
+    return await OfferingService.get_offering(session=session, offering_id=offering_id, org_id=org_id)

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, func, true
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -88,3 +88,22 @@ class AmcPlanVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
+
+
+class OfferingAmcOption(Base):
+    """AMC plans that can be offered at onboarding when a specific product/service offering is sold."""
+
+    __tablename__ = "offering_amc_options"
+    __table_args__ = (
+        UniqueConstraint("offering_id", "amc_plan_id", name="uq_offering_amc_options_off_plan"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    offering_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("offerings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    amc_plan_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("amc_plans.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

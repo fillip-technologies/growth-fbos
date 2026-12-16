@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, List, Literal, Optional
 import uuid
 
@@ -157,3 +157,31 @@ class AmcPlanResponse(BaseModel):
 
 class AmcPlanDetailResponse(AmcPlanResponse):
     versions: List[AmcPlanVersionSummary] = Field(default_factory=list)
+
+
+class QuotationAmcOptionResponse(BaseModel):
+    plan_id: uuid.UUID
+    code: str
+    name: str
+    is_default: bool
+    price: Money
+    start_date: date
+    end_date: date
+    term_months: int
+    billing_period: Literal["month", "quarter", "year"]
+    summary: str
+
+
+class QuotationAmcChoiceLineResponse(BaseModel):
+    quotation_line_no: int
+    offering_id: uuid.UUID
+    offering_name: str
+    description: Optional[str] = None
+    quantity: float
+    line_value: Money
+    requirement: Literal["optional", "required"]
+    options: List[QuotationAmcOptionResponse] = Field(default_factory=list)
+
+
+class QuotationAmcChoicesResponse(BaseModel):
+    lines: List[QuotationAmcChoiceLineResponse] = Field(default_factory=list)

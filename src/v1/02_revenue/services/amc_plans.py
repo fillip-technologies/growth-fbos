@@ -1,22 +1,29 @@
 """AMC plan catalogue, versioned terms validation, and lifecycle."""
 
+from datetime import date, timedelta
+from decimal import Decimal
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    AmcOptionsInvalidError,
     AmcPlanNotFoundError,
     AmcPlanOfferingInvalidError,
     AmcPlanTermsInvalidError,
     DuplicateCodeError,
+    OfferingNotFoundError,
     PreconditionRequiredError,
     VersionConflictError,
 )
-from models.amc import AmcPlan, AmcPlanVersion, AmcSettingsItem
+from finance.fiscal import safe_date
+from finance.money import as_float, round_money, to_decimal
+from models.amc import AmcPlan, AmcPlanVersion, AmcSettingsItem, OfferingAmcOption
 from models.offering import Offering
+from models.quotation import QuotationItem
 from schemas.amc import (
     AmcBilledAsOffering,
     AmcPlanCreate,
@@ -27,9 +34,14 @@ from schemas.amc import (
     AmcPlanUpdate,
     AmcPlanVersionResponse,
     AmcPlanVersionSummary,
+    QuotationAmcChoiceLineResponse,
+    QuotationAmcChoicesResponse,
+    QuotationAmcOptionResponse,
 )
-from schemas.common import PageMeta, PageResponse, decode_cursor, encode_cursor
+from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
+from schemas.offering import OfferingAmcOptionResponse, OfferingAmcOptionsUpdate
 from services.amc_settings import AmcSettingsService
+from services.quotation_service import get_quote_in_org
 
 PERIOD_MONTHS = {"month": 1, "quarter": 3, "year": 12}
 
@@ -180,6 +192,16 @@ async def _format_plans(
         )
     ).scalars().all()
     terms_by_plan_ver = {(v.plan_id, v.version_no): v.terms for v in versions_rows}
+    used_counts = {
+        plan_id: count
+        for plan_id, count in (
+            await session.execute(
+                select(OfferingAmcOption.amc_plan_id, func.count(OfferingAmcOption.id))
+                .where(OfferingAmcOption.amc_plan_id.in_(plan_ids))
+                .group_by(OfferingAmcOption.amc_plan_id)
+            )
+        ).all()
+    }
 
     out: list[AmcPlanResponse] = []
     for plan in plans:
@@ -196,11 +218,102 @@ async def _format_plans(
                 terms=AmcPlanTerms.model_validate(raw_terms),
                 attributes=plan.attributes,
                 version=plan.version,
-                used_by_offerings=0,
+                used_by_offerings=int(used_counts.get(plan.id, 0)),
                 active_amcs=0,
             )
         )
     return out
+
+
+def add_months_preserving_day(day: date, months: int) -> date:
+    """Add `months` calendar months, clamping to the target month's last day."""
+    total = day.month - 1 + months
+    return safe_date(day.year + total // 12, total % 12 + 1, day.day)
+
+
+def quote_amc(
+    plan_terms: AmcPlanTerms,
+    line: Any,
+    start_date: date,
+    currency: str = "INR",
+) -> tuple[Decimal, date, date]:
+    """Compute (price, amc_start_date, amc_end_date) for an AMC plan on a quotation line."""
+    qty = to_decimal(getattr(line, "quantity", 1))
+    line_value = to_decimal(getattr(line, "net_price", 0))
+    pricing = plan_terms.pricing
+    if pricing.type == "flat":
+        raw_price = to_decimal(pricing.amount.amount if pricing.amount else 0)
+    elif pricing.type == "per_item":
+        raw_price = to_decimal(pricing.amount.amount if pricing.amount else 0) * qty
+    else:
+        raw_price = line_value * to_decimal(pricing.percent or 0) / Decimal("100")
+
+    price = round_money(raw_price, currency)
+    if plan_terms.start_rule.type == "after_months":
+        amc_start = add_months_preserving_day(start_date, plan_terms.start_rule.months or 0)
+    else:
+        amc_start = start_date
+    amc_end = add_months_preserving_day(amc_start, plan_terms.term_months) - timedelta(days=1)
+    return price, amc_start, amc_end
+
+
+def summarize_amc_terms(terms: AmcPlanTerms, labels_by_list: dict[str, dict[str, str]]) -> str:
+    """Build a concise plain-words summary like 'Comprehensive · 4 preventive visits a year · 4-hour response'."""
+    parts: list[str] = []
+    cov_label = labels_by_list.get("coverage_type", {}).get(terms.coverage_type, terms.coverage_type)
+    short_cov = cov_label.split("(")[0].strip() or cov_label
+    parts.append(short_cov)
+
+    ent_labels = labels_by_list.get("entitlement_kind", {})
+    for ent in terms.entitlements[:2]:
+        ent_label = ent_labels.get(ent.kind, ent.kind).lower()
+        per_label = f"a {terms.billing_period}" if ent.per == "period" else f"{terms.term_months} months"
+        if ent.quantity is None:
+            parts.append(f"Unlimited {ent_label}")
+        else:
+            unit_noun = ent_label if ent.quantity == 1 else f"{ent_label}s"
+            parts.append(f"{ent.quantity} {unit_noun} {per_label}")
+
+    if terms.service_levels:
+        fastest = min(sl.response_hours for sl in terms.service_levels)
+        parts.append(f"{fastest}-hour response")
+
+    return " · ".join(parts)
+
+
+async def load_offering_amc_options(
+    session: AsyncSession, offering_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[OfferingAmcOptionResponse]]:
+    """Load configured AMC options for the given offerings, ordered by sort."""
+    if not offering_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(OfferingAmcOption, AmcPlan, AmcPlanVersion)
+            .join(AmcPlan, AmcPlan.id == OfferingAmcOption.amc_plan_id)
+            .join(
+                AmcPlanVersion,
+                (AmcPlanVersion.plan_id == AmcPlan.id) & (AmcPlanVersion.version_no == AmcPlan.current_version),
+            )
+            .where(OfferingAmcOption.offering_id.in_(offering_ids))
+            .order_by(OfferingAmcOption.sort.asc(), AmcPlan.code.asc())
+        )
+    ).all()
+    grouped: dict[uuid.UUID, list[OfferingAmcOptionResponse]] = {}
+    for opt, plan, ver in rows:
+        terms = AmcPlanTerms.model_validate(ver.terms)
+        grouped.setdefault(opt.offering_id, []).append(
+            OfferingAmcOptionResponse(
+                plan_id=plan.id,
+                code=plan.code,
+                name=plan.name,
+                is_default=opt.is_default,
+                term_months=terms.term_months,
+                pricing=terms.pricing,
+                start_rule=terms.start_rule,
+            )
+        )
+    return grouped
 
 
 class AmcPlanService:
@@ -378,3 +491,187 @@ class AmcPlanService:
         plan.version += 1
         await session.flush()
         return (await _format_plans(session, [plan]))[0]
+
+    @staticmethod
+    async def set_offering_amc_options(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        offering_id: uuid.UUID,
+        payload: OfferingAmcOptionsUpdate,
+    ) -> Offering:
+        offering = await session.get(Offering, offering_id)
+        if offering is None or offering.organization_id != org_id:
+            raise OfferingNotFoundError(str(offering_id))
+        if offering.product_line == "amc" and (payload.requirement != "none" or payload.options):
+            raise AmcOptionsInvalidError(
+                "An AMC offering cannot carry AMC options of its own.", field="requirement"
+            )
+
+        if payload.requirement == "none":
+            if payload.options:
+                raise AmcOptionsInvalidError(
+                    "Remove AMC options when AMC requirement is set to 'none'.", field="options"
+                )
+        else:
+            if not (1 <= len(payload.options) <= 20):
+                raise AmcOptionsInvalidError(
+                    "Choose between 1 and 20 AMC plans.", field="options"
+                )
+
+        default_count = sum(1 for opt in payload.options if opt.is_default)
+        if default_count > 1:
+            raise AmcOptionsInvalidError("At most one AMC plan can be marked as default.", field="options")
+
+        plan_ids = [opt.plan_id for opt in payload.options]
+        if len(plan_ids) != len(set(plan_ids)):
+            raise AmcOptionsInvalidError("Duplicate AMC plan in options.", field="options")
+
+        if plan_ids:
+            plans = list(
+                (
+                    await session.execute(
+                        select(AmcPlan).where(
+                            AmcPlan.id.in_(plan_ids),
+                            AmcPlan.organization_id == org_id,
+                            AmcPlan.status == "active",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if len(plans) != len(plan_ids):
+                raise AmcOptionsInvalidError(
+                    "Every chosen AMC plan must be active and belong to this organization.",
+                    field="options",
+                )
+
+        offering.amc_requirement = payload.requirement
+        await session.execute(
+            delete(OfferingAmcOption).where(OfferingAmcOption.offering_id == offering.id)
+        )
+        await session.flush()
+        if payload.options:
+            session.add_all(
+                [
+                    OfferingAmcOption(
+                        offering_id=offering.id,
+                        amc_plan_id=opt.plan_id,
+                        is_default=opt.is_default,
+                        sort=idx,
+                    )
+                    for idx, opt in enumerate(payload.options)
+                ]
+            )
+        await session.flush()
+        return offering
+
+    @staticmethod
+    async def get_quotation_amc_choices(
+        session: AsyncSession,
+        org_id: uuid.UUID,
+        quotation_id: uuid.UUID,
+        start_date: Optional[date] = None,
+    ) -> QuotationAmcChoicesResponse:
+        quote = await get_quote_in_org(session, org_id, quotation_id)
+        base_start = start_date or date.today()
+        items = list(
+            (
+                await session.execute(
+                    select(QuotationItem)
+                    .where(QuotationItem.quotation_id == quote.id)
+                    .order_by(QuotationItem.line_no.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not items:
+            return QuotationAmcChoicesResponse(lines=[])
+
+        offering_ids = list({item.offering_id for item in items})
+        offerings = {
+            o.id: o
+            for o in (
+                await session.execute(
+                    select(Offering).where(Offering.id.in_(offering_ids), Offering.organization_id == org_id)
+                )
+            )
+            .scalars()
+            .all()
+        }
+        relevant_offering_ids = [
+            oid for oid, off in offerings.items() if (off.amc_requirement or "none") != "none"
+        ]
+        if not relevant_offering_ids:
+            return QuotationAmcChoicesResponse(lines=[])
+
+        opt_rows = (
+            await session.execute(
+                select(OfferingAmcOption, AmcPlan, AmcPlanVersion)
+                .join(AmcPlan, AmcPlan.id == OfferingAmcOption.amc_plan_id)
+                .join(
+                    AmcPlanVersion,
+                    (AmcPlanVersion.plan_id == AmcPlan.id)
+                    & (AmcPlanVersion.version_no == AmcPlan.current_version),
+                )
+                .where(
+                    OfferingAmcOption.offering_id.in_(relevant_offering_ids),
+                    AmcPlan.organization_id == org_id,
+                    AmcPlan.status == "active",
+                )
+                .order_by(OfferingAmcOption.sort.asc(), AmcPlan.code.asc())
+            )
+        ).all()
+
+        options_by_offering: dict[uuid.UUID, list[tuple[OfferingAmcOption, AmcPlan, AmcPlanTerms]]] = {}
+        for opt, plan, ver in opt_rows:
+            options_by_offering.setdefault(opt.offering_id, []).append(
+                (opt, plan, AmcPlanTerms.model_validate(ver.terms))
+            )
+
+        await AmcSettingsService.ensure_seeded(session, org_id)
+        setting_rows = (
+            await session.execute(
+                select(AmcSettingsItem).where(AmcSettingsItem.organization_id == org_id)
+            )
+        ).scalars().all()
+        labels_by_list: dict[str, dict[str, str]] = {}
+        for s in setting_rows:
+            labels_by_list.setdefault(s.list_name, {})[s.key] = s.label
+
+        lines_out: list[QuotationAmcChoiceLineResponse] = []
+        for item in items:
+            offering = offerings.get(item.offering_id)
+            if offering is None or (offering.amc_requirement or "none") == "none":
+                continue
+            built_options: list[QuotationAmcOptionResponse] = []
+            for opt, plan, terms in options_by_offering.get(offering.id, []):
+                price_dec, amc_start, amc_end = quote_amc(terms, item, base_start, quote.currency)
+                built_options.append(
+                    QuotationAmcOptionResponse(
+                        plan_id=plan.id,
+                        code=plan.code,
+                        name=plan.name,
+                        is_default=opt.is_default,
+                        price=Money(amount=as_float(price_dec), currency=quote.currency),
+                        start_date=amc_start,
+                        end_date=amc_end,
+                        term_months=terms.term_months,
+                        billing_period=terms.billing_period,
+                        summary=summarize_amc_terms(terms, labels_by_list),
+                    )
+                )
+            lines_out.append(
+                QuotationAmcChoiceLineResponse(
+                    quotation_line_no=item.line_no,
+                    offering_id=offering.id,
+                    offering_name=offering.name,
+                    description=item.description,
+                    quantity=float(item.quantity),
+                    line_value=Money(amount=as_float(to_decimal(item.net_price)), currency=quote.currency),
+                    requirement=offering.amc_requirement,  # type: ignore[arg-type]
+                    options=built_options,
+                )
+            )
+        return QuotationAmcChoicesResponse(lines=lines_out)

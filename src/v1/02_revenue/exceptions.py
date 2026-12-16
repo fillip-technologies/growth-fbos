@@ -1286,3 +1286,11 @@ class AmcPlanTermsInvalidError(RevenueServiceError):
             message,
             meta={"field": field},
         )
+
+
+class AmcOptionsInvalidError(RevenueServiceError):
+    """422: Offering AMC options configuration is invalid."""
+
+    def __init__(self, message: str, field: Optional[str] = None) -> None:
+        meta = {"field": field} if field else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_OPTIONS_INVALID", message, meta=meta)

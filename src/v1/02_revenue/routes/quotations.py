@@ -1,3 +1,4 @@
+from datetime import date
 import uuid
 from typing import Optional
 
@@ -7,8 +8,11 @@ from dependencies import (
     Authorization, CurrentActor, DatabaseSession, Documents, OrgId, get_control_client, get_identity_client,
     require_permission,
 )
+from exceptions import PermissionDeniedError
+from schemas.amc import QuotationAmcChoicesResponse
+from services.amc_plans import AmcPlanService
 from services.control_client import ControlClient
-from services.identity_client import IdentityClient
+from services.identity_client import Actor, IdentityClient
 from services.quotation_approvals import QuotationApprovals
 from schemas.quotation import (
     QuotationEmailCreate,
@@ -40,6 +44,13 @@ CAN_WRITE = Depends(require_permission("revenue.opportunity.write"))
 # control decides whether they are its approver (the head of the owner's unit, the holders of
 # revenue.quotation.approve above 20%, a delegate). Gap plan C4.4.
 CAN_DECIDE = CAN_READ
+
+
+async def require_quotation_amc_choices_read(actor: CurrentActor) -> Actor:
+    """Onboarding (revenue.contract.write) and quotation readers both inspect AMC choices."""
+    if not (actor.has("revenue.opportunity.read") or actor.has("revenue.contract.write")):
+        raise PermissionDeniedError("revenue.opportunity.read")
+    return actor
 
 
 def get_approvals(
@@ -87,6 +98,23 @@ async def get_quotation(
     )
     response.headers["ETag"] = f'"{quotation.version}"'
     return quotation
+
+
+@router.get(
+    "/{quotation_id}/amc-choices",
+    response_model=QuotationAmcChoicesResponse,
+    dependencies=[Depends(require_quotation_amc_choices_read)],
+)
+async def get_quotation_amc_choices(
+    quotation_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    start_date: Optional[date] = Query(None, description="Sale/contract start date (YYYY-MM-DD)"),
+) -> QuotationAmcChoicesResponse:
+    """List AMC plan choices, prices and start/end dates for quotation lines with AMC options."""
+    return await AmcPlanService.get_quotation_amc_choices(
+        session=session, org_id=org_id, quotation_id=quotation_id, start_date=start_date
+    )
 
 
 @router.patch(
