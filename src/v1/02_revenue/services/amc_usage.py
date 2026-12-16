@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import (
     AmcAlreadyBilledError,
     AmcChoiceInvalidError,
+    AmcNotActiveError,
     AmcNotFoundError,
     AmcUsageNotFoundError,
     InvalidStateTransitionError,
@@ -310,6 +311,9 @@ async def record_usage(
         ).scalars().first()
         if existing is not None:
             return AmcUsageEntryResponse.model_validate(existing), False
+
+    if amc.status not in ("active", "expiring"):
+        raise AmcNotActiveError(amc.status)
 
     terms = AmcPlanTerms.model_validate(amc.terms)
     settings_map = await _entitlement_settings(session, org_id)

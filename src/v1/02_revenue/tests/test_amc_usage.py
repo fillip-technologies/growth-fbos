@@ -11,6 +11,7 @@ from config import settings
 from database.session import get_db_session
 from dependencies import get_actor
 from main import app
+from models.amc import Amc
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.finance_settings import BillingSettings
 import permissions
@@ -464,3 +465,30 @@ async def test_replan_preserves_extra_use_billing_lines(async_client, db_session
     assert extra_line is not None
     assert extra_line.milestone_type == "extra_use"
     assert extra_line.status == "planned"
+
+
+@pytest.mark.asyncio
+async def test_record_usage_refuses_non_running_amc_statuses(async_client, db_session, fake_documents):
+    start = TODAY - timedelta(days=5)
+    amc = await _setup_usage_amc(async_client, db_session, fake_documents, start=start)
+    amc_id = amc["id"]
+    amc_row = await db_session.get(Amc, uuid.UUID(amc_id))
+    assert amc_row is not None
+
+    for non_running in ("pending_signature", "cancelled", "expired", "renewed"):
+        amc_row.status = non_running
+        await db_session.commit()
+        res = await async_client.post(
+            f"{BASE}/amcs/{amc_id}/usage",
+            json={"kind": "preventive_visit", "quantity": 1, "used_on": TODAY.isoformat()},
+        )
+        assert res.status_code == 409, f"{non_running}: {res.text}"
+        assert res.json()["detail"]["code"] == "AMC_NOT_ACTIVE"
+
+    amc_row.status = "expiring"
+    await db_session.commit()
+    ok = await async_client.post(
+        f"{BASE}/amcs/{amc_id}/usage",
+        json={"kind": "preventive_visit", "quantity": 1, "used_on": TODAY.isoformat()},
+    )
+    assert ok.status_code == 201

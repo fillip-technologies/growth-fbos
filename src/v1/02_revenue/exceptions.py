@@ -1393,3 +1393,15 @@ class AmcUsageNotFoundError(RevenueServiceError):
     def __init__(self, entry_id: Optional[str] = None) -> None:
         message = f"AMC usage entry '{entry_id}' not found" if entry_id else "AMC usage entry not found"
         super().__init__(status.HTTP_404_NOT_FOUND, "AMC_USAGE_NOT_FOUND", message)
+
+
+class AmcNotActiveError(RevenueServiceError):
+    """409: Usage can only be recorded on an active or expiring AMC."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_NOT_ACTIVE",
+            f"Usage can only be recorded on an active or expiring AMC (current status: {current_status}).",
+            meta={"status": current_status},
+        )
