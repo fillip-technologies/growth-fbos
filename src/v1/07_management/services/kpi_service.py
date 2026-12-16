@@ -82,6 +82,8 @@ from schemas.kpi import (
     MeasurementReversal,
     MeasurementValue,
     MeasurementWriteResponse,
+    PersonTargetItem,
+    PersonTargetPeriod,
     RestatementCreate,
     ScorecardCheckIn,
     ScorecardGoal,
@@ -619,6 +621,42 @@ async def list_targets(
     rows, page = await paginate_by_id(session, query, KPITarget, limit, cursor)
     refs = _Refs(session)
     return PageResponse(data=[await _target_response(row, refs) for row in rows], page=page)
+
+
+async def person_targets(
+    session: AsyncSession, org_id: uuid.UUID, date_from: date, date_to: date, user_id: Optional[uuid.UUID] = None
+) -> list[PersonTargetItem]:
+    """
+    The approved targets set for one person (any target with a person in its scope) whose period overlaps
+    `date_from`..`date_to`, oldest period first. For People's appraisals; no actor, so no reach applies.
+    """
+    query = (
+        select(KPITarget, KPIDefinition, PlanningPeriod)
+        .join(KPIDefinition, KPIDefinition.id == KPITarget.kpi_definition_id)
+        .join(PlanningPeriod, PlanningPeriod.id == KPITarget.period_id)
+        .where(
+            KPITarget.organization_id == org_id,
+            KPITarget.status == "approved",
+            KPITarget.scope_user_id.is_not(None),
+            PlanningPeriod.start_date <= date_to,
+            PlanningPeriod.end_date >= date_from,
+        )
+        .order_by(PlanningPeriod.start_date, KPIDefinition.code, KPITarget.id)
+    )
+    if user_id is not None:
+        query = query.where(KPITarget.scope_user_id == user_id)
+    rows = (await session.execute(query)).all()
+    return [
+        PersonTargetItem(
+            id=target.id,
+            user_id=target.scope_user_id,
+            kpi=KpiRefWithDirection(code=kpi.code, name=kpi.name, unit=kpi.unit, direction=kpi.direction),
+            period=PersonTargetPeriod(id=period.id, name=period.name, start_date=period.start_date, end_date=period.end_date),
+            target_value=float(target.target_value),
+            stretch_value=float(target.stretch_value) if target.stretch_value is not None else None,
+        )
+        for target, kpi, period in rows
+    ]
 
 
 async def create_target(session: AsyncSession, org_id: uuid.UUID, data: KpiTargetCreate) -> KpiTargetResponse:

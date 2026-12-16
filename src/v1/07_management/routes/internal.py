@@ -1,15 +1,19 @@
 """Endpoints other FBOS services call (X-FBOS-Internal-Token), never the console."""
 
+from datetime import date
 from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
 import services.budget_service as budget_service
+import services.kpi_service as kpi_service
 import services.meeting_service as meeting_service
 import services.subject_cleanup as subject_cleanup
 from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
+from exceptions import ValidationFailedError
 from schemas.budget import BudgetActualResponse, InternalBudgetActualCreate
+from schemas.kpi import PersonTargetItem
 from schemas.subject_access import SubjectAccessResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -37,6 +41,20 @@ async def mirror_budget_actual(
     if not created:
         response.status_code = status.HTTP_200_OK
     return actual
+
+
+@router.get("/kpi-targets", response_model=list[PersonTargetItem])
+async def list_person_targets(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    date_from: date = Query(..., alias="from"),
+    date_to: date = Query(..., alias="to"),
+    user_id: uuid.UUID | None = Query(None),
+) -> list[PersonTargetItem]:
+    """Approved person-level KPI targets whose period overlaps `from`..`to` (People's appraisals)."""
+    if date_to < date_from:
+        raise ValidationFailedError("to", "must be on or after from")
+    return await kpi_service.person_targets(session, organization_id, date_from, date_to, user_id)
 
 
 @router.get("/subjects/{subject_type}/{subject_id}/impact")

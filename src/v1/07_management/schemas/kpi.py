@@ -193,6 +193,24 @@ class KpiTargetResponse(BaseModel):
     version: int
 
 
+class PersonTargetPeriod(BaseModel):
+    id: uuid.UUID
+    name: str
+    start_date: date
+    end_date: date
+
+
+class PersonTargetItem(BaseModel):
+    """An approved KPI target of one person, for another FBOS service (appraisals)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    kpi: KpiRefWithDirection
+    period: PersonTargetPeriod
+    target_value: float
+    stretch_value: Optional[float] = None
+
+
 # --- Results ------------------------------------------------------------------
 
 
