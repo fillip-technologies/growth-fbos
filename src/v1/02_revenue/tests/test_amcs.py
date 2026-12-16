@@ -333,3 +333,19 @@ async def test_list_declines_cursor_paging_matches_sort_order(async_client, db_s
     expected = [str(id_newest), str(id_mid_a), str(id_mid_b), str(id_oldest)]
     assert [row_id for row_id in collected if row_id in expected] == expected
     assert len(collected) == len(set(collected))
+
+
+@pytest.mark.asyncio
+async def test_correct_contract_refuses_amc_contracts(async_client, db_session, fake_documents):
+    _, _, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    amc_contract_id = amc_sum["amc_contract_id"]
+    contract = (await async_client.get(f"{BASE}/contracts/{amc_contract_id}")).json()
+
+    res = await async_client.patch(
+        f"{BASE}/contracts/{amc_contract_id}",
+        headers={"If-Match": f'"{contract["version"]}"'},
+        json={"start_date": (TODAY + timedelta(days=3)).isoformat()},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"]["code"] == "AMC_CONTRACT_MANAGED_ON_AMC"
+    assert res.json()["detail"]["message"] == "Change it on the AMC page."

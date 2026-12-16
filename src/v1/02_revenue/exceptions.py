@@ -1405,3 +1405,14 @@ class AmcNotActiveError(RevenueServiceError):
             f"Usage can only be recorded on an active or expiring AMC (current status: {current_status}).",
             meta={"status": current_status},
         )
+
+
+class AmcContractManagedOnAmcError(RevenueServiceError):
+    """409: AMC contracts are changed from the AMC screen so the AMC stays in sync."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_CONTRACT_MANAGED_ON_AMC",
+            "Change it on the AMC page.",
+        )
