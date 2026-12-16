@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ClientNotFoundError, DeleteBlockedError
 from models.activity import Activity
+from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcUsageEntry
 from models.billing import BillingSchedule
 from models.campaign import AdCampaign
 from models.client import Client, ClientContact
@@ -45,6 +46,7 @@ from services.subject_cleanup_client import UNKNOWN_IMPACT_ROW, SubjectCleanupCl
 CLIENT_ACTIVITY_ALIASES = ("commercial.client", "revenue.client", "revenue.customer", "client", "customer")
 OPP_ACTIVITY_ALIASES = ("commercial.opportunity", "revenue.opportunity", "opportunity")
 CONTRACT_ACTIVITY_ALIASES = ("commercial.contract", "revenue.contract", "contract")
+AMC_ACTIVITY_ALIASES = ("revenue.amc", "commercial.amc", "amc")
 SIGNED_CONTRACT_STATUSES = ("active", "completed", "terminated", "expired")
 SALES_DOC_CLEANUP_SERVICES = ("control", "documents", "communication")
 
@@ -57,6 +59,8 @@ class ClientDeletionScope:
     proposal_ids: tuple[uuid.UUID, ...]
     quotation_ids: tuple[uuid.UUID, ...]
     contract_ids: tuple[uuid.UUID, ...]
+    amc_ids: tuple[uuid.UUID, ...]
+    amc_decline_ids: tuple[uuid.UUID, ...]
     deal_ids: tuple[uuid.UUID, ...]
     client_service_ids: tuple[uuid.UUID, ...]
 
@@ -256,6 +260,24 @@ async def collect_client_scope(
         .all()
     )
 
+    amc_cond = (
+        or_(Amc.client_id == client_id, Amc.amc_contract_id.in_(contract_ids))
+        if contract_ids
+        else Amc.client_id == client_id
+    )
+    amc_ids = tuple(
+        (await session.execute(select(Amc.id).where(Amc.organization_id == org_id, amc_cond))).scalars().all()
+    )
+    amc_decline_ids = tuple(
+        (
+            await session.execute(
+                select(AmcDecline.id).where(AmcDecline.organization_id == org_id, AmcDecline.client_id == client_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
     return ClientDeletionScope(
         client_id=client_id,
         lead_ids=lead_ids,
@@ -263,6 +285,8 @@ async def collect_client_scope(
         proposal_ids=proposal_ids,
         quotation_ids=quotation_ids,
         contract_ids=contract_ids,
+        amc_ids=amc_ids,
+        amc_decline_ids=amc_decline_ids,
         deal_ids=tuple(deal_candidates),
         client_service_ids=cs_ids,
     )
@@ -297,6 +321,8 @@ async def local_client_impact_rows(
     _add_del("proposals", "Proposals", len(scope.proposal_ids))
     _add_del("quotations", "Quotations", len(scope.quotation_ids))
     _add_del("contracts", "Contracts", len(scope.contract_ids))
+    _add_del("amcs", "AMCs", len(scope.amc_ids))
+    _add_del("amc_declines", "Declined AMCs", len(scope.amc_decline_ids))
 
     if scope.contract_ids:
         _add_del(
@@ -400,7 +426,22 @@ async def delete_client_locally(
         act_conds.append(
             Activity.subject_type.in_(CONTRACT_ACTIVITY_ALIASES) & Activity.subject_id.in_(scope.contract_ids)
         )
+    if scope.amc_ids:
+        act_conds.append(Activity.subject_type.in_(AMC_ACTIVITY_ALIASES) & Activity.subject_id.in_(scope.amc_ids))
     await session.execute(delete(Activity).where(Activity.organization_id == org_id, or_(*act_conds)))
+
+    # 3b. Delete AMC declines & AMCs (RESTRICT -> clients.id and contracts.id) BEFORE contracts.
+    if scope.amc_decline_ids:
+        await session.execute(delete(AmcDecline).where(AmcDecline.id.in_(scope.amc_decline_ids)))
+    if scope.amc_ids:
+        await session.execute(delete(AmcUsageEntry).where(AmcUsageEntry.amc_id.in_(scope.amc_ids)))
+        await session.execute(delete(AmcCoveredItem).where(AmcCoveredItem.amc_id.in_(scope.amc_ids)))
+        await session.execute(
+            update(Amc)
+            .where(Amc.id.in_(scope.amc_ids))
+            .values(previous_amc_id=None, renewed_by_amc_id=None)
+        )
+        await session.execute(delete(Amc).where(Amc.id.in_(scope.amc_ids)))
 
     # 4. Delete renewals & contracts (RESTRICT on renewals.contract_id & contracts.client_id).
     if scope.contract_ids:
