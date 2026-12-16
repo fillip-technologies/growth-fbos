@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from database.base import Base
 from database.session import get_db
-from dependencies import get_actor, get_control_client, get_identity_client
+from dependencies import get_actor, get_control_client, get_identity_client, get_management_client
 from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from exceptions import AuthServiceUnavailableError
@@ -359,6 +359,29 @@ class FakeControl:
         return DecisionOutcome(ApprovalState(request_id, status), step_completed=True, request_completed=True)
 
 
+class FakeManagement:
+    """Stands in for Management's person KPI targets (AP2). `down` makes it unable to answer."""
+
+    def __init__(self) -> None:
+        self.targets: list = []  # services.management_client.PersonTarget
+        self.down = False
+        self.calls: list[tuple] = []
+
+    async def person_targets(self, organization_id, date_from, date_to):
+        self.calls.append((organization_id, date_from, date_to))
+        if self.down:
+            return None
+        by_person: dict = {}
+        for target in self.targets:
+            by_person.setdefault(target.user_id, []).append(target)
+        return by_person
+
+
+@pytest.fixture
+def management() -> FakeManagement:
+    return FakeManagement()
+
+
 @pytest.fixture
 def control() -> FakeControl:
     return FakeControl()
@@ -398,7 +421,7 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(
-    db_session: AsyncSession, identity: FakeIdentity, control: FakeControl
+    db_session: AsyncSession, identity: FakeIdentity, control: FakeControl, management: FakeManagement
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     async def override_get_db():
         yield db_session
@@ -421,6 +444,7 @@ async def async_client(
     app.dependency_overrides[get_actor] = override_get_actor
     app.dependency_overrides[get_identity_client] = lambda: identity
     app.dependency_overrides[get_control_client] = lambda: control
+    app.dependency_overrides[get_management_client] = lambda: management
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from routes.appraisals import router as appraisals_router
 from routes.attendance import router as attendance_router
 from routes.internal import router as internal_router
 from routes.job_descriptions import router as job_descriptions_router
@@ -32,6 +33,7 @@ core_router.include_router(attendance_router)
 core_router.include_router(leaves_router)
 core_router.include_router(payroll_router)
 core_router.include_router(progression_router)
+core_router.include_router(appraisals_router)
 core_router.include_router(separation_router)
 core_router.include_router(summaries_router)
 

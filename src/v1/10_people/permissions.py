@@ -37,6 +37,12 @@ ROLE_CHANGE_APPROVE = "people.role_change.approve"
 # Setup: who the standing approvers (HR head, finance) are.
 ROLE_CHANGE_MANAGE = "people.role_change.manage"
 
+# Appraisals. Everyone holds `read` for their own records (Identity's EVERYONE_HOLDS): the appraisals they
+# are the employee, manager or second-level reviewer of. A full `read` (HR) sees all of them. `manage`
+# sets up cycles, does the HR step, calibrates ratings and turns a result into a pay change.
+APPRAISAL_READ = "people.appraisal.read"
+APPRAISAL_MANAGE = "people.appraisal.manage"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

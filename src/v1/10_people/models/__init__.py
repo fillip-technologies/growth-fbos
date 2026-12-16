@@ -1,5 +1,6 @@
 from database.base import Base
 from models.absence import LeaveAccrualLedger, LeavePlan, LeaveRequest
+from models.appraisal import Appraisal, AppraisalCycle, AppraisalLine
 from models.attendance import (
     AttendanceRegularization,
     DailyAttendance,
@@ -113,6 +114,9 @@ __all__ = [
     "CompensationRevision",
     "BonusDisbursement",
     "PromotionRecord",
+    "AppraisalCycle",
+    "Appraisal",
+    "AppraisalLine",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",

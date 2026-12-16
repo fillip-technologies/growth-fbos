@@ -45,6 +45,8 @@ ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
     "people.compensation.read",
     "people.compensation.manage",
     "people.separation.manage",
+    "people.appraisal.read",
+    "people.appraisal.manage",
     "people.role_change.approve",
     "people.role_change.manage",
     "people.worker.import",

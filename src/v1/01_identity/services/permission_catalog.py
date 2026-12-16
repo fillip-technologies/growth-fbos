@@ -258,6 +258,16 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "people",
         "Publish and retire job descriptions, edit designations, link people to them, see who accepted, and switch job descriptions on for the company",
     ),
+    (
+        "people.appraisal.read",
+        "people",
+        "See everyone's appraisals (without it, people see only the appraisals they are the employee, manager or reviewer of)",
+    ),
+    (
+        "people.appraisal.manage",
+        "people",
+        "Set up appraisal cycles, do the HR step, calibrate ratings and turn a finished appraisal into a pay change",
+    ),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -352,6 +362,8 @@ SENSITIVE_READ_CODES = {
     "insight.retainers.read",
     # Delivery: how well other people and teams work (everyone sees their own without it).
     "delivery.performance.read",
+    # People: everyone's appraisals (everyone sees the ones they take part in without it).
+    "people.appraisal.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -386,14 +398,17 @@ MEMBER_ACTION_CODES = {
 GRANTED_WITH = {
     "people.job_description.write": "people.employee.manage",
     "people.job_description.manage": "people.employee.manage",
+    "people.appraisal.read": "people.employee.manage",
+    "people.appraisal.manage": "people.employee.manage",
 }
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):
-# keeping their own tasks that belong to no team, and reading their own tasks (assigned to them,
-# to review, or created by them) so they can work them. A grant of the same code given to the
+# keeping their own tasks that belong to no team, reading their own tasks (assigned to them,
+# to review, or created by them) so they can work them, and reading the appraisals they are the
+# employee, manager or reviewer of. A grant of the same code given to the
 # person replaces it (services/access_control.py, load_grants).
-EVERYONE_HOLDS = (("delivery.task.personal", False), ("delivery.task.read", True))
+EVERYONE_HOLDS = (("delivery.task.personal", False), ("delivery.task.read", True), ("people.appraisal.read", True))
 
 
 def member_permission_codes(catalog_codes: list[str]) -> list[str]:

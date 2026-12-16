@@ -18,6 +18,7 @@ from router import router
 from services.control_client import ControlClient
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.management_client import ManagementClient
 from services.audit_client import audit_client
 from services.notification_client import notification_client
 from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
@@ -43,10 +44,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
     ) as delivery_http, httpx.AsyncClient(
         base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
-    ) as documents_http:
+    ) as documents_http, httpx.AsyncClient(
+        base_url=settings.management_service_url, timeout=settings.management_timeout_seconds
+    ) as management_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
+        app.state.management_client = ManagementClient(management_http, settings.internal_service_token)
         if settings.notifications_enabled:
             notification_client.start(communication_http, settings.internal_service_token)
         if settings.audit_enabled:
