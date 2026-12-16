@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, Revenue, require_permission
 from permissions import SUPPORT_READ, SUPPORT_WRITE
 from schemas.common import PageResponse
 from schemas.support import (
@@ -95,10 +95,11 @@ async def create_support_ticket(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    revenue: Revenue,
     response: Response,
 ) -> SupportTicketResponse:
     """Open a support ticket and compute SLA response/resolution due timestamps."""
-    ticket = await support_service.create_ticket(session, org_id, actor.user_id, payload)
+    ticket = await support_service.create_ticket(session, org_id, actor.user_id, payload, revenue=revenue)
     await session.commit()
     return _etag(response, ticket)
 
@@ -120,11 +121,12 @@ async def update_support_ticket(
     payload: SupportTicketUpdate,
     session: DatabaseSession,
     org_id: OrgId,
+    revenue: Revenue,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> SupportTicketResponse:
     """Update ticket priority, Fixly visit ID link, category, or working status (If-Match required)."""
-    ticket = await support_service.update_ticket(session, org_id, ticket_id, payload, if_match)
+    ticket = await support_service.update_ticket(session, org_id, ticket_id, payload, if_match, revenue=revenue)
     await session.commit()
     return _etag(response, ticket)
 
@@ -184,10 +186,13 @@ async def resolve_support_ticket(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    revenue: Revenue,
     response: Response,
 ) -> SupportTicketResponse:
     """Mark a support ticket as resolved."""
-    ticket = await support_service.resolve_ticket(session, org_id, actor.user_id, actor.name, ticket_id, payload)
+    ticket = await support_service.resolve_ticket(
+        session, org_id, actor.user_id, actor.name, ticket_id, payload, revenue=revenue
+    )
     await session.commit()
     return _etag(response, ticket)
 

@@ -1144,3 +1144,22 @@ class DeleteIncompleteError(DeliveryServiceError):
             "DELETE_INCOMPLETE",
             "Some linked records couldn't be removed. Nothing here was deleted; try again.",
         )
+
+
+class AmcNotFoundError(DeliveryServiceError):
+    """404: AMC not found in this organization."""
+
+    def __init__(self, amc_id: Optional[str] = None) -> None:
+        message = f"AMC '{amc_id}' not found" if amc_id else "AMC not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_NOT_FOUND", message)
+
+
+class AmcClientMismatchError(DeliveryServiceError):
+    """422: Ticket customer does not match the AMC customer."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_CLIENT_MISMATCH",
+            "The ticket's customer does not match the chosen AMC's customer.",
+        )

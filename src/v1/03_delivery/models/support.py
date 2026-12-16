@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -52,6 +52,12 @@ class SupportTicket(Base):
     )
     # Linked to Fixly service visits by ID only (no Fixly data copied per G14).
     fixly_visit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # Linked AMC id (from Revenue, no cross-service FK) and its cached coverage snapshot.
+    amc_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    amc_no: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    amc_covered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    amc_over_limit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    amc_usage_kind: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
     assigned_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     assignee_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)

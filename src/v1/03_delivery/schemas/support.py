@@ -50,6 +50,7 @@ class SupportTicketCreate(BaseModel):
     contact_email: Optional[str] = Field(None, max_length=255)
     work_unit_id: Optional[uuid.UUID] = None
     fixly_visit_id: Optional[uuid.UUID] = None
+    amc_id: Optional[uuid.UUID] = None
     assigned_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
     category: str = Field("general", min_length=1, max_length=50)
@@ -63,6 +64,7 @@ class SupportTicketUpdate(BaseModel):
     description: Optional[str] = Field(None, max_length=20000)
     work_unit_id: Optional[uuid.UUID] = None
     fixly_visit_id: Optional[uuid.UUID] = None
+    amc_id: Optional[uuid.UUID] = None
     assigned_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
     category: Optional[str] = Field(None, min_length=1, max_length=50)
@@ -124,6 +126,13 @@ class TicketCommentResponse(BaseModel):
     created_at: datetime
 
 
+class SupportTicketAmcRef(BaseModel):
+    id: uuid.UUID
+    amc_no: Optional[str] = None
+    covered: bool
+    over_limit: bool
+
+
 class SupportTicketResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -136,6 +145,8 @@ class SupportTicketResponse(BaseModel):
     contact_email: Optional[str] = None
     work_unit_id: Optional[uuid.UUID] = None
     fixly_visit_id: Optional[uuid.UUID] = None
+    amc_id: Optional[uuid.UUID] = None
+    amc: Optional[SupportTicketAmcRef] = None
     assigned_unit_id: Optional[uuid.UUID] = None
     assignee_user_id: Optional[uuid.UUID] = None
     requester_user_id: Optional[uuid.UUID] = None

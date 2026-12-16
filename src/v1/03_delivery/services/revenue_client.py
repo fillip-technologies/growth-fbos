@@ -14,6 +14,8 @@ CLIENTS_BY_CODE_PATH = "/api/revenue/v1/internal/clients/by-code"
 RECORD_OWNER_PATH = "/api/revenue/v1/internal/record-owner"
 CONTRACT_PATH = "/api/revenue/v1/contracts/{contract_id}"
 CONTRACTS_BY_NUMBER_PATH = "/api/revenue/v1/internal/contracts/by-number"
+AMC_COVERAGE_PATH = "/api/revenue/v1/internal/amcs/{amc_id}/coverage"
+AMC_USAGE_PATH = "/api/revenue/v1/internal/amcs/{amc_id}/usage"
 
 
 class RevenueUnavailableError(DeliveryServiceError):
@@ -22,6 +24,7 @@ class RevenueUnavailableError(DeliveryServiceError):
 
 
 CONTRACT_UNAVAILABLE = "The contract could not be checked just now. Try again in a moment."
+AMC_UNAVAILABLE = "The AMC could not be checked just now. Try again in a moment."
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,25 @@ class ContractRef:
     client_id: uuid.UUID
     deal_id: Optional[uuid.UUID] = None
     opportunity_id: Optional[uuid.UUID] = None
+
+
+@dataclass(frozen=True)
+class AmcServiceLevelRef:
+    response_hours: int
+    resolution_hours: int
+    on_site: bool = False
+
+
+@dataclass(frozen=True)
+class AmcCoverageRef:
+    amc_id: uuid.UUID
+    amc_no: Optional[str]
+    client_id: Optional[uuid.UUID]
+    kind: Optional[str]
+    covered: bool
+    over_limit: bool
+    reason: Optional[str] = None
+    service_level: Optional[AmcServiceLevelRef] = None
 
 
 def _optional_uuid(raw: object) -> Optional[uuid.UUID]:
@@ -173,3 +195,89 @@ class RevenueClient:
             )
         except (ValueError, KeyError, TypeError) as exc:
             raise RevenueUnavailableError(CONTRACT_UNAVAILABLE) from exc
+
+    async def amc_coverage(
+        self,
+        organization_id: uuid.UUID,
+        amc_id: uuid.UUID,
+        *,
+        priority: Optional[str] = None,
+        counted_by: str = "tickets",
+    ) -> Optional[AmcCoverageRef]:
+        """Check whether an AMC covers a ticket of this priority, and which SLA / usage kind applies."""
+        if self._http is None:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)
+        params: dict[str, str] = {"organization_id": str(organization_id), "counted_by": counted_by}
+        if priority:
+            params["priority"] = priority
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                AMC_COVERAGE_PATH.format(amc_id=amc_id),
+                params=params,
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE) from exc
+        if response.status_code == status.HTTP_404_NOT_FOUND:
+            return None
+        if response.status_code >= 400:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)
+        try:
+            body = response.json()
+            sl_raw = body.get("service_level")
+            sl = (
+                AmcServiceLevelRef(
+                    response_hours=int(sl_raw["response_hours"]),
+                    resolution_hours=int(sl_raw["resolution_hours"]),
+                    on_site=bool(sl_raw.get("on_site", False)),
+                )
+                if isinstance(sl_raw, dict)
+                else None
+            )
+            return AmcCoverageRef(
+                amc_id=amc_id,
+                amc_no=body.get("amc_no"),
+                client_id=_optional_uuid(body.get("client_id")),
+                kind=body.get("kind"),
+                covered=bool(body["covered"]),
+                over_limit=bool(body.get("over_limit", False)),
+                reason=body.get("reason"),
+                service_level=sl,
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE) from exc
+
+    async def record_amc_usage(
+        self,
+        organization_id: uuid.UUID,
+        amc_id: uuid.UUID,
+        *,
+        kind: str,
+        source_id: uuid.UUID,
+        used_on: str,
+        quantity: float = 1.0,
+        source: str = "ticket",
+    ) -> None:
+        """Record AMC usage idempotently in revenue when a covered ticket is resolved."""
+        if self._http is None:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        payload = {
+            "organization_id": str(organization_id),
+            "kind": kind,
+            "quantity": quantity,
+            "source": source,
+            "source_id": str(source_id),
+            "used_on": used_on,
+        }
+        try:
+            response = await self._http.post(
+                AMC_USAGE_PATH.format(amc_id=amc_id),
+                json=payload,
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE) from exc
+        if response.status_code >= 400:
+            raise RevenueUnavailableError(AMC_UNAVAILABLE)

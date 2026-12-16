@@ -56,6 +56,8 @@ logger = logging.getLogger("delivery.outbox")
 NOTIFICATIONS_PATH = "/internal/notifications"
 ACTIVITIES_PATH = "/api/revenue/v1/internal/activities"
 BILLING_MILESTONES_PATH = "/api/revenue/v1/internal/billing-milestones/reached"
+AMC_USAGE_PATH = "/api/revenue/v1/internal/amcs/{amc_id}/usage"
+AMC_USAGE_RECORD = "delivery.amc_usage.record.v1"
 # Where in revenue each kind of event goes; any other is an activity.
 _REVENUE_PATHS = {BILLING_MILESTONE_REACHED: BILLING_MILESTONES_PATH}
 PENDING, SENT, FAILED, SKIPPED = "pending", "sent", "failed", "skipped"
@@ -141,10 +143,25 @@ def _detail_code(response: httpx.Response) -> Optional[str]:
 
 
 async def _deliver_activity(revenue: httpx.AsyncClient, internal_token: str, event: OutboxEvent) -> Outcome:
-    payload = {**event.payload, "organization_id": str(event.organization_id), "source_event_id": str(event.id)}
+    if event.event_type == AMC_USAGE_RECORD:
+        amc_id = event.payload.get("amc_id")
+        if not amc_id:
+            return Outcome(FAILED, "Missing amc_id in AMC usage outbox payload")
+        url = AMC_USAGE_PATH.format(amc_id=amc_id)
+        payload = {
+            "organization_id": str(event.organization_id),
+            "kind": event.payload["kind"],
+            "quantity": event.payload.get("quantity", 1),
+            "source": event.payload.get("source", "ticket"),
+            "source_id": event.payload["source_id"],
+            "used_on": event.payload["used_on"],
+        }
+    else:
+        url = _REVENUE_PATHS.get(event.event_type, ACTIVITIES_PATH)
+        payload = {**event.payload, "organization_id": str(event.organization_id), "source_event_id": str(event.id)}
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
     try:
-        response = await revenue.post(_REVENUE_PATHS.get(event.event_type, ACTIVITIES_PATH), json=payload, headers=headers)
+        response = await revenue.post(url, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         return Outcome(PENDING, f"{type(exc).__name__}: {exc}"[:500])
     if response.status_code < 300:

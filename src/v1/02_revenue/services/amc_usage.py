@@ -185,6 +185,20 @@ async def get_usage(session: AsyncSession, org_id: uuid.UUID, amc_id: uuid.UUID)
     )
 
 
+async def _resolve_kind_by_counted_by(
+    session: AsyncSession, org_id: uuid.UUID, terms: AmcPlanTerms, counted_by: str
+) -> Optional[str]:
+    settings_map = await _entitlement_settings(session, org_id)
+    plan_kinds = {ent.kind for ent in terms.entitlements}
+    for key, item in settings_map.items():
+        if item.counted_by == counted_by and item.active and key in plan_kinds:
+            return key
+    for key, item in settings_map.items():
+        if item.counted_by == counted_by and item.active:
+            return key
+    return None
+
+
 async def check_coverage(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -193,13 +207,25 @@ async def check_coverage(
     kind: Optional[str] = None,
     on_date: Optional[date] = None,
     priority: Optional[str] = None,
+    counted_by: Optional[str] = None,
 ) -> AmcCoverageResponse:
     amc = await _get_amc_in_org(session, org_id, amc_id)
     terms = AmcPlanTerms.model_validate(amc.terms)
     target = on_date or date.today()
+    resolved_kind = kind
+    if resolved_kind is None and counted_by is not None:
+        resolved_kind = await _resolve_kind_by_counted_by(session, org_id, terms, counted_by)
 
     if amc.status not in ("active", "expiring") or not (amc.start_date <= target <= amc.end_date):
-        return AmcCoverageResponse(covered=False, over_limit=False, reason="not_active", service_level=None)
+        return AmcCoverageResponse(
+            amc_no=amc.amc_no,
+            client_id=amc.client_id,
+            kind=resolved_kind,
+            covered=False,
+            over_limit=False,
+            reason="not_active",
+            service_level=None,
+        )
 
     service_level: Optional[AmcServiceLevel] = None
     if priority:
@@ -208,19 +234,36 @@ async def check_coverage(
                 service_level = sl
                 break
 
-    if not kind:
-        return AmcCoverageResponse(covered=True, over_limit=False, reason=None, service_level=service_level)
+    if not resolved_kind:
+        return AmcCoverageResponse(
+            amc_no=amc.amc_no,
+            client_id=amc.client_id,
+            kind=resolved_kind,
+            covered=True,
+            over_limit=False,
+            reason=None,
+            service_level=service_level,
+        )
 
-    ent = _find_entitlement(terms, kind)
+    ent = _find_entitlement(terms, resolved_kind)
     if ent is None:
         return AmcCoverageResponse(
-            covered=False, over_limit=False, reason="not_included", service_level=service_level
+            amc_no=amc.amc_no,
+            client_id=amc.client_id,
+            kind=resolved_kind,
+            covered=False,
+            over_limit=False,
+            reason="not_included",
+            service_level=service_level,
         )
 
     p_start, _ = period_window(amc, terms, ent.per, target)
     used = await _used_in_window(session, amc.id, ent.kind, ent.per, p_start)
     if ent.quantity is not None and used >= Decimal(ent.quantity):
         return AmcCoverageResponse(
+            amc_no=amc.amc_no,
+            client_id=amc.client_id,
+            kind=resolved_kind,
             covered=True,
             over_limit=True,
             billable_price=ent.overage_price,
@@ -229,6 +272,9 @@ async def check_coverage(
         )
 
     return AmcCoverageResponse(
+        amc_no=amc.amc_no,
+        client_id=amc.client_id,
+        kind=resolved_kind,
         covered=True,
         over_limit=False,
         billable_price=None,

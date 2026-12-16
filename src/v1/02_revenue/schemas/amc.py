@@ -373,6 +373,9 @@ class InternalAmcUsageCreate(BaseModel):
 
 
 class AmcCoverageResponse(BaseModel):
+    amc_no: Optional[str] = None
+    client_id: Optional[uuid.UUID] = None
+    kind: Optional[str] = None
     covered: bool
     over_limit: bool = False
     billable_price: Optional[Money] = None

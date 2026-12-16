@@ -432,10 +432,11 @@ async def internal_check_amc_coverage(
     kind: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     on: Optional[date] = Query(None),
+    counted_by: Optional[str] = Query(None),
 ) -> AmcCoverageResponse:
     """Internal coverage check used by Delivery support tickets."""
     return await amc_usage.check_coverage(
-        session, organization_id, amc_id, kind=kind, on_date=on, priority=priority
+        session, organization_id, amc_id, kind=kind, on_date=on, priority=priority, counted_by=counted_by
     )
 
 

@@ -8,6 +8,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    AmcClientMismatchError,
+    AmcNotFoundError,
     InvalidStateTransitionError,
     PreconditionRequiredError,
     SupportTicketNotFoundError,
@@ -15,6 +17,7 @@ from exceptions import (
     VersionConflictError,
     WorkUnitNotFoundError,
 )
+from models.outbox import OutboxEvent
 from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
 from models.work_unit import WorkUnit
 from schemas.common import PageMeta, PageResponse
@@ -23,6 +26,7 @@ from schemas.support import (
     SupportSlaPolicyResponse,
     SupportSlaPolicySet,
     SupportSummaryResponse,
+    SupportTicketAmcRef,
     SupportTicketCreate,
     SupportTicketResponse,
     SupportTicketUpdate,
@@ -34,6 +38,14 @@ from schemas.support import (
     TicketSurvey,
     TicketVerify,
 )
+from services.revenue_client import (
+    AMC_UNAVAILABLE,
+    AmcCoverageRef,
+    RevenueClient,
+    RevenueUnavailableError,
+)
+
+AMC_USAGE_RECORD = "delivery.amc_usage.record.v1"
 
 DEFAULT_SLA_HOURS: dict[str, tuple[int, int]] = {
     "critical": (1, 4),
@@ -168,6 +180,17 @@ async def _to_response(
         contact_email=ticket.contact_email,
         work_unit_id=ticket.work_unit_id,
         fixly_visit_id=ticket.fixly_visit_id,
+        amc_id=ticket.amc_id,
+        amc=(
+            SupportTicketAmcRef(
+                id=ticket.amc_id,
+                amc_no=ticket.amc_no,
+                covered=bool(ticket.amc_covered),
+                over_limit=bool(ticket.amc_over_limit),
+            )
+            if ticket.amc_id is not None
+            else None
+        ),
         assigned_unit_id=ticket.assigned_unit_id,
         assignee_user_id=ticket.assignee_user_id,
         requester_user_id=ticket.requester_user_id,
@@ -314,11 +337,41 @@ async def summary(session: AsyncSession, org_id: uuid.UUID) -> SupportSummaryRes
     )
 
 
+async def _check_ticket_amc(
+    org_id: uuid.UUID,
+    amc_id: uuid.UUID,
+    client_id: Optional[uuid.UUID],
+    priority: str,
+    revenue: Optional[RevenueClient],
+) -> AmcCoverageRef:
+    if revenue is None:
+        raise RevenueUnavailableError(AMC_UNAVAILABLE)
+    cov = await revenue.amc_coverage(org_id, amc_id, priority=priority, counted_by="tickets")
+    if cov is None:
+        raise AmcNotFoundError(str(amc_id))
+    if client_id is not None and cov.client_id is not None and cov.client_id != client_id:
+        raise AmcClientMismatchError()
+    return cov
+
+
+async def _sla_for_ticket(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    priority: str,
+    cov: Optional[AmcCoverageRef],
+) -> tuple[int, int]:
+    resp_h, res_h, _ = await _sla_hours_for(session, org_id, priority)
+    if cov is not None and cov.covered and cov.service_level is not None:
+        return cov.service_level.response_hours, cov.service_level.resolution_hours
+    return resp_h, res_h
+
+
 async def create_ticket(
     session: AsyncSession,
     org_id: uuid.UUID,
     actor_user_id: uuid.UUID,
     data: SupportTicketCreate,
+    revenue: Optional[RevenueClient] = None,
 ) -> SupportTicketResponse:
     if data.work_unit_id is not None:
         unit = (
@@ -329,8 +382,12 @@ async def create_ticket(
         if unit is None:
             raise WorkUnitNotFoundError(str(data.work_unit_id))
 
+    cov: Optional[AmcCoverageRef] = None
+    if data.amc_id is not None:
+        cov = await _check_ticket_amc(org_id, data.amc_id, data.client_id, data.priority, revenue)
+
     now = _now()
-    resp_h, res_h, _ = await _sla_hours_for(session, org_id, data.priority)
+    resp_h, res_h = await _sla_for_ticket(session, org_id, data.priority, cov)
     ticket_no = await _next_ticket_no(session, org_id)
     ticket = SupportTicket(
         id=uuid.uuid4(),
@@ -342,6 +399,11 @@ async def create_ticket(
         contact_email=data.contact_email,
         work_unit_id=data.work_unit_id,
         fixly_visit_id=data.fixly_visit_id,
+        amc_id=data.amc_id,
+        amc_no=cov.amc_no if cov else None,
+        amc_covered=cov.covered if cov else False,
+        amc_over_limit=cov.over_limit if cov else False,
+        amc_usage_kind=cov.kind if cov else None,
         assigned_unit_id=data.assigned_unit_id,
         assignee_user_id=data.assignee_user_id,
         requester_user_id=actor_user_id,
@@ -370,6 +432,7 @@ async def update_ticket(
     ticket_id: uuid.UUID,
     data: SupportTicketUpdate,
     if_match: Optional[str],
+    revenue: Optional[RevenueClient] = None,
 ) -> SupportTicketResponse:
     ticket = await _get_ticket(session, org_id, ticket_id)
     _check_if_match(if_match, ticket.version)
@@ -386,9 +449,38 @@ async def update_ticket(
         if unit is None:
             raise WorkUnitNotFoundError(str(changes["work_unit_id"]))
 
+    next_amc_id = changes["amc_id"] if "amc_id" in changes else ticket.amc_id
+    next_client_id = changes["client_id"] if "client_id" in changes else ticket.client_id
+    next_priority = changes.get("priority") or ticket.priority
+    amc_changed = "amc_id" in changes and changes["amc_id"] != ticket.amc_id
+    priority_changed = "priority" in changes and changes["priority"] and changes["priority"] != ticket.priority
+    client_changed = "client_id" in changes and changes["client_id"] != ticket.client_id
+
+    cov: Optional[AmcCoverageRef] = None
+    if next_amc_id is not None and (amc_changed or priority_changed or client_changed or "amc_id" in changes):
+        cov = await _check_ticket_amc(org_id, next_amc_id, next_client_id, next_priority, revenue)
+
     now = _now()
-    if "priority" in changes and changes["priority"] and changes["priority"] != ticket.priority:
-        resp_h, res_h, _ = await _sla_hours_for(session, org_id, changes["priority"])
+    if "amc_id" in changes and next_amc_id is None:
+        ticket.amc_no = None
+        ticket.amc_covered = False
+        ticket.amc_over_limit = False
+        ticket.amc_usage_kind = None
+        resp_h, res_h, _ = await _sla_hours_for(session, org_id, next_priority)
+        created = _utc(ticket.created_at)
+        ticket.sla_response_due_at = created + timedelta(hours=resp_h)
+        ticket.sla_resolution_due_at = created + timedelta(hours=res_h)
+    elif cov is not None:
+        ticket.amc_no = cov.amc_no
+        ticket.amc_covered = cov.covered
+        ticket.amc_over_limit = cov.over_limit
+        ticket.amc_usage_kind = cov.kind
+        resp_h, res_h = await _sla_for_ticket(session, org_id, next_priority, cov)
+        created = _utc(ticket.created_at)
+        ticket.sla_response_due_at = created + timedelta(hours=resp_h)
+        ticket.sla_resolution_due_at = created + timedelta(hours=res_h)
+    elif priority_changed:
+        resp_h, res_h, _ = await _sla_hours_for(session, org_id, next_priority)
         created = _utc(ticket.created_at)
         ticket.sla_response_due_at = created + timedelta(hours=resp_h)
         ticket.sla_resolution_due_at = created + timedelta(hours=res_h)
@@ -498,6 +590,7 @@ async def resolve_ticket(
     actor_name: str,
     ticket_id: uuid.UUID,
     data: TicketResolve,
+    revenue: Optional[RevenueClient] = None,
 ) -> SupportTicketResponse:
     ticket = await _get_ticket(session, org_id, ticket_id)
     if ticket.status in {"closed", "resolved", "verified"}:
@@ -521,6 +614,36 @@ async def resolve_ticket(
                 created_at=now,
             )
         )
+    if ticket.amc_id is not None and ticket.amc_covered and ticket.amc_usage_kind:
+        used_on = now.date().isoformat()
+        try:
+            if revenue is None:
+                raise RevenueUnavailableError(AMC_UNAVAILABLE)
+            await revenue.record_amc_usage(
+                org_id,
+                ticket.amc_id,
+                kind=ticket.amc_usage_kind,
+                source_id=ticket.id,
+                used_on=used_on,
+                quantity=1.0,
+                source="ticket",
+            )
+        except RevenueUnavailableError:
+            session.add(
+                OutboxEvent(
+                    organization_id=org_id,
+                    destination="revenue",
+                    event_type=AMC_USAGE_RECORD,
+                    payload={
+                        "amc_id": str(ticket.amc_id),
+                        "kind": ticket.amc_usage_kind,
+                        "quantity": 1,
+                        "source": "ticket",
+                        "source_id": str(ticket.id),
+                        "used_on": used_on,
+                    },
+                )
+            )
     await session.flush()
     return await _to_response(session, ticket)
 
