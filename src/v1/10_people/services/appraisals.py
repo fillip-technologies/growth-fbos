@@ -42,18 +42,27 @@ from models.appraisal import (
     AppraisalLine,
 )
 from models.job_description import JobDescription
+from models.progression import BonusDisbursement
+from models.role_change import RoleChange
 from models.worker import Worker
 from schemas.appraisal import (
     RATING_LABELS,
     AppraisalCycleCreate,
     AppraisalCycleResponse,
+    AppraisalCycleSummary,
     AppraisalCycleUpdate,
+    AppraisalGroupSummary,
     AppraisalLineResponse,
     AppraisalResponse,
     PersonRef,
 )
+from schemas.progression import BonusDisbursementCreate, CompensationRevisionCreate
 from services import posts as post_rules
+from services import progression_service
+from services import role_changes
+from services.access_scope import refuse_self_decision, worker_in_scope
 from services.identity_client import Actor, IdentityClient
+from services.role_change_approvals import RoleChangeApprovals
 from services.job_descriptions import published_for
 from services.management_client import ManagementClient, PersonTarget
 
@@ -418,7 +427,7 @@ def appraisal_response(
         computed_rating=None if hide_manager else appraisal.computed_rating,
         final_rating=appraisal.final_rating, rating_label=None if hide_manager else rating_label(appraisal),
         calibration_reason=appraisal.calibration_reason,
-        compensation_revision_id=appraisal.compensation_revision_id, bonus_id=appraisal.bonus_id,
+        salary_change_id=appraisal.compensation_revision_id, bonus_id=appraisal.bonus_id,
         version=appraisal.version, lines=shown if lines is not None else None,
     )
 
@@ -442,7 +451,11 @@ async def _lines(session: AsyncSession, appraisal_id: uuid.UUID) -> list[Apprais
 async def full_response(session: AsyncSession, actor: Actor, appraisal: Appraisal) -> AppraisalResponse:
     worker = await session.get(Worker, appraisal.worker_id)
     cycle = await session.get(AppraisalCycle, appraisal.cycle_id)
-    return appraisal_response(actor, appraisal, worker, cycle.name, await _lines(session, appraisal.id))
+    response = appraisal_response(actor, appraisal, worker, cycle.name, await _lines(session, appraisal.id))
+    change, bonus = await _pay_links(session, appraisal)
+    response.salary_change_status = change.status if change else None
+    response.bonus_status = bonus.status if bonus else None
+    return response
 
 
 async def get_appraisal(session: AsyncSession, actor: Actor, appraisal_id: uuid.UUID) -> AppraisalResponse:
@@ -668,6 +681,128 @@ async def cancel(session: AsyncSession, actor: Actor, appraisal_id: uuid.UUID, r
         raise _wrong_state("Only an unfinished appraisal can be cancelled.")
     appraisal.stage = CANCELLED
     appraisal.hr_comment = f"Cancelled: {reason.strip()}"
+    appraisal.version += 1
+    await session.flush()
+    return await full_response(session, actor, appraisal)
+
+
+# --- Department summary (AP4) -------------------------------------------------------------------
+
+
+def _group(unit_id: Optional[uuid.UUID], rows: list[Appraisal]) -> AppraisalGroupSummary:
+    stages = {stage: 0 for stage in STAGE_NAMES}
+    ratings = {str(r): 0 for r in RATING_LABELS}
+    scores: list[Decimal] = []
+    calibrated = 0
+    for row in rows:
+        stages[row.stage] += 1
+        if row.stage == CANCELLED:
+            continue
+        rating = row.final_rating if row.stage == DONE else row.computed_rating
+        if rating:
+            ratings[str(rating)] += 1
+        if row.score is not None:
+            scores.append(Decimal(row.score))
+        if row.stage == DONE and row.final_rating is not None and row.final_rating != row.computed_rating:
+            calibrated += 1
+    average = (sum(scores, Decimal(0)) / len(scores)).quantize(Decimal("0.01"), ROUND_HALF_UP) if scores else None
+    return AppraisalGroupSummary(
+        unit_id=unit_id, total=len(rows), stages=stages, ratings=ratings, rated=sum(ratings.values()),
+        average_score=float(average) if average is not None else None, calibrated=calibrated,
+    )
+
+
+async def cycle_summary(session: AsyncSession, actor: Actor, cycle_id: uuid.UUID) -> AppraisalCycleSummary:
+    """
+    Stages, ratings and average score of a cycle, per unit and overall: every appraisal for HR; for a manager
+    or reviewer, those they rate or review (never their own, whose manager ratings may still be hidden).
+    """
+    cycle = await _cycle(session, actor.organization_id, cycle_id)
+    query = select(Appraisal).where(Appraisal.cycle_id == cycle.id, Appraisal.organization_id == actor.organization_id)
+    complete = sees_all(actor)
+    if not complete:
+        query = query.where(
+            or_(Appraisal.manager_user_id == actor.user_id, Appraisal.reviewer_user_id == actor.user_id),
+            or_(Appraisal.employee_user_id.is_(None), Appraisal.employee_user_id != actor.user_id),
+        )
+    rows = list((await session.execute(query)).scalars())
+    if not complete and not rows:
+        raise _not_found("cycle")
+    by_unit: dict[Optional[uuid.UUID], list[Appraisal]] = {}
+    for row in rows:
+        by_unit.setdefault(row.unit_id, []).append(row)
+    units = [_group(unit_id, members) for unit_id, members in by_unit.items()]
+    units.sort(key=lambda group: (group.unit_id is None, str(group.unit_id)))
+    return AppraisalCycleSummary(cycle_id=cycle.id, complete=complete, overall=_group(None, rows), units=units)
+
+
+# --- Link to pay (AP5) ----------------------------------------------------------------------------
+
+# A salary request or bonus in these states still stands, so the appraisal can't ask for another.
+STANDING_CHANGES = ("pending", "approved", "applied")
+STANDING_BONUSES = ("pending", "approved", "paid")
+
+
+async def _pay_links(session: AsyncSession, appraisal: Appraisal) -> tuple[Optional[RoleChange], Optional[BonusDisbursement]]:
+    change = await session.get(RoleChange, appraisal.compensation_revision_id) if appraisal.compensation_revision_id else None
+    bonus = await session.get(BonusDisbursement, appraisal.bonus_id) if appraisal.bonus_id else None
+    return change, bonus
+
+
+async def _finished(session: AsyncSession, actor: Actor, appraisal_id: uuid.UUID) -> tuple[Appraisal, str]:
+    """The finished appraisal, locked, and the default reason for what it leads to."""
+    appraisal = await _appraisal(session, actor, appraisal_id, lock=True)
+    if appraisal.stage != DONE:
+        raise _wrong_state("Only a finished appraisal leads to a raise or a bonus.")
+    cycle = await session.get(AppraisalCycle, appraisal.cycle_id)
+    label = rating_label(appraisal)
+    return appraisal, f"{cycle.name} appraisal" + (f": {label}" if label else "")
+
+
+def _already(kind: str, status: str) -> PeopleServiceError:
+    return PeopleServiceError(409, "APPRAISAL_PAY_LINKED", f"This appraisal already has a {kind} ({status}).")
+
+
+async def propose_salary_revision(
+    session: AsyncSession, actor: Actor, identity: IdentityClient, approvals: RoleChangeApprovals,
+    appraisal_id: uuid.UUID, data,
+) -> AppraisalResponse:
+    """
+    Ask for the raise a finished appraisal leads to, through the usual salary revision (a role change others
+    approve). A rejected or cancelled request can be replaced; a standing one can't.
+    """
+    appraisal, reason = await _finished(session, actor, appraisal_id)
+    change, _ = await _pay_links(session, appraisal)
+    if change is not None and change.status in STANDING_CHANGES:
+        raise _already("salary revision", change.status)
+    revision = CompensationRevisionCreate(
+        revision_type=data.revision_type, previous_annual_ctc=Decimal(0), increment_pct=data.increment_pct,
+        increment_flat_amount=data.increment_flat_amount, new_annual_ctc=data.new_annual_ctc,
+        effective_date=data.effective_date, notes=(data.notes or "").strip() or reason,
+    )
+    change = await role_changes.request_salary_revision(session, actor, identity, appraisal.worker_id, revision, approvals)
+    appraisal.compensation_revision_id = change.id
+    appraisal.version += 1
+    await session.flush()
+    return await full_response(session, actor, appraisal)
+
+
+async def award_bonus(session: AsyncSession, actor: Actor, appraisal_id: uuid.UUID, data) -> AppraisalResponse:
+    """Award the performance bonus a finished appraisal leads to; someone else approves it, as any bonus."""
+    appraisal, reason = await _finished(session, actor, appraisal_id)
+    _, bonus = await _pay_links(session, appraisal)
+    if bonus is not None and bonus.status in STANDING_BONUSES:
+        raise _already("bonus", bonus.status)
+    actor.require_permission(permissions.COMPENSATION_MANAGE)
+    refuse_self_decision(actor, await worker_in_scope(session, actor, appraisal.worker_id, permissions.COMPENSATION_MANAGE), "bonus")
+    bonus = await progression_service.award_bonus(
+        session, actor.organization_id, appraisal.worker_id, actor.user_id,
+        BonusDisbursementCreate(
+            bonus_type="performance", amount=data.amount, currency=data.currency, payout_month=data.payout_month,
+            reason=(data.reason or "").strip() or reason,
+        ),
+    )
+    appraisal.bonus_id = bonus.id
     appraisal.version += 1
     await session.flush()
     return await full_response(session, actor, appraisal)

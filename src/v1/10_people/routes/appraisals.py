@@ -14,22 +14,26 @@ from fastapi import APIRouter, Depends, Query, status
 import permissions
 from dependencies import CurrentActor, DatabaseSession, get_identity_client, get_management_client, require_permission
 from schemas.appraisal import (
+    AppraisalBonus,
     AppraisalCancel,
     AppraisalCycleCreate,
     AppraisalCycleList,
     AppraisalCycleResponse,
+    AppraisalCycleSummary,
     AppraisalCycleUpdate,
     AppraisalPartSave,
     AppraisalPartSubmit,
     AppraisalList,
     AppraisalPeopleUpdate,
     AppraisalResponse,
+    AppraisalSalaryRevision,
     AppraisalSendBack,
     CycleOpenResponse,
 )
 import services.appraisals as service
 from services.identity_client import IdentityClient
 from services.management_client import ManagementClient
+from routes.role_changes import Approvals
 
 router = APIRouter(tags=["appraisals"])
 
@@ -90,6 +94,12 @@ async def close_cycle(cycle_id: uuid.UUID, session: DatabaseSession, actor: Curr
     cycle = await service.close_cycle(session, actor, cycle_id)
     await session.commit()
     return cycle
+
+
+@router.get("/appraisal-cycles/{cycle_id}/summary", response_model=AppraisalCycleSummary, dependencies=[CAN_READ])
+async def cycle_summary(cycle_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor) -> AppraisalCycleSummary:
+    """Stages, ratings and average score per unit: the whole cycle for HR, else the appraisals I rate or review."""
+    return await service.cycle_summary(session, actor, cycle_id)
 
 
 # --- Appraisals ---------------------------------------------------------------
@@ -164,5 +174,32 @@ async def cancel_appraisal(
     appraisal_id: uuid.UUID, payload: AppraisalCancel, session: DatabaseSession, actor: CurrentActor
 ) -> AppraisalResponse:
     appraisal = await service.cancel(session, actor, appraisal_id, payload.reason)
+    await session.commit()
+    return appraisal
+
+
+# --- Link to pay ----------------------------------------------------------------
+
+
+@router.post("/appraisals/{appraisal_id}/salary-revision", response_model=AppraisalResponse, dependencies=[CAN_MANAGE])
+async def propose_salary_revision(
+    appraisal_id: uuid.UUID, payload: AppraisalSalaryRevision, session: DatabaseSession, actor: CurrentActor,
+    identity: Identity, approvals: Approvals,
+) -> AppraisalResponse:
+    """
+    Ask for the raise a finished appraisal leads to (also needs `people.compensation.manage` over the person).
+    It goes for approval like any salary revision; the appraisal keeps its id and status.
+    """
+    appraisal = await service.propose_salary_revision(session, actor, identity, approvals, appraisal_id, payload)
+    await session.commit()
+    return appraisal
+
+
+@router.post("/appraisals/{appraisal_id}/bonus", response_model=AppraisalResponse, dependencies=[CAN_MANAGE])
+async def award_bonus(
+    appraisal_id: uuid.UUID, payload: AppraisalBonus, session: DatabaseSession, actor: CurrentActor
+) -> AppraisalResponse:
+    """Award the performance bonus a finished appraisal leads to (also needs `people.compensation.manage`); someone else approves it."""
+    appraisal = await service.award_bonus(session, actor, appraisal_id, payload)
     await session.commit()
     return appraisal

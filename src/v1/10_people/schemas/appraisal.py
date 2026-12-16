@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
@@ -132,8 +133,12 @@ class AppraisalResponse(BaseModel):
     final_rating: Optional[int] = None
     rating_label: Optional[str] = None
     calibration_reason: Optional[str] = None
-    compensation_revision_id: Optional[uuid.UUID] = None
+    # What the finished appraisal led to (AP5): the salary revision asked for (a role change, recorded as a
+    # revision once approved) and the performance bonus, with where each stands; statuses on the single read.
+    salary_change_id: Optional[uuid.UUID] = None
+    salary_change_status: Optional[str] = None  # pending, approved, applied, rejected, cancelled, failed
     bonus_id: Optional[uuid.UUID] = None
+    bonus_status: Optional[str] = None  # pending, approved, rejected, paid
     version: int
     lines: Optional[list[AppraisalLineResponse]] = None  # on the single read only
 
@@ -172,6 +177,60 @@ class AppraisalPeopleUpdate(BaseModel):
 
 class AppraisalCancel(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
+
+
+# --- Link to pay (AP5) ----------------------------------------------------------
+
+
+class AppraisalSalaryRevision(BaseModel):
+    """The raise a finished appraisal leads to: one of increment_pct, increment_flat_amount or new_annual_ctc."""
+
+    revision_type: str = Field("annual_hike", max_length=32)
+    increment_pct: Optional[Decimal] = Field(None, gt=0, le=1000)
+    increment_flat_amount: Optional[Decimal] = Field(None, gt=0)
+    new_annual_ctc: Optional[Decimal] = Field(None, gt=0)
+    effective_date: date
+    # Left out: "<cycle> appraisal: <rating>".
+    notes: Optional[str] = Field(None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _one_amount(self) -> "AppraisalSalaryRevision":
+        given = [v for v in (self.increment_pct, self.increment_flat_amount, self.new_annual_ctc) if v is not None]
+        if len(given) != 1:
+            raise ValueError("give exactly one of increment_pct, increment_flat_amount or new_annual_ctc")
+        return self
+
+
+class AppraisalBonus(BaseModel):
+    amount: Decimal = Field(gt=0)
+    currency: Optional[str] = Field(None, min_length=3, max_length=3)  # left out: the employee's salary currency
+    payout_month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")  # YYYY-MM
+    reason: Optional[str] = Field(None, max_length=4000)  # left out: "<cycle> appraisal: <rating>"
+
+
+# --- Department summary (AP4) -----------------------------------------------------
+
+
+class AppraisalGroupSummary(BaseModel):
+    """One unit's appraisals in a cycle (unit_id null: people with no unit; on `overall`, everyone)."""
+
+    unit_id: Optional[uuid.UUID] = None
+    total: int
+    stages: dict[str, int]
+    # How many have each rating 1-5: the final rating once done, else the computed one (after the manager step).
+    ratings: dict[str, int]
+    rated: int
+    average_score: Optional[float] = None
+    # Finished appraisals whose final rating differs from the computed one.
+    calibrated: int
+
+
+class AppraisalCycleSummary(BaseModel):
+    cycle_id: uuid.UUID
+    # True: every appraisal in the cycle; false: only those the caller rates or reviews.
+    complete: bool
+    overall: AppraisalGroupSummary
+    units: list[AppraisalGroupSummary]
 
 
 class AppraisalCycleList(BaseModel):

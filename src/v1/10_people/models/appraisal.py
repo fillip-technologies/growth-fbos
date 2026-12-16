@@ -98,7 +98,9 @@ class Appraisal(Base):
     # HR's calibrated rating, when it differs, with the reason; otherwise the computed one stands.
     final_rating: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     calibration_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    # What the finished appraisal led to (AP5).
+    # What the finished appraisal led to (AP5). `compensation_revision_id` holds the salary revision's role
+    # change (the request others approve; the revision itself is recorded when it is applied). The API calls
+    # it `salary_change_id`.
     compensation_revision_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     bonus_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

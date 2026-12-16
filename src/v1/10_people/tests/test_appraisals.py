@@ -390,3 +390,139 @@ async def test_the_management_client_groups_targets_by_person_and_gives_none_whe
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(unreachable), base_url="http://management") as http:
         assert await ManagementClient(http).person_targets(TEST_ORG_ID, date(2026, 4, 1), date(2027, 3, 31)) is None
+
+
+# --- Department summary and link to pay (AP4, AP5) ------------------------------
+
+SALARY = {
+    "currency": "INR", "basic_salary": 50000.0, "hra": 20000.0, "special_allowance": 10000.0,
+    "pf_deduction": 1800.0, "pt_deduction": 200.0, "tds_tax": 5000.0, "gross_monthly": 80000.0,
+    "annual_ctc": 960000.0, "effective_from": "2025-01-01", "is_current": True,
+}
+
+
+def as_admin() -> None:
+    """Back to the conftest's client admin, who holds every People permission."""
+    from tests.conftest import ALL_PEOPLE_PERMISSIONS
+
+    app.dependency_overrides[get_actor] = lambda: Actor(
+        user_id=HR_USER, organization_id=TEST_ORG_ID, user_type="client_admin", name="Test Admin",
+        is_superuser=True, permissions=ALL_PEOPLE_PERMISSIONS,
+    )
+
+
+def as_hr_with_pay(user_id: uuid.UUID = HR_USER) -> None:
+    act_as(user_id, "people.appraisal.read", "people.appraisal.manage", "people.compensation.manage")
+
+
+async def finished_appraisal(client, identity) -> tuple[dict, dict]:
+    """The employee's appraisal taken through every step: self 5/4, manager 4/2 (score 3.5, rating 4), HR keeps 4."""
+    team = await setup_team(client, identity)
+    cycle = await make_cycle(client)
+    await opened(client, cycle["id"])
+    appraisal = await appraisal_of(client, team["employee"])
+    as_member(EMPLOYEE)
+    await rate(client, appraisal, [5, 4])
+    assert (await submit(client, appraisal["id"])).status_code == 200
+    as_member(MANAGER)
+    await rate(client, appraisal, [4, 2])
+    assert (await submit(client, appraisal["id"])).status_code == 200
+    as_member(HEAD)
+    assert (await submit(client, appraisal["id"])).status_code == 200
+    as_hr()
+    done = (await submit(client, appraisal["id"])).json()
+    assert done["stage"] == "done" and done["final_rating"] == 4
+    return team, done
+
+
+async def test_the_summary_counts_stages_and_ratings_per_unit(async_client, identity):
+    team, done = await finished_appraisal(async_client, identity)
+    as_admin()
+    other_unit = uuid.uuid4()
+    await worker(async_client, "outside@company.com", user_id=STRANGER, manager_id=team["manager"], unit_id=other_unit)
+    cycle = await make_cycle(async_client, name="Mid-year")
+    await opened(async_client, cycle["id"])
+
+    summary = (await async_client.get(f"/v1/appraisal-cycles/{done['cycle_id']}/summary")).json()
+    assert summary["complete"] is True
+    overall = summary["overall"]
+    assert overall["total"] == 2 and overall["stages"]["done"] == 1 and overall["stages"]["self"] == 1  # the manager's own, not started
+    assert overall["ratings"] == {"1": 0, "2": 0, "3": 0, "4": 1, "5": 0} and overall["rated"] == 1
+    assert overall["average_score"] == 3.5 and overall["calibrated"] == 0
+    assert [group["unit_id"] for group in summary["units"]] == [str(UNIT)]
+
+    # The manager sees the people they rate in the mid-year cycle, in each person's unit, never their own.
+    as_member(MANAGER)
+    mine = (await async_client.get(f"/v1/appraisal-cycles/{cycle['id']}/summary")).json()
+    assert mine["complete"] is False and mine["overall"]["total"] == 2
+    assert {group["unit_id"] for group in mine["units"]} == {str(UNIT), str(other_unit)}
+    as_member(STRANGER)
+    assert (await async_client.get(f"/v1/appraisal-cycles/{cycle['id']}/summary")).status_code == 404
+
+
+async def test_a_finished_appraisal_asks_for_a_raise_once(async_client, identity):
+    team, done = await finished_appraisal(async_client, identity)
+    as_hr_with_pay()
+    assert (await async_client.post("/v1/salary-structures", json={"worker_id": team["employee"], **SALARY})).status_code == 201
+
+    both = await async_client.post(f"/v1/appraisals/{done['id']}/salary-revision", json={
+        "increment_pct": 10, "new_annual_ctc": 1000000, "effective_date": "2027-04-01",
+    })
+    assert both.status_code == 422
+    res = await async_client.post(f"/v1/appraisals/{done['id']}/salary-revision", json={"increment_pct": 10, "effective_date": "2027-04-01"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["salary_change_id"] and body["salary_change_status"] == "pending"
+    as_admin()
+    changes = (await async_client.get(f"/v1/workers/{team['employee']}/role-changes")).json()["data"]
+    change = next(row for row in changes if row["id"] == body["salary_change_id"])
+    assert change["change_type"] == "salary_revision" and float(change["new_annual_ctc"]) == 1056000.0
+    assert change["reason"] == "FY26 annual appraisal: Exceeds expectations"
+    as_hr_with_pay()
+
+    again = await async_client.post(f"/v1/appraisals/{done['id']}/salary-revision", json={"increment_pct": 12, "effective_date": "2027-04-01"})
+    assert again.status_code == 409 and again.json()["code"] == "APPRAISAL_PAY_LINKED"
+
+    # Withdrawn, it no longer stands, so the appraisal may ask again.
+    as_admin()
+    assert (await async_client.post(f"/v1/role-changes/{body['salary_change_id']}/cancel")).status_code == 200
+    as_hr_with_pay()
+    assert (await async_client.get(f"/v1/appraisals/{done['id']}")).json()["salary_change_status"] == "cancelled"
+    replaced = await async_client.post(f"/v1/appraisals/{done['id']}/salary-revision", json={"increment_pct": 12, "effective_date": "2027-04-01"})
+    assert replaced.status_code == 200 and replaced.json()["salary_change_id"] != body["salary_change_id"]
+
+
+async def test_a_finished_appraisal_awards_a_performance_bonus(async_client, identity):
+    team, done = await finished_appraisal(async_client, identity)
+    as_hr()  # without the pay permission
+    refused = await async_client.post(f"/v1/appraisals/{done['id']}/bonus", json={"amount": 50000, "payout_month": "2027-04"})
+    assert refused.status_code == 403
+    as_hr_with_pay()
+    bad_month = await async_client.post(f"/v1/appraisals/{done['id']}/bonus", json={"amount": 50000, "payout_month": "2027-13"})
+    assert bad_month.status_code == 422
+    res = await async_client.post(f"/v1/appraisals/{done['id']}/bonus", json={"amount": 50000, "payout_month": "2027-04"})
+    assert res.status_code == 200, res.text
+    assert res.json()["bonus_id"] and res.json()["bonus_status"] == "pending"
+    as_admin()
+    bonuses = (await async_client.get(f"/v1/workers/{team['employee']}/bonuses")).json()
+    assert [(b["bonus_type"], b["reason"]) for b in bonuses] == [("performance", "FY26 annual appraisal: Exceeds expectations")]
+    as_hr_with_pay()
+    twice = await async_client.post(f"/v1/appraisals/{done['id']}/bonus", json={"amount": 1, "payout_month": "2027-04"})
+    assert twice.status_code == 409
+
+
+async def test_only_a_finished_appraisal_leads_to_pay(async_client, identity):
+    team = await setup_team(async_client, identity)
+    cycle = await make_cycle(async_client)
+    await opened(async_client, cycle["id"])
+    open_one = await appraisal_of(async_client, team["employee"])
+    as_hr_with_pay()
+    early = await async_client.post(f"/v1/appraisals/{open_one['id']}/bonus", json={"amount": 100, "payout_month": "2027-04"})
+    assert early.status_code == 409 and early.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+async def test_nobody_pays_themselves_from_their_own_appraisal(async_client, identity):
+    team, done = await finished_appraisal(async_client, identity)
+    as_hr_with_pay(EMPLOYEE)  # HR, and the employee of this appraisal
+    own = await async_client.post(f"/v1/appraisals/{done['id']}/bonus", json={"amount": 100, "payout_month": "2027-04"})
+    assert own.status_code == 403, own.text
