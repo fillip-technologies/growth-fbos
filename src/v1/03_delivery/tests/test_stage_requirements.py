@@ -185,3 +185,17 @@ async def test_the_client_reports_documents_it_cannot_get(answer):
     client = DocumentsClient(httpx.AsyncClient(transport=httpx.MockTransport(lambda r: answer), base_url="http://documents"), "")
     with pytest.raises(DocumentsUnavailableError):
         await client.subject_documents(TEST_ORG_ID, "delivery.task", uuid.uuid4(), None)
+
+
+async def test_a_hand_in_names_the_missing_field_by_its_label(act_as, documents):
+    """A required-on-submit field left empty is named as the form names it, not by its key."""
+    admin = act_as(ADMIN)
+    await publish(admin, "asset-flow", stages=STAGES, transitions=TRANSITIONS)
+    fields = [{"key": "asset_url", "label": "Asset link", "type": "url", "required_on_submit": True}]
+    kind = await ok(await admin.post(f"{BASE}/task-types", json={"code": "asset", "name": "Asset", "fields": fields}), 201)
+    await link(admin, kind, "asset-flow")
+    task = await step(admin, await create_task(admin, task_type_code="asset"), "start")
+
+    steps = {s["code"]: s for s in (await ok(await admin.get(f"{BASE}/tasks/{task['id']}/transitions")))["data"]}
+    assert "Fill in first: Asset link" in steps["hand_in"]["blocked_reasons"]
+    assert "asset_url" not in " ".join(steps["hand_in"]["blocked_reasons"])
