@@ -767,17 +767,6 @@ class LeadCallRequiredError(RevenueServiceError):
         )
 
 
-class LeadReopenNotAllowedError(RevenueServiceError):
-    """409: A lead that was qualified (it has a customer and an opportunity) can't be reopened."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            status.HTTP_409_CONFLICT,
-            "LEAD_REOPEN_NOT_ALLOWED",
-            "This lead was qualified before it was disqualified, so it can't be reopened. Open a new opportunity on its customer instead.",
-        )
-
-
 class LeadDetailsFrozenError(RevenueServiceError):
     """409: A qualified or converted lead's details stay as they were; the customer's are corrected instead."""
 
