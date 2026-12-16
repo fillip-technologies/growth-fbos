@@ -4,6 +4,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 from dependencies import Authorization, CurrentActor, DatabaseSession, Delivery, Documents, OrgId, require_permission
+from exceptions import PermissionDeniedError
+import permissions
+from schemas.amc import AmcAddRequest, AmcResponse
 from schemas.common import PageResponse
 from schemas.contract import ContractCancel, ContractCreate, ContractEmailSent, ContractResponse, ContractUpdate, SignedDocumentSet
 from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft
@@ -16,6 +19,7 @@ router = APIRouter(prefix="/contracts", tags=["contracts"])
 
 CAN_READ = Depends(require_permission("revenue.contract.read"))
 CAN_WRITE = Depends(require_permission("revenue.contract.write"))
+CAN_WRITE_AMC = Depends(require_permission(permissions.AMC_WRITE))
 
 
 @router.get(
@@ -65,6 +69,8 @@ async def create_contract(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> ContractResponse:
     """Create a contract from an accepted quotation with 100% payment terms validation."""
+    if payload.amcs and not actor.has(permissions.AMC_WRITE):
+        raise PermissionDeniedError(permissions.AMC_WRITE)
     contract = await ContractService.create_contract(
         session=session,
         org_id=org_id,
@@ -75,6 +81,34 @@ async def create_contract(
     response.headers["ETag"] = f'"{contract.version}"'
     response.headers["Location"] = f"/api/revenue/v1/contracts/{contract.id}"
     return contract
+
+
+@router.post(
+    "/{contract_id}/amcs",
+    response_model=AmcResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE_AMC],
+)
+async def add_amc_to_contract(
+    contract_id: uuid.UUID,
+    payload: AmcAddRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    response: Response,
+) -> AmcResponse:
+    """Add an AMC later for a quotation line on an existing sale contract."""
+    amc = await ContractService.add_amc(
+        session=session,
+        org_id=org_id,
+        contract_id=contract_id,
+        payload=payload,
+        actor_user_id=actor.user_id,
+    )
+    await session.commit()
+    response.headers["ETag"] = f'"{amc.version}"'
+    response.headers["Location"] = f"/api/revenue/v1/amcs/{amc.id}"
+    return amc
 
 
 @router.get(

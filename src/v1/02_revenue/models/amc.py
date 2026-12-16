@@ -1,8 +1,8 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, false, func, true
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, false, func, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -107,3 +107,107 @@ class OfferingAmcOption(Base):
     )
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class Amc(Base):
+    """Customer Annual Maintenance Contract linked to its own AMC contract and optionally to the sale contract."""
+
+    __tablename__ = "amcs"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "amc_no", name="uq_amcs_org_no"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    amc_no: Mapped[str] = mapped_column(String(50), nullable=False)
+    client_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("clients.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    sale_contract_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("contracts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    quotation_line_no: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    amc_contract_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("contracts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("amc_plans.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    plan_version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    terms: Mapped[dict] = mapped_column(JSON, nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    price: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(10), nullable=False, default="INR")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending_signature", index=True)
+    created_at_onboarding: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    previous_amc_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("amcs.id", ondelete="SET NULL"), nullable=True
+    )
+    renewed_by_amc_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("amcs.id", ondelete="SET NULL"), nullable=True
+    )
+    owner_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    attributes: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class AmcDecline(Base):
+    """Record of a quotation line where the customer declined an optional AMC at onboarding."""
+
+    __tablename__ = "amc_declines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("clients.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    sale_contract_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("contracts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    quotation_line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    offering_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("offerings.id", ondelete="RESTRICT"), nullable=False
+    )
+    declined_on: Mapped[date] = mapped_column(Date, nullable=False)
+    declined_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    converted_amc_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType, ForeignKey("amcs.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
+class AmcCoveredItem(Base):
+    """Device, site or generic item covered by a customer's AMC."""
+
+    __tablename__ = "amc_covered_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    amc_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("amcs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="item")
+    inventory_device_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    serial_no: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    model: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    location: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    added_on: Mapped[date] = mapped_column(Date, nullable=False)
+    removed_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )

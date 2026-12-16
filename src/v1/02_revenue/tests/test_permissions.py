@@ -129,6 +129,7 @@ TAX_ROUTES = [
     ("PATCH", f"/amc-plans/{SOME_ID}", permissions.AMC_PLAN_MANAGE),
     ("PUT", f"/offerings/{SOME_ID}/amc-options", permissions.AMC_PLAN_MANAGE),
     ("GET", f"/quotations/{SOME_ID}/amc-choices", "revenue.opportunity.read"),
+    ("POST", f"/contracts/{SOME_ID}/amcs", permissions.AMC_WRITE),
 ]
 
 

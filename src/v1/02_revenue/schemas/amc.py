@@ -5,6 +5,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.common import Money
+from schemas.opportunity import ClientRef
 
 
 class AmcSettingItem(BaseModel):
@@ -185,3 +186,63 @@ class QuotationAmcChoiceLineResponse(BaseModel):
 
 class QuotationAmcChoicesResponse(BaseModel):
     lines: List[QuotationAmcChoiceLineResponse] = Field(default_factory=list)
+
+
+class AmcChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quotation_line_no: int = Field(..., ge=1)
+    plan_id: Optional[uuid.UUID] = None
+    declined: bool = False
+    start_date: Optional[date] = None
+    price: Optional[Money] = None
+    decline_reason: Optional[str] = Field(None, max_length=1000)
+
+
+class AmcAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quotation_line_no: int = Field(..., ge=1)
+    plan_id: uuid.UUID
+    start_date: Optional[date] = None
+    price: Optional[Money] = None
+
+
+class AmcPlanRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    code: str
+    name: str
+
+
+AmcStatus = Literal["pending_signature", "scheduled", "active", "expiring", "expired", "renewed", "cancelled"]
+
+
+class AmcSummary(BaseModel):
+    id: uuid.UUID
+    amc_no: str
+    client: ClientRef
+    plan: AmcPlanRef
+    status: AmcStatus
+    start_date: date
+    end_date: date
+    price: Money
+    currency: str
+    amc_contract_id: uuid.UUID
+    amc_contract_no: str
+    sale_contract_id: Optional[uuid.UUID] = None
+    owner_user_id: Optional[uuid.UUID] = None
+    covered_items: int = 0
+    usage_warning: bool = False
+
+
+class AmcResponse(AmcSummary):
+    terms: AmcPlanTerms
+    plan_version_no: int
+    quotation_line_no: Optional[int] = None
+    sale_contract_no: Optional[str] = None
+    previous_amc_id: Optional[uuid.UUID] = None
+    renewed_by_amc_id: Optional[uuid.UUID] = None
+    attributes: Optional[dict[str, Any]] = None
+    version: int

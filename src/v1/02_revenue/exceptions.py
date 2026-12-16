@@ -1294,3 +1294,70 @@ class AmcOptionsInvalidError(RevenueServiceError):
     def __init__(self, message: str, field: Optional[str] = None) -> None:
         meta = {"field": field} if field else None
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_OPTIONS_INVALID", message, meta=meta)
+
+
+class AmcChoiceMissingError(RevenueServiceError):
+    """422: One or more quotation lines requiring an AMC choice were not answered."""
+
+    def __init__(self, quotation_line_nos: list[int]) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_CHOICE_MISSING",
+            "Choose an AMC plan or 'No AMC' for every quotation line that offers an AMC.",
+            meta={"quotation_line_nos": quotation_line_nos},
+        )
+
+
+class AmcChoiceInvalidError(RevenueServiceError):
+    """422: An AMC choice is malformed or refers to a line without AMC options."""
+
+    def __init__(self, message: str, quotation_line_no: Optional[int] = None) -> None:
+        meta = {"quotation_line_no": quotation_line_no} if quotation_line_no is not None else None
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "AMC_CHOICE_INVALID", message, meta=meta)
+
+
+class AmcRequiredError(RevenueServiceError):
+    """422: A quotation line requires an AMC and cannot be declined."""
+
+    def __init__(self, quotation_line_no: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_REQUIRED",
+            f"Line {quotation_line_no} requires an AMC plan.",
+            meta={"quotation_line_no": quotation_line_no},
+        )
+
+
+class AmcPlanNotOfferedError(RevenueServiceError):
+    """422: The chosen AMC plan is not an active AMC option for that offering."""
+
+    def __init__(self, plan_id: uuid.UUID, quotation_line_no: Optional[int] = None) -> None:
+        meta: dict[str, Any] = {"plan_id": str(plan_id)}
+        if quotation_line_no is not None:
+            meta["quotation_line_no"] = quotation_line_no
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "AMC_PLAN_NOT_OFFERED",
+            "That AMC plan is not offered for this line.",
+            meta=meta,
+        )
+
+
+class AmcAlreadyExistsError(RevenueServiceError):
+    """409: This quotation line already has an active/pending AMC."""
+
+    def __init__(self, quotation_line_no: int, amc_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "AMC_ALREADY_EXISTS",
+            f"Line {quotation_line_no} already has AMC {amc_no}.",
+            meta={"quotation_line_no": quotation_line_no, "amc_no": amc_no},
+        )
+
+
+class AmcNotFoundError(RevenueServiceError):
+    """404: AMC not found."""
+
+    def __init__(self, amc_id: Optional[str] = None) -> None:
+        message = f"AMC '{amc_id}' not found" if amc_id else "AMC not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_NOT_FOUND", message)

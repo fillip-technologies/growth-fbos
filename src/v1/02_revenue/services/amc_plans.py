@@ -21,7 +21,7 @@ from exceptions import (
 )
 from finance.fiscal import safe_date
 from finance.money import as_float, round_money, to_decimal
-from models.amc import AmcPlan, AmcPlanVersion, AmcSettingsItem, OfferingAmcOption
+from models.amc import Amc, AmcPlan, AmcPlanVersion, AmcSettingsItem, OfferingAmcOption
 from models.offering import Offering
 from models.quotation import QuotationItem
 from schemas.amc import (
@@ -202,6 +202,16 @@ async def _format_plans(
             )
         ).all()
     }
+    active_amc_counts = {
+        plan_id: count
+        for plan_id, count in (
+            await session.execute(
+                select(Amc.plan_id, func.count(Amc.id))
+                .where(Amc.plan_id.in_(plan_ids), Amc.status.in_(("scheduled", "active", "expiring")))
+                .group_by(Amc.plan_id)
+            )
+        ).all()
+    }
 
     out: list[AmcPlanResponse] = []
     for plan in plans:
@@ -219,7 +229,7 @@ async def _format_plans(
                 attributes=plan.attributes,
                 version=plan.version,
                 used_by_offerings=int(used_counts.get(plan.id, 0)),
-                active_amcs=0,
+                active_amcs=int(active_amc_counts.get(plan.id, 0)),
             )
         )
     return out
