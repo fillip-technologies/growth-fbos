@@ -441,6 +441,26 @@ async def on_contract_activated(
         await session.flush()
 
 
+async def _reopen_renewed_amc(session: AsyncSession, cancelled: Amc) -> None:
+    """A renewal cancelled by mistake hands the renewal back to the AMC it renewed, so that can be renewed again."""
+    if cancelled.previous_amc_id is None:
+        return
+    previous = await session.get(Amc, cancelled.previous_amc_id)
+    if previous is None or previous.renewed_by_amc_id != cancelled.id:
+        return
+    previous.renewed_by_amc_id = None
+    if previous.status == "renewed":
+        previous.status = "expired" if previous.end_date < date.today() else "expiring"
+    previous.version += 1
+    renewals = (
+        await session.execute(
+            select(Renewal).where(Renewal.contract_id == previous.amc_contract_id, Renewal.status == "won")
+        )
+    ).scalars().all()
+    for renewal in renewals:
+        renewal.status = "pending"
+
+
 async def on_contract_cancelled(
     session: AsyncSession,
     contract: Contract,
@@ -455,6 +475,7 @@ async def on_contract_cancelled(
         if amc is not None and amc.status != "cancelled":
             amc.status = "cancelled"
             amc.version += 1
+            await _reopen_renewed_amc(session, amc)
             await session.flush()
         return
 

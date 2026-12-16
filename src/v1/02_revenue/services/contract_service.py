@@ -769,8 +769,6 @@ class ContractService:
         """
         contract = await get_contract_in_org(session, org_id, contract_id)
         check_version(if_match, contract.version)
-        if contract.contract_type == "amc":
-            raise AmcContractManagedOnAmcError()
         if contract.status not in CORRECTABLE_STATUSES:
             raise InvalidStateTransitionError(contract.status, "cancel")
         await _ensure_not_billed(session, contract)

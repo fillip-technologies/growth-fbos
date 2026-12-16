@@ -352,6 +352,65 @@ async def test_correct_contract_refuses_amc_contracts(async_client, db_session, 
 
 
 @pytest.mark.asyncio
+async def test_cancel_amc_contract_cancels_its_amc(async_client, db_session, fake_documents):
+    """S2: correcting an AMC contract is refused, but a mistaken AMC can still be cancelled from its contract."""
+    _, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    amc_contract = (await async_client.get(f"{BASE}/contracts/{amc_sum['amc_contract_id']}")).json()
+
+    res = await async_client.post(
+        f"{BASE}/contracts/{amc_contract['id']}/cancel",
+        headers={"If-Match": f'"{amc_contract["version"]}"'},
+        json={"reason": "AMC chosen by mistake"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "cancelled"
+    assert (await async_client.get(f"{BASE}/amcs/{amc_sum['id']}")).json()["status"] == "cancelled"
+    # The sale itself is untouched.
+    assert (await async_client.get(f"{BASE}/contracts/{sale['id']}")).json()["status"] == sale["status"]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_renewal_reopens_the_amc_it_renewed(async_client, db_session, fake_documents):
+    """S2: a renewal cancelled by mistake hands the renewal back, so the old AMC can be renewed again."""
+    from models.amc import Amc
+    from models.renewal import Renewal
+
+    _, _, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    old_id = uuid.UUID(amc_sum["id"])
+    old_amc = await db_session.get(Amc, old_id)
+    old_amc.status = "expiring"
+    db_session.add(
+        Renewal(contract_id=old_amc.amc_contract_id, date=old_amc.end_date, status="pending", owner_user_id=TEST_USER_ID)
+    )
+    await db_session.commit()
+
+    renewed = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert renewed.status_code in (200, 201), renewed.text
+    new_amc = renewed.json()
+    new_contract = (await async_client.get(f"{BASE}/contracts/{new_amc['amc_contract_id']}")).json()
+
+    res = await async_client.post(
+        f"{BASE}/contracts/{new_contract['id']}/cancel",
+        headers={"If-Match": f'"{new_contract["version"]}"'},
+        json={"reason": "Renewed by mistake"},
+    )
+    assert res.status_code == 200, res.text
+
+    assert (await async_client.get(f"{BASE}/amcs/{new_amc['id']}")).json()["status"] == "cancelled"
+    old_after = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()
+    assert old_after["status"] == "expiring"
+    assert old_after["renewed_by_amc_id"] is None
+    renewal = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == old_amc.amc_contract_id))
+    ).scalars().one()
+    await db_session.refresh(renewal)
+    assert renewal.status == "pending"
+
+    again = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert again.status_code in (200, 201), again.text
+
+
+@pytest.mark.asyncio
 async def test_contract_update_rejects_removed_amcs_field(async_client, db_session, fake_documents):
     _, sale, _ = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
     res = await async_client.patch(
