@@ -12,7 +12,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import async_session_factory
-from exceptions import AmcChoiceInvalidError, AmcPlanNotFoundError, InvalidStateTransitionError
+from exceptions import (
+    AmcChoiceInvalidError,
+    AmcPlanNotFoundError,
+    InvalidStateTransitionError,
+    RevenueServiceError,
+)
+from finance.errors import FinanceError
 from finance.money import as_float, round_money, to_decimal
 from models.amc import Amc, AmcCoveredItem, AmcPlan, AmcPlanVersion
 from models.client import Client
@@ -124,8 +130,15 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
         )
     ).scalars().all()
     for amc in scheduled_amcs:
-        amc.status = "active"
-        amc.version += 1
+        amc_no, amc_id = amc.amc_no, amc.id
+        try:
+            async with session.begin_nested():
+                amc.status = "active"
+                amc.version += 1
+        except (RevenueServiceError, FinanceError, SQLAlchemyError) as exc:
+            session.expire(amc)
+            logger.warning("AMC activation failed for %s (%s): %s", amc_no, amc_id, exc)
+            continue
         activated += 1
 
     # Transition previously-expiring AMCs past end_date before marking newly-expiring ones so
@@ -140,15 +153,21 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
         )
     ).scalars().all()
     for amc in expiring_amcs:
-        won_renewal = (
-            await session.execute(
-                select(Renewal.id).where(Renewal.contract_id == amc.amc_contract_id, Renewal.status == "won")
-            )
-        ).scalar_one_or_none()
-        if won_renewal is None:
-            amc.status = "expired"
-            amc.version += 1
-            expired_marked += 1
+        amc_no, amc_id = amc.amc_no, amc.id
+        try:
+            async with session.begin_nested():
+                won_renewal = (
+                    await session.execute(
+                        select(Renewal.id).where(Renewal.contract_id == amc.amc_contract_id, Renewal.status == "won")
+                    )
+                ).scalar_one_or_none()
+                if won_renewal is None:
+                    amc.status = "expired"
+                    amc.version += 1
+                    expired_marked += 1
+        except (RevenueServiceError, FinanceError, SQLAlchemyError) as exc:
+            session.expire(amc)
+            logger.warning("AMC expiration failed for %s (%s): %s", amc_no, amc_id, exc)
 
     active_amcs = (
         await session.execute(select(Amc).where(Amc.status == "active"))
@@ -158,57 +177,64 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
         if amc.end_date - timedelta(days=terms.renewal.reminder_days) > current_day:
             continue
 
-        amc.status = "expiring"
-        amc.version += 1
+        amc_no, amc_id = amc.amc_no, amc.id
+        try:
+            async with session.begin_nested():
+                client = await session.get(Client, amc.client_id)
+                plan = await session.get(AmcPlan, amc.plan_id)
+                owner_id = amc.owner_user_id or (client.owner_user_id if client else None) or amc.client_id
+
+                existing_renewal = (
+                    await session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
+                ).scalars().first()
+                if existing_renewal is None:
+                    renewal_price = _uplifted_price(amc, terms.renewal.uplift_percent)
+                    opp_id: Optional[uuid.UUID] = None
+                    if (
+                        terms.renewal.make_quotation
+                        and client is not None
+                        and client.status != "inactive"
+                        and plan is not None
+                    ):
+                        opp_id = await _create_renewal_quote(
+                            session, amc, plan, client, terms, owner_id, renewal_price, current_day
+                        )
+                    session.add(
+                        Renewal(
+                            contract_id=amc.amc_contract_id,
+                            new_opportunity_id=opp_id,
+                            date=amc.end_date,
+                            status="pending",
+                            owner_user_id=owner_id,
+                        )
+                    )
+
+                amc.status = "expiring"
+                amc.version += 1
+
+                if not await _existing_renewal_task(session, amc.id):
+                    due_day = max(current_day, amc.end_date - timedelta(days=7))
+                    plan_label = plan.name if plan else "AMC"
+                    queue_linked_task(
+                        session,
+                        amc.organization_id,
+                        aggregate_type="amc",
+                        aggregate_id=amc.id,
+                        link_key=renewal_link_key(amc.id),
+                        event_key=RENEWAL_LINK_EVENT,
+                        title=f"Renew {amc.amc_no} ({plan_label})",
+                        subject_type="revenue.amc",
+                        subject_id=amc.id,
+                        task_type_code="task",
+                        assignee_user_id=amc.owner_user_id or (client.owner_user_id if client else None),
+                        assignee_rule={"type": "record_owner"},
+                        due_at=datetime.combine(due_day, time(17, 0), tzinfo=timezone.utc),
+                    )
+        except (RevenueServiceError, FinanceError, SQLAlchemyError) as exc:
+            session.expire(amc)
+            logger.warning("AMC renewal failed for %s (%s): %s", amc_no, amc_id, exc)
+            continue
         expiring_marked += 1
-
-        client = await session.get(Client, amc.client_id)
-        plan = await session.get(AmcPlan, amc.plan_id)
-        owner_id = amc.owner_user_id or (client.owner_user_id if client else None) or amc.client_id
-
-        existing_renewal = (
-            await session.execute(select(Renewal).where(Renewal.contract_id == amc.amc_contract_id))
-        ).scalars().first()
-        if existing_renewal is None:
-            renewal_price = _uplifted_price(amc, terms.renewal.uplift_percent)
-            opp_id: Optional[uuid.UUID] = None
-            if (
-                terms.renewal.make_quotation
-                and client is not None
-                and client.status != "inactive"
-                and plan is not None
-            ):
-                opp_id = await _create_renewal_quote(
-                    session, amc, plan, client, terms, owner_id, renewal_price, current_day
-                )
-            session.add(
-                Renewal(
-                    contract_id=amc.amc_contract_id,
-                    new_opportunity_id=opp_id,
-                    date=amc.end_date,
-                    status="pending",
-                    owner_user_id=owner_id,
-                )
-            )
-
-        if not await _existing_renewal_task(session, amc.id):
-            due_day = max(current_day, amc.end_date - timedelta(days=7))
-            plan_label = plan.name if plan else "AMC"
-            queue_linked_task(
-                session,
-                amc.organization_id,
-                aggregate_type="amc",
-                aggregate_id=amc.id,
-                link_key=renewal_link_key(amc.id),
-                event_key=RENEWAL_LINK_EVENT,
-                title=f"Renew {amc.amc_no} ({plan_label})",
-                subject_type="revenue.amc",
-                subject_id=amc.id,
-                task_type_code="task",
-                assignee_user_id=amc.owner_user_id or (client.owner_user_id if client else None),
-                assignee_rule={"type": "record_owner"},
-                due_at=datetime.combine(due_day, time(17, 0), tzinfo=timezone.utc),
-            )
 
     await session.flush()
     return {
@@ -437,7 +463,7 @@ async def run_once(today: Optional[date] = None) -> dict[str, int]:
             counts = await process_amc_renewals(session, today=today)
             await session.commit()
             return counts
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, RevenueServiceError, FinanceError) as exc:
         logger.warning("AMC renewal sweep skipped: %s", exc)
         return {"activated": 0, "expiring": 0, "expired": 0}
 

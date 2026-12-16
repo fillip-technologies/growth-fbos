@@ -6,8 +6,9 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from models.amc import Amc
+from models.amc import Amc, AmcPlan
 from models.contract import Contract
+from models.opportunity import Opportunity
 from models.outbox import Outbox
 from models.quotation import Quotation, QuotationItem
 from models.renewal import Renewal
@@ -349,3 +350,49 @@ async def test_direct_renew_withdraws_open_renewal_quotation_and_makes_one_contr
     assert quote_after is not None and quote_after.status == "withdrawn"
     old_after = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()
     assert old_after["renewal_quotation_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_failing_amc_uses_savepoint_and_does_not_stop_other_renewals(
+    async_client, db_session, fake_documents, caplog
+):
+    cat1, _, bad_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    bad_amc = await db_session.get(Amc, uuid.UUID(bad_sum["id"]))
+    assert bad_amc is not None
+    bad_terms = dict(bad_amc.terms)
+    bad_terms["renewal"] = {"reminder_days": 30, "uplift_percent": 0, "make_quotation": True}
+    bad_amc.terms = bad_terms
+
+    # Second AMC with its own valid plan/offering enters the same renewal window cleanly.
+    _, _, good_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    good_amc = await db_session.get(Amc, uuid.UUID(good_sum["id"]))
+    assert good_amc is not None
+    good_terms = dict(good_amc.terms)
+    good_terms["renewal"] = {"reminder_days": 30, "uplift_percent": 0, "make_quotation": True}
+    good_amc.terms = good_terms
+
+    # Remove bad_amc's billed-as offering so creating its renewal quotation raises OfferingNotFoundError.
+    bad_plan = await db_session.get(AmcPlan, bad_amc.plan_id)
+    assert bad_plan is not None
+    bad_plan.billed_as_offering_id = uuid.uuid4()
+    await db_session.commit()
+
+    window_day = good_amc.end_date - timedelta(days=5)
+    bad_amc_no = bad_amc.amc_no
+    with caplog.at_level("WARNING"):
+        counts = await process_amc_renewals(db_session, today=window_day)
+    await db_session.commit()
+
+    assert counts["expiring"] == 1
+    assert bad_amc_no in caplog.text
+
+    await db_session.refresh(bad_amc)
+    await db_session.refresh(good_amc)
+    assert bad_amc.status == "active"
+    assert good_amc.status == "expiring"
+
+    # Bad AMC's partial opportunity from inside its savepoint was rolled back.
+    bad_opps = (
+        await db_session.execute(select(Opportunity).where(Opportunity.name == f"Renewal of {bad_amc_no}"))
+    ).scalars().all()
+    assert bad_opps == []
