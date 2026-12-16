@@ -39,6 +39,7 @@ from services.calendars import working_calendars
 from services.identity_client import Actor
 from services.settings import working_hours
 from services.task_profiles import as_utc, clock_minutes
+from services.tasks import owning_unit_condition, resolve_scope_path
 
 MAX_PERIOD_DAYS = 366
 # Tasks timed one by one for the average completion time; above this the average is null.
@@ -56,7 +57,9 @@ class Scope:
     kind: str  # "person" or "team"
     user_id: Optional[uuid.UUID] = None
     unit_id: Optional[uuid.UUID] = None
-    # Another person's figures read under a unit-limited grant: only their tasks in these units.
+    include_sub_units: bool = False
+    scope_path: Optional[str] = None
+    # Another person's figures, or a team tree, read under a unit-limited grant: only tasks in these units.
     unit_ids: Optional[frozenset[uuid.UUID]] = None
     # The person's own figures include their personal tasks (no team).
     own: bool = False
@@ -91,13 +94,25 @@ def _user_id(field: str, value: str, caller: uuid.UUID) -> uuid.UUID:
         raise ValidationFailedError(field, "Use 'me' or a user id") from None
 
 
-def performance_scope(actor: Actor, assignee: Optional[str], owning_unit_id: Optional[uuid.UUID]) -> Scope:
+def performance_scope(
+    actor: Actor,
+    assignee: Optional[str],
+    owning_unit_id: Optional[uuid.UUID],
+    include_sub_units: bool = False,
+    scope_path: Optional[str] = None,
+) -> Scope:
     """Whose figures the caller asked for, if they may see them (see the module docstring)."""
     if assignee is not None and owning_unit_id is not None:
         raise ValidationFailedError("assignee", "Ask for one person or one team, not both")
     if owning_unit_id is not None:
         _may_read_unit(actor, owning_unit_id)
-        return Scope(kind="team", unit_id=owning_unit_id)
+        return Scope(
+            kind="team",
+            unit_id=owning_unit_id,
+            include_sub_units=include_sub_units,
+            scope_path=scope_path,
+            unit_ids=actor.units_for(permissions.PERFORMANCE_READ) if include_sub_units else None,
+        )
     user_id = _user_id("assignee", assignee, actor.user_id) if assignee else actor.user_id
     if user_id == actor.user_id:
         return Scope(kind="person", user_id=user_id, own=True)
@@ -122,7 +137,15 @@ def _in_scope(org_id: uuid.UUID, scope: Scope, person_column=None) -> list:
     """The tasks a scope covers, whatever their status. `person_column`: who a row is credited to."""
     conditions = [Task.organization_id == org_id]
     if scope.kind == "team":
-        conditions.append(Task.owning_unit_id == scope.unit_id)
+        unit_cond = owning_unit_condition(
+            scope.unit_id,
+            include_sub_units=scope.include_sub_units,
+            scope_path=scope.scope_path,
+        )
+        if unit_cond is not None:
+            conditions.append(unit_cond)
+        if scope.unit_ids is not None:
+            conditions.append(Task.owning_unit_id.in_(scope.unit_ids))
         return conditions
     conditions.append((person_column if person_column is not None else _credited()) == scope.user_id)
     if not scope.own:
@@ -260,8 +283,16 @@ async def figures(session: AsyncSession, org_id: uuid.UUID, scope: Scope, period
 async def task_performance(
     session: AsyncSession, actor: Actor, assignee: Optional[str], owning_unit_id: Optional[uuid.UUID],
     date_from: date, date_to: date, compare: bool,
+    include_sub_units: bool = False, people=None,
 ) -> TaskPerformance:
-    scope = performance_scope(actor, assignee, owning_unit_id)
+    scope_path = (
+        await resolve_scope_path(people, actor.organization_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
+    scope = performance_scope(
+        actor, assignee, owning_unit_id, include_sub_units=include_sub_units, scope_path=scope_path
+    )
     period = period_of(date_from, date_to)
     current, _ = await figures(session, actor.organization_id, scope, period)
     previous = (await figures(session, actor.organization_id, scope, period.before))[0] if compare else None
