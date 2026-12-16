@@ -405,6 +405,33 @@ async def test_failing_amc_uses_savepoint_and_does_not_stop_other_renewals(
 
 
 @pytest.mark.asyncio
+async def test_amc_with_invalid_stored_terms_does_not_stop_the_sweep(
+    async_client, db_session, fake_documents, caplog
+):
+    """S4: an AMC whose stored terms no longer validate is skipped and logged; the others still move on."""
+    _, _, bad_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    bad_amc = await db_session.get(Amc, uuid.UUID(bad_sum["id"]))
+    bad_amc.terms = {**bad_amc.terms, "term_months": "not a number"}
+
+    _, _, good_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    good_amc = await db_session.get(Amc, uuid.UUID(good_sum["id"]))
+    good_amc.terms = {**good_amc.terms, "renewal": {"reminder_days": 30, "uplift_percent": 0, "make_quotation": False}}
+    await db_session.commit()
+
+    bad_amc_no = bad_amc.amc_no
+    with caplog.at_level("WARNING"):
+        counts = await process_amc_renewals(db_session, today=good_amc.end_date - timedelta(days=5))
+    await db_session.commit()
+
+    assert counts["expiring"] == 1
+    assert bad_amc_no in caplog.text
+    await db_session.refresh(bad_amc)
+    await db_session.refresh(good_amc)
+    assert bad_amc.status == "active"
+    assert good_amc.status == "expiring"
+
+
+@pytest.mark.asyncio
 async def test_unowned_amc_renewal_never_uses_customer_id_as_owner(
     async_client, db_session, fake_documents
 ):

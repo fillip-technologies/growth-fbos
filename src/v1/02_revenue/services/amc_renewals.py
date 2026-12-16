@@ -7,6 +7,7 @@ import logging
 from typing import Optional
 import uuid
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -184,11 +185,15 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
         await session.execute(select(Amc).where(Amc.status == "active"))
     ).scalars().all()
     for amc in active_amcs:
-        terms = AmcPlanTerms.model_validate(amc.terms)
+        amc_no, amc_id = amc.amc_no, amc.id
+        try:
+            terms = AmcPlanTerms.model_validate(amc.terms)
+        except ValidationError as exc:
+            logger.warning("AMC renewal skipped for %s (%s): stored terms are invalid: %s", amc_no, amc_id, exc)
+            continue
         if amc.end_date - timedelta(days=terms.renewal.reminder_days) > current_day:
             continue
 
-        amc_no, amc_id = amc.amc_no, amc.id
         try:
             async with session.begin_nested():
                 client = await session.get(Client, amc.client_id)
@@ -241,7 +246,7 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
                         assignee_rule={"type": "record_owner"},
                         due_at=datetime.combine(due_day, time(17, 0), tzinfo=timezone.utc),
                     )
-        except (RevenueServiceError, FinanceError, SQLAlchemyError) as exc:
+        except (RevenueServiceError, FinanceError, SQLAlchemyError, ValidationError) as exc:
             session.expire(amc)
             logger.warning("AMC renewal failed for %s (%s): %s", amc_no, amc_id, exc)
             continue
