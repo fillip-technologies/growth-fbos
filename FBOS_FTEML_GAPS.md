@@ -176,9 +176,9 @@ latest period's target id.
 |---|---|---|---|---|
 | P1 | SOPs and work instructions | SOP record (owner, version, steps, linked task type / workflow), staff acknowledgement (reuse Insight policy acknowledgement) | Not started | M |
 | P2 | Workflow rollout | Run the tests, install the pilots, set up the 30 department operations (`FBOS_OPEN_ITEMS.md` section 5) | Not started | L |
-| P3 | F9 department workload and SLA dashboard | plan in `FBOS_DASHBOARDS_PLAN.md` (2026-12-16) | Built and reviewed 2026-12-16 (`feat/dashboards`, committed `3d9e3b3` / frontend `50f1f25`) | M |
-| P4 | F10 department KPI dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K1–K6 (on `feat/kpis`) | Built and reviewed 2026-12-16 (`feat/dashboards`, frontend `e42202d`) | M |
-| P5 | F11 executive consolidated dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K7 and P3 | Built and reviewed 2026-12-16 (`feat/dashboards`, not committed) | M |
+| P3 | F9 department workload and SLA dashboard | plan in `FBOS_DASHBOARDS_PLAN.md` (2026-12-16) | Built and reviewed 2026-12-16 (backend `3d9e3b3`, frontend `50f1f25`) | M |
+| P4 | F10 department KPI dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K1–K6 (on `feat/kpis`) | Built and reviewed 2026-12-16 (frontend `e42202d`, website only) | M |
+| P5 | F11 executive consolidated dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K7 and P3 | Built and reviewed 2026-12-16 (backend `02822ce`, frontend `30cfa79`) | M |
 | P6 | Company-wide scorecard (balanced view) | Goals grouped by theme (customer, people, process, growth) on the CEO screen | Not started | S |
 
 ---
@@ -272,3 +272,30 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 | AP2 | Done 2026-12-16 | `feat/kpis` (backend `82d39e0` Management, `03211a7` People) | Management `GET /internal/kpi-targets?organization_id&from&to[&user_id]` (approved targets with a person in scope, period overlapping the dates); People reads it once per cycle open. One line per KPI (several periods listed in its target text), equal weights. Management down: the cycle opens with duties only, `kpis_available: false`. Deploy Management before People. |
 | AP5 | Done 2026-12-16 | `feat/kpis` (backend `229df8c`) | `POST /appraisals/{id}/salary-revision`, `POST /appraisals/{id}/bonus`; no migration |
 | AP6 | Done 2026-12-16; not browser-tested | `feat/kpis` (frontend `cba6b1c`) | `/people/my-appraisal`, `/people/appraisals`, `/people/appraisals/:id` |
+
+## 12. Branch `FBOS_FTML` (both repos, 2026-12-16)
+
+All the work above is on one branch, `FBOS_FTML`, in both `fbos_services` and `fbos_frontend` (made from
+`feat/dashboards`, which already held all of `feat/kpis` and `main`; nothing pushed). Checked on 2026-12-16
+that every commit named in this file is in it, and that each built item's code is there:
+
+| Item | In `FBOS_FTML` (backend) | In `FBOS_FTML` (website) |
+|---|---|---|
+| K1–K6, K8 | no backend change (Management already had it) | `ef289e0`: `/kpis` (`Kpis.jsx`, `KpiLibrary`, `KpiTargets`, `KpiActuals`, `kpis.js`), goal edit and KPIs in Planning |
+| K7 | `a0b65b4`: `GET /scorecard?unit_id=` | `ef289e0`: Scorecard "For" filter |
+| AP1, AP3, AP4 | `03211a7` (People appraisals, migration `j5d6e7f8a9b2`, Identity codes `people.appraisal.read` / `.manage`), `229df8c` (department summary) | `cba6b1c` |
+| AP2 | `82d39e0`: Management `GET /internal/kpi-targets`; People's `management_client.py` | — |
+| AP5 | `229df8c`: `POST /appraisals/{id}/salary-revision`, `/bonus` | `cba6b1c` |
+| AP6 | — | `cba6b1c`: `/people/my-appraisal`, `/people/appraisals`, `/people/appraisals/:id` |
+| P3 | `3d9e3b3`: `GET /tasks/time-limits/summary`, `include_sub_units` on `/tasks/performance` | `50f1f25`: Department dashboard, Workload and Time limits tabs |
+| P4 | `e783b76` (plan only) | `e42202d`: KPIs tab (`DepartmentKpis.jsx`) |
+| P5 | `02822ce`: Delivery `?departments=true`, gateway `GET /screens/departments` | `30cfa79`: `/ceo?tab=departments` |
+| This plan | `7434971`, then each step's commit | `0a412a1` (CLAUDE.md points here) |
+
+Not built, so not in the branch: K9 (decided B: no personal goals), K10, K5's CSV import and automatic
+sources, and sections 3 and 5–8.
+
+**Deploy order from this branch:** Identity (restarted for the appraisal codes, done on 2026-12-16), Management,
+People, Delivery, then the gateway, then the website. Migration: People `j5d6e7f8a9b2` only (its tables already
+exist in the shared database).
+
