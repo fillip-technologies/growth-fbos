@@ -367,6 +367,8 @@ class AmcUsageCreate(BaseModel):
 
     kind: str = Field(..., min_length=1, max_length=50)
     quantity: float = Field(1, gt=0, le=100000)
+    source: Literal["manual", "visit"] = "manual"
+    source_id: Optional[uuid.UUID] = None
     used_on: date = Field(default_factory=date.today)
     note: Optional[str] = Field(None, max_length=2000)
 

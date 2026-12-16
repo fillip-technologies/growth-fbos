@@ -249,6 +249,16 @@ async def test_usage_periods_unlimited_over_limit_billing_and_delete(async_clien
     del_ok = await async_client.delete(f"{BASE}/amcs/{amc_id}/usage/{rem.json()['id']}")
     assert del_ok.status_code == 204
 
+    # Recording usage with source='visit' + source_id (preventive visit from website) is idempotent
+    visit_id = uuid.uuid4()
+    v_res = await async_client.post(
+        f"{BASE}/amcs/{amc_id}/usage",
+        json={"kind": "preventive_visit", "quantity": 1, "source": "visit", "source_id": str(visit_id), "used_on": TODAY.isoformat()},
+    )
+    assert v_res.status_code == 201
+    assert v_res.json()["source"] == "visit"
+    assert v_res.json()["source_id"] == str(visit_id)
+
 
 @pytest.mark.asyncio
 async def test_internal_usage_idempotency_and_coverage_reasons(async_client, db_session, fake_documents):

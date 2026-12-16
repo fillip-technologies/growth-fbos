@@ -101,6 +101,11 @@ async def test_ticket_links_amc_applies_sla_and_records_usage_on_resolve(async_c
     assert call["source_id"] == uuid.UUID(ticket["id"])
     assert call["quantity"] == 1.0
 
+    # List filter by amc_id returns linked ticket only
+    filtered = await async_client.get(TICKETS, params={"amc_id": str(amc.amc_id)})
+    assert filtered.status_code == 200
+    assert [row["id"] for row in filtered.json()["data"]] == [ticket["id"]]
+
 
 async def test_ticket_amc_validation_errors_and_uncovered_fallback(async_client, fake_revenue):
     client_a = uuid.uuid4()

@@ -287,6 +287,7 @@ async def list_tickets(
     status: Optional[str] = None,
     priority: Optional[str] = None,
     client_id: Optional[uuid.UUID] = None,
+    amc_id: Optional[uuid.UUID] = None,
     assignee_user_id: Optional[uuid.UUID] = None,
     breached_only: bool = False,
     q: Optional[str] = None,
@@ -300,6 +301,8 @@ async def list_tickets(
         query = query.where(SupportTicket.priority == priority)
     if client_id is not None:
         query = query.where(SupportTicket.client_id == client_id)
+    if amc_id is not None:
+        query = query.where(SupportTicket.amc_id == amc_id)
     if assignee_user_id is not None:
         query = query.where(SupportTicket.assignee_user_id == assignee_user_id)
     if q and q.strip():
