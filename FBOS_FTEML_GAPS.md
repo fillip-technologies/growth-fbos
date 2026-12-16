@@ -176,8 +176,8 @@ latest period's target id.
 |---|---|---|---|---|
 | P1 | SOPs and work instructions | SOP record (owner, version, steps, linked task type / workflow), staff acknowledgement (reuse Insight policy acknowledgement) | Not started | M |
 | P2 | Workflow rollout | Run the tests, install the pilots, set up the 30 department operations (`FBOS_OPEN_ITEMS.md` section 5) | Not started | L |
-| P3 | F9 department workload and SLA dashboard | plan in `FBOS_DASHBOARDS_PLAN.md` (2026-12-16) | Built and reviewed 2026-12-16 (`feat/dashboards`, not committed) | M |
-| P4 | F10 department KPI dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K1–K6 (on `feat/kpis`) | Not started | M |
+| P3 | F9 department workload and SLA dashboard | plan in `FBOS_DASHBOARDS_PLAN.md` (2026-12-16) | Built and reviewed 2026-12-16 (`feat/dashboards`, committed `3d9e3b3` / frontend `50f1f25`) | M |
+| P4 | F10 department KPI dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K1–K6 (on `feat/kpis`) | Built and reviewed 2026-12-16 (`feat/dashboards`, not committed) | M |
 | P5 | F11 executive consolidated dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K7 and P3 | Not started | M |
 | P6 | Company-wide scorecard (balanced view) | Goals grouped by theme (customer, people, process, growth) on the CEO screen | Not started | S |
 
@@ -250,7 +250,7 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 
 1. ✅ Section 1 (K1–K8): small, the backend is ready, and it unlocks appraisals and dashboards. Done 2026-12-16 (K5's CSV import and automatic sources left for later, Q-K5).
 2. ✅ Section 2 (appraisals A1–A7). Done 2026-12-16 as AP1–AP6 (website not browser-tested yet).
-3. P3–P5 dashboards. Planned in `FBOS_DASHBOARDS_PLAN.md`. P3 built and reviewed 2026-12-16; P4 and P5 not started.
+3. P3–P5 dashboards. Planned in `FBOS_DASHBOARDS_PLAN.md`. P3 and P4 built and reviewed 2026-12-16; P5 not started.
 4. H1 training, H2 skills.
 5. C1 knowledge base, P1 SOPs.
 6. The rest, by need.

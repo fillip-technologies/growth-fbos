@@ -242,7 +242,7 @@ Reuse P3.1's service. Keep every existing field; tests in the summary's existing
 | P3.2 performance over sub-units | Reviewed | `feat/dashboards` | `include_sub_units` on `GET /tasks/performance` + tests in `tests/test_performance.py` |
 | P3.3 workload tab | Reviewed | `feat/dashboards` (frontend) | `Department dashboard` + `?unit=`/`?tab=` + period picker + stats-driven Workload tab + `TeamDrawer` on-demand query |
 | P3.4 time limits tab | Reviewed | `feat/dashboards` (frontend) | `DepartmentTimeLimits.jsx` + `departmentDashboard.js` + `tests/department_dashboard.test.mjs` |
-| P4 department KPIs | Not started | `feat/dashboards` (frontend) | |
+| P4 department KPIs | Reviewed | `feat/dashboards` (frontend) | `DepartmentKpis.jsx` + `management/departmentKpis.js` + `tests/department_kpis.test.mjs`; people list from `teamApi.members` and fetch `kpisApi.results(period_id, user_id)` on row open because Management sets person targets with `scope_user_id` only (`scope_unit_id` null) and `/kpi-results?unit_id=` filters `scope_key` by `u<unit_id>`. |
 | P5.1 delivery departments | Not started | `feat/dashboards` | |
 | P5.2 departments screen | Not started | `feat/dashboards` | |
 | P5.3 CEO departments tab | Not started | `feat/dashboards` (frontend) | |
@@ -260,8 +260,24 @@ tests (470 pass). Not checked in a browser (the databases are shared with live).
   first day of the period up to today, at most 365) and `endsToday`. When the period ended before today, the
   card says "<first day> to today". Tests updated.
 - Left as it is: the dates are the browser's local days, read as UTC days by Delivery, as `/tasks/performance`
-  already does (D-5 says the company's time zone: not exact for a company far from UTC). The "Members"
-  card counts the members of the picked unit only, not of the units under it. Recent activity is for the
-  picked unit only (`/tasks/activity` has no `include_sub_units`).
+  already does (D-5 says the company's time zone: not exact for a company far from UTC). Recent activity is
+  for the picked unit only (`/tasks/activity` has no `include_sub_units`). (Correction at the P4 review: the
+  "Members" card does count the units under it; Identity's `GET /users?unit_id=` includes sub-units.)
+
+**Review of P4 (Claude, 2026-12-16).** Checked against Management's schemas (`KpiResultResponse`,
+`ScorecardGoal`, `BudgetSummaryResponse`, `UtilizationResponse`): the fields the page reads all exist.
+Website lint, build and Node tests (476) pass; not checked in a browser. The builder's choice for people
+(list them from Identity's unit members, ask `/kpi-results?user_id=` only when a person is opened) stands:
+the Targets screen files a person's target with `scope_user_id` only. Fixed in the review:
+- **A person's target could show as the department's own.** Management's `unit_id` filter is "the scope
+  names this unit" (`scope_key` contains `u<id>`), not "the scope is this unit", so a target for one person
+  filed under the unit (possible through the API) came back in the department's and the child units' rows.
+  `ownUnitResults` keeps only results whose scope has the unit and no person. Test added.
+- **Budgets in two currencies were added up.** The Budget status card now shows "—" with "Budgets in more
+  than one currency: see the table" instead of one sum; the table keeps each budget in its own currency.
+- `fbos_frontend/CLAUDE.md` has a "Department dashboard" section, including the two-way import between
+  `delivery` and `management` (no cycle).
+- Left as it is: the child-unit rows read "Loading…" as text while their request runs (one row each, a
+  skeleton per row would be noisier); a unit+vertical target counts as the unit's own.
 
 **Deploy order when merged:** Delivery, then the gateway, then the website. No migrations, no new permission codes.
