@@ -234,7 +234,9 @@ async def replan_schedule(
     settings = await policies.load_settings(session, contract.organization_id)
     await session.execute(
         delete(BillingScheduleLine).where(
-            BillingScheduleLine.schedule_id == schedule.id, BillingScheduleLine.status.in_(REPLANNED_STATUSES)
+            BillingScheduleLine.schedule_id == schedule.id,
+            BillingScheduleLine.status.in_(REPLANNED_STATUSES),
+            BillingScheduleLine.milestone_type != "extra_use",
         )
     )
     kept_seq = await session.scalar(

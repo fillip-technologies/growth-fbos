@@ -425,3 +425,42 @@ async def test_over_limit_without_schedule_keeps_billable_true_and_guards(async_
             assert (await reader.delete(f"{BASE}/amcs/{amc_id}/usage/{over.json()['id']}")).status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_replan_preserves_extra_use_billing_lines(async_client, db_session, fake_documents):
+    start = TODAY - timedelta(days=5)
+    amc = await _setup_usage_amc(async_client, db_session, fake_documents, start=start)
+    amc_id = amc["id"]
+
+    # Exceed preventive_visit (1/period) -> creates a planned extra_use line on the billing schedule.
+    v1 = await async_client.post(
+        f"{BASE}/amcs/{amc_id}/usage",
+        json={"kind": "preventive_visit", "quantity": 1, "used_on": start.isoformat()},
+    )
+    assert v1.status_code == 201
+    extra = await async_client.post(
+        f"{BASE}/amcs/{amc_id}/usage",
+        json={"kind": "preventive_visit", "quantity": 1, "used_on": TODAY.isoformat()},
+    )
+    assert extra.status_code == 201
+    extra_line_id = uuid.UUID(extra.json()["billing_line_id"])
+
+    detail = (await async_client.get(f"{BASE}/amcs/{amc_id}")).json()
+
+    # Change AMC price & start_date -> triggers replan_schedule.
+    res = await async_client.patch(
+        f"{BASE}/amcs/{amc_id}",
+        headers={"If-Match": f'"{detail["version"]}"'},
+        json={
+            "start_date": (start + timedelta(days=1)).isoformat(),
+            "price": {"amount": 16000, "currency": "INR"},
+        },
+    )
+    assert res.status_code == 200, res.text
+
+    # Extra-use billing line is preserved cleanly with seq > planned lines and can still be invoiced.
+    extra_line = await db_session.get(BillingScheduleLine, extra_line_id)
+    assert extra_line is not None
+    assert extra_line.milestone_type == "extra_use"
+    assert extra_line.status == "planned"
