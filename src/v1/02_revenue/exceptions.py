@@ -1385,3 +1385,11 @@ class AmcDeviceAlreadyCoveredError(RevenueServiceError):
             f"This device is already covered by active AMC {amc_no}.",
             meta={"amc_no": amc_no},
         )
+
+
+class AmcUsageNotFoundError(RevenueServiceError):
+    """404: AMC usage entry not found."""
+
+    def __init__(self, entry_id: Optional[str] = None) -> None:
+        message = f"AMC usage entry '{entry_id}' not found" if entry_id else "AMC usage entry not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "AMC_USAGE_NOT_FOUND", message)

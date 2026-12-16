@@ -1,7 +1,16 @@
 from database.base import Base
 from models.accounting import AccountingExport
 from models.activity import Activity
-from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcPlan, AmcPlanVersion, AmcSettingsItem, OfferingAmcOption
+from models.amc import (
+    Amc,
+    AmcCoveredItem,
+    AmcDecline,
+    AmcPlan,
+    AmcPlanVersion,
+    AmcSettingsItem,
+    AmcUsageEntry,
+    OfferingAmcOption,
+)
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.campaign import AdCampaign, AdCampaignDaily, AdCampaignImport, AdCampaignImportRow
 from models.client import Client, ClientContact
@@ -104,4 +113,5 @@ __all__ = [
     "Amc",
     "AmcDecline",
     "AmcCoveredItem",
+    "AmcUsageEntry",
 ]

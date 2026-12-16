@@ -50,6 +50,7 @@ from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_
 from schemas.contract import ContractAmcOf, ContractAmcSummary
 from schemas.opportunity import ClientRef
 from services.amc_plans import PERIOD_MONTHS, add_months_preserving_day, quote_amc
+from services.amc_usage import usage_warning_map
 from services.billing_schedule_service import replan_schedule, skipped_periods
 
 NextContractNoFn = Callable[[AsyncSession, uuid.UUID], Awaitable[str]]
@@ -643,6 +644,7 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
             )
         ).all()
     }
+    warnings = await usage_warning_map(session, amcs)
 
     out: list[AmcResponse] = []
     for amc in amcs:
@@ -667,7 +669,7 @@ async def format_amc_responses(session: AsyncSession, amcs: list[Amc]) -> list[A
                 sale_contract_no=sale_contract.contract_no if sale_contract else None,
                 owner_user_id=amc.owner_user_id,
                 covered_items=item_counts.get(amc.id, 0),
-                usage_warning=False,
+                usage_warning=warnings.get(amc.id, False),
                 terms=AmcPlanTerms.model_validate(amc.terms),
                 plan_version_no=amc.plan_version_no,
                 quotation_line_no=amc.quotation_line_no,

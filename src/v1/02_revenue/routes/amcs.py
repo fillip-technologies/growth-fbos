@@ -1,11 +1,13 @@
+from datetime import date
 from typing import Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, require_permission
+from dependencies import DatabaseSession, OrgId, UserId, require_permission
 import permissions
 from schemas.amc import (
+    AmcCoverageResponse,
     AmcCoveredItemCreate,
     AmcCoveredItemResponse,
     AmcCoveredItemUpdate,
@@ -13,9 +15,12 @@ from schemas.amc import (
     AmcResponse,
     AmcSummary,
     AmcUpdate,
+    AmcUsageCreate,
+    AmcUsageEntryResponse,
+    AmcUsageResponse,
 )
 from schemas.common import PageResponse
-from services import amc_service
+from services import amc_service, amc_usage
 
 router = APIRouter(tags=["amc"])
 
@@ -147,3 +152,60 @@ async def list_amc_declines(
     return await amc_service.list_declines(
         session, org_id, client_id=client_id, converted=converted, limit=limit, cursor=cursor
     )
+
+
+@router.get("/amcs/{amc_id}/usage", response_model=AmcUsageResponse, dependencies=[CAN_READ])
+async def get_amc_usage(
+    amc_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> AmcUsageResponse:
+    """List current-period entitlement usage meters and recent usage entries for an AMC."""
+    return await amc_usage.get_usage(session, org_id, amc_id)
+
+
+@router.get("/amcs/{amc_id}/coverage", response_model=AmcCoverageResponse, dependencies=[CAN_READ])
+async def get_amc_coverage(
+    amc_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    kind: Optional[str] = Query(None),
+    on: Optional[date] = Query(None),
+    priority: Optional[str] = Query(None),
+) -> AmcCoverageResponse:
+    """Check whether an AMC covers an entitlement kind on a given date and return its service level."""
+    return await amc_usage.check_coverage(
+        session, org_id, amc_id, kind=kind, on_date=on, priority=priority
+    )
+
+
+@router.post(
+    "/amcs/{amc_id}/usage",
+    response_model=AmcUsageEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def record_amc_usage(
+    amc_id: uuid.UUID,
+    payload: AmcUsageCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> AmcUsageEntryResponse:
+    """Record manual usage against an AMC (over-limit usage with an overage price adds a planned billing line)."""
+    entry = await amc_usage.record_manual_usage(session, org_id, amc_id, payload, user_id)
+    await session.commit()
+    return entry
+
+
+@router.delete("/amcs/{amc_id}/usage/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])
+async def delete_amc_usage(
+    amc_id: uuid.UUID,
+    entry_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> Response:
+    """Delete an unbilled manual usage entry."""
+    await amc_usage.delete_manual_usage(session, org_id, amc_id, entry_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

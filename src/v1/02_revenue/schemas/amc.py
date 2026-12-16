@@ -312,3 +312,69 @@ class AmcDeclineResponse(BaseModel):
     declined_on: date
     reason: Optional[str] = None
     converted_amc_id: Optional[uuid.UUID] = None
+
+
+class AmcEntitlementUsage(BaseModel):
+    kind: str
+    label: str
+    unit: Optional[str] = None
+    quantity: Optional[int] = None
+    per: Literal["term", "period"]
+    used: float
+    left: Optional[float] = None
+    period_start: date
+    period_end: date
+    overage_price: Optional[Money] = None
+    over_limit: bool
+
+
+class AmcUsageEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    amc_id: uuid.UUID
+    kind: str
+    quantity: float
+    source: Literal["ticket", "visit", "manual"]
+    source_id: Optional[uuid.UUID] = None
+    used_on: date
+    period_start: date
+    billable: bool
+    billing_line_id: Optional[uuid.UUID] = None
+    note: Optional[str] = None
+    created_by: Optional[uuid.UUID] = None
+    created_at: datetime
+
+
+class AmcUsageResponse(BaseModel):
+    entitlements: List[AmcEntitlementUsage] = Field(default_factory=list)
+    entries: List[AmcUsageEntryResponse] = Field(default_factory=list)
+
+
+class AmcUsageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(..., min_length=1, max_length=50)
+    quantity: float = Field(1, gt=0, le=100000)
+    used_on: date = Field(default_factory=date.today)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class InternalAmcUsageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    organization_id: uuid.UUID
+    kind: str = Field(..., min_length=1, max_length=50)
+    quantity: float = Field(1, gt=0, le=100000)
+    source: Literal["ticket", "visit", "manual"]
+    source_id: Optional[uuid.UUID] = None
+    used_on: date = Field(default_factory=date.today)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class AmcCoverageResponse(BaseModel):
+    covered: bool
+    over_limit: bool = False
+    billable_price: Optional[Money] = None
+    reason: Optional[Literal["not_active", "not_included", "over_limit"]] = None
+    service_level: Optional[AmcServiceLevel] = None

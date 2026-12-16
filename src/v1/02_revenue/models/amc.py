@@ -211,3 +211,31 @@ class AmcCoveredItem(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
+
+
+class AmcUsageEntry(Base):
+    """Usage recorded against a customer's AMC (from support tickets, preventive visits, or manual)."""
+
+    __tablename__ = "amc_usage_entries"
+    __table_args__ = (
+        UniqueConstraint("amc_id", "source", "source_id", name="uq_amc_usage_source"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    amc_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("amcs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    quantity: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    used_on: Mapped[date] = mapped_column(Date, nullable=False)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    billable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    billing_line_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )

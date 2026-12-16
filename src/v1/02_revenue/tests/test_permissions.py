@@ -138,6 +138,10 @@ TAX_ROUTES = [
     ("PATCH", f"/amcs/{SOME_ID}/items/{SOME_ID}", permissions.AMC_WRITE),
     ("DELETE", f"/amcs/{SOME_ID}/items/{SOME_ID}", permissions.AMC_WRITE),
     ("GET", "/amc-declines", permissions.AMC_READ),
+    ("GET", f"/amcs/{SOME_ID}/usage", permissions.AMC_READ),
+    ("GET", f"/amcs/{SOME_ID}/coverage", permissions.AMC_READ),
+    ("POST", f"/amcs/{SOME_ID}/usage", permissions.AMC_WRITE),
+    ("DELETE", f"/amcs/{SOME_ID}/usage/{SOME_ID}", permissions.AMC_WRITE),
 ]
 
 

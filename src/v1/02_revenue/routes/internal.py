@@ -13,9 +13,10 @@ from models.contract import Contract
 from models.invoice import Invoice
 from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
+from schemas.amc import AmcCoverageResponse, AmcUsageEntryResponse, InternalAmcUsageCreate
 from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
 from schemas.subject_access import SubjectAccessResponse
-from services import notifications, subject_cleanup
+from services import amc_usage, notifications, subject_cleanup
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
 from services.invoice_service import InvoiceService
@@ -421,3 +422,33 @@ async def delete_subject_records(
     await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/amcs/{amc_id}/coverage", response_model=AmcCoverageResponse)
+async def internal_check_amc_coverage(
+    amc_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    kind: Optional[str] = Query(None),
+    priority: Optional[str] = Query(None),
+    on: Optional[date] = Query(None),
+) -> AmcCoverageResponse:
+    """Internal coverage check used by Delivery support tickets."""
+    return await amc_usage.check_coverage(
+        session, organization_id, amc_id, kind=kind, on_date=on, priority=priority
+    )
+
+
+@router.post("/amcs/{amc_id}/usage", response_model=AmcUsageEntryResponse, status_code=status.HTTP_201_CREATED)
+async def internal_record_amc_usage(
+    amc_id: uuid.UUID,
+    payload: InternalAmcUsageCreate,
+    session: DatabaseSession,
+    response: Response,
+) -> AmcUsageEntryResponse:
+    """Idempotently record AMC usage from an external source (e.g. a resolved ticket)."""
+    entry, created = await amc_usage.record_internal_usage(session, amc_id, payload)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    await session.commit()
+    return entry
