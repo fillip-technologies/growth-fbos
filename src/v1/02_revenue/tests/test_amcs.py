@@ -10,6 +10,7 @@ from sqlalchemy import select
 from database.session import get_db_session
 from dependencies import get_actor
 from main import app
+from models.amc import AmcDecline
 from models.contract import ContractPaymentTerm, ContractTerm
 import permissions
 from services.identity_client import Actor
@@ -261,3 +262,74 @@ async def test_amcs_tenant_isolation_and_permissions(async_client, db_session, f
             ).status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_list_declines_cursor_paging_matches_sort_order(async_client, db_session, fake_documents):
+    cat, sale, _ = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    client_id = uuid.UUID(sale["client"]["id"])
+    offering_id = uuid.UUID(cat["cctv_off"]["id"])
+    contract_id = uuid.UUID(sale["id"])
+
+    # Assign UUIDs specifically so newest row has largest UUID and older rows have smaller UUIDs,
+    # plus two rows sharing the same declined_on date to verify composite (declined_on desc, id asc).
+    id_newest = uuid.UUID("ffffffff-0000-4000-8000-000000000001")
+    id_mid_a = uuid.UUID("11111111-0000-4000-8000-000000000001")
+    id_mid_b = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000001")
+    id_oldest = uuid.UUID("00000001-0000-4000-8000-000000000001")
+
+    db_session.add_all(
+        [
+            AmcDecline(
+                id=id_oldest,
+                organization_id=TEST_ORG_ID,
+                client_id=client_id,
+                sale_contract_id=contract_id,
+                quotation_line_no=1,
+                offering_id=offering_id,
+                declined_on=TODAY - timedelta(days=2),
+            ),
+            AmcDecline(
+                id=id_mid_b,
+                organization_id=TEST_ORG_ID,
+                client_id=client_id,
+                sale_contract_id=contract_id,
+                quotation_line_no=1,
+                offering_id=offering_id,
+                declined_on=TODAY - timedelta(days=1),
+            ),
+            AmcDecline(
+                id=id_mid_a,
+                organization_id=TEST_ORG_ID,
+                client_id=client_id,
+                sale_contract_id=contract_id,
+                quotation_line_no=1,
+                offering_id=offering_id,
+                declined_on=TODAY - timedelta(days=1),
+            ),
+            AmcDecline(
+                id=id_newest,
+                organization_id=TEST_ORG_ID,
+                client_id=client_id,
+                sale_contract_id=contract_id,
+                quotation_line_no=1,
+                offering_id=offering_id,
+                declined_on=TODAY,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    collected: list[str] = []
+    cursor = None
+    while True:
+        params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
+        page = (await async_client.get(f"{BASE}/amc-declines", params=params)).json()
+        collected.extend(row["id"] for row in page["data"])
+        if not page["page"]["has_more"]:
+            break
+        cursor = page["page"]["next_cursor"]
+
+    expected = [str(id_newest), str(id_mid_a), str(id_mid_b), str(id_oldest)]
+    assert [row_id for row_id in collected if row_id in expected] == expected
+    assert len(collected) == len(set(collected))

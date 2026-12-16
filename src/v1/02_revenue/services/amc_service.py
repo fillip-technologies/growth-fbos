@@ -1051,8 +1051,19 @@ async def list_declines(
     elif converted is True:
         query = query.where(AmcDecline.converted_amc_id.is_not(None))
     if cursor:
-        last_id = decode_cursor(cursor).get("last_id")
-        if last_id:
+        cursor_data = decode_cursor(cursor)
+        last_id = cursor_data.get("last_id")
+        last_declined_on = cursor_data.get("declined_on")
+        if last_id and last_declined_on:
+            last_day = date.fromisoformat(last_declined_on)
+            last_uuid = uuid.UUID(last_id)
+            query = query.where(
+                or_(
+                    AmcDecline.declined_on < last_day,
+                    (AmcDecline.declined_on == last_day) & (AmcDecline.id > last_uuid),
+                )
+            )
+        elif last_id:
             query = query.where(AmcDecline.id > uuid.UUID(last_id))
 
     rows = list(
@@ -1062,7 +1073,11 @@ async def list_declines(
     )
     has_more = len(rows) > limit
     data_rows = rows[:limit]
-    next_cursor = encode_cursor({"last_id": str(data_rows[-1].id)}) if has_more and data_rows else None
+    next_cursor = (
+        encode_cursor({"declined_on": data_rows[-1].declined_on.isoformat(), "last_id": str(data_rows[-1].id)})
+        if has_more and data_rows
+        else None
+    )
 
     if not data_rows:
         return PageResponse(data=[], page=PageMeta(next_cursor=None, has_more=False, limit=limit))
