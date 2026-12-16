@@ -255,6 +255,29 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
     }
 
 
+def _plan_fee_term(
+    contract_id: uuid.UUID,
+    terms: AmcPlanTerms,
+    price: Decimal,
+    currency: str,
+    quotation_line_no: Optional[int],
+) -> ContractPaymentTerm:
+    """The AMC contract's single recurring fee: the term price split over the plan's billing period."""
+    periods_per_term = terms.term_months // PERIOD_MONTHS[terms.billing_period]
+    return ContractPaymentTerm(
+        contract_id=contract_id,
+        seq=1,
+        trigger_type="recurring",
+        amount=round_money(price / Decimal(periods_per_term), currency),
+        billing_period=terms.billing_period,
+        bill_timing=terms.bill_timing,
+        prorate=False,
+        quotation_line_no=quotation_line_no,
+        fee_type="fixed",
+        due_offset_days=15,
+    )
+
+
 async def find_pending_renewal_amc(
     session: AsyncSession, org_id: uuid.UUID, opportunity_id: Optional[uuid.UUID]
 ) -> Optional[Amc]:
@@ -284,8 +307,13 @@ async def renew_amc(
     actor_user_id: Optional[uuid.UUID] = None,
     *,
     existing_contract: Optional[Contract] = None,
+    quotation_line_no: Optional[int] = None,
 ) -> AmcResponse:
-    """Create the next-term AMC (using `existing_contract` when created from the renewal quote)."""
+    """Create the next-term AMC (using `existing_contract` when created from the renewal quote).
+
+    Either way the contract gets one recurring fee term from the plan, so it bills the AMC price once per term,
+    split over the plan's billing period. `quotation_line_no` ties that term to the renewal quotation's line.
+    """
     old_amc = await get_amc_in_org(session, org_id, amc_id)
     if old_amc.status not in ("active", "expiring", "expired") or old_amc.renewed_by_amc_id is not None:
         raise InvalidStateTransitionError(old_amc.status, "renew")
@@ -326,6 +354,7 @@ async def renew_amc(
         new_contract = existing_contract
         if new_contract.end_date is None:
             new_contract.end_date = new_end
+        session.add(_plan_fee_term(new_contract.id, new_terms, price_dec, old_amc.currency, quotation_line_no))
     else:
         new_contract = Contract(
             organization_id=org_id,
@@ -358,22 +387,7 @@ async def renew_amc(
                 billing_frequency=new_terms.billing_period,
             )
         )
-        periods_per_term = new_terms.term_months // PERIOD_MONTHS[new_terms.billing_period]
-        period_amount = round_money(price_dec / Decimal(periods_per_term), old_amc.currency)
-        session.add(
-            ContractPaymentTerm(
-                contract_id=new_contract.id,
-                seq=1,
-                trigger_type="recurring",
-                amount=period_amount,
-                billing_period=new_terms.billing_period,
-                bill_timing=new_terms.bill_timing,
-                prorate=False,
-                quotation_line_no=None,
-                fee_type="fixed",
-                due_offset_days=15,
-            )
-        )
+        session.add(_plan_fee_term(new_contract.id, new_terms, price_dec, old_amc.currency, None))
 
     old_amc.status = "renewed"
     old_amc.version += 1

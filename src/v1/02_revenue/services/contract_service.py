@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    AmcChoiceInvalidError,
     AmcContractManagedOnAmcError,
     ContractAlreadyBilledError,
     ContractDatesInvalidError,
@@ -421,15 +422,18 @@ class ContractService:
             raise QuotationHasContractError(existing.id, existing.contract_no)
 
         quoted_items = await _quoted_items(session, quote.id)
-        check_payment_terms(quoted_items, payload.payment_terms)
         from services import amc_renewals
 
         renewal_amc = await amc_renewals.find_pending_renewal_amc(session, org_id, quote.opportunity_id)
-        validated_amcs = (
-            None
-            if renewal_amc is not None
-            else await amc_service.validate_onboarding_choices(session, org_id, quoted_items, payload.amcs)
-        )
+        if renewal_amc is not None:
+            # An AMC renewal bills on the plan's own fee term, not the quotation line's or the request's terms.
+            if len(quoted_items) != 1:
+                raise AmcChoiceInvalidError("A renewal quotation must hold only the AMC renewal line.")
+            renewal_line = quoted_items[0]
+            validated_amcs = None
+        else:
+            check_payment_terms(quoted_items, payload.payment_terms)
+            validated_amcs = await amc_service.validate_onboarding_choices(session, org_id, quoted_items, payload.amcs)
 
         client = await session.get(Client, quote.client_id)
         contract_no = await _next_contract_no(session, org_id)
@@ -454,8 +458,12 @@ class ContractService:
         session.add(contract)
         await session.flush()
 
-        persisted_terms = _payment_term_rows(
-            contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, quote.currency)
+        persisted_terms = (
+            []
+            if renewal_amc is not None
+            else _payment_term_rows(
+                contract.id, _with_recurring_terms(payload.payment_terms, quoted_items, quote.currency)
+            )
         )
         session.add_all(persisted_terms)
 
@@ -487,17 +495,27 @@ class ContractService:
             f"Contract {contract.contract_no} created from quotation {quote.quote_no} rev {quote.revision_no}.", "created",
         )
         if renewal_amc is not None:
-            amc_amount = quote.subtotal if quote.subtotal is not None else quote.grand_total
             await amc_renewals.renew_amc(
                 session,
                 org_id,
                 renewal_amc.id,
                 AmcRenewRequest(
                     start_date=contract.start_date,
-                    price=Money(amount=float(amc_amount), currency=quote.currency),
+                    price=Money(amount=float(renewal_line.net_price), currency=quote.currency),
                 ),
                 actor_user_id=actor_user_id,
                 existing_contract=contract,
+                quotation_line_no=renewal_line.line_no,
+            )
+            await session.flush()
+            persisted_terms = list(
+                (
+                    await session.execute(
+                        select(ContractPaymentTerm)
+                        .where(ContractPaymentTerm.contract_id == contract.id)
+                        .order_by(ContractPaymentTerm.seq)
+                    )
+                ).scalars().all()
             )
         else:
             await amc_service.create_from_onboarding(

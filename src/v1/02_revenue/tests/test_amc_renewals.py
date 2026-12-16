@@ -450,3 +450,146 @@ async def test_unowned_amc_renewal_never_uses_customer_id_as_owner(
     ).scalars().one()
     assert task_outbox.payload.get("assignee_user_id") is None
     assert task_outbox.payload["assignee_rule"] == {"type": "record_owner"}
+
+
+async def _accept_renewal_quote(async_client, db_session, fake_documents, *, offering=None, plan_period=None):
+    """Onboard an AMC, run the sweep so it drafts a renewal quotation, and accept that quotation.
+
+    `offering` overrides the AMC offering's billing fields before the renewal quotation copies them; `plan_period`
+    changes the plan's current billing period. Returns the old AMC and the accepted renewal quotation.
+    """
+    from models.amc import AmcPlanVersion
+    from models.offering import Offering
+
+    _cat, _sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    old_amc = await db_session.get(Amc, uuid.UUID(amc_sum["id"]))
+    terms = dict(old_amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 10, "make_quotation": True}
+    old_amc.terms = terms
+    plan = await db_session.get(AmcPlan, old_amc.plan_id)
+    if offering:
+        off = await db_session.get(Offering, plan.billed_as_offering_id)
+        for field, value in offering.items():
+            setattr(off, field, value)
+    if plan_period:
+        version = (
+            await db_session.execute(
+                select(AmcPlanVersion).where(
+                    AmcPlanVersion.plan_id == plan.id, AmcPlanVersion.version_no == plan.current_version
+                )
+            )
+        ).scalar_one()
+        version.terms = {**version.terms, "billing_period": plan_period}
+    await db_session.commit()
+
+    await process_amc_renewals(db_session, today=old_amc.end_date - timedelta(days=5))
+    await db_session.commit()
+
+    quote_id = (await async_client.get(f"{BASE}/amcs/{old_amc.id}")).json()["renewal_quotation_id"]
+    quote = (await async_client.get(f"{BASE}/quotations/{quote_id}")).json()
+    for action in ("submit", "send", "accept"):
+        quote = (await _act(async_client, quote, action)).json()
+    return old_amc, quote
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offering", "plan_period"),
+    [
+        ({"billing_model": "recurring", "billing_period": "month"}, None),
+        ({"billing_model": "one_time", "billing_period": None}, None),
+        (None, "year"),
+        (None, "month"),
+    ],
+    ids=["monthly-recurring-offering", "one-time-offering", "yearly-plan", "monthly-plan"],
+)
+async def test_renewal_quotation_contract_bills_on_the_plan_fee_term(
+    async_client, db_session, fake_documents, offering, plan_period
+):
+    """S1: the renewal contract bills the AMC price once per term, split by the plan's period, whatever the
+    offering's own billing terms are and whatever payment terms the request sends."""
+    from models.amc import AmcPlanVersion
+    from models.contract import ContractPaymentTerm
+    from services.amc_plans import PERIOD_MONTHS
+
+    old_amc, quote = await _accept_renewal_quote(
+        async_client, db_session, fake_documents, offering=offering, plan_period=plan_period
+    )
+    line = (
+        await db_session.execute(select(QuotationItem).where(QuotationItem.quotation_id == uuid.UUID(quote["id"])))
+    ).scalars().one()
+
+    created = await async_client.post(
+        f"{BASE}/contracts",
+        json={
+            "quotation_id": quote["id"],
+            "contract_type": "project",
+            "start_date": (old_amc.end_date + timedelta(days=1)).isoformat(),
+            "payment_terms": [{"seq": 1, "trigger_type": "advance", "percent": 100}],
+        },
+    )
+    assert created.status_code == 201, created.text
+    contract = created.json()
+    assert contract["contract_type"] == "amc"
+
+    terms = (
+        await db_session.execute(
+            select(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == uuid.UUID(contract["id"]))
+        )
+    ).scalars().all()
+    plan = await db_session.get(AmcPlan, old_amc.plan_id)
+    plan_terms = (
+        await db_session.execute(
+            select(AmcPlanVersion.terms).where(
+                AmcPlanVersion.plan_id == plan.id, AmcPlanVersion.version_no == plan.current_version
+            )
+        )
+    ).scalar_one()
+    period = plan_terms["billing_period"]
+    assert period == (plan_period or period)
+    periods = plan_terms["term_months"] // PERIOD_MONTHS[period]
+
+    assert len(terms) == 1
+    term = terms[0]
+    assert term.trigger_type == "recurring"
+    assert term.billing_period == period
+    assert term.quotation_line_no == line.line_no
+    assert term.prorate is False
+    assert float(term.amount) == pytest.approx(round(float(line.net_price) / periods, 2))
+
+    new_amc = (await async_client.get(f"{BASE}/amcs/{contract['amc_of']['amc_id']}")).json()
+    assert float(new_amc["price"]["amount"]) == pytest.approx(float(line.net_price))
+
+
+@pytest.mark.asyncio
+async def test_renewal_quotation_with_extra_lines_is_refused(async_client, db_session, fake_documents):
+    """S1: only the AMC line can be billed on the plan's fee, so a renewal quotation with more lines is refused."""
+    old_amc, quote = await _accept_renewal_quote(async_client, db_session, fake_documents)
+    line = (
+        await db_session.execute(select(QuotationItem).where(QuotationItem.quotation_id == uuid.UUID(quote["id"])))
+    ).scalars().one()
+    db_session.add(
+        QuotationItem(
+            quotation_id=line.quotation_id,
+            offering_id=line.offering_id,
+            line_no=line.line_no + 1,
+            description="Extra",
+            quantity=1,
+            unit_price=100,
+            discount_pct=0,
+            gst_rate=0,
+            net_price=100,
+            billing_model="one_time",
+            line_total=100,
+        )
+    )
+    await db_session.commit()
+
+    contracts_before = len((await db_session.execute(select(Contract))).scalars().all())
+    res = await async_client.post(
+        f"{BASE}/contracts",
+        json={"quotation_id": quote["id"], "contract_type": "project", "start_date": old_amc.end_date.isoformat()},
+    )
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["code"] == "AMC_CHOICE_INVALID"
+    assert len((await db_session.execute(select(Contract))).scalars().all()) == contracts_before
