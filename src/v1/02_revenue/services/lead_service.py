@@ -15,7 +15,6 @@ from exceptions import (
     LeadDetailsFrozenError,
     LeadNotClaimedError,
     LeadNotFoundError,
-    LeadReopenNotAllowedError,
     LeadsNotAssignableError,
     NotLeadOwnerError,
     PermissionDeniedError,
@@ -56,6 +55,7 @@ from services.client_service import ClientService
 from services.identity_client import Actor, IdentityClient
 from services.list_search import contains, search_term
 from services.opportunity_service import format_opportunity_detail
+from services.opportunity_stage import OPEN_STAGES
 
 LEAD_SUBJECT = "commercial.lead"
 # Statuses a lead is still being worked in; converted and disqualified are closed.
@@ -63,6 +63,8 @@ OPEN_STATUSES = ("new", "contacted", "qualified")
 OPEN_OPPORTUNITY = ("qualification", "proposal", "negotiation", "open")
 # From here on the lead's contact lives on its customer, so the lead's own details stay as they were.
 DETAILS_FROZEN_STATUSES = ("qualified", "converted")
+# How a disqualification marks the lead's opportunity lost, so a reopen finds the ones it lost.
+DISQUALIFIED_LOSS_PREFIX = "Lead disqualified: "
 
 
 def now_utc() -> datetime:
@@ -179,6 +181,53 @@ def record_event(
             changes=changes,
         )
     )
+
+
+async def _was_called(session: AsyncSession, org_id: uuid.UUID, lead: Lead) -> bool:
+    """Whether a call was ever logged with the lead."""
+    row = (
+        await session.execute(
+            select(Activity.id).where(
+                Activity.organization_id == org_id,
+                Activity.subject_type == LEAD_SUBJECT,
+                Activity.subject_id == lead.id,
+                Activity.activity_type == "call",
+            ).limit(1)
+        )
+    ).first()
+    return row is not None
+
+
+async def _restore_lost_opportunities(session: AsyncSession, org_id: uuid.UUID, lead: Lead) -> None:
+    """
+    The opportunities the lead's disqualification marked lost, open again at the stage they had
+    reached (kept on the disqualified event; qualification when it wasn't kept). One lost for
+    another reason, or won, stays as it is.
+    """
+    disqualified = (
+        await session.execute(
+            select(LeadEvent)
+            .where(LeadEvent.organization_id == org_id, LeadEvent.lead_id == lead.id, LeadEvent.event == "disqualified")
+            .order_by(LeadEvent.occurred_at.desc(), LeadEvent.id.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+    kept = ((disqualified.changes or {}).get("opportunity_stage") or {}).get("from") if disqualified else None
+    stage = kept if kept in OPEN_STAGES else "qualification"
+    opportunities = (
+        await session.execute(
+            select(Opportunity).where(
+                Opportunity.organization_id == org_id,
+                Opportunity.lead_id == lead.id,
+                Opportunity.status == "lost",
+                Opportunity.loss_reason.startswith(DISQUALIFIED_LOSS_PREFIX, autoescape=True),
+            )
+        )
+    ).scalars().all()
+    for opp in opportunities:
+        opp.status = stage
+        opp.loss_reason = None
+        opp.version += 1
 
 
 async def _lead_in_org(session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID) -> Lead:
@@ -925,13 +974,17 @@ class LeadService:
                 )
             )
         ).scalars().all()
+        # The furthest stage its opportunity had reached, kept so a reopen puts it back there.
+        stages = [opp.status for opp in opportunities if opp.status in OPEN_STAGES]
+        changes = {"opportunity_stage": {"from": max(stages, key=OPEN_STAGES.index), "to": "lost"}} if stages else None
         for opp in opportunities:
             opp.status = "lost"
-            opp.loss_reason = f"Lead disqualified: {reason}"[:512]
+            opp.loss_reason = f"{DISQUALIFIED_LOSS_PREFIX}{reason}"[:512]
             opp.version += 1
 
         record_event(
-            session, lead, "disqualified", actor.user_id, from_status=previous_status, to_status="disqualified", note=reason
+            session, lead, "disqualified", actor.user_id,
+            from_status=previous_status, to_status="disqualified", note=reason, changes=changes,
         )
         await session.flush()
         return await _enrich_lead_response(session, org_id, lead)
@@ -941,30 +994,22 @@ class LeadService:
         session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID, actor: Actor, if_match: Optional[str] = None
     ) -> LeadResponse:
         """
-        A disqualified lead back in play: contacted when a call was logged with it, else new.
-        A lead that was qualified first already has a customer and a lost opportunity, so it
-        isn't reopened; a new opportunity on the customer is the way back.
+        A disqualified lead back in play. One that was qualified first (it has a customer) is
+        qualified again, and the opportunity its disqualification lost goes back to the stage it
+        had reached. Any other is contacted when a call was logged with it, else new.
         """
         lead = await _lead_in_org(session, org_id, lead_id)
         _check_version(lead, if_match)
         if lead.status != "disqualified":
             raise InvalidStateTransitionError(lead.status, "reopen")
-        if lead.client_id is not None:
-            raise LeadReopenNotAllowedError()
         if lead.owner_user_id is not None:
             _ensure_can_work(actor, lead)
 
-        called = (
-            await session.execute(
-                select(Activity.id).where(
-                    Activity.organization_id == org_id,
-                    Activity.subject_type == LEAD_SUBJECT,
-                    Activity.subject_id == lead.id,
-                    Activity.activity_type == "call",
-                ).limit(1)
-            )
-        ).first()
-        lead.status = "contacted" if called else "new"
+        if lead.client_id is not None:
+            await _restore_lost_opportunities(session, org_id, lead)
+            lead.status = "qualified"
+        else:
+            lead.status = "contacted" if await _was_called(session, org_id, lead) else "new"
         lead.loss_reason = None
         lead.version += 1
         record_event(session, lead, "reopened", actor.user_id, from_status="disqualified", to_status=lead.status)

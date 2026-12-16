@@ -290,7 +290,7 @@ async def test_someone_elses_lead_is_not_qualified_by_a_colleague(async_client):
     assert res.json()["detail"]["code"] == "NOT_LEAD_OWNER"
 
 
-async def test_disqualifying_a_qualified_lead_loses_its_opportunity_and_it_stays_closed(async_client):
+async def test_reopening_a_qualified_lead_brings_back_its_opportunity(async_client):
     lead = await _lead(async_client, owner_user_id=str(TEST_USER_ID))
     called = await _call(async_client, lead["id"])
     qualified = (
@@ -305,8 +305,35 @@ async def test_disqualifying_a_qualified_lead_loses_its_opportunity_and_it_stays
     assert opportunity["stage"] == "lost"
 
     reopened = await async_client.post(f"{BASE}/leads/{lead['id']}/reopen", headers=_if_match(res.json()))
-    assert reopened.status_code == 409
-    assert reopened.json()["detail"]["code"] == "LEAD_REOPEN_NOT_ALLOWED"
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["status"] == "qualified"
+    opportunity = (await async_client.get(f"{BASE}/opportunities/{qualified['opportunity']['id']}")).json()
+    assert opportunity["stage"] == "qualification"
+    events = await _events(async_client, lead["id"])
+    assert [e["event"] for e in events][-2:] == ["disqualified", "reopened"]
+    assert events[-1]["to_status"] == "qualified"
+
+
+async def test_a_reopened_lead_puts_its_opportunity_back_at_the_stage_it_had_reached(async_client):
+    lead = await _lead(async_client, owner_user_id=str(TEST_USER_ID))
+    called = await _call(async_client, lead["id"])
+    qualified = (
+        await async_client.post(f"{BASE}/leads/{lead['id']}/qualify", json=_qualify_body(), headers={"If-Match": called.headers["ETag"]})
+    ).json()
+    opp_id = qualified["opportunity"]["id"]
+    opp = (await async_client.get(f"{BASE}/opportunities/{opp_id}")).json()
+    moved = await async_client.patch(
+        f"{BASE}/opportunities/{opp_id}", json={"stage": "negotiation"}, headers={"If-Match": f'"{opp["version"]}"'}
+    )
+    assert moved.status_code == 200, moved.text
+
+    res = await async_client.post(
+        f"{BASE}/leads/{lead['id']}/disqualify", json={"reason": "no_budget"}, headers=_if_match(qualified["lead"])
+    )
+    reopened = await async_client.post(f"{BASE}/leads/{lead['id']}/reopen", headers=_if_match(res.json()))
+
+    assert reopened.status_code == 200, reopened.text
+    assert (await async_client.get(f"{BASE}/opportunities/{opp_id}")).json()["stage"] == "negotiation"
 
 
 async def test_a_reopened_lead_that_was_called_is_contacted_again(async_client):
