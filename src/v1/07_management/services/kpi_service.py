@@ -89,7 +89,7 @@ from schemas.kpi import (
     ScorecardResponse,
     SnapshotResponse,
 )
-from schemas.planning import PeriodCloseResponse, PeriodRef
+from schemas.planning import GoalScope, PeriodCloseResponse, PeriodRef
 from services import kpi_engine
 from services.common import Directory, check_if_match, get_in_org
 from services.control_client import ControlClient
@@ -1001,10 +1001,15 @@ def active_goals_in(org_id: uuid.UUID, period: PlanningPeriod):
     )
 
 
-async def scorecard(session: AsyncSession, actor: Actor, period_id: uuid.UUID, directory: Directory) -> ScorecardResponse:
-    """Each active goal the period falls in: its KPIs' results for the goal's scope, its weighted score, and the owner's latest check-in."""
+async def scorecard(
+    session: AsyncSession, actor: Actor, period_id: uuid.UUID, directory: Directory, *, unit_id: Optional[uuid.UUID] = None
+) -> ScorecardResponse:
+    """Each active goal the period falls in (only one unit's, given `unit_id`): its KPIs' results for the goal's scope,
+    its weighted score, and the owner's latest check-in."""
     period = await period_reference(session, actor.organization_id, period_id)
     query = active_goals_in(actor.organization_id, period)
+    if unit_id is not None:
+        query = query.where(StrategicGoal.scope_unit_id == unit_id)
     if actor.only_own(permissions.RESULT_READ):
         query = query.where(StrategicGoal.owner_user_id == actor.user_id)
     goals = (await session.execute(query.order_by(StrategicGoal.code))).scalars().all()
@@ -1030,6 +1035,7 @@ async def scorecard(session: AsyncSession, actor: Actor, period_id: uuid.UUID, d
         check_in = await latest_check_in(session, goal_id=goal.id)
         rows.append(ScorecardGoal(
             goal_id=goal.id, code=goal.code, name=goal.name, owner=await directory.user(goal.owner_user_id),
+            scope=GoalScope(unit_id=goal.scope_unit_id, vertical_id=goal.scope_vertical_id),
             score_pct=score, computed_rag=computed,
             check_in=ScorecardCheckIn(
                 confidence=float(check_in.confidence), confidence_band=confidence_band(float(check_in.confidence)),
