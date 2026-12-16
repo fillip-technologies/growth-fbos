@@ -29,7 +29,7 @@ from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.invoice import Invoice
 from models.offering import Offering
 from models.quotation import QuotationItem
-from schemas.amc import AmcAddRequest, AmcResponse
+from schemas.amc import AmcAddRequest, AmcRenewRequest, AmcResponse
 from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import (
     CONTRACT_STATUSES,
@@ -421,8 +421,13 @@ class ContractService:
 
         quoted_items = await _quoted_items(session, quote.id)
         check_payment_terms(quoted_items, payload.payment_terms)
-        validated_amcs = await amc_service.validate_onboarding_choices(
-            session, org_id, quoted_items, payload.amcs
+        from services import amc_renewals
+
+        renewal_amc = await amc_renewals.find_pending_renewal_amc(session, org_id, quote.opportunity_id)
+        validated_amcs = (
+            None
+            if renewal_amc is not None
+            else await amc_service.validate_onboarding_choices(session, org_id, quoted_items, payload.amcs)
         )
 
         client = await session.get(Client, quote.client_id)
@@ -434,7 +439,7 @@ class ContractService:
             accepted_quotation_id=quote.id,
             opportunity_id=quote.opportunity_id,
             contract_no=contract_no,
-            contract_type=payload.contract_type,
+            contract_type="amc" if renewal_amc is not None else payload.contract_type,
             status="pending_signature",
             sla_tier=payload.sla_tier,
             customer_po_number=payload.customer_po_number,
@@ -480,18 +485,32 @@ class ContractService:
             session, contract, actor_user_id,
             f"Contract {contract.contract_no} created from quotation {quote.quote_no} rev {quote.revision_no}.", "created",
         )
-        await amc_service.create_from_onboarding(
-            session,
-            org_id,
-            contract,
-            quote,
-            quoted_items,
-            payload.amcs,
-            actor_user_id,
-            validated=validated_amcs,
-            next_contract_no_fn=_next_contract_no,
-            log_fn=log_on_timeline,
-        )
+        if renewal_amc is not None:
+            amc_amount = quote.subtotal if quote.subtotal is not None else quote.grand_total
+            await amc_renewals.renew_amc(
+                session,
+                org_id,
+                renewal_amc.id,
+                AmcRenewRequest(
+                    start_date=contract.start_date,
+                    price=Money(amount=float(amc_amount), currency=quote.currency),
+                ),
+                actor_user_id=actor_user_id,
+                existing_contract=contract,
+            )
+        else:
+            await amc_service.create_from_onboarding(
+                session,
+                org_id,
+                contract,
+                quote,
+                quoted_items,
+                payload.amcs,
+                actor_user_id,
+                validated=validated_amcs,
+                next_contract_no_fn=_next_contract_no,
+                log_fn=log_on_timeline,
+            )
         response = format_contract_response(contract, client, persisted_terms, await _fulfilment(session, contract.id))
         response.amcs, response.amc_of = await amc_service.contract_amc_context(session, contract)
         return response

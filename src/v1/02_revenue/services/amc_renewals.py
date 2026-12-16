@@ -18,11 +18,12 @@ from models.amc import Amc, AmcCoveredItem, AmcPlan, AmcPlanVersion
 from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.outbox import Outbox
+from models.quotation import Quotation
 from models.renewal import Renewal
 from schemas.amc import AmcPlanTerms, AmcRenewRequest, AmcResponse
 from schemas.common import Money
 from schemas.opportunity import OpportunityCreate
-from schemas.quotation import QuotationCreate, QuotationItemInput
+from schemas.quotation import QuotationCreate, QuotationItemInput, QuotationWithdrawal
 from services.amc_service import (
     PERIOD_MONTHS,
     add_months_preserving_day,
@@ -33,7 +34,7 @@ from services.amc_service import (
 from services.contract_service import _next_contract_no
 from services.opportunity_service import OpportunityService
 from services.outbox_tasks import UPSERT_EVENT, queue_linked_task, queue_linked_task_close
-from services.quotation_service import QuotationService
+from services.quotation_service import WITHDRAWABLE, QuotationService
 
 logger = logging.getLogger("revenue.amc_renewals")
 
@@ -217,14 +218,37 @@ async def process_amc_renewals(session: AsyncSession, today: Optional[date] = No
     }
 
 
+async def find_pending_renewal_amc(
+    session: AsyncSession, org_id: uuid.UUID, opportunity_id: Optional[uuid.UUID]
+) -> Optional[Amc]:
+    """Return the expiring/active/expired AMC whose pending renewal owns `opportunity_id`."""
+    if opportunity_id is None:
+        return None
+    return (
+        await session.execute(
+            select(Amc)
+            .join(Renewal, Renewal.contract_id == Amc.amc_contract_id)
+            .where(
+                Amc.organization_id == org_id,
+                Renewal.new_opportunity_id == opportunity_id,
+                Renewal.status == "pending",
+                Amc.renewed_by_amc_id.is_(None),
+                Amc.status.in_(("active", "expiring", "expired")),
+            )
+        )
+    ).scalars().first()
+
+
 async def renew_amc(
     session: AsyncSession,
     org_id: uuid.UUID,
     amc_id: uuid.UUID,
     payload: AmcRenewRequest,
     actor_user_id: Optional[uuid.UUID] = None,
+    *,
+    existing_contract: Optional[Contract] = None,
 ) -> AmcResponse:
-    """Create the next-term AMC and its contract from an existing active/expiring/expired AMC."""
+    """Create the next-term AMC (using `existing_contract` when created from the renewal quote)."""
     old_amc = await get_amc_in_org(session, org_id, amc_id)
     if old_amc.status not in ("active", "expiring", "expired") or old_amc.renewed_by_amc_id is not None:
         raise InvalidStateTransitionError(old_amc.status, "renew")
@@ -249,7 +273,9 @@ async def renew_amc(
     new_terms = AmcPlanTerms.model_validate(plan_version.terms)
     old_terms = AmcPlanTerms.model_validate(old_amc.terms)
 
-    new_start = payload.start_date or (old_amc.end_date + timedelta(days=1))
+    new_start = payload.start_date or (
+        existing_contract.start_date if existing_contract is not None else old_amc.end_date + timedelta(days=1)
+    )
     new_end = add_months_preserving_day(new_start, new_terms.term_months) - timedelta(days=1)
 
     if payload.price is not None:
@@ -259,53 +285,58 @@ async def renew_amc(
     else:
         price_dec = _uplifted_price(old_amc, old_terms.renewal.uplift_percent)
 
-    new_contract = Contract(
-        organization_id=org_id,
-        client_id=old_amc.client_id,
-        accepted_quotation_id=None,
-        opportunity_id=None,
-        deal_id=None,
-        parent_contract_id=None,
-        contract_no=await _next_contract_no(session, org_id),
-        contract_type="amc",
-        status="pending_signature",
-        sla_tier=None,
-        start_date=new_start,
-        end_date=new_end,
-        total_value=price_dec,
-        currency=old_amc.currency,
-        version=1,
-    )
-    session.add(new_contract)
-    await session.flush()
+    if existing_contract is not None:
+        new_contract = existing_contract
+        if new_contract.end_date is None:
+            new_contract.end_date = new_end
+    else:
+        new_contract = Contract(
+            organization_id=org_id,
+            client_id=old_amc.client_id,
+            accepted_quotation_id=None,
+            opportunity_id=None,
+            deal_id=None,
+            parent_contract_id=None,
+            contract_no=await _next_contract_no(session, org_id),
+            contract_type="amc",
+            status="pending_signature",
+            sla_tier=None,
+            start_date=new_start,
+            end_date=new_end,
+            total_value=price_dec,
+            currency=old_amc.currency,
+            version=1,
+        )
+        session.add(new_contract)
+        await session.flush()
 
-    session.add(
-        ContractTerm(
-            contract_id=new_contract.id,
-            offering_id=plan.billed_as_offering_id,
-            description=f"{plan.name} (renewal of {old_amc.amc_no})",
-            quantity=1,
-            unit_price=price_dec,
-            billing_model="recurring",
-            billing_frequency=new_terms.billing_period,
+        session.add(
+            ContractTerm(
+                contract_id=new_contract.id,
+                offering_id=plan.billed_as_offering_id,
+                description=f"{plan.name} (renewal of {old_amc.amc_no})",
+                quantity=1,
+                unit_price=price_dec,
+                billing_model="recurring",
+                billing_frequency=new_terms.billing_period,
+            )
         )
-    )
-    periods_per_term = new_terms.term_months // PERIOD_MONTHS[new_terms.billing_period]
-    period_amount = round_money(price_dec / Decimal(periods_per_term), old_amc.currency)
-    session.add(
-        ContractPaymentTerm(
-            contract_id=new_contract.id,
-            seq=1,
-            trigger_type="recurring",
-            amount=period_amount,
-            billing_period=new_terms.billing_period,
-            bill_timing=new_terms.bill_timing,
-            prorate=False,
-            quotation_line_no=None,
-            fee_type="fixed",
-            due_offset_days=15,
+        periods_per_term = new_terms.term_months // PERIOD_MONTHS[new_terms.billing_period]
+        period_amount = round_money(price_dec / Decimal(periods_per_term), old_amc.currency)
+        session.add(
+            ContractPaymentTerm(
+                contract_id=new_contract.id,
+                seq=1,
+                trigger_type="recurring",
+                amount=period_amount,
+                billing_period=new_terms.billing_period,
+                bill_timing=new_terms.bill_timing,
+                prorate=False,
+                quotation_line_no=None,
+                fee_type="fixed",
+                due_offset_days=15,
+            )
         )
-    )
 
     old_amc.status = "renewed"
     old_amc.version += 1
@@ -366,6 +397,24 @@ async def renew_amc(
     ).scalars().all()
     for renewal in renewals:
         renewal.status = "won"
+        if existing_contract is None and renewal.new_opportunity_id is not None:
+            open_quotes = (
+                await session.execute(
+                    select(Quotation).where(
+                        Quotation.opportunity_id == renewal.new_opportunity_id,
+                        Quotation.status.in_(WITHDRAWABLE),
+                    )
+                )
+            ).scalars().all()
+            for open_quote in open_quotes:
+                await QuotationService.withdraw_quotation(
+                    session,
+                    open_quote.id,
+                    org_id,
+                    QuotationWithdrawal(reason="other", note=f"Renewed directly as {new_amc.amc_no}"),
+                    if_match=str(open_quote.version),
+                    actor_user_id=actor_user_id,
+                )
 
     queue_linked_task_close(
         session,

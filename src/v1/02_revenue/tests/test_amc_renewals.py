@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from models.amc import Amc
+from models.contract import Contract
 from models.outbox import Outbox
 from models.quotation import Quotation, QuotationItem
 from models.renewal import Renewal
@@ -18,7 +19,7 @@ from tests.test_amc_onboarding import _make_accepted_quote, _setup_catalog
 from tests.test_amc_plans import _base_terms
 from tests.test_amcs import _onboard_with_amc
 from tests.test_finance_flow import TODAY
-from tests.test_sales_flow import BASE
+from tests.test_sales_flow import BASE, _act
 
 
 @pytest.mark.asyncio
@@ -256,3 +257,95 @@ async def test_post_amc_renew_creates_linked_amc_copies_items_and_wins_renewal(
     assert ov["plan"]["id"] == other_plan.json()["id"]
     assert ov["start_date"] == custom_start.isoformat()
     assert float(ov["price"]["amount"]) == 25000.0
+
+
+@pytest.mark.asyncio
+async def test_accepting_renewal_quotation_onboards_as_amc_renewal_with_one_contract(
+    async_client, db_session, fake_documents
+):
+    cat, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    old_id = uuid.UUID(amc_sum["id"])
+    old_amc = await db_session.get(Amc, old_id)
+    assert old_amc is not None
+    terms = dict(old_amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 10, "make_quotation": True}
+    old_amc.terms = terms
+    await db_session.commit()
+
+    await process_amc_renewals(db_session, today=old_amc.end_date - timedelta(days=5))
+    await db_session.commit()
+
+    old_detail = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()
+    quote_id = old_detail["renewal_quotation_id"]
+    assert quote_id is not None
+
+    q_res = await async_client.get(f"{BASE}/quotations/{quote_id}")
+    quote = q_res.json()
+    for action in ("submit", "send", "accept"):
+        quote = (await _act(async_client, quote, action)).json()
+
+    contracts_before = len((await db_session.execute(select(Contract))).scalars().all())
+    next_start = old_amc.end_date + timedelta(days=1)
+    created = await async_client.post(
+        f"{BASE}/contracts",
+        json={
+            "quotation_id": quote["id"],
+            "contract_type": "project",
+            "start_date": next_start.isoformat(),
+        },
+    )
+    assert created.status_code == 201, created.text
+    contract = created.json()
+    assert contract["contract_type"] == "amc"
+    assert contract["amc_of"] is not None
+
+    contracts_after = len((await db_session.execute(select(Contract))).scalars().all())
+    assert contracts_after == contracts_before + 1
+
+    new_amc_id = contract["amc_of"]["amc_id"]
+    new_amc = (await async_client.get(f"{BASE}/amcs/{new_amc_id}")).json()
+    assert new_amc["previous_amc_id"] == str(old_id)
+    assert new_amc["amc_contract_id"] == contract["id"]
+
+    old_after = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()
+    assert old_after["status"] == "renewed"
+    assert old_after["renewed_by_amc_id"] == new_amc_id
+
+    ren = (
+        await db_session.execute(select(Renewal).where(Renewal.contract_id == old_amc.amc_contract_id))
+    ).scalars().one()
+    assert ren.status == "won"
+
+    # Direct renew endpoint cannot create a duplicate renewal once onboarded.
+    second = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert second.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_direct_renew_withdraws_open_renewal_quotation_and_makes_one_contract(
+    async_client, db_session, fake_documents
+):
+    cat, sale, amc_sum = await _onboard_with_amc(async_client, db_session, fake_documents, start=TODAY)
+    old_id = uuid.UUID(amc_sum["id"])
+    old_amc = await db_session.get(Amc, old_id)
+    assert old_amc is not None
+    terms = dict(old_amc.terms)
+    terms["renewal"] = {"reminder_days": 30, "uplift_percent": 10, "make_quotation": True}
+    old_amc.terms = terms
+    await db_session.commit()
+
+    await process_amc_renewals(db_session, today=old_amc.end_date - timedelta(days=5))
+    await db_session.commit()
+
+    quote_id = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()["renewal_quotation_id"]
+    assert quote_id is not None
+
+    contracts_before = len((await db_session.execute(select(Contract))).scalars().all())
+    renewed = await async_client.post(f"{BASE}/amcs/{old_id}/renew", json={})
+    assert renewed.status_code == 201, renewed.text
+    assert len((await db_session.execute(select(Contract))).scalars().all()) == contracts_before + 1
+
+    quote_after = await db_session.get(Quotation, uuid.UUID(quote_id))
+    assert quote_after is not None and quote_after.status == "withdrawn"
+    old_after = (await async_client.get(f"{BASE}/amcs/{old_id}")).json()
+    assert old_after["renewal_quotation_id"] is None
