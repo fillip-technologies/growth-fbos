@@ -64,6 +64,7 @@ class FakeIdentity:
         self.any_login_is_an_employee = True
         self.timezones: dict[uuid.UUID, str] = {}  # organization id -> IANA zone; none known: the default
         self.units_by_code: dict[str, IdentityOrgUnit] = {}
+        self.units: dict[uuid.UUID, IdentityOrgUnit] = {}
         self.taken_emails: set[str] = set()
         self.provisioned_users: list[dict] = []
         self.provision_limit: Optional[int] = None  # logins Identity will still make (the user quota)
@@ -123,10 +124,26 @@ class FakeIdentity:
     async def organization_timezones(self) -> dict[uuid.UUID, str]:
         return dict(self.timezones)
 
-    def add_unit(self, code: str, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None) -> uuid.UUID:
-        unit = IdentityOrgUnit(id=unit_id or uuid.uuid4(), code=code, name=name, status=status)
+    def add_unit(
+        self,
+        code: str,
+        name: str,
+        status: str = "active",
+        unit_id: Optional[uuid.UUID] = None,
+        parent_id: Optional[uuid.UUID] = None,
+    ) -> uuid.UUID:
+        uid = unit_id or uuid.uuid4()
+        parent_path = self.units[parent_id].path if parent_id and parent_id in self.units else "/"
+        path = f"{parent_path}{uid}/"
+        unit = IdentityOrgUnit(id=uid, code=code, name=name, status=status, path=path)
         self.units_by_code[code.lower()] = unit
+        self.units[uid] = unit
         return unit.id
+
+    async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict[uuid.UUID, IdentityOrgUnit]:
+        if self.down:
+            return {}
+        return {uid: self.units[uid] for uid in unit_ids if uid in self.units}
 
     async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
         if self.down:

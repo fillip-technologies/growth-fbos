@@ -333,3 +333,70 @@ class TrainingNeedResponse(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+# --- Person training record & summary (TS3) -----------------------------------
+
+
+class WorkerTrainingEnrollment(EnrollmentResponse):
+    skill_codes: list[str] = Field(default_factory=list)
+    validity_months: Optional[int] = None
+    certificate_expired: bool = False
+    certificate_expires_soon: bool = False
+
+
+class WorkerTrainingRecord(BaseModel):
+    worker: WorkerMiniRef
+    hours_completed_this_year: float
+    hours_completed_all_time: float
+    enrollments: list[WorkerTrainingEnrollment]
+    open_needs: list[TrainingNeedResponse]
+
+
+class TrainingUnitSummary(BaseModel):
+    unit_id: Optional[uuid.UUID] = None
+    people_trained: int
+    hours: float
+    completed: int
+    failed: int
+    no_show: int
+    completion_rate: Optional[float] = None
+    open_needs_by_priority: dict[str, int]
+
+
+class TrainingCategorySummary(BaseModel):
+    category: str
+    people_trained: int
+    hours: float
+    completed: int
+    failed: int
+    no_show: int
+    completion_rate: Optional[float] = None
+
+
+class ExpiringCertificateItem(BaseModel):
+    enrollment_id: uuid.UUID
+    worker_id: uuid.UUID
+    worker: WorkerMiniRef
+    unit_id: Optional[uuid.UUID] = None
+    course_id: uuid.UUID
+    course_code: str
+    course_title: str
+    certificate_number: Optional[str] = None
+    certificate_issued_on: Optional[date] = None
+    certificate_expires_on: date
+    certificate_document_id: Optional[uuid.UUID] = None
+    expired: bool
+    expires_soon: bool
+    days_until_expiry: int
+
+
+class TrainingSummaryResponse(BaseModel):
+    from_date: date
+    to_date: date
+    unit_id: Optional[uuid.UUID] = None
+    include_sub_units: bool
+    overall: TrainingUnitSummary
+    units: list[TrainingUnitSummary]
+    by_category: list[TrainingCategorySummary]
+    certificates: list[ExpiringCertificateItem]

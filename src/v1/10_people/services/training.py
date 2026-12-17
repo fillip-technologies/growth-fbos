@@ -8,15 +8,17 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 import permissions
 from exceptions import (
     ConflictError,
     PeopleServiceError,
     PermissionDeniedError,
+    UnitsUnavailableError,
     ValidationFailedError,
     WorkerNotFoundError,
 )
@@ -35,6 +37,7 @@ from models.training import (
     NEED_DROPPED,
     NEED_OPEN,
     NEED_PLANNED,
+    NEED_PRIORITIES,
     SESSION_CANCELLED,
     SESSION_COMPLETED,
     SESSION_IN_PROGRESS,
@@ -57,19 +60,25 @@ from schemas.training import (
     EnrollmentCreate,
     EnrollmentFeedback,
     EnrollmentResponse,
+    ExpiringCertificateItem,
     SessionCreate,
     SessionResponse,
     SessionUpdate,
+    TrainingCategorySummary,
     TrainingNeedCreate,
     TrainingNeedResponse,
     TrainingNeedUpdate,
+    TrainingSummaryResponse,
+    TrainingUnitSummary,
     WorkerMiniRef,
+    WorkerTrainingEnrollment,
+    WorkerTrainingRecord,
 )
 from services.access_scope import load_worker, refuse_self_decision, worker_scope
 from services.appraisals import sees_all as appraisal_sees_all
 from services.appraisals import takes_part as appraisal_takes_part
 from services.documents_client import DocumentsClient, FileLink
-from services.identity_client import Actor
+from services.identity_client import Actor, IdentityClient
 from services.management_client import ManagementClient
 from services.pagination import _after_cursor, paginate
 
@@ -1428,3 +1437,336 @@ async def update_need(
     await session.refresh(need)
     course = await _load_course(session, actor.organization_id, need.course_id) if need.course_id else None
     return _need_response(need, worker, course)
+
+
+# --- Worker training record & summary (TS3) -----------------------------------
+
+CERT_EXPIRING_SOON_DAYS = 60
+MAX_SUMMARY_DAYS = 366
+TOP_EXPIRING_CERTS = 50
+
+
+def _cert_expiry_state(expires_on: Optional[date], today: date) -> tuple[bool, bool]:
+    if expires_on is None:
+        return False, False
+    if expires_on < today:
+        return True, False
+    if (expires_on - today).days <= CERT_EXPIRING_SOON_DAYS:
+        return False, True
+    return False, False
+
+
+async def get_worker_training(
+    session: AsyncSession, actor: Actor, worker_id: uuid.UUID, *, today: Optional[date] = None
+) -> WorkerTrainingRecord:
+    """One employee's full training history, certificates (with 60-day expiry state), open needs, and hours."""
+    today = today or datetime.now(timezone.utc).date()
+    worker = await load_worker(session, actor.organization_id, worker_id)
+    caller_worker = await _caller_worker(session, actor)
+    if not _can_see_worker_records(actor, caller_worker, worker):
+        raise WorkerNotFoundError("Worker not found")
+
+    rows = (
+        await session.execute(
+            select(TrainingEnrollment, TrainingSession, TrainingCourse)
+            .join(TrainingSession, TrainingSession.id == TrainingEnrollment.session_id)
+            .join(TrainingCourse, TrainingCourse.id == TrainingSession.course_id)
+            .where(
+                TrainingEnrollment.organization_id == actor.organization_id,
+                TrainingEnrollment.worker_id == worker.id,
+            )
+            .order_by(TrainingSession.starts_at.desc(), TrainingEnrollment.created_at.desc())
+        )
+    ).all()
+
+    enrollments: list[WorkerTrainingEnrollment] = []
+    hours_all = Decimal(0)
+    hours_year = Decimal(0)
+    for enr, sess, course in rows:
+        expired, expires_soon = (
+            _cert_expiry_state(enr.certificate_expires_on, today)
+            if enr.status == ENROLL_COMPLETED
+            else (False, False)
+        )
+        base = _enrollment_response(enr, sess, course, worker)
+        enrollments.append(
+            WorkerTrainingEnrollment(
+                **base.model_dump(),
+                skill_codes=list(course.skill_codes or []),
+                validity_months=course.validity_months,
+                certificate_expired=expired,
+                certificate_expires_soon=expires_soon,
+            )
+        )
+        if enr.status == ENROLL_COMPLETED:
+            hours_all += Decimal(course.duration_hours)
+            completed_dt = _as_utc(enr.completed_at or sess.ends_at)
+            if completed_dt.year == today.year:
+                hours_year += Decimal(course.duration_hours)
+
+    needs = (
+        await session.execute(
+            select(TrainingNeed)
+            .where(
+                TrainingNeed.organization_id == actor.organization_id,
+                TrainingNeed.worker_id == worker.id,
+                TrainingNeed.status.in_((NEED_OPEN, NEED_PLANNED)),
+            )
+            .order_by(TrainingNeed.created_at.desc())
+        )
+    ).scalars().all()
+    courses_for_needs = await _courses_by_id(session, [n.course_id for n in needs if n.course_id is not None])
+    open_needs = [
+        _need_response(n, worker, courses_for_needs.get(n.course_id) if n.course_id else None)
+        for n in needs
+    ]
+
+    return WorkerTrainingRecord(
+        worker=_worker_ref(worker),
+        hours_completed_this_year=round(float(hours_year), 2),
+        hours_completed_all_time=round(float(hours_all), 2),
+        enrollments=enrollments,
+        open_needs=open_needs,
+    )
+
+
+async def _resolve_summary_unit_filter(
+    session: AsyncSession,
+    actor: Actor,
+    identity: IdentityClient,
+    unit_id: Optional[uuid.UUID],
+    include_sub_units: bool,
+) -> Optional[set[uuid.UUID]]:
+    scope = worker_scope(actor, permissions.TRAINING_MANAGE)
+    if unit_id is None:
+        return None if scope.everyone else set(scope.unit_ids)
+
+    if not include_sub_units:
+        allowed = {unit_id}
+    else:
+        worker_units = (
+            await session.execute(
+                select(Worker.unit_id).where(
+                    Worker.organization_id == actor.organization_id, Worker.unit_id.is_not(None)
+                ).distinct()
+            )
+        ).scalars().all()
+        enr_units = (
+            await session.execute(
+                select(TrainingEnrollment.unit_id).where(
+                    TrainingEnrollment.organization_id == actor.organization_id,
+                    TrainingEnrollment.unit_id.is_not(None),
+                ).distinct()
+            )
+        ).scalars().all()
+        known_ids = list({unit_id, *worker_units, *enr_units})
+        org_units = await identity.org_units(actor.organization_id, known_ids)
+        target = org_units.get(unit_id)
+        if target is None:
+            # The client leaves out what Identity could not answer: nothing back means it is unreachable.
+            if not org_units:
+                raise UnitsUnavailableError()
+            raise ValidationFailedError("unit_id", "Unknown unit")
+        if target.path:
+            allowed = {uid for uid, u in org_units.items() if u.path and u.path.startswith(target.path)} | {unit_id}
+        else:
+            allowed = {unit_id}
+
+    if not scope.everyone:
+        allowed &= set(scope.unit_ids)
+    return allowed
+
+
+def _unit_summary_row(
+    unit_id: Optional[uuid.UUID],
+    enrollment_rows: list[tuple[TrainingEnrollment, TrainingCourse, Optional[uuid.UUID]]],
+    need_rows: list[tuple[TrainingNeed, Optional[uuid.UUID]]],
+) -> TrainingUnitSummary:
+    trained_workers: set[uuid.UUID] = set()
+    hours = Decimal(0)
+    completed = failed = no_show = 0
+    for enr, course, _ in enrollment_rows:
+        if enr.status == ENROLL_COMPLETED:
+            completed += 1
+            trained_workers.add(enr.worker_id)
+            hours += Decimal(course.duration_hours)
+        elif enr.status == ENROLL_FAILED:
+            failed += 1
+        elif enr.status == ENROLL_NO_SHOW:
+            no_show += 1
+    denom = completed + failed + no_show
+    needs_by_prio = {p: 0 for p in NEED_PRIORITIES}
+    for need, _ in need_rows:
+        if need.priority in needs_by_prio:
+            needs_by_prio[need.priority] += 1
+    return TrainingUnitSummary(
+        unit_id=unit_id,
+        people_trained=len(trained_workers),
+        hours=round(float(hours), 2),
+        completed=completed,
+        failed=failed,
+        no_show=no_show,
+        completion_rate=round(completed / denom, 4) if denom > 0 else None,
+        open_needs_by_priority=needs_by_prio,
+    )
+
+
+async def get_training_summary(
+    session: AsyncSession,
+    actor: Actor,
+    identity: IdentityClient,
+    from_date: date,
+    to_date: date,
+    *,
+    unit_id: Optional[uuid.UUID] = None,
+    include_sub_units: bool = False,
+    today: Optional[date] = None,
+) -> TrainingSummaryResponse:
+    if to_date < from_date:
+        raise ValidationFailedError("to", "must be on or after 'from'")
+    if (to_date - from_date).days > MAX_SUMMARY_DAYS:
+        raise ValidationFailedError("from", f"the period may cover at most {MAX_SUMMARY_DAYS} days")
+
+    today = today or datetime.now(timezone.utc).date()
+    allowed_units = await _resolve_summary_unit_filter(session, actor, identity, unit_id, include_sub_units)
+
+    from_dt = datetime.combine(from_date, time.min, tzinfo=timezone.utc)
+    to_dt_excl = datetime.combine(to_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    effective_unit = func.coalesce(TrainingEnrollment.unit_id, Worker.unit_id)
+
+    enr_query = (
+        select(TrainingEnrollment, TrainingCourse, effective_unit)
+        .join(TrainingSession, TrainingSession.id == TrainingEnrollment.session_id)
+        .join(TrainingCourse, TrainingCourse.id == TrainingSession.course_id)
+        .join(Worker, Worker.id == TrainingEnrollment.worker_id)
+        .where(
+            TrainingEnrollment.organization_id == actor.organization_id,
+            TrainingSession.starts_at >= from_dt,
+            TrainingSession.starts_at < to_dt_excl,
+            TrainingEnrollment.status.in_((ENROLL_COMPLETED, ENROLL_FAILED, ENROLL_NO_SHOW)),
+        )
+    )
+    need_query = (
+        select(TrainingNeed, Worker.unit_id)
+        .join(Worker, Worker.id == TrainingNeed.worker_id)
+        .where(
+            TrainingNeed.organization_id == actor.organization_id,
+            TrainingNeed.status == NEED_OPEN,
+        )
+    )
+    cert_cutoff = today + timedelta(days=CERT_EXPIRING_SOON_DAYS)
+    # A certificate renewed by a later completion of the same course is no longer due.
+    renewal = aliased(TrainingEnrollment)
+    renewal_session = aliased(TrainingSession)
+    renewed = (
+        select(renewal.id)
+        .join(renewal_session, renewal_session.id == renewal.session_id)
+        .where(
+            renewal.organization_id == TrainingEnrollment.organization_id,
+            renewal.worker_id == TrainingEnrollment.worker_id,
+            renewal.status == ENROLL_COMPLETED,
+            renewal.id != TrainingEnrollment.id,
+            renewal_session.course_id == TrainingSession.course_id,
+            renewal.completed_at > TrainingEnrollment.completed_at,
+        )
+        .exists()
+    )
+    cert_query = (
+        select(TrainingEnrollment, TrainingCourse, Worker, effective_unit)
+        .join(TrainingSession, TrainingSession.id == TrainingEnrollment.session_id)
+        .join(TrainingCourse, TrainingCourse.id == TrainingSession.course_id)
+        .join(Worker, Worker.id == TrainingEnrollment.worker_id)
+        .where(
+            TrainingEnrollment.organization_id == actor.organization_id,
+            TrainingEnrollment.status == ENROLL_COMPLETED,
+            TrainingEnrollment.certificate_expires_on.is_not(None),
+            TrainingEnrollment.certificate_expires_on <= cert_cutoff,
+            Worker.status != "exited",
+            ~renewed,
+        )
+        .order_by(TrainingEnrollment.certificate_expires_on.asc(), TrainingEnrollment.id.asc())
+        .limit(TOP_EXPIRING_CERTS)
+    )
+
+    if allowed_units is not None:
+        if not allowed_units:
+            enr_query = enr_query.where(false())
+            need_query = need_query.where(false())
+            cert_query = cert_query.where(false())
+        else:
+            enr_query = enr_query.where(effective_unit.in_(allowed_units))
+            need_query = need_query.where(Worker.unit_id.in_(allowed_units))
+            cert_query = cert_query.where(effective_unit.in_(allowed_units))
+
+    enr_rows = list((await session.execute(enr_query)).all())
+    need_rows = list((await session.execute(need_query)).all())
+    cert_rows = list((await session.execute(cert_query)).all())
+
+    by_unit_enr: dict[Optional[uuid.UUID], list] = {}
+    by_cat_enr: dict[str, list] = {}
+    for row in enr_rows:
+        enr, course, eff_uid = row
+        by_unit_enr.setdefault(eff_uid, []).append(row)
+        by_cat_enr.setdefault(course.category, []).append(row)
+
+    by_unit_needs: dict[Optional[uuid.UUID], list] = {}
+    for row in need_rows:
+        _, w_uid = row
+        by_unit_needs.setdefault(w_uid, []).append(row)
+
+    all_unit_keys = sorted(set(by_unit_enr) | set(by_unit_needs), key=lambda u: (u is None, str(u)))
+    units = [
+        _unit_summary_row(uid, by_unit_enr.get(uid, []), by_unit_needs.get(uid, []))
+        for uid in all_unit_keys
+    ]
+
+    by_category: list[TrainingCategorySummary] = []
+    for cat in sorted(by_cat_enr):
+        cat_summary = _unit_summary_row(None, by_cat_enr[cat], [])
+        by_category.append(
+            TrainingCategorySummary(
+                category=cat,
+                people_trained=cat_summary.people_trained,
+                hours=cat_summary.hours,
+                completed=cat_summary.completed,
+                failed=cat_summary.failed,
+                no_show=cat_summary.no_show,
+                completion_rate=cat_summary.completion_rate,
+            )
+        )
+
+    certificates: list[ExpiringCertificateItem] = []
+    for enr, course, worker, eff_uid in cert_rows:
+        expires_on = enr.certificate_expires_on
+        if expires_on is None:
+            continue
+        expired, expires_soon = _cert_expiry_state(expires_on, today)
+        certificates.append(
+            ExpiringCertificateItem(
+                enrollment_id=enr.id,
+                worker_id=worker.id,
+                worker=_worker_ref(worker),
+                unit_id=eff_uid,
+                course_id=course.id,
+                course_code=course.code,
+                course_title=course.title,
+                certificate_number=enr.certificate_number,
+                certificate_issued_on=enr.certificate_issued_on,
+                certificate_expires_on=expires_on,
+                certificate_document_id=enr.certificate_document_id,
+                expired=expired,
+                expires_soon=expires_soon,
+                days_until_expiry=(expires_on - today).days,
+            )
+        )
+
+    return TrainingSummaryResponse(
+        from_date=from_date,
+        to_date=to_date,
+        unit_id=unit_id,
+        include_sub_units=include_sub_units,
+        overall=_unit_summary_row(None, enr_rows, need_rows),
+        units=units,
+        by_category=by_category,
+        certificates=certificates,
+    )

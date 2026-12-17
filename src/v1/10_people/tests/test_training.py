@@ -126,13 +126,17 @@ async def make_session(client, course_id: str, **overrides) -> dict:
 # --- Guards -------------------------------------------------------------------
 
 
+def _is_training_route(path: str) -> bool:
+    return "/training-" in path or "/training/" in path or path.endswith("/training")
+
+
 async def test_every_training_route_is_guarded():
     training_routes = [
         ctx
         for ctx in iter_route_contexts(app.routes)
-        if isinstance(ctx.original_route, APIRoute) and "/training-" in ctx.path
+        if isinstance(ctx.original_route, APIRoute) and _is_training_route(ctx.path)
     ]
-    assert len(training_routes) >= 20
+    assert len(training_routes) >= 24
     for route in training_routes:
         names = [getattr(dep.dependency, "__name__", "") for dep in route.original_route.dependencies]
         assert any(name.startswith("require_people_training_") for name in names), f"Unguarded route: {route.path}"
@@ -164,6 +168,8 @@ SOME_ID = uuid.uuid4()
         ("post", "/v1/training-needs", {"topic": "SQL"}),
         ("get", "/v1/training-needs", None),
         ("patch", f"/v1/training-needs/{SOME_ID}", {"note": "x"}),
+        ("get", f"/v1/workers/{SOME_ID}/training", None),
+        ("get", "/v1/training/summary?from=2026-01-01&to=2026-12-31", None),
     ],
 )
 async def test_routes_reject_caller_without_training_permission(async_client, method, path, body):
@@ -647,6 +653,227 @@ async def test_training_needs_permissions_and_appraisal_stages(async_client, ide
     assert (await async_client.patch(f"/v1/training-needs/{self_need.json()['id']}", json={"priority": "low"})).status_code == 409
 
 
+# --- TS3: Worker training record & summary ------------------------------------
+
+
+async def test_worker_training_record_visibility_hours_and_60_day_edges(async_client):
+    as_admin()
+    mgr_id = await make_worker(async_client, "mgr.rec@co.com", user_id=MANAGER_USER, unit_id=UNIT_A)
+    emp_id = await make_worker(async_client, "emp.rec@co.com", user_id=EMPLOYEE_USER, manager_id=mgr_id, unit_id=UNIT_A)
+    await make_worker(async_client, "peer.rec@co.com", user_id=PEER_USER, unit_id=UNIT_A)
+
+    as_hr()
+    today = datetime.now(timezone.utc).date()
+    c_old = await make_course(async_client, code="OLD-1", duration_hours=4.0, validity_months=None)
+    c_exp = await make_course(async_client, code="EXP-1", duration_hours=2.5, validity_months=12)
+    c_edge60 = await make_course(async_client, code="EDGE60-1", duration_hours=1.5, validity_months=12)
+    c_edge61 = await make_course(async_client, code="EDGE61-1", duration_hours=3.0, validity_months=12)
+
+    s_old = await make_session(
+        async_client,
+        c_old["id"],
+        starts_at=datetime(today.year - 1, 5, 1, 9, 0, tzinfo=timezone.utc).isoformat(),
+        ends_at=datetime(today.year - 1, 5, 1, 13, 0, tzinfo=timezone.utc).isoformat(),
+    )
+    started = datetime.now(timezone.utc) - timedelta(hours=1)
+    window = {"starts_at": started.isoformat(), "ends_at": (started + timedelta(hours=3)).isoformat()}
+    s_exp = await make_session(async_client, c_exp["id"], **window)
+    s_60 = await make_session(async_client, c_edge60["id"], **window)
+    s_61 = await make_session(async_client, c_edge61["id"], **window)
+
+    async def complete_for(sess_id: str, *, completed_at: datetime, expires_on: date | None):
+        enr = (await async_client.post(f"/v1/training-sessions/{sess_id}/enrollments", json={"worker_id": emp_id})).json()
+        att = await async_client.patch(
+            f"/v1/training-sessions/{sess_id}/attendance",
+            json=[{"enrollment_id": enr["id"], "status": "attended"}],
+        )
+        assert att.status_code == 200, att.text
+        body = {"result": "completed", "completed_at": completed_at.isoformat()}
+        if expires_on is not None:
+            body["certificate_issued_on"] = (expires_on - timedelta(days=10)).isoformat()
+            body["certificate_expires_on"] = expires_on.isoformat()
+        res = await async_client.post(f"/v1/training-enrollments/{enr['id']}/completion", json=body)
+        assert res.status_code == 200, res.text
+
+    now = datetime.now(timezone.utc)
+    await complete_for(s_old["id"], completed_at=datetime(today.year - 1, 5, 1, 13, 0, tzinfo=timezone.utc), expires_on=None)
+    await complete_for(s_exp["id"], completed_at=now, expires_on=today - timedelta(days=1))
+    await complete_for(s_60["id"], completed_at=now, expires_on=today + timedelta(days=60))
+    await complete_for(s_61["id"], completed_at=now, expires_on=today + timedelta(days=61))
+
+    # Open need appears; dropped need does not
+    await async_client.post("/v1/training-needs", json={"worker_id": emp_id, "topic": "Open Topic", "priority": "high"})
+    drop_need = (await async_client.post("/v1/training-needs", json={"worker_id": emp_id, "topic": "Dropped"})).json()
+    await async_client.patch(f"/v1/training-needs/{drop_need['id']}", json={"status": "dropped", "closed_note": "No longer needed"})
+
+    # Visibility: own, manager, HR allowed; peer gets 404; another company's worker gets 404
+    as_member(PEER_USER)
+    assert (await async_client.get(f"/v1/workers/{emp_id}/training")).status_code == 404
+    as_hr(org_id=OTHER_ORG_ID)
+    assert (await async_client.get(f"/v1/workers/{emp_id}/training")).status_code == 404
+
+    for switch in (lambda: as_member(EMPLOYEE_USER), lambda: as_member(MANAGER_USER), as_hr):
+        switch()
+        rec_res = await async_client.get(f"/v1/workers/{emp_id}/training")
+        assert rec_res.status_code == 200, rec_res.text
+        rec = rec_res.json()
+        assert rec["hours_completed_this_year"] == 7.0  # 2.5 + 1.5 + 3.0
+        assert rec["hours_completed_all_time"] == 11.0  # + 4.0 from last year
+        assert [n["topic"] for n in rec["open_needs"]] == ["Open Topic"]
+
+        by_code = {e["course_code"]: e for e in rec["enrollments"]}
+        assert by_code["EXP-1"]["certificate_expired"] is True
+        assert by_code["EXP-1"]["certificate_expires_soon"] is False
+        assert by_code["EDGE60-1"]["certificate_expired"] is False
+        assert by_code["EDGE60-1"]["certificate_expires_soon"] is True
+        assert by_code["EDGE61-1"]["certificate_expired"] is False
+        assert by_code["EDGE61-1"]["certificate_expires_soon"] is False
+
+
+async def test_training_summary_metrics_sub_units_date_limit_and_expiring_certs(async_client, identity):
+    dept_id = identity.add_unit("ENG", "Engineering")
+    team_id = identity.add_unit("CORE", "Core", parent_id=dept_id)
+    other_id = identity.add_unit("SLS", "Sales")
+
+    as_admin()
+    w_dept = await make_worker(async_client, "dept.emp@co.com", unit_id=dept_id)
+    w_team = await make_worker(async_client, "team.emp@co.com", unit_id=team_id)
+    w_other = await make_worker(async_client, "sales.emp@co.com", unit_id=other_id)
+
+    as_hr()
+    sec = await make_course(async_client, code="SUM-SEC", category="security", duration_hours=3.0)
+    tech = await make_course(async_client, code="SUM-TECH", category="technical", duration_hours=5.0)
+
+    today = datetime.now(timezone.utc).date()
+    s_sec = await make_session(
+        async_client,
+        sec["id"],
+        starts_at=datetime.combine(today - timedelta(days=5), datetime.min.time(), tzinfo=timezone.utc).isoformat(),
+        ends_at=datetime.combine(today - timedelta(days=5), datetime.max.time(), tzinfo=timezone.utc).isoformat(),
+    )
+    s_tech = await make_session(
+        async_client,
+        tech["id"],
+        starts_at=datetime.combine(today - timedelta(days=3), datetime.min.time(), tzinfo=timezone.utc).isoformat(),
+        ends_at=datetime.combine(today - timedelta(days=3), datetime.max.time(), tzinfo=timezone.utc).isoformat(),
+    )
+
+    # w_dept completes BOTH sec and tech (still counts as 1 person trained in dept, 8.0 hours)
+    # w_team completes sec (expires in 10 days) and fails tech
+    # w_other is no_show in sec
+    e1 = (await async_client.post(f"/v1/training-sessions/{s_sec['id']}/enrollments", json={"worker_id": w_dept})).json()
+    e2 = (await async_client.post(f"/v1/training-sessions/{s_sec['id']}/enrollments", json={"worker_id": w_team})).json()
+    e3 = (await async_client.post(f"/v1/training-sessions/{s_sec['id']}/enrollments", json={"worker_id": w_other})).json()
+    await async_client.patch(
+        f"/v1/training-sessions/{s_sec['id']}/attendance",
+        json=[
+            {"enrollment_id": e1["id"], "status": "attended"},
+            {"enrollment_id": e2["id"], "status": "attended"},
+            {"enrollment_id": e3["id"], "status": "no_show"},
+        ],
+    )
+    await async_client.post(
+        f"/v1/training-enrollments/{e1['id']}/completion",
+        json={
+            "result": "completed",
+            "certificate_issued_on": (today - timedelta(days=30)).isoformat(),
+            "certificate_expires_on": (today + timedelta(days=90)).isoformat(),  # > 60 days: excluded from expiring list
+        },
+    )
+    await async_client.post(
+        f"/v1/training-enrollments/{e2['id']}/completion",
+        json={
+            "result": "completed",
+            "certificate_issued_on": (today - timedelta(days=30)).isoformat(),
+            "certificate_expires_on": (today + timedelta(days=10)).isoformat(),
+        },
+    )
+
+    e4 = (await async_client.post(f"/v1/training-sessions/{s_tech['id']}/enrollments", json={"worker_id": w_dept})).json()
+    e5 = (await async_client.post(f"/v1/training-sessions/{s_tech['id']}/enrollments", json={"worker_id": w_team})).json()
+    await async_client.patch(
+        f"/v1/training-sessions/{s_tech['id']}/attendance",
+        json=[
+            {"enrollment_id": e4["id"], "status": "attended"},
+            {"enrollment_id": e5["id"], "status": "attended"},
+        ],
+    )
+    await async_client.post(
+        f"/v1/training-enrollments/{e4['id']}/completion",
+        json={
+            "result": "completed",
+            "certificate_issued_on": (today - timedelta(days=30)).isoformat(),
+            "certificate_expires_on": (today - timedelta(days=2)).isoformat(),  # already expired: first in list
+        },
+    )
+    await async_client.post(f"/v1/training-enrollments/{e5['id']}/completion", json={"result": "failed"})
+
+    # Open needs in dept & team
+    await async_client.post("/v1/training-needs", json={"worker_id": w_dept, "topic": "Need A", "priority": "high"})
+    await async_client.post("/v1/training-needs", json={"worker_id": w_team, "topic": "Need B", "priority": "medium"})
+
+    # Date range guard (> 366 days -> 422; == 366 days -> 200)
+    too_long = await async_client.get(
+        "/v1/training/summary",
+        params={"from": "2026-01-01", "to": (date(2026, 1, 1) + timedelta(days=367)).isoformat()},
+    )
+    assert too_long.status_code == 422
+    exact_max = await async_client.get(
+        "/v1/training/summary",
+        params={"from": "2026-01-01", "to": (date(2026, 1, 1) + timedelta(days=366)).isoformat()},
+    )
+    assert exact_max.status_code == 200
+
+    # Member cannot access summary
+    as_member(EMPLOYEE_USER)
+    assert (await async_client.get("/v1/training/summary", params={"from": "2026-01-01", "to": "2026-12-31"})).status_code == 403
+
+    as_hr()
+    win_from = (today - timedelta(days=10)).isoformat()
+    win_to = today.isoformat()
+
+    # Org-wide summary
+    org_sum = (await async_client.get("/v1/training/summary", params={"from": win_from, "to": win_to})).json()
+    assert org_sum["overall"]["people_trained"] == 2
+    assert org_sum["overall"]["hours"] == 11.0  # 3 + 5 + 3
+    assert org_sum["overall"]["completed"] == 3
+    assert org_sum["overall"]["failed"] == 1
+    assert org_sum["overall"]["no_show"] == 1
+    assert org_sum["overall"]["completion_rate"] == 0.6
+    assert org_sum["overall"]["open_needs_by_priority"] == {"high": 1, "medium": 1, "low": 0}
+    assert {c["category"]: c["hours"] for c in org_sum["by_category"]} == {"security": 6.0, "technical": 5.0}
+    # Expiring certs sorted soonest first (expired -2 days, then +10 days; +90 days excluded)
+    assert [c["enrollment_id"] for c in org_sum["certificates"]] == [e4["id"], e2["id"]]
+    assert org_sum["certificates"][0]["expired"] is True
+    assert org_sum["certificates"][1]["expires_soon"] is True
+
+    # Unit filter without sub-units: only dept_id
+    dept_only = (
+        await async_client.get(
+            "/v1/training/summary",
+            params={"from": win_from, "to": win_to, "unit_id": str(dept_id), "include_sub_units": "false"},
+        )
+    ).json()
+    assert dept_only["overall"]["people_trained"] == 1
+    assert dept_only["overall"]["hours"] == 8.0
+    assert dept_only["overall"]["open_needs_by_priority"] == {"high": 1, "medium": 0, "low": 0}
+    assert [c["enrollment_id"] for c in dept_only["certificates"]] == [e4["id"]]
+
+    # Unit filter with sub-units: dept_id + team_id, excludes other_id
+    with_subs = (
+        await async_client.get(
+            "/v1/training/summary",
+            params={"from": win_from, "to": win_to, "unit_id": str(dept_id), "include_sub_units": "true"},
+        )
+    ).json()
+    assert with_subs["overall"]["people_trained"] == 2
+    assert with_subs["overall"]["hours"] == 11.0
+    assert with_subs["overall"]["no_show"] == 0  # other_id excluded
+    assert with_subs["overall"]["completion_rate"] == 0.75  # 3 / (3 + 1 + 0)
+    assert with_subs["overall"]["open_needs_by_priority"] == {"high": 1, "medium": 1, "low": 0}
+    assert [c["enrollment_id"] for c in with_subs["certificates"]] == [e4["id"], e2["id"]]
+
+
 # --- Review fixes (2026-12-17) ---------------------------------------------------
 
 
@@ -774,3 +1001,56 @@ async def test_course_link_must_be_a_web_address(async_client):
     assert res.status_code == 422
     ok = await make_course(async_client, code="LNK2", link_url="https://learn.example/course")
     assert ok["link_url"] == "https://learn.example/course"
+
+
+# --- TS3 review fixes (2026-12-17) ----------------------------------------------
+
+
+async def _completed_with_expiry(client, worker_id, course_id, expires_on, *, days_ago):
+    """HR runs a session `days_ago` days back; the worker completes it with a certificate expiring on `expires_on`."""
+    as_hr()
+    start = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    sess = await make_session(client, course_id, starts_at=start.isoformat(), ends_at=(start + timedelta(hours=2)).isoformat())
+    enr = (await client.post(f"/v1/training-sessions/{sess['id']}/enrollments", json={"worker_id": worker_id})).json()
+    await client.patch(f"/v1/training-sessions/{sess['id']}/attendance", json=[{"enrollment_id": enr["id"], "status": "attended"}])
+    res = await client.post(
+        f"/v1/training-enrollments/{enr['id']}/completion",
+        json={"result": "completed", "completed_at": start.isoformat(), "certificate_expires_on": expires_on.isoformat()},
+    )
+    assert res.status_code == 200, res.text
+    return enr
+
+
+async def test_expiring_certificates_leave_out_renewed_ones_and_people_who_left(async_client, db_session):
+    from models.worker import Worker
+
+    as_admin()
+    renewed_id = await make_worker(async_client, "renewed@co.com")
+    left_id = await make_worker(async_client, "left@co.com")
+    as_hr()
+    course = await make_course(async_client, code="RENEW-1")
+    today = datetime.now(timezone.utc).date()
+
+    old = await _completed_with_expiry(async_client, renewed_id, course["id"], today - timedelta(days=5), days_ago=400)
+    new = await _completed_with_expiry(async_client, renewed_id, course["id"], today + timedelta(days=20), days_ago=2)
+    gone = await _completed_with_expiry(async_client, left_id, course["id"], today + timedelta(days=10), days_ago=3)
+    worker = await db_session.get(Worker, uuid.UUID(left_id))
+    worker.status = "exited"
+    await db_session.commit()
+
+    as_hr()
+    body = (await async_client.get("/v1/training/summary", params={"from": today.isoformat(), "to": today.isoformat()})).json()
+    ids = [c["enrollment_id"] for c in body["certificates"]]
+    assert new["id"] in ids
+    assert old["id"] not in ids and gone["id"] not in ids
+
+
+async def test_summary_with_sub_units_says_when_units_cannot_be_read(async_client, identity):
+    dept_id = identity.add_unit("OPS", "Operations")
+    as_hr()
+    today = datetime.now(timezone.utc).date().isoformat()
+    params = {"from": today, "to": today, "unit_id": str(dept_id), "include_sub_units": "true"}
+    assert (await async_client.get("/v1/training/summary", params=params)).status_code == 200
+    identity.down = True
+    res = await async_client.get("/v1/training/summary", params=params)
+    assert res.status_code == 503 and res.json()["code"] == "UNITS_UNAVAILABLE"

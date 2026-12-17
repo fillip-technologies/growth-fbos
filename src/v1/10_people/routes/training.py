@@ -8,6 +8,7 @@ completion/certificates require `people.training.manage`.
 """
 
 import uuid
+from datetime import date
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, status
@@ -17,6 +18,7 @@ from dependencies import (
     CurrentActor,
     DatabaseSession,
     get_documents_client,
+    get_identity_client,
     get_management_client,
     require_permission,
 )
@@ -43,9 +45,12 @@ from schemas.training import (
     TrainingNeedCreate,
     TrainingNeedResponse,
     TrainingNeedUpdate,
+    TrainingSummaryResponse,
+    WorkerTrainingRecord,
 )
 from schemas.worker_documents import PhotoLinkResponse
 from services.documents_client import DocumentsClient
+from services.identity_client import IdentityClient
 from services.management_client import ManagementClient
 import services.training as service
 
@@ -53,6 +58,7 @@ router = APIRouter(tags=["training"])
 
 CAN_READ = Depends(require_permission(permissions.TRAINING_READ))
 CAN_MANAGE = Depends(require_permission(permissions.TRAINING_MANAGE))
+Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 Management = Annotated[ManagementClient, Depends(get_management_client)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 
@@ -330,3 +336,36 @@ async def update_need(
     need = await service.update_need(session, actor, need_id, payload)
     await session.commit()
     return need
+
+
+# --- Person record & summary (TS3) --------------------------------------------
+
+
+@router.get("/workers/{worker_id}/training", response_model=WorkerTrainingRecord, dependencies=[CAN_READ])
+async def get_worker_training(
+    worker_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor
+) -> WorkerTrainingRecord:
+    """An employee's enrolments, certificates (60-day expiry state), open needs, and completed hours."""
+    return await service.get_worker_training(session, actor, worker_id)
+
+
+@router.get("/training/summary", response_model=TrainingSummaryResponse, dependencies=[CAN_MANAGE])
+async def get_training_summary(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    identity: Identity,
+    from_date: date = Query(..., alias="from"),
+    to_date: date = Query(..., alias="to"),
+    unit_id: Optional[uuid.UUID] = Query(None),
+    include_sub_units: bool = Query(False),
+) -> TrainingSummaryResponse:
+    """Company or unit training summary (at most 366 days) and expiring certificates."""
+    return await service.get_training_summary(
+        session,
+        actor,
+        identity,
+        from_date,
+        to_date,
+        unit_id=unit_id,
+        include_sub_units=include_sub_units,
+    )

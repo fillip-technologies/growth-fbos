@@ -127,6 +127,7 @@ class IdentityOrgUnit:
     code: str
     name: str
     status: str
+    path: str = ""
 
 
 @dataclass(frozen=True)
@@ -308,7 +309,11 @@ class IdentityClient:
                 continue
             for row in response.json().get("data", []):
                 units[uuid.UUID(row["id"])] = IdentityOrgUnit(
-                    id=uuid.UUID(row["id"]), code=row.get("code", ""), name=row["name"], status=row["status"]
+                    id=uuid.UUID(row["id"]),
+                    code=row.get("code", ""),
+                    name=row["name"],
+                    status=row["status"],
+                    path=row.get("path", ""),
                 )
         return units
 
@@ -494,7 +499,11 @@ class IdentityClient:
         )
         return {
             row["code"].lower(): IdentityOrgUnit(
-                id=uuid.UUID(row["id"]), code=row["code"], name=row["name"], status=row["status"]
+                id=uuid.UUID(row["id"]),
+                code=row["code"],
+                name=row["name"],
+                status=row["status"],
+                path=row.get("path", ""),
             )
             for row in body["data"]
         }
