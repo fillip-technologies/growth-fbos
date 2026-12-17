@@ -37,6 +37,7 @@ class ClientCreate(BaseModel):
     billing_address: Address
     owner_user_id: uuid.UUID
     source: Optional[str] = None
+    market_segment_id: Optional[uuid.UUID] = None
     # Back-dating support: when omitted, the customer record is dated today.
     created_on: Optional[PastDate] = None
 
@@ -55,6 +56,9 @@ class ClientUpdate(BaseModel):
     billing_address: Optional[Address] = None
     owner_user_id: Optional[uuid.UUID] = None
     status: Optional[Literal["prospect", "active", "inactive"]] = None
+    is_key_account: Optional[bool] = None
+    account_manager_user_id: Optional[uuid.UUID] = None
+    market_segment_id: Optional[uuid.UUID] = None
 
 
 class ClientResponse(BaseModel):
@@ -70,6 +74,10 @@ class ClientResponse(BaseModel):
     state_code: Optional[str] = None
     billing_address: Optional[Address] = None
     owner: UserRef
+    is_key_account: bool = False
+    account_manager_user_id: Optional[uuid.UUID] = None
+    market_segment_id: Optional[uuid.UUID] = None
+    market_segment_name: Optional[str] = None
     status: str
     source: Optional[str] = None
     attributes: dict = Field(default_factory=dict)

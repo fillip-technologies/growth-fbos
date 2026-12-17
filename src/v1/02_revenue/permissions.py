@@ -52,3 +52,7 @@ CAMPAIGN_MANAGE = "revenue.campaign.manage"
 AMC_READ = "revenue.amc.read"
 AMC_WRITE = "revenue.amc.write"
 AMC_PLAN_MANAGE = "revenue.amc_plan.manage"
+
+# Key accounts and market segments.
+KEY_ACCOUNT_MANAGE = "revenue.key_account.manage"
+MARKET_SEGMENT_MANAGE = "revenue.market_segment.manage"

@@ -955,6 +955,7 @@ class QuotationService:
             opp = await session.get(Opportunity, quote.opportunity_id)
             if opp:
                 opp.status = "won"
+                opp.updated_at = now_utc()
                 opp.version += 1
                 # The lead it came from is converted, crediting whoever handled it.
                 await convert_on_acceptance(session, org_id, opp.lead_id, actor_user_id)

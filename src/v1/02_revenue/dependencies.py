@@ -90,6 +90,18 @@ def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
     return guard
 
 
+def require_any_permission(*permission_codes: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard: the actor must hold at least one of the named permissions."""
+
+    async def guard(actor: CurrentActor) -> Actor:
+        if any(actor.has(code) for code in permission_codes):
+            return actor
+        raise PermissionDeniedError(permission_codes[0])
+
+    guard.__name__ = "require_any_of_" + "_or_".join(code.replace(".", "_") for code in permission_codes)
+    return guard
+
+
 async def require_client_admin(actor: CurrentActor) -> Actor:
     """Route guard: only a client admin (identity's superuser) may do this."""
     if not actor.is_superuser:
@@ -139,6 +151,7 @@ __all__ = [
     "get_organization_id",
     "get_current_user_id",
     "require_permission",
+    "require_any_permission",
     "require_client_admin",
     "CLIENT_ADMIN",
     "get_subject_cleanup_client",

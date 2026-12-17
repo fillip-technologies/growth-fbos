@@ -30,6 +30,7 @@ class LeadCreate(BaseModel):
     campaign_ref: Optional[str] = None
     campaign_id: Optional[uuid.UUID] = None
     owner_user_id: Optional[uuid.UUID] = None
+    market_segment_id: Optional[uuid.UUID] = None
     consent: Consent
     attributes: Optional[dict] = None
     # Back-dating support: when omitted, the lead is dated today.
@@ -59,6 +60,7 @@ class LeadUpdate(BaseModel):
     contact_phone: Optional[str] = Field(None, max_length=50)
     company_name: Optional[str] = Field(None, max_length=255)
     vertical_id: Optional[uuid.UUID] = None
+    market_segment_id: Optional[uuid.UUID] = None
     source: Optional[LeadSource] = None
 
     @model_validator(mode="after")
@@ -134,6 +136,8 @@ class LeadResponse(BaseModel):
     code: str
     deal_id: Optional[uuid.UUID] = None
     vertical: Optional[VerticalRef] = None
+    market_segment_id: Optional[uuid.UUID] = None
+    market_segment_name: Optional[str] = None
     status: str
     source: Optional[str] = None
     campaign_ref: Optional[str] = None

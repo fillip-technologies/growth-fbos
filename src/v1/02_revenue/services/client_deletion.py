@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ClientNotFoundError, DeleteBlockedError
+from models.account_plan import AccountPlan, AccountReview
 from models.activity import Activity
 from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcUsageEntry
 from models.billing import BillingSchedule
@@ -63,6 +64,7 @@ class ClientDeletionScope:
     amc_decline_ids: tuple[uuid.UUID, ...]
     deal_ids: tuple[uuid.UUID, ...]
     client_service_ids: tuple[uuid.UUID, ...]
+    account_plan_ids: tuple[uuid.UUID, ...]
 
 
 async def load_client_or_404(session: AsyncSession, org_id: uuid.UUID, client_id: uuid.UUID) -> Client:
@@ -277,6 +279,15 @@ async def collect_client_scope(
         .scalars()
         .all()
     )
+    account_plan_ids = tuple(
+        (
+            await session.execute(
+                select(AccountPlan.id).where(AccountPlan.organization_id == org_id, AccountPlan.client_id == client_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
 
     return ClientDeletionScope(
         client_id=client_id,
@@ -289,6 +300,7 @@ async def collect_client_scope(
         amc_decline_ids=amc_decline_ids,
         deal_ids=tuple(deal_candidates),
         client_service_ids=cs_ids,
+        account_plan_ids=account_plan_ids,
     )
 
 
@@ -342,6 +354,18 @@ async def local_client_impact_rows(
         ),
     )
     _add_del("client_services", "Client services", len(scope.client_service_ids))
+    _add_del("account_plans", "Account plans", len(scope.account_plan_ids))
+    if scope.account_plan_ids:
+        _add_del(
+            "account_reviews",
+            "Account reviews",
+            await _count(
+                session,
+                select(func.count())
+                .select_from(AccountReview)
+                .where(AccountReview.account_plan_id.in_(scope.account_plan_ids)),
+            ),
+        )
 
     tender_cond = (
         or_(Tender.client_id == scope.client_id, Tender.opportunity_id.in_(scope.opp_ids))
@@ -505,6 +529,9 @@ async def delete_client_locally(
             await session.execute(delete(Deal).where(Deal.organization_id == org_id, Deal.id.in_(removable_deals)))
 
     # 8. Delete customer children and the customer itself.
+    if scope.account_plan_ids:
+        await session.execute(delete(AccountReview).where(AccountReview.account_plan_id.in_(scope.account_plan_ids)))
+        await session.execute(delete(AccountPlan).where(AccountPlan.id.in_(scope.account_plan_ids)))
     await session.execute(delete(ClientContact).where(ClientContact.client_id == cid))
     await session.execute(delete(ClientTaxProfile).where(ClientTaxProfile.client_id == cid))
     await session.execute(delete(ClientServiceRecord).where(ClientServiceRecord.client_id == cid))

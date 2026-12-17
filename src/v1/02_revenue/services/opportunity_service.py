@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import or_, select
@@ -84,6 +84,7 @@ class OpportunityService:
             expected_close_date=payload.expected_close_date,
             owner_user_id=owner,
             version=1,
+            updated_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         session.add(opp)
         await session.flush()
@@ -226,6 +227,7 @@ class OpportunityService:
         if payload.expected_close_date is not None:
             opp.expected_close_date = payload.expected_close_date
 
+        opp.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         opp.version += 1
         await session.flush()
         return format_opportunity_detail(opp, client_name)
@@ -274,6 +276,7 @@ class OpportunityService:
             link_key=f"revenue.opportunity:{opp.id}:proposal",
             outcome="lost",
         )
+        opp.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         opp.version += 1
         await session.flush()
         return format_opportunity_detail(opp, client_name)
