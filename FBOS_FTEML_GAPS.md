@@ -40,8 +40,8 @@ already has all the backend (`07_management`), so this is mostly frontend work.
 | K6 | Calculate results | `POST /kpi-results/calculations` | A "Calculate" button per period, or a scheduled job | Button built 2026-12-16 | S |
 | K7 | Scorecard by level | `GET /scorecard` (company); `kpi_results.scope_key` per scope | Filter the Scorecard (Insights → Scorecard) by department, team and person | Built 2026-12-16 (small backend change) | M |
 | K8 | Edit a goal | `PATCH /goals/{id}` | Edit form in Planning (only "New goal" exists) | Built 2026-12-16 | S |
-| K9 | Goals for one person | none (`strategic_goals` has unit and vertical scope only; a person is only the owner) | Add `scope_user_id` to goals + "For: a person" in the form | Waiting on a decision | S |
-| K10 | Scenarios | `scenarios`, `scenario_values` | Screen for what-if plans | Backend only | M |
+| K9 | Goals for one person | none (`strategic_goals` has unit and vertical scope only; a person is only the owner) | Add `scope_user_id` to goals + "For: a person" in the form | Decided: not now (Q-K9 = B) | S |
+| K10 | Scenarios | `scenarios`, `scenario_values` | Screen for what-if plans | Later (decided 2026-12-17) | M |
 
 ### Section 1 notes (2026-12-16)
 
@@ -174,7 +174,7 @@ latest period's target id.
 
 | # | Item | What to build | Status | Size |
 |---|---|---|---|---|
-| P1 | SOPs and work instructions | SOP record (owner, version, steps, linked task type / workflow), staff acknowledgement (reuse Insight policy acknowledgement) | Not started | M |
+| P1 | SOPs and work instructions | SOP record (owner, version, steps, linked task type / workflow), staff acknowledgement (reuse Insight policy acknowledgement) | Done 2026-12-17 (SP1–SP2, SOPs are Insight policies with `kind = sop`); not deployed | M |
 | P2 | Workflow rollout | Run the tests, install the pilots, set up the 30 department operations (`FBOS_OPEN_ITEMS.md` section 5) | Not started | L |
 | P3 | F9 department workload and SLA dashboard | plan in `FBOS_DASHBOARDS_PLAN.md` (2026-12-16) | Built and reviewed 2026-12-16 (backend `3d9e3b3`, frontend `50f1f25`) | M |
 | P4 | F10 department KPI dashboard | plan in `FBOS_DASHBOARDS_PLAN.md`; needs K1–K6 (on `feat/kpis`) | Built and reviewed 2026-12-16 (frontend `e42202d`, website only) | M |
@@ -204,7 +204,7 @@ CSAT rating on support tickets already exists (Delivery `support_tickets`, Suppo
 
 | # | Item | What to build | Status | Size |
 |---|---|---|---|---|
-| C1 | Knowledge base | Articles (internal and customer-facing), categories, link articles to tickets | Not started | M |
+| C1 | Knowledge base | Articles (internal and customer-facing), categories, link articles to tickets | Done 2026-12-17 (KB1–KB3, in Delivery); not deployed | M |
 | C2 | NPS / customer surveys | Periodic survey per customer, score trend per account | Not started | M |
 | C3 | Incident and problem records | Separate a problem (root cause) from the tickets it caused | Not started | M |
 | C4 | Service catalogue | Which services each customer can raise requests for, with SLA per service (offerings and SLA policies exist) | Not started | S |
@@ -230,9 +230,9 @@ Risk register, compliance evidence, internal audits, policies and the vault alre
 
 | # | Item | What to do | Status | Size |
 |---|---|---|---|---|
-| I1 | Audit export | `POST /exports` returns a made-up job id; no `audit_exports` table | Waiting on a decision (A3 in `FBOS_OPEN_ITEMS.md`) | M |
-| I2 | Background report files | Reports cannot store CSVs (A3) | Waiting on a decision | M |
-| I3 | Unused tables | `fact_revenue`, `fact_tasks`, `dim_date`, `dim_org_unit`, `audit_anchors` are never filled or read: use them or drop them | Waiting on a decision | S |
+| I1 | Audit export | `POST /exports` returns a made-up job id; no `audit_exports` table | Decided 2026-12-17: Documents service-only upload (A3 in `FBOS_OPEN_ITEMS.md`); not started | M |
+| I2 | Background report files | Reports cannot store CSVs (A3) | Decided 2026-12-17: same Documents upload as I1; not started | M |
+| I3 | Unused tables | `fact_revenue`, `fact_tasks`, `dim_date`, `dim_org_unit`, `audit_anchors` are never filled or read: use them or drop them | Decided 2026-12-17: drop all five (one Insight migration); not started | S |
 | N1 | Ideas | Idea, votes, review, becomes an initiative | Not started | M |
 | N2 | R&D portfolio and IP | Research projects, patents and trademarks with dates | Later | M |
 | N3 | ESG | Later | Later | — |
@@ -251,9 +251,19 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 1. ✅ Section 1 (K1–K8): small, the backend is ready, and it unlocks appraisals and dashboards. Done 2026-12-16 (K5's CSV import and automatic sources left for later, Q-K5).
 2. ✅ Section 2 (appraisals A1–A7). Done 2026-12-16 as AP1–AP6 (website not browser-tested yet).
 3. ✅ P3–P5 dashboards (`FBOS_DASHBOARDS_PLAN.md`). Built and reviewed 2026-12-16; not deployed.
-4. ✅ H1 training, H2 skills: plan in `../FBOS_TRAINING_SKILLS_PLAN.md` (workspace root). Built and reviewed 2026-12-17 (TS1–TS4, SK1–SK2); not browser-tested, not deployed. Decisions D-1–D-13 there are still unconfirmed.
-5. C1 knowledge base, P1 SOPs: plan in `../FBOS_KNOWLEDGE_SOPS_PLAN.md` (workspace root, 2026-12-17; SP1–SP2 SOPs in Insight, KB1–KB3 knowledge base in Delivery). Not started; decisions D-1–D-12 there are unconfirmed.
-6. The rest, by need.
+4. ✅ H1 training, H2 skills: plan in `../FBOS_TRAINING_SKILLS_PLAN.md` (workspace root). Built and reviewed 2026-12-17 (TS1–TS4, SK1–SK2); not browser-tested, not deployed. Decisions D-1–D-13 confirmed 2026-12-17.
+5. ✅ C1 knowledge base, P1 SOPs: plan in `../FBOS_KNOWLEDGE_SOPS_PLAN.md` (workspace root, 2026-12-17; SP1–SP2 SOPs in Insight, KB1–KB3 knowledge base in Delivery). ✅ Built, reviewed and committed 2026-12-17; not browser-tested, not deployed. Decisions D-1–D-12 confirmed 2026-12-17.
+6. Next build (decided 2026-12-17): one batch of the small items: P6 company scorecard, S2 key accounts, S3 sales
+   targets per person, S4 market segments, J2 project stakeholders, J3 lessons learned, N4 committees. Plan in
+   `../FBOS_SMALL_ITEMS_PLAN.md` (workspace root, 2026-12-17; SB1–SB3 backend, SB4–SB5 website), for Antigravity,
+   reviewed by Claude. SB1–SB5 built by Antigravity and reviewed 2026-12-17 (not committed, not browser-tested, not
+   deployed); decisions D-1–D-12 there are unconfirmed.
+7. Also decided 2026-12-17, not built: I1/I2 Documents service-only upload, I3 drop the five unused tables, and in
+   `FBOS_OPEN_ITEMS.md` 0c (meeting button), W-S4 (keep), S6-5 (with J-11), E-12 (`09_assets`). Workflow questions
+   1–3 there are still open (need a code read first).
+8. The user tests the website in a browser and deploys `FBOS_FTML` (decided 2026-12-17; moved after 6 and 7 at the
+   user's request, 2026-12-17). All this work stays on `FBOS_FTML` until the user merges it.
+9. The rest, by need (K10 scenarios: later).
 
 ## 11. Progress
 
@@ -265,7 +275,7 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 | K5 | Screen built, committed 2026-12-16 | `feat/kpis` (frontend `ef289e0`) | Record and correct values; CSV import and auto sources open (Q-K5) |
 | K7 | Built, committed 2026-12-16 | `feat/kpis` (backend `a0b65b4`, frontend `ef289e0`) | Backend `GET /scorecard?unit_id=`; deploy Management before the website |
 | K9 | Waiting on Q-K9 | — | — |
-| K10 | Not started | — | Scenarios screen |
+| K10 | Later (decided 2026-12-17) | — | Scenarios screen |
 | AP1 | Done 2026-12-16 | `feat/kpis` (backend `03211a7`) | Migration `j5d6e7f8a9b2`; codes `people.appraisal.read` (everyone, own records; sensitive) and `people.appraisal.manage`. Identity restarted 2026-12-16; the codes are in the catalog. The tables already exist in the shared DB (People made them on auto-reload). |
 | AP3 | Done 2026-12-16 | `feat/kpis` (backend `03211a7`) | Built with AP1: save, submit, send back, HR names manager/reviewer, cancel, close cycle |
 | AP4 | Done 2026-12-16 (score, band, calibration in `03211a7`; department summary `229df8c`) | `feat/kpis` | `GET /appraisal-cycles/{id}/summary` |
@@ -273,6 +283,8 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 | AP5 | Done 2026-12-16 | `feat/kpis` (backend `229df8c`) | `POST /appraisals/{id}/salary-revision`, `POST /appraisals/{id}/bonus`; no migration |
 | AP6 | Done 2026-12-16; not browser-tested | `feat/kpis` (frontend `cba6b1c`) | `/people/my-appraisal`, `/people/appraisals`, `/people/appraisals/:id` |
 | H1 (TS1–TS4) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `647183f`, `ea8feeb`, `f52daec`; frontend `8cb8734`) | Training in People; migration `k6e7f8a9b0c3`; codes `people.training.read` (everyone, own records) and `people.training.manage` need an Identity restart. Steps and reviews in `../FBOS_TRAINING_SKILLS_PLAN.md` |
+| P1 SOPs (SP1–SP2) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `457a1a9`; frontend `4c1ed14`) | Insight migration `a2b3c4d5e6f7`; no new codes. Steps and reviews in `../FBOS_KNOWLEDGE_SOPS_PLAN.md` |
+| C1 knowledge base (KB1–KB3) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `325113f`, `b2b5240`; frontend `0ded95c`) | Delivery migration `e1f2a3b4c5d1`; codes `delivery.knowledge.read` / `.write` / `.manage` need an Identity restart |
 | H2 (SK1–SK2) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `d0a8b45` Management, `e1b7ec9` People; frontend `4cced76`, `aaf32e2`) | `/people/skills` and the employee Skills tab; skills a job needs on job descriptions, gaps, needs from gaps |
 
 ## 12. Branch `FBOS_FTML` (both repos, 2026-12-16)
@@ -294,12 +306,15 @@ that every commit named in this file is in it, and that each built item's code i
 | P5 | `02822ce`: Delivery `?departments=true`, gateway `GET /screens/departments` | `30cfa79`: `/ceo?tab=departments` |
 | H1 training | `647183f`, `ea8feeb`, `f52daec` (migration `k6e7f8a9b0c3`) | `8cb8734` |
 | H2 skills | `d0a8b45` (Management), `e1b7ec9` (People) | `4cced76`, `aaf32e2` |
+| P1 SOPs | `457a1a9` (Insight, migration `a2b3c4d5e6f7`) | `4c1ed14` |
+| C1 knowledge base | `325113f`, `b2b5240` (Delivery, migration `e1f2a3b4c5d1`) | `0ded95c` |
 | This plan | `7434971`, then each step's commit | `0a412a1` (CLAUDE.md points here) |
 
 Not built, so not in the branch: K9 (decided B: no personal goals), K10, K5's CSV import and automatic
-sources, and sections 3 and 5–8 except H1 and H2 (built 2026-12-17).
+sources, and sections 3–8 except H1, H2, P1, P3–P5 and C1 (built 2026-12-16 and 2026-12-17).
 
 **Deploy order from this branch:** Identity (restarted for the appraisal codes on 2026-12-16; restart again for
-the training codes), Management, People, Delivery, then the gateway, then the website. Migrations: People
-`j5d6e7f8a9b2` (its tables already exist in the shared database), then `k6e7f8a9b0c3` (training).
+the training and `delivery.knowledge.*` codes), Management, People, Insight, Delivery, then the gateway, then the website.
+Migrations: People `j5d6e7f8a9b2` (its tables already exist in the shared database), then `k6e7f8a9b0c3` (training);
+Insight `a2b3c4d5e6f7` (SOPs); Delivery `e1f2a3b4c5d1` (knowledge base).
 
