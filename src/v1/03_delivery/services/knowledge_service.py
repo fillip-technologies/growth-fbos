@@ -5,7 +5,7 @@ import re
 from typing import Optional
 import uuid
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -49,6 +49,13 @@ from services.pagination import paginate
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _refuse_nulls(changes: dict, fields: tuple[str, ...]) -> None:
+    """These columns always hold a value: an explicit null is a mistake, not "clear it"."""
+    for field in fields:
+        if field in changes and changes[field] is None:
+            raise ValidationFailedError(field, f"{field} cannot be empty")
 
 
 def _is_manager(actor: Actor) -> bool:
@@ -242,6 +249,7 @@ async def update_category(
         ).scalar_one_or_none()
         if dup is not None:
             raise KbCategoryExistsError(changes["name"])
+    _refuse_nulls(changes, ("name", "sort_order", "archived"))
     for field in ("name", "description", "sort_order", "archived"):
         if field in changes:
             setattr(cat, field, changes[field])
@@ -327,6 +335,24 @@ async def list_articles(
     q_lower = q.strip().lower() if q and q.strip() else None
     tag_lower = tag.strip().lower() if tag and tag.strip() else None
     tc_lower = ticket_category.strip().lower() if ticket_category and ticket_category.strip() else None
+
+    # Narrow in the database first, so a search never reads every article (bodies are up to
+    # 100 000 characters); the exact matches below then run on the few rows left.
+    if q_lower:
+        pat = f"%{q_lower}%"
+        query = query.where(
+            or_(
+                KbArticle.number.ilike(pat),
+                KbArticle.title.ilike(pat),
+                KbArticle.summary.ilike(pat),
+                KbArticle.body.ilike(pat),
+                cast(KbArticle.tags, String).ilike(pat),
+            )
+        )
+    if tag_lower:
+        query = query.where(cast(KbArticle.tags, String).ilike(f"%{tag_lower}%"))
+    if tc_lower:
+        query = query.where(cast(KbArticle.ticket_categories, String).ilike(f"%{tc_lower}%"))
 
     if not (q_lower or tag_lower or tc_lower):
         rows, page_meta = await paginate(
@@ -503,6 +529,10 @@ async def update_article(
 
     changes = data.model_dump(exclude_unset=True)
     changes.pop("version", None)
+    _refuse_nulls(changes, ("title", "audience", "owner_user_id"))
+    for field in ("tags", "ticket_categories"):
+        if field in changes and changes[field] is None:
+            changes[field] = []
     if "category_id" in changes and changes["category_id"] is not None:
         await _get_category(session, org_id, changes["category_id"])
 

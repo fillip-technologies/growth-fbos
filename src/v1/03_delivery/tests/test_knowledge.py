@@ -600,3 +600,41 @@ async def test_work_unit_deletion_cleans_up_kb_ticket_links_without_fk_error(
     assert remaining_links == []
     # Article itself remains intact
     assert (await db_session.get(KbArticle, article.id)) is not None
+
+
+# --- Review fixes (KB review, 2026-12-17) -----------------------------------------------------
+
+
+async def test_null_on_a_field_that_always_has_a_value_is_refused_not_a_crash(actor_factory):
+    mgr = actor_factory(uuid.uuid4(), *KB_MANAGE)
+    art = await _create_article(mgr)
+    for field in ("title", "audience", "owner_user_id"):
+        res = await mgr.patch(f"{BASE}/kb-articles/{art['id']}", json={"version": 1, field: None})
+        assert res.status_code == 422, (field, res.text)
+
+    cleared = await mgr.patch(f"{BASE}/kb-articles/{art['id']}", json={"version": 1, "tags": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["tags"] == []
+
+    cat = await _create_category(mgr, "Nulls")
+    for field in ("name", "sort_order", "archived"):
+        res = await mgr.patch(f"{BASE}/kb-categories/{cat['id']}", json={field: None})
+        assert res.status_code == 422, (field, res.text)
+
+
+async def test_search_matches_body_tags_and_is_case_insensitive(actor_factory):
+    mgr = actor_factory(uuid.uuid4(), *KB_MANAGE)
+    a = await _create_article(mgr, title="Printer jams", body="Open the TRAY and pull gently.", tags=["Hardware"])
+    await _create_article(mgr, title="VPN setup", body="Install the client.", tags=["network"], ticket_categories=["vpn"])
+    await _publish(mgr, a["id"])
+
+    by_body = (await mgr.get(f"{BASE}/kb-articles", params={"q": "tray"})).json()["data"]
+    assert [r["title"] for r in by_body] == ["Printer jams"]
+    by_tag_text = (await mgr.get(f"{BASE}/kb-articles", params={"q": "hardware"})).json()["data"]
+    assert [r["title"] for r in by_tag_text] == ["Printer jams"]
+    by_tag = (await mgr.get(f"{BASE}/kb-articles", params={"tag": "HARDWARE"})).json()["data"]
+    assert [r["title"] for r in by_tag] == ["Printer jams"]
+    # "net" is inside "network" but is not the tag: the exact tag check still applies.
+    assert (await mgr.get(f"{BASE}/kb-articles", params={"tag": "net"})).json()["data"] == []
+    by_cat = (await mgr.get(f"{BASE}/kb-articles", params={"ticket_category": "vpn"})).json()["data"]
+    assert [r["title"] for r in by_cat] == ["VPN setup"]
