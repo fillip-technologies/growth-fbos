@@ -24,6 +24,7 @@ from exceptions import (
     JobDescriptionNotFoundError,
     JobDescriptionTemplateNotFoundError,
     JobProfileNotFoundError,
+    ManagementUnavailableError,
     PermissionDeniedError,
     ValidationFailedError,
     WorkerNotFoundError,
@@ -51,9 +52,11 @@ from schemas.job_description import (
     Responsibility,
 )
 from services import posts
+from services.access_scope import worker_scope
 from services.identity_client import Actor
 from services.identity_sync import queue_sync
 from services.job_description_templates import get_template
+from services.management_client import ManagementClient, validate_skill_codes
 from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 
 ACCEPT_EVENT = "people.job_description.accept"
@@ -225,7 +228,26 @@ def _numbered(items: Iterable[Responsibility]) -> list[dict]:
 
 
 def _requirements(items: Iterable[Requirement]) -> list[dict]:
-    return [item.model_dump(mode="json") for item in items]
+    return [item.model_dump(mode="json", exclude_none=True) for item in items]
+
+
+async def validate_requirement_skills(
+    management: Optional[ManagementClient],
+    organization_id: uuid.UUID,
+    items: Optional[Iterable[Requirement | dict]],
+) -> None:
+    if not items:
+        return
+    codes = [
+        (item.get("skill_code") if isinstance(item, dict) else item.skill_code)
+        for item in items
+    ]
+    clean = [str(code).strip() for code in codes if code]
+    if not clean:
+        return
+    if management is None:  # every route passes one; a caller without it can't check the codes
+        raise ManagementUnavailableError()
+    await validate_skill_codes(management, organization_id, clean)
 
 
 def weight_total(jd: JobDescription) -> Optional[float]:
@@ -381,7 +403,13 @@ async def _editable_draft(session: AsyncSession, actor: Actor, jd_id: uuid.UUID)
     return jd
 
 
-async def update_draft(session: AsyncSession, actor: Actor, jd_id: uuid.UUID, data: JobDescriptionUpdate) -> JobDescription:
+async def update_draft(
+    session: AsyncSession,
+    actor: Actor,
+    jd_id: uuid.UUID,
+    data: JobDescriptionUpdate,
+    management: Optional[ManagementClient] = None,
+) -> JobDescription:
     jd = await _editable_draft(session, actor, jd_id)
     sent = data.model_fields_set
     if "purpose" in sent:
@@ -391,6 +419,7 @@ async def update_draft(session: AsyncSession, actor: Actor, jd_id: uuid.UUID, da
     if data.responsibilities is not None:
         jd.responsibilities = _numbered(data.responsibilities)
     if data.requirements is not None:
+        await validate_requirement_skills(management, actor.organization_id, data.requirements)
         jd.requirements = _requirements(data.requirements)
     if "reports_to_job_profile_id" in sent:
         target = data.reports_to_job_profile_id
@@ -449,7 +478,14 @@ async def publish(session: AsyncSession, actor: Actor, jd_id: uuid.UUID, data: J
 
 
 def _requirement_key(item: dict) -> tuple:
-    return (item.get("kind"), (item.get("text") or "").strip().lower(), item.get("years"), item.get("required"))
+    return (
+        item.get("kind"),
+        (item.get("text") or "").strip().lower(),
+        item.get("years"),
+        item.get("required"),
+        item.get("skill_code"),
+        item.get("min_level"),
+    )
 
 
 def compare(before: JobDescription, after: JobDescription) -> dict:
@@ -908,3 +944,63 @@ async def import_rows(session: AsyncSession, actor: Actor, data: JobDescriptionI
     await session.flush()
     summary["applied"] = True
     return summary
+
+
+async def skill_requirements_for_workers(
+    session: AsyncSession,
+    actor: Actor,
+    unit_id: Optional[uuid.UUID] = None,
+    worker_id: Optional[uuid.UUID] = None,
+    permissions_checked: tuple[str, ...] = (),
+) -> list[dict]:
+    """Published job description skill requirements per active worker and linked post."""
+    if unit_id is None and worker_id is None:
+        raise ValidationFailedError("unit_id", "Pick a unit or an employee")
+    stmt = (
+        select(Worker.id, Worker.user_id, Worker.unit_id, WorkerPost.job_profile_id, JobDescription.requirements)
+        .join(WorkerPost, WorkerPost.worker_id == Worker.id)
+        .join(
+            JobDescription,
+            (JobDescription.job_profile_id == WorkerPost.job_profile_id)
+            & (JobDescription.organization_id == actor.organization_id)
+            & (JobDescription.status == PUBLISHED),
+        )
+        .where(
+            Worker.organization_id == actor.organization_id,
+            Worker.status != "exited",
+            WorkerPost.status == posts.ACTIVE,
+            WorkerPost.job_profile_id.is_not(None),
+        )
+    )
+    if unit_id is not None:
+        stmt = stmt.where(Worker.unit_id == unit_id)
+    if worker_id is not None:
+        stmt = stmt.where(Worker.id == worker_id)
+    if permissions_checked:
+        scope_cond = worker_scope(actor, *permissions_checked).condition()
+        if scope_cond is not None:
+            stmt = stmt.where(scope_cond)
+
+    rows = (await session.execute(stmt)).all()
+    items: list[dict] = []
+    seen: set[tuple] = set()
+    for worker_id, user_id, w_unit_id, profile_id, reqs in rows:
+        for req in reqs or []:
+            if req.get("kind") != "skill" or not req.get("skill_code"):
+                continue
+            code = str(req["skill_code"]).strip()
+            key = (worker_id, profile_id, code)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append({
+                "worker_id": worker_id,
+                "user_id": user_id,
+                "unit_id": w_unit_id,
+                "job_profile_id": profile_id,
+                "skill_code": code,
+                "min_level": req.get("min_level"),
+                "text": req.get("text") or code,
+                "required": req.get("required", True) is not False,
+            })
+    return items

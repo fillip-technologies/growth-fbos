@@ -306,16 +306,9 @@ def _need_response(
 async def _validate_skill_codes(
     management: ManagementClient, organization_id: uuid.UUID, skill_codes: list[str]
 ) -> None:
-    if not skill_codes:
-        return
-    known = await management.skill_codes(organization_id)
-    unknown = [code for code in skill_codes if code not in known]
-    if unknown:
-        raise PeopleServiceError(
-            422,
-            "UNKNOWN_SKILL",
-            f"Unknown skill code(s): {', '.join(unknown)}",
-        )
+    from services.management_client import validate_skill_codes
+
+    await validate_skill_codes(management, organization_id, skill_codes)
 
 
 async def _load_course(

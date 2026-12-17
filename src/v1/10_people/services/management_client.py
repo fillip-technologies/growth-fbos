@@ -8,13 +8,13 @@ without KPI lines and say so (`kpis_available`).
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Optional
+from typing import Iterable, Optional
 import logging
 import uuid
 
 import httpx
 
-from exceptions import ManagementUnavailableError
+from exceptions import ManagementUnavailableError, PeopleServiceError
 
 PERSON_TARGETS_PATH = "/api/management/v1/internal/kpi-targets"
 SKILLS_PATH = "/api/management/v1/internal/skills"
@@ -93,3 +93,17 @@ class ManagementClient:
         except (ValueError, KeyError, TypeError) as exc:
             logger.warning("Skills catalog unreadable: %s", exc)
             raise ManagementUnavailableError() from exc
+
+
+async def validate_skill_codes(management: ManagementClient, organization_id: uuid.UUID, codes: Iterable[str]) -> None:
+    unique = list(dict.fromkeys(code for code in codes if code))
+    if not unique:
+        return
+    known = await management.skill_codes(organization_id)
+    unknown = [code for code in unique if code not in known]
+    if unknown:
+        raise PeopleServiceError(
+            422,
+            "UNKNOWN_SKILL",
+            f"Unknown skill code(s): {', '.join(unknown)}",
+        )
