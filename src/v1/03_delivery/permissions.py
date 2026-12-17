@@ -37,6 +37,11 @@ WORKFLOW_APPROVE = "delivery.workflow.approve"
 SUPPORT_READ = "delivery.support.read"
 SUPPORT_WRITE = "delivery.support.write"
 
+# Knowledge base (C1).
+KNOWLEDGE_READ = "delivery.knowledge.read"
+KNOWLEDGE_WRITE = "delivery.knowledge.write"
+KNOWLEDGE_MANAGE = "delivery.knowledge.manage"
+
 # Software development (M7).
 DEV_READ = "delivery.dev.read"
 DEV_WRITE = "delivery.dev.write"

@@ -110,6 +110,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.workflow.approve", "delivery", "Approve or reject workflow steps that need approval"),
     ("delivery.support.read", "delivery", "View customer support tickets, SLAs and satisfaction scores"),
     ("delivery.support.write", "delivery", "Create, assign, escalate, resolve and close support tickets"),
+    ("delivery.knowledge.read", "delivery", "View published knowledge base articles and categories"),
+    ("delivery.knowledge.write", "delivery", "Write draft knowledge base articles, edit your own articles and link articles to support tickets"),
+    ("delivery.knowledge.manage", "delivery", "Publish, archive and edit any knowledge base article, and manage categories"),
     ("delivery.dev.read", "delivery", "View software requirements, sprints, releases and PR links"),
     ("delivery.dev.write", "delivery", "Create and manage software sprints, backlog requirements, PR links and releases"),
     ("delivery.qa.read", "delivery", "View QA test cases, test runs, defects and release sign-offs"),
@@ -415,6 +418,8 @@ GRANTED_WITH = {
     "people.training.manage": "people.employee.manage",
     "management.skill.read": "people.employee.manage",
     "management.resource.read": "people.employee.manage",
+    "delivery.knowledge.write": "delivery.support.write",
+    "delivery.knowledge.manage": "delivery.support.write",
 }
 
 

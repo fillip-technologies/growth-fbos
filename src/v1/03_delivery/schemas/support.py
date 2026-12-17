@@ -133,6 +133,14 @@ class SupportTicketAmcRef(BaseModel):
     over_limit: bool
 
 
+class SupportTicketKbArticleRef(BaseModel):
+    id: uuid.UUID
+    number: str
+    title: str
+    audience: str
+    kind: str
+
+
 class SupportTicketResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -170,6 +178,7 @@ class SupportTicketResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     comments: list[TicketCommentResponse] = []
+    kb_articles: list[SupportTicketKbArticleRef] = []
 
 
 class SupportSummaryResponse(BaseModel):

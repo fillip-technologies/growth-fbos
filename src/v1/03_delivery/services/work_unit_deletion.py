@@ -22,6 +22,7 @@ from models.financial import CostEntry, WorkBudget
 from models.project_import import ProjectImportRow
 from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
 from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.knowledge import KbTicketLink
 from models.support import SupportTicket, SupportTicketComment
 from models.task import Task
 from models.task_assignment import Handover
@@ -373,6 +374,7 @@ async def _delete_qa_dev_support_for_work_units(
         await session.execute(delete(DevSprint).where(DevSprint.id.in_(sprint_ids)))
 
     if ticket_ids:
+        await session.execute(delete(KbTicketLink).where(KbTicketLink.ticket_id.in_(ticket_ids)))
         await session.execute(delete(SupportTicketComment).where(SupportTicketComment.ticket_id.in_(ticket_ids)))
         await session.execute(delete(SupportTicket).where(SupportTicket.id.in_(ticket_ids)))
 

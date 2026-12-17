@@ -169,6 +169,20 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/customer-boards/{uuid.uuid4()}", permissions.WORK_UNIT_READ),
         ("get", "/project-imports/format", permissions.WORK_UNIT_IMPORT),
         ("post", "/project-imports", permissions.WORK_UNIT_IMPORT),
+        ("get", "/kb-categories", permissions.KNOWLEDGE_READ),
+        ("post", "/kb-categories", permissions.KNOWLEDGE_MANAGE),
+        ("patch", f"/kb-categories/{uuid.uuid4()}", permissions.KNOWLEDGE_MANAGE),
+        ("get", "/kb-articles", permissions.KNOWLEDGE_READ),
+        ("post", "/kb-articles", permissions.KNOWLEDGE_WRITE),
+        ("get", f"/kb-articles/{uuid.uuid4()}", permissions.KNOWLEDGE_READ),
+        ("patch", f"/kb-articles/{uuid.uuid4()}", permissions.KNOWLEDGE_WRITE),
+        ("post", f"/kb-articles/{uuid.uuid4()}/publication", permissions.KNOWLEDGE_MANAGE),
+        ("post", f"/kb-articles/{uuid.uuid4()}/archival", permissions.KNOWLEDGE_MANAGE),
+        ("get", f"/kb-articles/{uuid.uuid4()}/revisions", permissions.KNOWLEDGE_WRITE),
+        ("post", f"/kb-articles/{uuid.uuid4()}/feedback", permissions.KNOWLEDGE_READ),
+        ("get", f"/support-tickets/{uuid.uuid4()}/kb-suggestions", permissions.SUPPORT_READ),
+        ("put", f"/support-tickets/{uuid.uuid4()}/kb-links/{uuid.uuid4()}", permissions.SUPPORT_WRITE),
+        ("delete", f"/support-tickets/{uuid.uuid4()}/kb-links/{uuid.uuid4()}", permissions.SUPPORT_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
@@ -350,4 +364,27 @@ async def test_designing_task_types_needs_the_template_permission(client_as):
     assert (await reader.get(f"{BASE}/task-types")).status_code == 200
     assert_denied(
         await reader.post(f"{BASE}/task-types", json={"code": "x", "name": "X"}), "PERMISSION_DENIED", permissions.TEMPLATE_MANAGE
+    )
+
+
+async def test_kb_ticket_integration_checks_both_permissions(client_as):
+    tid, aid = uuid.uuid4(), uuid.uuid4()
+
+    support_only = client_as(uuid.uuid4(), permissions.SUPPORT_READ, permissions.SUPPORT_WRITE)
+    assert_denied(
+        await support_only.get(f"{BASE}/support-tickets/{tid}/kb-suggestions"),
+        "PERMISSION_DENIED",
+        permissions.KNOWLEDGE_READ,
+    )
+    assert_denied(
+        await support_only.put(f"{BASE}/support-tickets/{tid}/kb-links/{aid}"),
+        "PERMISSION_DENIED",
+        permissions.KNOWLEDGE_READ,
+    )
+
+    kb_writer_only = client_as(uuid.uuid4(), permissions.KNOWLEDGE_READ, permissions.KNOWLEDGE_WRITE)
+    assert_denied(
+        await kb_writer_only.post(f"{BASE}/kb-articles", json={"from_ticket_id": str(tid)}),
+        "PERMISSION_DENIED",
+        permissions.SUPPORT_READ,
     )
