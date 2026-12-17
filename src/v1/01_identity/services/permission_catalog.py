@@ -88,6 +88,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.amc.read", "revenue", "View AMCs, coverage, usage, declines and AMC settings"),
     ("revenue.amc.write", "revenue", "Choose AMCs at onboarding, add and edit AMCs, covered items and manual usage"),
     ("revenue.amc_plan.manage", "revenue", "Set up AMC settings, AMC plans and AMC options on offerings"),
+    ("revenue.key_account.manage", "revenue", "Mark key accounts, pick account managers and edit any account plan"),
+    ("revenue.market_segment.manage", "revenue", "Create, edit and archive market segments"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),
@@ -238,6 +240,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "management",
         "See and edit every meeting in the company (approving minutes stays with each meeting's chair)",
     ),
+    ("management.committee.read", "management", "View committees, their mandates and their members"),
+    ("management.committee.manage", "management", "Create and edit committees and manage their members"),
     # People (HCM & ATS: recruitment, employee directory, shifts, attendance, overtime, leaves, compensation, separation)
     ("people.recruitment.read", "people", "View job requisitions, candidate pipeline and applications"),
     ("people.recruitment.manage", "people", "Manage job postings, schedule interviews, and issue offers"),
@@ -420,6 +424,8 @@ GRANTED_WITH = {
     "management.resource.read": "people.employee.manage",
     "delivery.knowledge.write": "delivery.support.write",
     "delivery.knowledge.manage": "delivery.support.write",
+    "management.committee.manage": "management.meeting.manage",
+    "revenue.key_account.manage": "revenue.lead.assign",
 }
 
 

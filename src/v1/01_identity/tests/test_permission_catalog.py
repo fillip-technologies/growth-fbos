@@ -318,3 +318,22 @@ async def test_knowledge_codes_reach_support_write_holders(async_client, db_sess
     assert kb_codes <= role_codes
     for code in kb_codes:
         assert len(await grants_of(db_session, lead_id, code)) == 1
+
+
+def test_committee_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"management.committee.read", "management.committee.manage"} <= catalog_codes
+    assert "management.committee.read" not in permission_catalog.SENSITIVE_READ_CODES
+    assert "management.committee.read" in member_codes
+    assert "management.committee.manage" not in member_codes
+    assert permission_catalog.GRANTED_WITH["management.committee.manage"] == "management.meeting.manage"
+
+
+def test_revenue_key_account_and_segment_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"revenue.key_account.manage", "revenue.market_segment.manage"} <= catalog_codes
+    assert "revenue.key_account.manage" not in member_codes
+    assert "revenue.market_segment.manage" not in member_codes
+    assert permission_catalog.GRANTED_WITH["revenue.key_account.manage"] == "revenue.lead.assign"
