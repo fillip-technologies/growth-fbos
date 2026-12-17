@@ -160,8 +160,8 @@ latest period's target id.
 
 | # | Item | What exists | What to build | Status | Size |
 |---|---|---|---|---|---|
-| H1 | Training and courses | nothing | Courses, sessions, attendance, completion, certificates; training needs from appraisals (A2) | Not started | L |
-| H2 | Skills on employees | `07_management` `skills`, `resource_skills` (no screen) | Skill list + skill levels on the employee page; decide if People or Management owns it | Backend only | M |
+| H1 | Training and courses | nothing | Courses, sessions, attendance, completion, certificates; training needs from appraisals (A2) | Done 2026-12-17 (TS1–TS4); not deployed | L |
+| H2 | Skills on employees | `07_management` `skills`, `resource_skills` (no screen) | Skill list + skill levels on the employee page; decide if People or Management owns it | Done 2026-12-17 (SK1–SK2; Management owns skills); not deployed | M |
 | H3 | Succession planning | nothing | Key posts, ready-now / ready-later successors per post | Not started | M |
 | H4 | Engagement surveys | nothing | Survey builder, anonymous answers, results per department | Not started | M |
 | H5 | Grievances and disciplinary cases | nothing | Case, category, confidential handling, steps, outcome | Not started | M |
@@ -251,8 +251,8 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 1. ✅ Section 1 (K1–K8): small, the backend is ready, and it unlocks appraisals and dashboards. Done 2026-12-16 (K5's CSV import and automatic sources left for later, Q-K5).
 2. ✅ Section 2 (appraisals A1–A7). Done 2026-12-16 as AP1–AP6 (website not browser-tested yet).
 3. ✅ P3–P5 dashboards (`FBOS_DASHBOARDS_PLAN.md`). Built and reviewed 2026-12-16; not deployed.
-4. H1 training, H2 skills: plan in `../FBOS_TRAINING_SKILLS_PLAN.md` (workspace root, 2026-12-17), not started.
-5. C1 knowledge base, P1 SOPs.
+4. ✅ H1 training, H2 skills: plan in `../FBOS_TRAINING_SKILLS_PLAN.md` (workspace root). Built and reviewed 2026-12-17 (TS1–TS4, SK1–SK2); not browser-tested, not deployed. Decisions D-1–D-13 there are still unconfirmed.
+5. C1 knowledge base, P1 SOPs: plan in `../FBOS_KNOWLEDGE_SOPS_PLAN.md` (workspace root, 2026-12-17; SP1–SP2 SOPs in Insight, KB1–KB3 knowledge base in Delivery). Not started; decisions D-1–D-12 there are unconfirmed.
 6. The rest, by need.
 
 ## 11. Progress
@@ -272,6 +272,8 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 | AP2 | Done 2026-12-16 | `feat/kpis` (backend `82d39e0` Management, `03211a7` People) | Management `GET /internal/kpi-targets?organization_id&from&to[&user_id]` (approved targets with a person in scope, period overlapping the dates); People reads it once per cycle open. One line per KPI (several periods listed in its target text), equal weights. Management down: the cycle opens with duties only, `kpis_available: false`. Deploy Management before People. |
 | AP5 | Done 2026-12-16 | `feat/kpis` (backend `229df8c`) | `POST /appraisals/{id}/salary-revision`, `POST /appraisals/{id}/bonus`; no migration |
 | AP6 | Done 2026-12-16; not browser-tested | `feat/kpis` (frontend `cba6b1c`) | `/people/my-appraisal`, `/people/appraisals`, `/people/appraisals/:id` |
+| H1 (TS1–TS4) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `647183f`, `ea8feeb`, `f52daec`; frontend `8cb8734`) | Training in People; migration `k6e7f8a9b0c3`; codes `people.training.read` (everyone, own records) and `people.training.manage` need an Identity restart. Steps and reviews in `../FBOS_TRAINING_SKILLS_PLAN.md` |
+| H2 (SK1–SK2) | Done 2026-12-17; not browser-tested | `FBOS_FTML` (backend `d0a8b45` Management, `e1b7ec9` People; frontend `4cced76`, `aaf32e2`) | `/people/skills` and the employee Skills tab; skills a job needs on job descriptions, gaps, needs from gaps |
 
 ## 12. Branch `FBOS_FTML` (both repos, 2026-12-16)
 
@@ -290,12 +292,14 @@ that every commit named in this file is in it, and that each built item's code i
 | P3 | `3d9e3b3`: `GET /tasks/time-limits/summary`, `include_sub_units` on `/tasks/performance` | `50f1f25`: Department dashboard, Workload and Time limits tabs |
 | P4 | `e783b76` (plan only) | `e42202d`: KPIs tab (`DepartmentKpis.jsx`) |
 | P5 | `02822ce`: Delivery `?departments=true`, gateway `GET /screens/departments` | `30cfa79`: `/ceo?tab=departments` |
+| H1 training | `647183f`, `ea8feeb`, `f52daec` (migration `k6e7f8a9b0c3`) | `8cb8734` |
+| H2 skills | `d0a8b45` (Management), `e1b7ec9` (People) | `4cced76`, `aaf32e2` |
 | This plan | `7434971`, then each step's commit | `0a412a1` (CLAUDE.md points here) |
 
 Not built, so not in the branch: K9 (decided B: no personal goals), K10, K5's CSV import and automatic
-sources, and sections 3 and 5–8.
+sources, and sections 3 and 5–8 except H1 and H2 (built 2026-12-17).
 
-**Deploy order from this branch:** Identity (restarted for the appraisal codes, done on 2026-12-16), Management,
-People, Delivery, then the gateway, then the website. Migration: People `j5d6e7f8a9b2` only (its tables already
-exist in the shared database).
+**Deploy order from this branch:** Identity (restarted for the appraisal codes on 2026-12-16; restart again for
+the training codes), Management, People, Delivery, then the gateway, then the website. Migrations: People
+`j5d6e7f8a9b2` (its tables already exist in the shared database), then `k6e7f8a9b0c3` (training).
 

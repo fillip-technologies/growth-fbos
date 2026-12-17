@@ -134,6 +134,29 @@ class InvalidStateTransitionError(InsightServiceError):
         super().__init__(status.HTTP_409_CONFLICT, "INVALID_STATE_TRANSITION", message)
 
 
+class CreateNewVersionRequiredError(InsightServiceError):
+    def __init__(self, message: str = "Create a new version before editing published policy or SOP text.") -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "CREATE_A_NEW_VERSION", message)
+
+
+class NotInAudienceError(InsightServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "NOT_IN_AUDIENCE",
+            "You are not in the audience for this policy or SOP.",
+        )
+
+
+class PeopleUnavailableError(InsightServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_UNAVAILABLE",
+            "People directory could not be reached right now. Try again shortly.",
+        )
+
+
 class ComplianceNotFoundError(InsightServiceError):
     def __init__(self, entity: str, item_id: Optional[str] = None) -> None:
         msg = f"{entity} '{item_id}' not found" if item_id else f"{entity} not found"

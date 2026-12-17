@@ -11,7 +11,7 @@ from database.session import get_db_session
 from dependencies import get_identity_client
 from main import app
 import permissions
-from services.identity_client import ACTOR_PATH, IdentityClient
+from services.identity_client import ACTOR_PATH, PEOPLE_PATH, IdentityClient
 from tests.conftest import BASE, TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -61,7 +61,10 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/report-runs/{SOME_ID}", permissions.REPORT_READ),
         ("get", "/policies", permissions.POLICY_READ),
         ("post", "/policies", permissions.POLICY_MANAGE),
+        ("put", f"/policies/{SOME_ID}/links", permissions.POLICY_MANAGE),
         ("post", f"/policies/{SOME_ID}/acknowledge", permissions.POLICY_ACKNOWLEDGE),
+        ("get", f"/policies/{SOME_ID}/acknowledgements", permissions.POLICY_READ),
+        ("get", f"/policies/{SOME_ID}/acknowledgement-status", permissions.POLICY_READ),
         ("get", "/risks", permissions.COMPLIANCE_READ),
         ("post", "/risks", permissions.COMPLIANCE_MANAGE),
         ("get", "/compliance/requirements", permissions.COMPLIANCE_READ),
@@ -78,7 +81,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
     client = client_as()
-    res = await client.request(method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch") else None)
+    body = [] if method == "put" else ({} if method in ("post", "patch") else None)
+    res = await client.request(method.upper(), f"{BASE}{path}", json=body)
     assert res.status_code == 403, res.text
     detail = res.json()["detail"]
     assert detail["code"] == "PERMISSION_DENIED"
@@ -174,3 +178,61 @@ async def test_identity_down_answers_503(call_insight):
     res = await call_insight(identity).get(f"{BASE}/audit/events", headers={"Authorization": "Bearer t"})
     assert res.status_code == 503
     assert res.json()["detail"]["code"] == "AUTH_SERVICE_UNAVAILABLE"
+
+
+async def test_identity_people_lookup_and_error_handling():
+    unit_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    seen: list[tuple[str, dict[str, str], dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params), dict(request.headers)))
+        if request.url.params.get("unit_id") == str(unit_id):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": str(user_id),
+                            "name": "Meera",
+                            "home_unit_id": str(unit_id),
+                            "manager_user_id": None,
+                        }
+                    ],
+                    "has_more": False,
+                },
+            )
+        return httpx.Response(404, json={"code": "NOT_FOUND", "message": "No such unit"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://identity") as http:
+        client = IdentityClient(http, "internal-secret")
+        found = await client.people(TEST_ORG_ID, unit_id=unit_id, user_id=user_id)
+        assert len(found) == 1
+        assert (found[0].id, found[0].name, found[0].home_unit_id) == (user_id, "Meera", unit_id)
+        assert seen[0][0] == PEOPLE_PATH
+        assert seen[0][1] == {"organization_id": str(TEST_ORG_ID), "unit_id": str(unit_id), "user_id": str(user_id)}
+        assert seen[0][2]["x-fbos-internal-token"] == "internal-secret"
+
+        empty = await client.people(TEST_ORG_ID, unit_id=uuid.uuid4())
+        assert empty == []
+
+    from exceptions import PeopleUnavailableError
+
+    for bad_response in (
+        httpx.Response(404, json={"detail": "Not Found"}),
+        httpx.Response(500, json={"error": "boom"}),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r, resp=bad_response: resp), base_url="http://identity"
+        ) as http:
+            client = IdentityClient(http, "internal-secret")
+            with pytest.raises(PeopleUnavailableError):
+                await client.people(TEST_ORG_ID)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+        base_url="http://identity",
+    ) as http:
+        client = IdentityClient(http, "internal-secret")
+        with pytest.raises(PeopleUnavailableError):
+            await client.people(TEST_ORG_ID)
