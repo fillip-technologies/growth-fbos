@@ -14,7 +14,8 @@ CommitteeMemberRole = Literal["chair", "secretary", "member"]
 class CommitteeCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    code: str = Field(..., min_length=1, max_length=100)
+    # Left out or blank: the server assigns the next free code (COM-0001, COM-0002, ...).
+    code: Optional[str] = Field(None, max_length=100)
     name: str = Field(..., min_length=1, max_length=255)
     mandate: Optional[str] = None
     kind: CommitteeKind = "management"
@@ -22,13 +23,20 @@ class CommitteeCreate(BaseModel):
     chair_user_id: Optional[uuid.UUID] = None
     secretary_user_id: Optional[uuid.UUID] = None
 
-    @field_validator("code", "name")
+    @field_validator("name")
     @classmethod
     def _strip_required(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Must not be blank.")
         return cleaned
+
+    @field_validator("code")
+    @classmethod
+    def _strip_optional_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
 
     @field_validator("mandate", "meeting_frequency")
     @classmethod

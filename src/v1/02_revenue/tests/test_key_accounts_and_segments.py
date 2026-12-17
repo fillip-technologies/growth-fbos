@@ -166,6 +166,19 @@ async def test_key_account_patch_rule_filter_plans_reviews_and_deletion(async_cl
     assert (await async_client.delete(f"{BASE}/clients/{cid}")).status_code == 204
 
 
+async def test_market_segment_code_is_assigned_when_left_out(async_client):
+    # Someone already typed the code the series would hand out first: it is skipped.
+    typed = await async_client.post(f"{BASE}/market-segments", json={"code": "SEG-0001", "name": "Typed"})
+    assert typed.status_code == 201, typed.text
+
+    codes = []
+    for body in ({"name": "No code"}, {"code": "  ", "name": "Blank"}, {"code": None, "name": "Null"}):
+        res = await async_client.post(f"{BASE}/market-segments", json=body)
+        assert res.status_code == 201, res.text
+        codes.append(res.json()["code"])
+    assert codes == ["SEG-0002", "SEG-0003", "SEG-0004"]
+
+
 async def test_market_segments_filtering_conversion_import_and_summary(async_client, db_session):
     # Create two segments and an archived one
     ent = (

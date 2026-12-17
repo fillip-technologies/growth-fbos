@@ -10,17 +10,25 @@ from schemas.common import Money
 class MarketSegmentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    code: str = Field(..., min_length=1, max_length=100)
+    # Left out or blank: the server assigns the next free code (SEG-0001, SEG-0002, ...).
+    code: Optional[str] = Field(None, max_length=100)
     name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
 
-    @field_validator("code", "name")
+    @field_validator("name")
     @classmethod
     def _strip_required(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Must not be blank.")
         return cleaned
+
+    @field_validator("code")
+    @classmethod
+    def _strip_optional_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
 
     @field_validator("description")
     @classmethod

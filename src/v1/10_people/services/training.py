@@ -77,6 +77,7 @@ from schemas.training import (
 from services.access_scope import load_worker, refuse_self_decision, worker_scope
 from services.appraisals import sees_all as appraisal_sees_all
 from services.appraisals import takes_part as appraisal_takes_part
+from services.codes import next_course_code
 from services.documents_client import DocumentsClient, FileLink
 from services.identity_client import Actor, IdentityClient
 from services.management_client import ManagementClient
@@ -398,22 +399,26 @@ async def list_courses(
 async def create_course(
     session: AsyncSession, actor: Actor, management: ManagementClient, payload: CourseCreate
 ) -> CourseResponse:
-    existing = (
-        await session.execute(
-            select(TrainingCourse.id).where(
-                TrainingCourse.organization_id == actor.organization_id,
-                TrainingCourse.code == payload.code,
+    code = payload.code
+    if code:
+        existing = (
+            await session.execute(
+                select(TrainingCourse.id).where(
+                    TrainingCourse.organization_id == actor.organization_id,
+                    TrainingCourse.code == code,
+                )
             )
-        )
-    ).first()
-    if existing is not None:
-        raise ConflictError(f"A course with code '{payload.code}' already exists.", code="COURSE_CODE_EXISTS")
+        ).first()
+        if existing is not None:
+            raise ConflictError(f"A course with code '{code}' already exists.", code="COURSE_CODE_EXISTS")
 
     await _validate_skill_codes(management, actor.organization_id, payload.skill_codes)
+    if not code:
+        code = await next_course_code(session, actor.organization_id)
 
     course = TrainingCourse(
         organization_id=actor.organization_id,
-        code=payload.code,
+        code=code,
         title=payload.title,
         description=payload.description,
         category=payload.category,
@@ -431,7 +436,7 @@ async def create_course(
     try:
         await session.flush()
     except IntegrityError as exc:
-        raise ConflictError(f"A course with code '{payload.code}' already exists.", code="COURSE_CODE_EXISTS") from exc
+        raise ConflictError(f"A course with code '{code}' already exists.", code="COURSE_CODE_EXISTS") from exc
     await session.refresh(course)
     return _course_response(course)
 

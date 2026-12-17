@@ -48,7 +48,8 @@ def _web_link(value: Optional[str]) -> Optional[str]:
 
 
 class CourseCreate(BaseModel):
-    code: str = Field(min_length=1, max_length=100)
+    # Left out or blank: the server assigns the next free code (TRN-0001, TRN-0002, ...).
+    code: Optional[str] = Field(None, max_length=100)
     title: str = Field(min_length=1, max_length=255)
     description: Optional[str] = Field(None, max_length=8000)
     category: CourseCategory
@@ -64,7 +65,7 @@ class CourseCreate(BaseModel):
     def _link_is_web(cls, value: Optional[str]) -> Optional[str]:
         return _web_link(value)
 
-    @field_validator("code", "title")
+    @field_validator("title")
     @classmethod
     def _strip_required(cls, value: str) -> str:
         stripped = value.strip()
@@ -76,6 +77,13 @@ class CourseCreate(BaseModel):
     @classmethod
     def _normalize_skills(cls, value: list[str]) -> list[str]:
         return _clean_skill_codes(value)
+
+    @field_validator("code")
+    @classmethod
+    def _strip_optional_code(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class CourseUpdate(BaseModel):

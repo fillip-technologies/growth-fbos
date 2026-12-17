@@ -261,6 +261,20 @@ async def test_courses_validate_skills_and_optimistic_locking(async_client, mana
     assert (await async_client.get(f"/v1/training-courses/{created['id']}")).status_code == 404
 
 
+async def test_course_code_is_assigned_when_left_out(async_client):
+    as_hr()
+    # Someone already typed the code the series would hand out first: it is skipped.
+    await make_course(async_client, code="TRN-0001")
+
+    first = await make_course(async_client, code=None)
+    blank = await make_course(async_client, code="   ")
+    payload = {"title": "No code key", "category": "other", "delivery": "online", "duration_hours": 1}
+    missing = await async_client.post("/v1/training-courses", json=payload)
+
+    assert missing.status_code == 201, missing.text
+    assert [first["code"], blank["code"], missing.json()["code"]] == ["TRN-0002", "TRN-0003", "TRN-0004"]
+
+
 async def test_course_and_session_tenancy_returns_404(async_client):
     as_hr(org_id=TEST_ORG_ID)
     course = await make_course(async_client, code="TEN-1")

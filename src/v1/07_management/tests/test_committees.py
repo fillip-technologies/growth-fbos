@@ -88,6 +88,19 @@ async def test_committee_crud_code_uniqueness_and_cursor_pagination(async_client
     assert [c["code"] for c in searched["data"]] == ["AUDIT"]
 
 
+async def test_committee_code_is_assigned_when_left_out(async_client):
+    # A hand-typed COM- code counts: the next one follows the highest in use.
+    typed = await async_client.post(f"{BASE}/committees", json={"code": "COM-0005", "name": "Typed"})
+    assert typed.status_code == 201, typed.text
+
+    codes = []
+    for body in ({"name": "No code"}, {"code": "  ", "name": "Blank"}, {"code": None, "name": "Null"}):
+        res = await async_client.post(f"{BASE}/committees", json=body)
+        assert res.status_code == 201, res.text
+        codes.append(res.json()["code"])
+    assert codes == ["COM-0006", "COM-0007", "COM-0008"]
+
+
 async def test_committee_members_rules_past_visibility_and_delete(async_client, identity):
     today = _today_ist()
     yesterday = (today - timedelta(days=1)).isoformat()

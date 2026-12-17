@@ -15,6 +15,7 @@ from exceptions import (
     MarketSegmentNotFoundError,
 )
 from models.client import Client
+from models.invoice_series import ORGANIZATION_SCOPE, InvoiceSeries
 from models.lead import Lead
 from models.market_segment import MarketSegment
 from models.opportunity import Opportunity
@@ -70,20 +71,57 @@ async def list_segments(
     return [MarketSegmentResponse.model_validate(row) for row in rows]
 
 
+# Segment codes run in one series per organization (doc_type `market_segment`, period `all`),
+# taken under a row lock like lead numbers, so two segments added at once never share a code.
+SEGMENT_SERIES = "market_segment"
+SEGMENT_SERIES_PERIOD = "all"
+SEGMENT_PREFIX = "SEG"
+
+
+async def _code_taken(session: AsyncSession, org_id: uuid.UUID, code: str) -> bool:
+    query = select(MarketSegment.id).where(MarketSegment.organization_id == org_id, MarketSegment.code == code)
+    return (await session.execute(query.limit(1))).first() is not None
+
+
+async def _next_segment_code(session: AsyncSession, org_id: uuid.UUID) -> str:
+    """The next free segment code (SEG-0001), skipping any code someone already typed by hand."""
+    series = (
+        await session.execute(
+            select(InvoiceSeries)
+            .where(
+                InvoiceSeries.organization_id == org_id,
+                InvoiceSeries.scope_key == ORGANIZATION_SCOPE,
+                InvoiceSeries.doc_type == SEGMENT_SERIES,
+                InvoiceSeries.fiscal_year == SEGMENT_SERIES_PERIOD,
+            )
+            .with_for_update()
+        )
+    ).scalars().first()
+    if series is None:
+        series = InvoiceSeries(
+            organization_id=org_id, scope_key=ORGANIZATION_SCOPE, doc_type=SEGMENT_SERIES, prefix=SEGMENT_PREFIX,
+            fiscal_year=SEGMENT_SERIES_PERIOD, next_number=1,
+        )
+        session.add(series)
+        await session.flush()
+    while True:
+        code = f"{SEGMENT_PREFIX}-{series.next_number:04d}"
+        series.next_number += 1
+        if not await _code_taken(session, org_id, code):
+            await session.flush()
+            return code
+
+
 async def create_segment(
     session: AsyncSession, org_id: uuid.UUID, payload: MarketSegmentCreate
 ) -> MarketSegmentResponse:
-    dup = (
-        await session.execute(
-            select(MarketSegment.id).where(MarketSegment.organization_id == org_id, MarketSegment.code == payload.code)
-        )
-    ).first()
-    if dup:
-        raise MarketSegmentCodeTakenError(payload.code)
+    code = payload.code or await _next_segment_code(session, org_id)
+    if payload.code and await _code_taken(session, org_id, code):
+        raise MarketSegmentCodeTakenError(code)
 
     segment = MarketSegment(
         organization_id=org_id,
-        code=payload.code,
+        code=code,
         name=payload.name,
         description=payload.description,
         archived=False,

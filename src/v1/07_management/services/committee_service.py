@@ -5,6 +5,7 @@ from typing import Optional
 import uuid
 
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -87,6 +88,18 @@ async def _check_unique_code(
         query = query.where(Committee.id != exclude_id)
     if (await session.execute(query.limit(1))).first():
         raise CommitteeCodeTakenError(code)
+
+
+async def _next_committee_code(session: AsyncSession, org_id: uuid.UUID) -> str:
+    """The next committee code (COM-0001): one past the highest COM- number in use, as meeting codes are."""
+    prefix = "COM-"
+    codes = (
+        await session.execute(
+            select(Committee.code).where(Committee.organization_id == org_id, Committee.code.like(f"{prefix}%"))
+        )
+    ).scalars().all()
+    highest = max((int(code[len(prefix) :]) for code in codes if code[len(prefix) :].isdigit()), default=0)
+    return f"{prefix}{highest + 1:04d}"
 
 
 async def _check_member_conflicts(
@@ -223,11 +236,13 @@ async def list_committees(
 async def create_committee(
     session: AsyncSession, org_id: uuid.UUID, payload: CommitteeCreate, directory: Directory
 ) -> CommitteeDetailResponse:
-    await _check_unique_code(session, org_id, payload.code)
+    if payload.code:
+        await _check_unique_code(session, org_id, payload.code)
+    code = payload.code or await _next_committee_code(session, org_id)
     today = await _org_today(directory)
     committee = Committee(
         organization_id=org_id,
-        code=payload.code,
+        code=code,
         name=payload.name,
         mandate=payload.mandate,
         kind=payload.kind,
@@ -236,7 +251,10 @@ async def create_committee(
         version=1,
     )
     session.add(committee)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as exc:  # another request took the same code a moment earlier
+        raise CommitteeCodeTakenError(code) from exc
 
     for role, uid in (("chair", payload.chair_user_id), ("secretary", payload.secretary_user_id)):
         if uid is not None:
