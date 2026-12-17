@@ -9,11 +9,13 @@ from fastapi import APIRouter, Depends, Query, Response, status
 import services.budget_service as budget_service
 import services.kpi_service as kpi_service
 import services.meeting_service as meeting_service
+import services.resource_service as resource_service
 import services.subject_cleanup as subject_cleanup
 from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
 from exceptions import ValidationFailedError
 from schemas.budget import BudgetActualResponse, InternalBudgetActualCreate
 from schemas.kpi import PersonTargetItem
+from schemas.resource import SkillResponse
 from schemas.subject_access import SubjectAccessResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -55,6 +57,15 @@ async def list_person_targets(
     if date_to < date_from:
         raise ValidationFailedError("to", "must be on or after from")
     return await kpi_service.person_targets(session, organization_id, date_from, date_to, user_id)
+
+
+@router.get("/skills", response_model=list[SkillResponse])
+async def list_organization_skills(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> list[SkillResponse]:
+    """The organization's skills catalog (People checks course and job-description skill codes)."""
+    return await resource_service.list_all_skills(session, organization_id)
 
 
 @router.get("/subjects/{subject_type}/{subject_id}/impact")

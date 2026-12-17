@@ -253,3 +253,19 @@ async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(asyn
     await db_session.commit()
     assert await permission_catalog.ensure_permission_catalog(db_session) == []
     assert await grants_of(db_session, hr_head_id, "people.job_description.manage") == []
+
+
+def test_training_codes_and_hr_skill_reads_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"people.training.read", "people.training.manage"} <= catalog_codes
+    assert "people.training.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert "people.training.read" not in member_codes
+    assert ("people.training.read", True) in permission_catalog.EVERYONE_HOLDS
+    for code in (
+        "people.training.read",
+        "people.training.manage",
+        "management.skill.read",
+        "management.resource.read",
+    ):
+        assert permission_catalog.GRANTED_WITH[code] == "people.employee.manage"

@@ -251,7 +251,7 @@ Do the items in `FBOS_OPEN_ITEMS.md` sections 0–2 first: the Identity DB pool 
 1. ✅ Section 1 (K1–K8): small, the backend is ready, and it unlocks appraisals and dashboards. Done 2026-12-16 (K5's CSV import and automatic sources left for later, Q-K5).
 2. ✅ Section 2 (appraisals A1–A7). Done 2026-12-16 as AP1–AP6 (website not browser-tested yet).
 3. ✅ P3–P5 dashboards (`FBOS_DASHBOARDS_PLAN.md`). Built and reviewed 2026-12-16; not deployed.
-4. H1 training, H2 skills.
+4. H1 training, H2 skills: plan in `../FBOS_TRAINING_SKILLS_PLAN.md` (workspace root, 2026-12-17), not started.
 5. C1 knowledge base, P1 SOPs.
 6. The rest, by need.
 

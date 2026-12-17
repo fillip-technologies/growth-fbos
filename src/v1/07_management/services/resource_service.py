@@ -296,6 +296,12 @@ async def list_skills(
     return PageResponse(data=[_skill_response(row) for row in rows], page=page)
 
 
+async def list_all_skills(session: AsyncSession, org_id: uuid.UUID) -> list[SkillResponse]:
+    """Every skill in the organization, ordered by code (for People's internal validation)."""
+    rows = (await session.execute(select(Skill).where(Skill.organization_id == org_id).order_by(Skill.code))).scalars().all()
+    return [_skill_response(row) for row in rows]
+
+
 async def create_skill(session: AsyncSession, org_id: uuid.UUID, data: SkillCreate) -> SkillResponse:
     exists = await session.execute(select(Skill.id).where(Skill.organization_id == org_id, Skill.code == data.code))
     if exists.first():

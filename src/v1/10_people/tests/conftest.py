@@ -360,10 +360,11 @@ class FakeControl:
 
 
 class FakeManagement:
-    """Stands in for Management's person KPI targets (AP2). `down` makes it unable to answer."""
+    """Stands in for Management's person KPI targets (AP2) and skills catalog. `down` makes it unable to answer."""
 
     def __init__(self) -> None:
         self.targets: list = []  # services.management_client.PersonTarget
+        self.skills: set[str] = set()
         self.down = False
         self.calls: list[tuple] = []
 
@@ -375,6 +376,13 @@ class FakeManagement:
         for target in self.targets:
             by_person.setdefault(target.user_id, []).append(target)
         return by_person
+
+    async def skill_codes(self, organization_id):
+        from exceptions import ManagementUnavailableError
+
+        if self.down:
+            raise ManagementUnavailableError()
+        return set(self.skills)
 
 
 @pytest.fixture

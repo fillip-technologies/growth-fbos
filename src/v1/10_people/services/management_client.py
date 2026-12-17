@@ -14,7 +14,10 @@ import uuid
 
 import httpx
 
+from exceptions import ManagementUnavailableError
+
 PERSON_TARGETS_PATH = "/api/management/v1/internal/kpi-targets"
+SKILLS_PATH = "/api/management/v1/internal/skills"
 
 logger = logging.getLogger("people.management_client")
 
@@ -72,3 +75,21 @@ class ManagementClient:
         for target in targets:
             by_person.setdefault(target.user_id, []).append(target)
         return by_person
+
+    async def skill_codes(self, organization_id: uuid.UUID) -> set[str]:
+        """Known skill codes for this organization; raises 503 when unavailable so nothing is saved unchecked."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(SKILLS_PATH, headers=headers, params={"organization_id": str(organization_id)})
+        except httpx.HTTPError as exc:
+            logger.warning("Skills catalog unavailable: %s", exc)
+            raise ManagementUnavailableError() from exc
+        if response.status_code >= 400:
+            logger.warning("Skills catalog unavailable: answered %s", response.status_code)
+            raise ManagementUnavailableError()
+        try:
+            rows = response.json()
+            return {str(item["code"]) for item in rows}
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.warning("Skills catalog unreadable: %s", exc)
+            raise ManagementUnavailableError() from exc

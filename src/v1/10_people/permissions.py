@@ -43,6 +43,12 @@ ROLE_CHANGE_MANAGE = "people.role_change.manage"
 APPRAISAL_READ = "people.appraisal.read"
 APPRAISAL_MANAGE = "people.appraisal.manage"
 
+# Training: courses, sessions, enrolments, certificates and training needs. Everyone holds `read` for
+# their own records (and managers nominate direct reports and raise needs for them); `manage` sets up
+# courses and sessions, records attendance/completion/certificates, and sees everyone's training.
+TRAINING_READ = "people.training.read"
+TRAINING_MANAGE = "people.training.manage"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

@@ -46,6 +46,7 @@ from models.separation import (
     SeparationCase,
 )
 from models.role_change import RoleChange, RoleChangeApprover, RoleChangeDelegation, RoleChangeStep
+from models.training import TrainingCourse, TrainingEnrollment, TrainingNeed, TrainingSession
 from models.worker_post import WorkerPost
 from models.worker_import import WorkerImport, WorkerImportRow
 from models.worker import (
@@ -121,4 +122,9 @@ __all__ = [
     "SeparationCase",
     "ExitClearance",
     "FullAndFinalSettlement",
+    # Training
+    "TrainingCourse",
+    "TrainingSession",
+    "TrainingNeed",
+    "TrainingEnrollment",
 ]

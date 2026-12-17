@@ -45,6 +45,17 @@ class DocumentsUnavailableError(PeopleServiceError):
         )
 
 
+class ManagementUnavailableError(PeopleServiceError):
+    """503: skills catalog could not be reached, so nothing was saved unchecked."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "MANAGEMENT_UNAVAILABLE",
+            "Skills could not be checked right now, so nothing was saved. Try again shortly.",
+        )
+
+
 class PhotoNotFoundError(HTTPException):
     """404: the employee file has no usable photograph (none uploaded, or it was rejected)."""
 

@@ -14,6 +14,7 @@ from routes.recruitment import router as recruitment_router
 from routes.role_changes import router as role_changes_router
 from routes.separation import router as separation_router
 from routes.summaries import router as summaries_router
+from routes.training import router as training_router
 from routes.worker_documents import router as worker_documents_router
 from routes.worker_imports import router as worker_imports_router
 from routes.workers import router as workers_router
@@ -34,6 +35,7 @@ core_router.include_router(leaves_router)
 core_router.include_router(payroll_router)
 core_router.include_router(progression_router)
 core_router.include_router(appraisals_router)
+core_router.include_router(training_router)
 core_router.include_router(separation_router)
 core_router.include_router(summaries_router)
 

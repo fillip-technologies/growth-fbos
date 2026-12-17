@@ -268,6 +268,16 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "people",
         "Set up appraisal cycles, do the HR step, calibrate ratings and turn a finished appraisal into a pay change",
     ),
+    (
+        "people.training.read",
+        "people",
+        "Browse courses and open sessions, and see your own enrolments, certificates and training needs (without it, everyone sees only their own)",
+    ),
+    (
+        "people.training.manage",
+        "people",
+        "Set up courses and sessions, enrol anyone, record attendance, completion and certificates, and see everyone's training",
+    ),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -362,8 +372,9 @@ SENSITIVE_READ_CODES = {
     "insight.retainers.read",
     # Delivery: how well other people and teams work (everyone sees their own without it).
     "delivery.performance.read",
-    # People: everyone's appraisals (everyone sees the ones they take part in without it).
+    # People: everyone's appraisals and training (everyone sees their own without it).
     "people.appraisal.read",
+    "people.training.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -400,15 +411,24 @@ GRANTED_WITH = {
     "people.job_description.manage": "people.employee.manage",
     "people.appraisal.read": "people.employee.manage",
     "people.appraisal.manage": "people.employee.manage",
+    "people.training.read": "people.employee.manage",
+    "people.training.manage": "people.employee.manage",
+    "management.skill.read": "people.employee.manage",
+    "management.resource.read": "people.employee.manage",
 }
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):
 # keeping their own tasks that belong to no team, reading their own tasks (assigned to them,
 # to review, or created by them) so they can work them, and reading the appraisals they are the
-# employee, manager or reviewer of. A grant of the same code given to the
+# employee, manager or reviewer of, plus their own training. A grant of the same code given to the
 # person replaces it (services/access_control.py, load_grants).
-EVERYONE_HOLDS = (("delivery.task.personal", False), ("delivery.task.read", True), ("people.appraisal.read", True))
+EVERYONE_HOLDS = (
+    ("delivery.task.personal", False),
+    ("delivery.task.read", True),
+    ("people.appraisal.read", True),
+    ("people.training.read", True),
+)
 
 
 def member_permission_codes(catalog_codes: list[str]) -> list[str]:
