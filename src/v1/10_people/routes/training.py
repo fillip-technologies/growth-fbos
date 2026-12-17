@@ -46,6 +46,7 @@ from schemas.training import (
     TrainingNeedResponse,
     TrainingNeedUpdate,
     TrainingSummaryResponse,
+    WorkerMiniRef,
     WorkerTrainingRecord,
 )
 from schemas.worker_documents import PhotoLinkResponse
@@ -339,6 +340,13 @@ async def update_need(
 
 
 # --- Person record & summary (TS3) --------------------------------------------
+
+
+@router.get("/workers/me/direct-reports", response_model=list[WorkerMiniRef], dependencies=[CAN_READ])
+async def list_my_direct_reports(session: DatabaseSession, actor: CurrentActor) -> list[WorkerMiniRef]:
+    """The caller's active direct reports, whom they may nominate and raise training needs for."""
+    return await service.my_direct_reports(session, actor)
+
 
 
 @router.get("/workers/{worker_id}/training", response_model=WorkerTrainingRecord, dependencies=[CAN_READ])

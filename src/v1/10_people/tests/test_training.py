@@ -1054,3 +1054,29 @@ async def test_summary_with_sub_units_says_when_units_cannot_be_read(async_clien
     identity.down = True
     res = await async_client.get("/v1/training/summary", params=params)
     assert res.status_code == 503 and res.json()["code"] == "UNITS_UNAVAILABLE"
+
+
+# --- TS4 review: a manager's direct reports (2026-12-17) ------------------------
+
+
+async def test_my_direct_reports_lists_only_active_reports(async_client, db_session):
+    from models.worker import Worker
+
+    as_admin()
+    mgr_id = await make_worker(async_client, "boss@co.com", user_id=MANAGER_USER)
+    rep_id = await make_worker(async_client, "rep@co.com", user_id=EMPLOYEE_USER, manager_id=mgr_id)
+    gone_id = await make_worker(async_client, "gone.rep@co.com", manager_id=mgr_id)
+    await make_worker(async_client, "other@co.com", user_id=PEER_USER)
+    gone = await db_session.get(Worker, uuid.UUID(gone_id))
+    gone.status = "exited"
+    await db_session.commit()
+
+    as_member(MANAGER_USER)
+    res = await async_client.get("/v1/workers/me/direct-reports")
+    assert res.status_code == 200, res.text
+    assert [row["id"] for row in res.json()] == [rep_id]
+
+    as_member(PEER_USER)
+    assert (await async_client.get("/v1/workers/me/direct-reports")).json() == []
+    act_as(PEER_USER)
+    assert (await async_client.get("/v1/workers/me/direct-reports")).status_code == 403

@@ -342,7 +342,7 @@ async def _load_session(
         query = query.with_for_update()
     row = (await session.execute(query)).scalar_one_or_none()
     if row is None:
-        raise PeopleServiceError(404, "SESSION_NOT_FOUND", "Training session not found")
+        raise PeopleServiceError(404, "TRAINING_SESSION_NOT_FOUND", "Training session not found")
     return row
 
 
@@ -617,7 +617,7 @@ async def get_session(session: AsyncSession, actor: Actor, session_id: uuid.UUID
     if not actor.has(permissions.TRAINING_MANAGE):
         caller_worker = await _caller_worker(session, actor)
         if row.status != SESSION_OPEN or not _session_allows_unit(row, caller_worker.unit_id if caller_worker else None):
-            raise PeopleServiceError(404, "SESSION_NOT_FOUND", "Training session not found")
+            raise PeopleServiceError(404, "TRAINING_SESSION_NOT_FOUND", "Training session not found")
     course = await _load_course(session, actor.organization_id, row.course_id)
     counts = await _enrolled_counts(session, [row.id])
     return _session_response(row, course, counts.get(row.id, 0))
@@ -1440,6 +1440,26 @@ async def update_need(
 
 
 # --- Worker training record & summary (TS3) -----------------------------------
+
+
+async def my_direct_reports(session: AsyncSession, actor: Actor) -> list[WorkerMiniRef]:
+    """The caller's direct reports who have not left: the people a manager nominates and raises needs for."""
+    me = await _caller_worker(session, actor)
+    if me is None or me.status == "exited":
+        return []
+    rows = (
+        await session.execute(
+            select(Worker)
+            .where(
+                Worker.organization_id == actor.organization_id,
+                Worker.manager_id == me.id,
+                Worker.status != "exited",
+            )
+            .order_by(Worker.first_name, Worker.last_name)
+        )
+    ).scalars().all()
+    return [_worker_ref(row) for row in rows]
+
 
 CERT_EXPIRING_SOON_DAYS = 60
 MAX_SUMMARY_DAYS = 366
