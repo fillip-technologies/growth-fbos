@@ -19,6 +19,8 @@ Priority = Literal["low", "medium", "high", "critical"]
 class SkillLevel(BaseModel):
     code: str
     level: int
+    years_experience: Optional[float] = None
+    valid_until: Optional[date] = None
 
 
 class ResourceCreate(BaseModel):

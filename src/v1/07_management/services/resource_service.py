@@ -80,13 +80,21 @@ class LedgerSources:
 async def skill_levels(session: AsyncSession, resource_id: uuid.UUID) -> list[SkillLevel]:
     rows = (
         await session.execute(
-            select(Skill.code, ResourceSkill.level)
+            select(Skill.code, ResourceSkill.level, ResourceSkill.years_experience, ResourceSkill.valid_until)
             .join(Skill, Skill.id == ResourceSkill.skill_id)
             .where(ResourceSkill.resource_id == resource_id)
             .order_by(Skill.code)
         )
     ).all()
-    return [SkillLevel(code=row.code, level=row.level) for row in rows]
+    return [
+        SkillLevel(
+            code=row.code,
+            level=row.level,
+            years_experience=float(row.years_experience) if row.years_experience is not None else None,
+            valid_until=row.valid_until,
+        )
+        for row in rows
+    ]
 
 
 async def resource_response(

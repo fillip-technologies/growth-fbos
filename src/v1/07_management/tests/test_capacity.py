@@ -205,7 +205,11 @@ async def test_requirements_fill_from_bookings_by_people_with_the_skill(async_cl
     skill = await _skill(async_client)
     novice, expert = await resource(async_client), await resource(async_client)
     await ok(await async_client.put(f"{BASE}/resources/{novice['id']}/skills/{skill['id']}", json={"level": 1}))
-    await ok(await async_client.put(f"{BASE}/resources/{expert['id']}/skills/{skill['id']}", json={"level": 4}))
+    rated = await ok(await async_client.put(
+        f"{BASE}/resources/{expert['id']}/skills/{skill['id']}",
+        json={"level": 4, "years_experience": 3.5, "valid_until": "2028-12-31"},
+    ))
+    assert rated["skills"] == [{"code": "PY", "level": 4, "years_experience": 3.5, "valid_until": "2028-12-31"}]
     requirement = await ok(await async_client.post(f"{BASE}/resource-requirements", json={
         "subject": PROJECT, "skill_code": "PY", "min_level": 3, "quantity": 1, "required_minutes": 960,
         "start_date": MON, "end_date": FRI,
