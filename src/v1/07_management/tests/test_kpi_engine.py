@@ -312,9 +312,17 @@ async def test_scorecard_weights_kpis_and_shows_disagreement_with_the_owner(asyn
 
     card = await ok(await async_client.get(f"{BASE}/scorecard", params={"period_id": jan}))
     row = card["goals"][0]
+    assert row["perspective"] is None
     assert row["score_pct"] == 80.0 and row["computed_rag"] == "amber"
     assert row["check_in"]["rag"] == "green" and row["disagreement"] is True
     assert [k["kpi_code"] for k in row["kpis"]] == ["A", "B"]
+
+    themed = await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "PPL", "name": "People", "perspective": "people", "owner_user_id": str(TEST_USER_ID),
+    }), 201)
+    card2 = await ok(await async_client.get(f"{BASE}/scorecard", params={"period_id": jan}))
+    perspectives = {g["goal_id"]: g["perspective"] for g in card2["goals"]}
+    assert perspectives[themed["id"]] == "people"
 
 
 async def test_scorecard_narrows_to_one_units_goals_and_names_each_goals_scope(async_client):

@@ -1,4 +1,5 @@
 from database.base import Base
+from models.committee import Committee, CommitteeMember
 from models.meeting import (
     Meeting,
     MeetingActionItem,
@@ -90,4 +91,7 @@ __all__ = [
     "MeetingDecision",
     "MeetingActionItem",
     "MeetingMinutes",
+    # Committee Models (2)
+    "Committee",
+    "CommitteeMember",
 ]

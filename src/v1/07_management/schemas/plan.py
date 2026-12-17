@@ -20,6 +20,7 @@ class PlanGoalResponse(BaseModel):
     code: str
     name: str
     description: Optional[str] = None
+    perspective: Optional[str] = None
     period: Optional[PeriodRef] = None
     parent_goal_id: Optional[uuid.UUID] = None
     scope: GoalScope

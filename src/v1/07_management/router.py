@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from routes.allocations import router as allocations_router
 from routes.budgets import router as budgets_router
+from routes.committees import router as committees_router
 from routes.internal import router as internal_router
 from routes.kpis import router as kpis_router
 from routes.meetings import router as meetings_router
@@ -19,6 +20,7 @@ for module_router in (
     resources_router,
     allocations_router,
     meetings_router,
+    committees_router,
     summaries_router,
     internal_router,
 ):

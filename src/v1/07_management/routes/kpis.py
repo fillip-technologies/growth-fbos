@@ -172,11 +172,12 @@ async def list_kpi_targets(
     actor: CurrentActor,
     period_id: Optional[uuid.UUID] = Query(None),
     kpi_code: Optional[str] = Query(None),
+    user_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
     limit: int = Limit,
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[KpiTargetResponse]:
-    return await service.list_targets(session, actor, period_id, kpi_code, status_, limit, cursor)
+    return await service.list_targets(session, actor, period_id, kpi_code, status_, limit, cursor, user_id=user_id)
 
 
 @router.post("/kpi-targets", response_model=KpiTargetResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE_TARGETS])

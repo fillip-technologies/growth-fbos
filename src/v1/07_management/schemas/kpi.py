@@ -280,6 +280,7 @@ class ScorecardGoal(BaseModel):
     goal_id: uuid.UUID
     code: str
     name: str
+    perspective: Optional[str] = None
     owner: UserRef
     # Whom the goal is for; its KPIs are read for this scope.
     scope: GoalScope = Field(default_factory=GoalScope)

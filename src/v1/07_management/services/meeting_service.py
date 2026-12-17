@@ -42,8 +42,10 @@ from exceptions import (
     PermissionDeniedError,
     SubjectLockedError,
     SubjectNotFoundError,
+    UnknownReferenceError,
     ValidationFailedError,
 )
+from models.committee import Committee
 from models.meeting import (
     Meeting,
     MeetingActionItem,
@@ -1078,6 +1080,18 @@ async def _sync_action_items_to_delivery(
             item.task_sync = "failed"
 
 
+async def _validate_related_record(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    related_type: Optional[str],
+    related_id: Optional[uuid.UUID],
+) -> None:
+    if related_type == "management.committee" and related_id is not None:
+        committee = await session.get(Committee, related_id)
+        if committee is None or committee.organization_id != org_id:
+            raise UnknownReferenceError("COMMITTEE_NOT_FOUND", "related_id", "Committee not found.")
+
+
 async def create_meeting(
     session: AsyncSession,
     actor: Actor,
@@ -1091,6 +1105,7 @@ async def create_meeting(
     zone = await directory.timezone()
     starts_local = to_local(starts_at_utc, zone)
 
+    await _validate_related_record(session, org_id, payload.related_type, payload.related_id)
     # Validate attendees early before creating series or meeting rows.
     _canonical_attendees(payload.chair_user_id, payload.minute_taker_user_id, payload.attendees)
 
@@ -1207,6 +1222,7 @@ async def update_meeting(
             changes["client_id"] = new_related_id
         elif new_client_id != new_related_id:
             raise ValidationFailedError("client_id", "client_id must match related_id when related_type is 'revenue.client'.")
+    await _validate_related_record(session, actor.organization_id, new_related_type, new_related_id)
 
     if "starts_at" in changes and changes["starts_at"] is not None:
         changes["starts_at"] = new_starts
@@ -2868,6 +2884,7 @@ async def create_series(
     ends_at_utc = _as_utc(payload.ends_at)
     zone = await directory.timezone()
     starts_local = to_local(starts_at_utc, zone)
+    await _validate_related_record(session, org_id, payload.related_type, payload.related_id)
     _canonical_attendees(payload.default_chair_user_id, payload.default_minute_taker_user_id, payload.default_attendees)
 
     weekday = (
@@ -3064,6 +3081,7 @@ async def create_next_series_meeting(
             "agenda": agenda_inputs,
         }
     )
+    await _validate_related_record(session, actor.organization_id, meeting_payload.related_type, meeting_payload.related_id)
     meeting = await _insert_meeting_with_code(
         session,
         actor.organization_id,

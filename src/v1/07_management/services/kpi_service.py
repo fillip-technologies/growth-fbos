@@ -606,10 +606,14 @@ async def list_targets(
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
+    *,
+    user_id: Optional[uuid.UUID] = None,
 ) -> PageResponse[KpiTargetResponse]:
     query = select(KPITarget).where(KPITarget.organization_id == actor.organization_id)
     if period_id is not None:
         query = query.where(KPITarget.period_id == period_id)
+    if user_id is not None:
+        query = query.where(KPITarget.scope_user_id == user_id)
     if status is not None:
         query = query.where(KPITarget.status == status)
     if kpi_code is not None:
@@ -1072,7 +1076,8 @@ async def scorecard(
         computed = kpi_engine.rag(Decimal(str(score)), kpi_engine.DEFAULT_GREEN, kpi_engine.DEFAULT_AMBER) if score is not None else None
         check_in = await latest_check_in(session, goal_id=goal.id)
         rows.append(ScorecardGoal(
-            goal_id=goal.id, code=goal.code, name=goal.name, owner=await directory.user(goal.owner_user_id),
+            goal_id=goal.id, code=goal.code, name=goal.name, perspective=goal.perspective,
+            owner=await directory.user(goal.owner_user_id),
             scope=GoalScope(unit_id=goal.scope_unit_id, vertical_id=goal.scope_vertical_id),
             score_pct=score, computed_rag=computed,
             check_in=ScorecardCheckIn(

@@ -19,6 +19,7 @@ from schemas.planning import (
     FiscalYearUpdate,
     GoalCreate,
     GoalKpisSet,
+    GoalPerspective,
     GoalResponse,
     GoalUpdate,
     InitiativeCreate,
@@ -168,12 +169,14 @@ async def list_goals(
     owner_user_id: Optional[uuid.UUID] = Query(None),
     parent_goal_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
+    perspective: Optional[GoalPerspective] = Query(None),
     unit_id: Optional[uuid.UUID] = Query(None, description="Goals of this branch, department or team"),
     limit: int = Limit,
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[GoalResponse]:
     return await service.list_goals(
-        session, org_id, names, period_id, owner_user_id, parent_goal_id, status_, limit, cursor, unit_id=unit_id
+        session, org_id, names, period_id, owner_user_id, parent_goal_id, status_, limit, cursor,
+        unit_id=unit_id, perspective=perspective,
     )
 
 

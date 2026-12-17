@@ -150,6 +150,7 @@ async def _goal_response(session: AsyncSession, goal: StrategicGoal, directory: 
         code=goal.code,
         name=goal.name,
         description=goal.description,
+        perspective=goal.perspective,
         period=PeriodRef(id=period.id, name=period.name) if period else None,
         parent_goal_id=goal.parent_goal_id,
         scope=GoalScope(unit_id=goal.scope_unit_id, vertical_id=goal.scope_vertical_id),
@@ -516,10 +517,13 @@ async def list_goals(
     cursor: Optional[str],
     *,
     unit_id: Optional[uuid.UUID] = None,
+    perspective: Optional[str] = None,
 ) -> PageResponse[GoalResponse]:
     query = select(StrategicGoal).where(StrategicGoal.organization_id == org_id)
     if unit_id is not None:
         query = query.where(StrategicGoal.scope_unit_id == unit_id)
+    if perspective is not None:
+        query = query.where(StrategicGoal.perspective == perspective)
     if period_id is not None:
         query = query.where(StrategicGoal.period_id == period_id)
     if owner_user_id is not None:
@@ -541,6 +545,7 @@ async def create_goal(session: AsyncSession, org_id: uuid.UUID, data: GoalCreate
     await _check_goal_links(session, org_id, None, data.period_id, data.parent_goal_id)
     goal = StrategicGoal(
         organization_id=org_id, code=data.code, name=data.name, description=data.description,
+        perspective=data.perspective,
         period_id=data.period_id, parent_goal_id=data.parent_goal_id, scope_unit_id=data.scope.unit_id,
         scope_vertical_id=data.scope.vertical_id, owner_user_id=data.owner_user_id, priority=data.priority,
         status="active", version=1,
