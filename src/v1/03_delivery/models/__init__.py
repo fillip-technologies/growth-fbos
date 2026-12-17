@@ -21,6 +21,7 @@ from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Tran
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod, WorkUnitService
 from models.project_import import ProjectImport, ProjectImportRow
 from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.stakeholder_lesson import WorkUnitLesson, WorkUnitStakeholder
 from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
 from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
 from models.knowledge import (
@@ -63,6 +64,8 @@ __all__ = [
     "Issue",
     "ChangeRequest",
     "Closure",
+    "WorkUnitStakeholder",
+    "WorkUnitLesson",
     "WorkBudget",
     "CostEntry",
     "Baseline",

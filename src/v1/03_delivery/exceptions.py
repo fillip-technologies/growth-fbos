@@ -1197,3 +1197,15 @@ class KbVersionConflictError(DeliveryServiceError):
             f"The article was updated by someone else. Current version is {current_version}.",
             meta={"current_version": current_version},
         )
+
+
+class StakeholderNotFoundError(DeliveryServiceError):
+    def __init__(self, stakeholder_id: Optional[str] = None) -> None:
+        message = f"Stakeholder '{stakeholder_id}' not found" if stakeholder_id else "Stakeholder not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "STAKEHOLDER_NOT_FOUND", message)
+
+
+class LessonNotFoundError(DeliveryServiceError):
+    def __init__(self, lesson_id: Optional[str] = None) -> None:
+        message = f"Lesson '{lesson_id}' not found" if lesson_id else "Lesson not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "LESSON_NOT_FOUND", message)

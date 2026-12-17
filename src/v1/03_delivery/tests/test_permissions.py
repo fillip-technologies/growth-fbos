@@ -183,6 +183,15 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/support-tickets/{uuid.uuid4()}/kb-suggestions", permissions.SUPPORT_READ),
         ("put", f"/support-tickets/{uuid.uuid4()}/kb-links/{uuid.uuid4()}", permissions.SUPPORT_WRITE),
         ("delete", f"/support-tickets/{uuid.uuid4()}/kb-links/{uuid.uuid4()}", permissions.SUPPORT_WRITE),
+        ("get", f"/work-units/{uuid.uuid4()}/stakeholders", permissions.WORK_UNIT_READ),
+        ("post", f"/work-units/{uuid.uuid4()}/stakeholders", permissions.WORK_UNIT_WRITE),
+        ("patch", f"/stakeholders/{uuid.uuid4()}", permissions.WORK_UNIT_WRITE),
+        ("delete", f"/stakeholders/{uuid.uuid4()}", permissions.WORK_UNIT_WRITE),
+        ("get", f"/work-units/{uuid.uuid4()}/lessons", permissions.WORK_UNIT_READ),
+        ("post", f"/work-units/{uuid.uuid4()}/lessons", permissions.WORK_UNIT_WRITE),
+        ("patch", f"/lessons/{uuid.uuid4()}", permissions.WORK_UNIT_WRITE),
+        ("delete", f"/lessons/{uuid.uuid4()}", permissions.WORK_UNIT_WRITE),
+        ("get", "/lessons", permissions.WORK_UNIT_READ),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

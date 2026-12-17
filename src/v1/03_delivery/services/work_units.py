@@ -1215,9 +1215,17 @@ async def change_work_unit_status(
         else:
             await _require_all_milestones_completed(session, work_unit.id)
 
+    if data.lessons and data.to_status != "closed":
+        raise ValidationFailedError("lessons", "Lessons can only be attached when closing a project.")
+
     if data.to_status == "closed":
         await _require_no_open_items(session, work_unit.id, milestones=not ongoing)
         session.add(Closure(work_unit_id=work_unit.id, summary=data.reason, closed_by=user_id))
+        if data.lessons:
+            from services.stakeholder_lesson_service import build_lesson_row
+
+            for lesson_input in data.lessons:
+                session.add(build_lesson_row(org_id, user_id, work_unit.id, lesson_input))
 
     session.add(
         StatusHistory(

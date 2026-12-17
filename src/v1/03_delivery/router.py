@@ -8,6 +8,7 @@ from routes.qa import router as qa_router
 from routes.routing import router as routing_router
 from routes.settings import router as settings_router
 from routes.software_dev import router as software_dev_router
+from routes.stakeholders_lessons import router as stakeholders_lessons_router
 from routes.summaries import router as summaries_router
 from routes.support_tickets import router as support_tickets_router
 from routes.task_types import router as task_types_router
@@ -24,6 +25,7 @@ core_router.include_router(tasks_router)
 core_router.include_router(boards_router)
 core_router.include_router(support_tickets_router)
 core_router.include_router(knowledge_router)
+core_router.include_router(stakeholders_lessons_router)
 core_router.include_router(software_dev_router)
 core_router.include_router(qa_router)
 core_router.include_router(settings_router)
