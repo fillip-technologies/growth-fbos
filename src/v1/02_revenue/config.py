@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     # Shared secret sent as X-FBOS-Internal-Token on identity's /internal/* calls.
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
+    # How long the organizations' fiscal year starts read from identity are reused.
+    fiscal_year_cache_seconds: int = 600
 
     # Documents stores the files attached to quotations and contracts.
     documents_service_url: str = "http://localhost:8005"

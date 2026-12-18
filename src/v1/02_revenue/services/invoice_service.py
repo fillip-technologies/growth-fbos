@@ -65,6 +65,7 @@ from schemas.invoice import (
 )
 from schemas.opportunity import ClientRef
 from schemas.tax import DeadlineInfo, LineTax, TaxAmount, WithholdingPreview
+from services import org_fiscal
 from services.client_service import require_billing_address
 from services.list_search import contains, contract_ids_from_opportunities_matching, customer_matches, search_term
 from services.pagination import count_rows, page_offset
@@ -370,11 +371,10 @@ async def _issue_number(
 ) -> str:
     """The next number in the registration's series for this document type, as of `on`."""
     snapshot = await load_snapshot(session, org_id, on)
-    settings = await policies.load_settings(session, org_id)
     registration = await session.get(OrgTaxRegistration, registration_id) if registration_id else None
     regime = snapshot.regime(registration.regime_code) if registration else None
     _, number = await next_document_number(
-        session, org_id, doc_type, on, snapshot, policies.fiscal_year_start(settings, regime),
+        session, org_id, doc_type, on, snapshot, await org_fiscal.fiscal_year_start(org_id, regime),
         existing_numbers=lambda: _numbers_used(session, org_id, doc_type, registration.registration_no if registration else None),
         registration_id=registration_id,
         number_rules=regime.document_number if regime else None,
@@ -394,7 +394,6 @@ def _shipped_template(doc_type: str) -> Optional[SeriesTemplateData]:
 async def _proforma_number(session: AsyncSession, org_id: uuid.UUID, on: date) -> str:
     """The next proforma number (PF-2026-0001): the organization's own series, never the tax invoices'."""
     snapshot = await load_snapshot(session, org_id, on)
-    settings = await policies.load_settings(session, org_id)
 
     async def used() -> list[str]:
         rows = await session.execute(
@@ -405,7 +404,7 @@ async def _proforma_number(session: AsyncSession, org_id: uuid.UUID, on: date) -
         return [number for number in rows.scalars().all() if number]
 
     _, number = await next_document_number(
-        session, org_id, PROFORMA, on, snapshot, policies.fiscal_year_start(settings, None),
+        session, org_id, PROFORMA, on, snapshot, await org_fiscal.fiscal_year_start(org_id, None),
         existing_numbers=used, default_template=_shipped_template(PROFORMA),
     )
     return number
@@ -942,9 +941,8 @@ async def _deadlines(
         return []
     snapshot = await load_snapshot(session, org_id, date.today())
     regime_entry = snapshot.find("regime", registration.regime_code)
-    settings = await policies.load_settings(session, org_id)
     return deadlines_for(
         snapshot, registration.regime_code, for_doc_type or invoice.doc_type,
         {"issue_date": invoice.issue_date, "tax_point_date": invoice.tax_point_date},
-        policies.fiscal_year_start(settings, regime_entry.data if regime_entry else None),  # type: ignore[arg-type]
+        await org_fiscal.fiscal_year_start(org_id, regime_entry.data if regime_entry else None),  # type: ignore[arg-type]
     )

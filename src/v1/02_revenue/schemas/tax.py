@@ -210,6 +210,7 @@ class BillingSettingsResponse(BaseModel):
     credit_note_deadline_mode: DeadlineMode
     collections_on_net: bool
     default_payment_terms_days: int
+    # Read only: the company's fiscal year start (MM-DD), set on the company page; None when unknown.
     fiscal_year_start: Optional[str] = None
     default_tax_category: Optional[str] = None
     deductee_type: Optional[str] = None
@@ -232,7 +233,6 @@ class BillingSettingsUpdate(BaseModel):
     credit_note_deadline_mode: Optional[DeadlineMode] = None
     collections_on_net: Optional[bool] = None
     default_payment_terms_days: Optional[int] = Field(None, ge=0, le=365)
-    fiscal_year_start: Optional[str] = Field(None, pattern=r"^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
     default_tax_category: Optional[str] = Field(None, max_length=100)
     deductee_type: Optional[str] = Field(None, max_length=40)
     quotation_approval_discount_pct: Optional[float] = Field(None, ge=0, le=100)
