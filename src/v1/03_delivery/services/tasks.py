@@ -79,7 +79,7 @@ from exceptions import (
 from models.task import ChecklistItem, Task, TaskDependency
 from models.task_assignment import Handover, TaskAssignment
 from models.task_template import RecurringTaskRule, TaskTemplate, TaskType
-from models.task_tracking import TaskComment, TaskReview, TaskStatusHistory, TimeEntry
+from models.task_tracking import TaskComment, TaskEdit, TaskReview, TaskStatusHistory, TimeEntry
 from models.task_type_profile import TaskTypeProfile
 from models.work_unit import WorkUnit
 from models.work_unit_template import WorkUnitType
@@ -131,6 +131,8 @@ from schemas.tasks import (
     TaskHold,
     TaskCancel,
     TaskCreate,
+    TaskEditChange,
+    TaskEditResponse,
     TaskHistoryItemResponse,
     TaskResponse,
     TaskSla,
@@ -1477,6 +1479,8 @@ async def update_task(
     if data.estimate_minutes is not None and task.status in _TERMINAL_TASK_STATUSES:
         raise FieldNotEditableInStatusError("estimate_minutes", task.status)
 
+    before = _editable_snapshot(task)
+
     if data.title is not None:
         task.title = data.title
     if data.description is not None:
@@ -1509,10 +1513,61 @@ async def update_task(
                 attrs.pop("due_from_sla", None)
     task.attributes = attrs
 
+    edits = _edits_between(before, _editable_snapshot(task))
+    if edits:
+        session.add(TaskEdit(task_id=task.id, edited_by=actor.user_id, changes=edits))
+
     task.updated_at = datetime.now(timezone.utc)
     task.version += 1
     await session.flush()
     return await _build_task_response(session, task)
+
+
+# Task details whose edits are logged, and the keys of `attributes` that are bookkeeping, not edits.
+_LOGGED_FIELDS = ("title", "description", "priority", "due_at", "estimate_minutes", "progress_pct")
+_BOOKKEEPING_ATTRIBUTES = frozenset({"due_from_sla"})
+
+
+def _plain(value: Any) -> Any:
+    """A value as the log keeps it: JSON-safe (times as ISO text, in UTC)."""
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).isoformat() if value.tzinfo else value.replace(tzinfo=timezone.utc).isoformat()
+    return value
+
+
+def _editable_snapshot(task: Task) -> dict[str, Any]:
+    """The task's editable details now, one entry each; attributes are split by key ("attributes.<key>")."""
+    snapshot = {name: _plain(getattr(task, name)) for name in _LOGGED_FIELDS}
+    for key, value in (task.attributes or {}).items():
+        if key not in _BOOKKEEPING_ATTRIBUTES:
+            snapshot[f"attributes.{key}"] = value
+    return snapshot
+
+
+def _edits_between(before: dict[str, Any], after: dict[str, Any]) -> list[dict[str, Any]]:
+    """What changed between two snapshots, in field order; a value that was added or removed shows as None."""
+    return [
+        {"field": field, "from": before.get(field), "to": after.get(field)}
+        for field in dict.fromkeys([*before, *after])
+        if before.get(field) != after.get(field)
+    ]
+
+
+async def list_task_edits(
+    session: AsyncSession, org_id: uuid.UUID, task_id: uuid.UUID, limit: int, cursor: Optional[str]
+) -> PageResponse[TaskEditResponse]:
+    """Every logged edit of the task's details, oldest first."""
+    await _get_task(session, org_id, task_id)
+    query = select(TaskEdit).where(TaskEdit.task_id == task_id)
+    rows, page = await paginate(session, query, TaskEdit, limit, cursor, order_by=TaskEdit.edited_at)
+    data = [
+        TaskEditResponse(
+            id=edit.id, at=edit.edited_at, by=user_ref(edit.edited_by),
+            changes=[TaskEditChange(**change) for change in edit.changes],
+        )
+        for edit in rows
+    ]
+    return PageResponse(data=data, page=page)
 
 
 async def _end_assignments(session: AsyncSession, task_id: uuid.UUID, role: str, reason: str) -> None:

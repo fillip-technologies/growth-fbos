@@ -13,7 +13,7 @@ from models.task_assignment import Handover, TaskAssignment
 from models.task_template import RecurringTaskRule, TaskTemplate, TaskType
 from models.task_type_profile import TaskTypeProfile
 from models.task_type_workflow import TaskTypeWorkflow
-from models.task_tracking import TaskComment, TaskReview, TaskStatusHistory, TimeEntry
+from models.task_tracking import TaskComment, TaskReview, TaskEdit, TaskStatusHistory, TimeEntry
 from models.workflow_definition import WorkflowDefinition, WorkflowVersion
 from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
@@ -98,6 +98,7 @@ __all__ = [
     "TimeEntry",
     "TaskReview",
     "TaskComment",
+    "TaskEdit",
     "TaskStatusHistory",
     # Support desk (M6)
     "SupportSlaPolicy",

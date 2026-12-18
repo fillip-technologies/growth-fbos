@@ -65,6 +65,7 @@ from schemas.tasks import (
     TaskHold,
     TaskCancel,
     TaskCreate,
+    TaskEditResponse,
     TaskHistoryItemResponse,
     TaskResponse,
     TaskSource,
@@ -755,6 +756,19 @@ async def get_task_history(
 ) -> PageResponse[TaskHistoryItemResponse]:
     """Get the status history."""
     return await names(await service.get_task_history(session, org_id, task_id, limit, cursor))
+
+
+@router.get("/tasks/{task_id}/edits", response_model=PageResponse[TaskEditResponse], dependencies=[CAN_READ, IN_VIEW])
+async def get_task_edits(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[TaskEditResponse]:
+    """Get the edit log: who changed the task's details, when, and each field's old and new value."""
+    return await names(await service.list_task_edits(session, org_id, task_id, limit, cursor))
 
 
 # --- Time entries ------------------------------------------------------

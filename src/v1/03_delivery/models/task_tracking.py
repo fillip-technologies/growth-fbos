@@ -90,3 +90,20 @@ class TaskStatusHistory(Base):
     changed_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)
+
+
+class TaskEdit(Base):
+    """
+    One edit of a task's details: who changed it, when, and each field's value before and after.
+    """
+
+    __tablename__ = "task_edits"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    edited_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # [{ "field": "due_at", "from": ..., "to": ... }, ...]: JSON-safe values (dates as ISO text).
+    changes: Mapped[list] = mapped_column(JSON, nullable=False)
+    edited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False)

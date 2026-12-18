@@ -18,7 +18,7 @@ from models.board import BoardModuleTask
 from models.sla_alert import SlaAlert
 from models.task import ChecklistItem, Task, TaskDependency, TaskWatcher
 from models.task_assignment import Handover, TaskAssignment
-from models.task_tracking import TaskComment, TaskReview, TaskStatusHistory, TimeEntry
+from models.task_tracking import TaskComment, TaskEdit, TaskReview, TaskStatusHistory, TimeEntry
 from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
 from schemas.deletion import DeletionImpact, ImpactRow
@@ -274,6 +274,7 @@ async def delete_tasks_locally(
     await session.execute(delete(TaskReview).where(TaskReview.task_id.in_(task_ids)))
     await session.execute(delete(TaskComment).where(TaskComment.task_id.in_(task_ids)))
     await session.execute(delete(TaskStatusHistory).where(TaskStatusHistory.task_id.in_(task_ids)))
+    await session.execute(delete(TaskEdit).where(TaskEdit.task_id.in_(task_ids)))
     await session.execute(delete(SlaAlert).where(SlaAlert.task_id.in_(task_ids)))
     await session.execute(delete(BoardModuleTask).where(BoardModuleTask.task_id.in_(task_ids)))
 
