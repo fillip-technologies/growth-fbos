@@ -22,8 +22,9 @@ from schemas.finance import (
     InvestmentCreate,
     InvestmentResponse,
     InvestmentUpdate,
+    LedgerEntryRef,
 )
-from services import settings_service
+from services import chart_of_accounts, ledger_postings, settings_service
 from services.pagination import paginate
 
 INVESTMENT_REQUIRED = ("name", "investment_type", "principal", "currency", "start_date", "status")
@@ -59,8 +60,25 @@ async def _income_totals(session: AsyncSession, investment_ids: list[uuid.UUID])
     return {investment_id: Decimal(str(total)) for investment_id, total in rows.all()}
 
 
-def investment_response(investment: Investment, income_to_date: Decimal) -> InvestmentResponse:
-    return InvestmentResponse.model_validate({**_columns(investment), "income_to_date": income_to_date})
+def investment_response(investment: Investment, income_to_date: Decimal, ledger_entries=()) -> InvestmentResponse:
+    return InvestmentResponse.model_validate({
+        **_columns(investment),
+        "income_to_date": income_to_date,
+        "ledger_entries": [LedgerEntryRef.model_validate(entry) for entry in ledger_entries],
+    })
+
+
+async def _investment_out(session: AsyncSession, investment: Investment) -> InvestmentResponse:
+    totals = await _income_totals(session, [investment.id])
+    entries = await ledger_postings.standing_entries(
+        session, investment.organization_id, ledger_postings.INVESTMENT, [investment.id]
+    )
+    return investment_response(investment, totals.get(investment.id, Decimal(0)), entries.get(investment.id, []))
+
+
+async def _check_money_account(session: AsyncSession, organization_id: uuid.UUID, account_id: Optional[uuid.UUID], field: str) -> None:
+    if account_id is not None:
+        await chart_of_accounts.money_account(session, organization_id, account_id, field)
 
 
 async def get_investment(session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID) -> Investment:
@@ -72,8 +90,7 @@ async def get_investment(session: AsyncSession, organization_id: uuid.UUID, inve
 
 async def read_investment(session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID) -> InvestmentResponse:
     investment = await get_investment(session, organization_id, investment_id)
-    totals = await _income_totals(session, [investment.id])
-    return investment_response(investment, totals.get(investment.id, Decimal(0)))
+    return await _investment_out(session, investment)
 
 
 async def create_investment(
@@ -81,16 +98,20 @@ async def create_investment(
 ) -> InvestmentResponse:
     values = body.model_dump()
     values["currency"] = body.currency or await settings_service.default_currency(session, organization_id)
-    investment = Investment(organization_id=organization_id, created_by=user_id, status="active", **values)
+    investment = Investment(id=uuid.uuid4(), organization_id=organization_id, created_by=user_id, status="active", **values)
     _check_dates(investment)
+    await _check_money_account(session, organization_id, investment.paid_from_account_id, "paid_from_account_id")
     session.add(investment)
+    await session.flush()
+    await ledger_postings.sync_investment(session, investment, created_by=user_id)
     await session.commit()
     await session.refresh(investment)
-    return investment_response(investment, Decimal(0))
+    return await _investment_out(session, investment)
 
 
 async def update_investment(
-    session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID, body: InvestmentUpdate
+    session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID, body: InvestmentUpdate,
+    user_id: Optional[uuid.UUID] = None,
 ) -> InvestmentResponse:
     investment = await get_investment(session, organization_id, investment_id)
     changes = body.model_dump(exclude_unset=True)
@@ -98,10 +119,11 @@ async def update_investment(
     for field, value in changes.items():
         setattr(investment, field, value)
     _check_dates(investment)
+    await _check_money_account(session, organization_id, investment.paid_from_account_id, "paid_from_account_id")
+    await ledger_postings.sync_investment(session, investment, created_by=user_id)
     await session.commit()
     await session.refresh(investment)
-    totals = await _income_totals(session, [investment.id])
-    return investment_response(investment, totals.get(investment.id, Decimal(0)))
+    return await _investment_out(session, investment)
 
 
 async def delete_investment(session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID) -> None:
@@ -109,6 +131,7 @@ async def delete_investment(session: AsyncSession, organization_id: uuid.UUID, i
     has_income = await session.scalar(select(IncomeEntry.id).where(IncomeEntry.investment_id == investment.id).limit(1))
     if has_income:
         raise InvestmentHasIncomeError()
+    await ledger_postings.remove_investment(session, investment)
     await session.delete(investment)
     await session.commit()
 
@@ -136,15 +159,25 @@ async def list_investments(
         session, query, Investment, limit, cursor, order_by=Investment.start_date, descending=True, page=page
     )
     totals = await _income_totals(session, [row.id for row in rows])
-    return [investment_response(row, totals.get(row.id, Decimal(0))) for row in rows], meta
+    entries = await ledger_postings.standing_entries(session, organization_id, ledger_postings.INVESTMENT, [row.id for row in rows])
+    return [investment_response(row, totals.get(row.id, Decimal(0)), entries.get(row.id, [])) for row in rows], meta
 
 
 # --------------------------------------------------------------------------- income
 
 
-def income_response(entry: IncomeEntry) -> IncomeResponse:
+def income_response(entry: IncomeEntry, ledger_entries=()) -> IncomeResponse:
     net = Decimal(entry.amount) - Decimal(entry.tax_deducted or 0)
-    return IncomeResponse.model_validate({**_columns(entry), "net_received": net})
+    return IncomeResponse.model_validate({
+        **_columns(entry),
+        "net_received": net,
+        "ledger_entries": [LedgerEntryRef.model_validate(row) for row in ledger_entries],
+    })
+
+
+async def _income_out(session: AsyncSession, entry: IncomeEntry) -> IncomeResponse:
+    entries = await ledger_postings.standing_entries(session, entry.organization_id, ledger_postings.INCOME, [entry.id])
+    return income_response(entry, entries.get(entry.id, []))
 
 
 async def _check_income(session: AsyncSession, entry: IncomeEntry) -> None:
@@ -154,6 +187,7 @@ async def _check_income(session: AsyncSession, entry: IncomeEntry) -> None:
         investment = await session.get(Investment, entry.investment_id)
         if investment is None or investment.organization_id != entry.organization_id:
             raise ValidationFailedError("investment_id", "no such investment in this organization")
+    await _check_money_account(session, entry.organization_id, entry.received_in_account_id, "received_in_account_id")
 
 
 async def get_income(session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID) -> IncomeEntry:
@@ -168,16 +202,19 @@ async def create_income(
 ) -> IncomeResponse:
     values = body.model_dump()
     values["currency"] = body.currency or await settings_service.default_currency(session, organization_id)
-    entry = IncomeEntry(organization_id=organization_id, created_by=user_id, **values)
+    entry = IncomeEntry(id=uuid.uuid4(), organization_id=organization_id, created_by=user_id, **values)
     await _check_income(session, entry)
     session.add(entry)
+    await session.flush()
+    await ledger_postings.sync_income(session, entry, created_by=user_id)
     await session.commit()
     await session.refresh(entry)
-    return income_response(entry)
+    return await _income_out(session, entry)
 
 
 async def update_income(
-    session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID, body: IncomeUpdate
+    session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID, body: IncomeUpdate,
+    user_id: Optional[uuid.UUID] = None,
 ) -> IncomeResponse:
     entry = await get_income(session, organization_id, entry_id)
     changes = body.model_dump(exclude_unset=True)
@@ -185,13 +222,15 @@ async def update_income(
     for field, value in changes.items():
         setattr(entry, field, value)
     await _check_income(session, entry)
+    await ledger_postings.sync_income(session, entry, created_by=user_id)
     await session.commit()
     await session.refresh(entry)
-    return income_response(entry)
+    return await _income_out(session, entry)
 
 
 async def delete_income(session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID) -> None:
     entry = await get_income(session, organization_id, entry_id)
+    await ledger_postings.remove(session, organization_id, ledger_postings.INCOME, entry.id)
     await session.delete(entry)
     await session.commit()
 
@@ -221,4 +260,5 @@ async def list_income(
     rows, meta = await paginate(
         session, query, IncomeEntry, limit, cursor, order_by=IncomeEntry.received_on, descending=True, page=page
     )
-    return [income_response(row) for row in rows], meta
+    entries = await ledger_postings.standing_entries(session, organization_id, ledger_postings.INCOME, [row.id for row in rows])
+    return [income_response(row, entries.get(row.id, [])) for row in rows], meta

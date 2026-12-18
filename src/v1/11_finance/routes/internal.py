@@ -9,7 +9,8 @@ from dependencies import CurrentActor, DatabaseSession, get_delivery_client, get
 from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedError
 import permissions
 from schemas.finance import ReportRowsResponse, SubjectAccessResponse
-from services import expense_service, investment_service, subject_cleanup
+from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
+from services import expense_service, investment_service, ledger_service, subject_cleanup
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 
@@ -119,3 +120,32 @@ async def unlink_subject_expenses(
     await subject_cleanup.delete_subject(session, organization_id, subject_type, subject_id)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/postings",
+    response_model=JournalEntryResponse,
+    summary="Post another service's money event to the ledger (internal)",
+    description=(
+        "Idempotent on (organization_id, source_service, source_type, source_id, source_event): the same event "
+        "again answers 200 with the entry already made, or 409 SOURCE_ALREADY_POSTED when the lines differ. "
+        "201 when the entry is made now. Lines name accounts by `account_code` or a template `system_key` "
+        "(e.g. salary_payable). Debits must equal credits; a closed month answers 409 PERIOD_CLOSED."
+    ),
+    responses={201: {"description": "Posted now"}, 200: {"description": "Posted before, same lines"}},
+)
+async def create_posting(body: PostingCreate, session: DatabaseSession, response: Response) -> JournalEntryResponse:
+    entry, created = await ledger_service.post_from_service(session, body)
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return entry
+
+
+@router.post(
+    "/postings/reversals",
+    response_model=JournalEntryResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Reverse a posted event (internal)",
+    description="Reversing an event twice answers the first reversal. 404 when the event was never posted.",
+)
+async def create_posting_reversal(body: PostingReversalCreate, session: DatabaseSession) -> JournalEntryResponse:
+    return await ledger_service.reverse_from_service(session, body)

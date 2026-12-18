@@ -17,7 +17,6 @@ from exceptions import (
     PreconditionRequiredError,
     VersionConflictError,
 )
-from finance import policies
 from finance.fiscal import fiscal_year_of
 from finance.money import ZERO, as_float, to_decimal
 from finance.numbering import next_document_number
@@ -38,6 +37,7 @@ from schemas.payment import (
     PaymentCreate,
     PaymentResponse,
 )
+from services import org_fiscal
 from services.list_search import contains, customer_matches, search_term
 from services.pagination import count_rows, page_offset
 
@@ -145,8 +145,7 @@ async def _record_tds_receivable(
     section = snapshot.withholding_section(section_code) if section_code else None
     registration = await session.get(OrgTaxRegistration, invoice.tax_registration_id) if invoice.tax_registration_id else None
     regime_entry = snapshot.find("regime", registration.regime_code) if registration else None
-    settings = await policies.load_settings(session, org_id)
-    fiscal_year = fiscal_year_of(deducted_on, policies.fiscal_year_start(settings, regime_entry.data if regime_entry else None))  # type: ignore[arg-type]
+    fiscal_year = fiscal_year_of(deducted_on, await org_fiscal.fiscal_year_start(org_id, regime_entry.data if regime_entry else None))  # type: ignore[arg-type]
     session.add(TdsReceivable(
         organization_id=org_id, client_id=payment.client_id, payment_id=payment.id, allocation_id=allocation.id,
         invoice_id=invoice.id, section_code=section[0] if section else section_code,
@@ -157,14 +156,13 @@ async def _record_tds_receivable(
 
 async def _receipt_number(session: AsyncSession, org_id: uuid.UUID, received_on: date) -> str:
     snapshot = await load_snapshot(session, org_id, received_on)
-    settings = await policies.load_settings(session, org_id)
 
     async def numbers_used() -> list[str]:
         rows = await session.execute(select(Payment.receipt_no).where(Payment.organization_id == org_id))
         return list(rows.scalars().all())
 
     _, number = await next_document_number(
-        session, org_id, "payment_receipt", received_on, snapshot, policies.fiscal_year_start(settings, None), numbers_used
+        session, org_id, "payment_receipt", received_on, snapshot, await org_fiscal.fiscal_year_start(org_id, None), numbers_used
     )
     return number
 

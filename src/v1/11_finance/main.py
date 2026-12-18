@@ -11,6 +11,7 @@ from router import router
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
+from services import org_fiscal
 
 
 @asynccontextmanager
@@ -26,7 +27,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
+        org_fiscal.start(app.state.identity_client)
         yield
+        org_fiscal.stop()
     await dispose_engine()
 
 

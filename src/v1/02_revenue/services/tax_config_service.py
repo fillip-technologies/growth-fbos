@@ -58,6 +58,7 @@ from schemas.tax import (
     TaxRegistrationUpdate,
     WithholdingPreview,
 )
+from services import org_fiscal
 from services.tax_service import DocumentLineSpec, calculate_document, customer_party, resolve_registration, supplier_party
 from services.versioning import check_version
 
@@ -398,6 +399,7 @@ class TaxConfigService:
     async def get_settings(session: AsyncSession, org_id: uuid.UUID) -> BillingSettingsResponse:
         settings = await policies.load_settings(session, org_id)
         response = BillingSettingsResponse.model_validate(settings)
+        response.fiscal_year_start = await org_fiscal.company_fiscal_year_start(org_id)
         # A never-saved row reports version 0, so the first PATCH sends If-Match "0".
         if await session.get(BillingSettings, org_id) is None:
             response.version = 0
@@ -430,7 +432,9 @@ class TaxConfigService:
         saved.updated_by = user_id
         saved.updated_at = datetime.now(timezone.utc)
         await session.flush()
-        return BillingSettingsResponse.model_validate(saved)
+        response = BillingSettingsResponse.model_validate(saved)
+        response.fiscal_year_start = await org_fiscal.company_fiscal_year_start(org_id)
+        return response
 
     # ------------------------------------------------------------ customer tax profiles
 

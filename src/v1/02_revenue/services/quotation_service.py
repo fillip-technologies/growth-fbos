@@ -24,7 +24,6 @@ from exceptions import (
     ValidityInPastError,
     VersionConflictError,
 )
-from finance import policies
 from finance.money import ZERO, as_float, to_decimal
 from finance.numbering import next_document_number
 from finance.tax.store import load_snapshot
@@ -55,7 +54,7 @@ from schemas.quotation import (
     RecurringTotal,
 )
 from schemas.tax import LineTax, TaxAmount, WithholdingPreview
-from services import opportunity_stage, proposal_service, quotation_approvals, quotation_events
+from services import opportunity_stage, org_fiscal, proposal_service, quotation_approvals, quotation_events
 from services.quotation_approvals import QuotationApprovals
 from services.client_service import require_billing_address
 from services.opportunity_stage import OPEN_STAGES
@@ -351,7 +350,6 @@ def format_quotation_response(
 
 async def _quote_number(session: AsyncSession, org_id: uuid.UUID, on: date) -> str:
     snapshot = await load_snapshot(session, org_id, on)
-    settings = await policies.load_settings(session, org_id)
 
     async def numbers_used() -> list[str]:
         rows = await session.execute(
@@ -360,7 +358,7 @@ async def _quote_number(session: AsyncSession, org_id: uuid.UUID, on: date) -> s
         return list(rows.scalars().all())
 
     _, number = await next_document_number(
-        session, org_id, "quotation", on, snapshot, policies.fiscal_year_start(settings, None), numbers_used
+        session, org_id, "quotation", on, snapshot, await org_fiscal.fiscal_year_start(org_id, None), numbers_used
     )
     return number
 

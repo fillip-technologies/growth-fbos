@@ -49,6 +49,8 @@ class FakeIdentity:
         self.holidays: list[dict] = []
         self.weekly_hours = {day: NINE_TO_FIVE for day in ("mon", "tue", "wed", "thu", "fri")}
         self.timezones: dict[uuid.UUID, str] = {TEST_ORG_ID: "Asia/Kolkata"}
+        # Empty: fiscal years are not checked against the company's start unless a test sets one (DD-MM).
+        self.fiscal_year_starts: dict[uuid.UUID, str] = {}
         self.has_calendar = True
         self.down = False
         self.people_down = False
@@ -62,6 +64,11 @@ class FakeIdentity:
         if self.down:
             raise AuthServiceUnavailableError()
         return dict(self.timezones)
+
+    async def organization_fiscal_year_starts(self) -> dict[uuid.UUID, str]:
+        if self.down:
+            raise AuthServiceUnavailableError()
+        return dict(self.fiscal_year_starts)
 
     async def unit_name(self, organization_id: uuid.UUID, unit_id: uuid.UUID) -> Optional[str]:
         return self.units.get(unit_id)

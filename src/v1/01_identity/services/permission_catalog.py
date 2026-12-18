@@ -5,10 +5,12 @@ Shared by the seed script, org bootstrap and tests so the catalog has one defini
 """
 
 from datetime import datetime, timezone
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.organization import Organization
 from models.rbac import Permission, Role, RoleAssignment, RolePermission
 from models.user_permission import UserPermission
 
@@ -293,6 +295,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.investment.write", "finance", "Record and update investments and income such as interest, dividends and rent"),
     ("finance.setup.manage", "finance", "Manage expense categories and the expense approval threshold"),
     ("finance.summary.read", "finance", "View company-wide expenses, other income and investments (CEO Command Center)"),
+    # Finance: the company's books (Money plan phase 1).
+    ("finance.ledger.read", "finance", "View the chart of accounts, journal entries, account balances, the trial balance and opening balances"),
+    ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),
+    ("finance.journal.write", "finance", "Make and reverse manual journal entries (an accountant's corrections)"),
+    ("finance.period.close", "finance", "Close an accounting month so nothing dated in it can change, and open it again with a reason"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -342,6 +349,25 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
 
 ADMIN_ROLE_CODE = "admin"
 MEMBER_ROLE_CODE = "member"
+# A preset for the company's accountant or CA: all of finance, and reading the sales side's money
+# (invoices, payments, collections, tax, TDS), with no HR or other areas. An ordinary role the
+# administrator may change or delete; made once per organization.
+ACCOUNTANT_ROLE_CODE = "accountant"
+ACCOUNTANT_ROLE_NAME = "Accountant"
+ACCOUNTANT_EXTRA_CODES = (
+    "revenue.invoice.read",
+    "revenue.payment.read",
+    "revenue.collection.read",
+    "revenue.tax.read",
+    "revenue.billing_schedule.read",
+    "revenue.tds_receivable.read",
+)
+# When this code first enters the catalog, every existing organization gets the accountant preset.
+ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
+
+
+def accountant_permission_codes(catalog_codes) -> list[str]:
+    return sorted(code for code in catalog_codes if code.startswith("finance.") or code in ACCOUNTANT_EXTRA_CODES)
 
 
 # Reads the `member` preset leaves out: other people's security data (sign-in places, IP
@@ -390,6 +416,8 @@ SENSITIVE_READ_CODES = {
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",
+    # Finance: the company's books.
+    "finance.ledger.read",
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
@@ -500,7 +528,30 @@ async def ensure_permission_catalog(session: AsyncSession) -> list[str]:
 
     await _top_up_member_presets(session, member_permission_codes(added))
     await _top_up_granted_with(session, added)
+    if ACCOUNTANT_ARRIVES_WITH in added:
+        await _add_accountant_presets(session, catalog_codes)
     return added
+
+
+async def _add_accountant_presets(session: AsyncSession, catalog_codes: set[str]) -> None:
+    """Every organization without an `accountant` role gets one (only when the ledger codes first arrive)."""
+    organization_ids = (await session.execute(select(Organization.id))).scalars().all()
+    having = set(
+        (await session.execute(select(Role.organization_id).where(Role.code == ACCOUNTANT_ROLE_CODE))).scalars().all()
+    )
+    codes = accountant_permission_codes(catalog_codes)
+    for organization_id in organization_ids:
+        if organization_id in having:
+            continue
+        role = Role(
+            id=uuid.uuid4(), organization_id=organization_id, code=ACCOUNTANT_ROLE_CODE, name=ACCOUNTANT_ROLE_NAME,
+            is_system=False, version=1,
+        )
+        session.add(role)
+        await session.flush()
+        for code in codes:
+            session.add(RolePermission(role_id=role.id, permission_code=code))
+    await session.flush()
 
 
 async def _top_up_granted_with(session: AsyncSession, added: list[str]) -> None:

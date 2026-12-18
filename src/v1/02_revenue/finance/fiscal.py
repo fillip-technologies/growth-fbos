@@ -3,6 +3,21 @@
 import calendar
 from dataclasses import dataclass
 from datetime import date, timedelta
+import re
+from typing import Optional
+
+_DAY_MONTH = re.compile(r"^(0[1-9]|[12][0-9]|3[01])-(0[1-9]|1[0-2])$")
+
+
+def from_day_month(day_month: Optional[str]) -> Optional[str]:
+    """
+    Identity stores an organization's fiscal year start as DD-MM ("01-04" = 1 April); this module
+    reads MM-DD ("04-01"). The one place the two meet: None when the value is missing or malformed.
+    """
+    match = _DAY_MONTH.match(day_month or "")
+    if match is None:
+        return None
+    return f"{match.group(2)}-{match.group(1)}"
 
 
 def safe_date(year: int, month: int, day: int) -> date:

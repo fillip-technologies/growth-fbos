@@ -14,6 +14,7 @@ from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
 from services.audit_client import audit_client
+from services import org_fiscal
 from services.identity_client import IdentityClient
 from services.mail_client import mail_client
 from services.notification_client import notification_client
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         timeout=settings.website_leads_timeout_seconds,
     ) as website_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
+        org_fiscal.start(app.state.identity_client)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
@@ -107,6 +109,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        org_fiscal.stop()
         website_leads_client.stop()
         await website_leads_client.drain()
         notification_client.stop()

@@ -131,3 +131,71 @@ class InvestmentHasIncomeError(ConflictError):
             "INVESTMENT_HAS_INCOME",
             "This investment has income recorded against it. Close it instead, or delete its income first",
         )
+
+
+# --------------------------------------------------------------------------- ledger
+
+
+class LedgerAccountNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("LEDGER_ACCOUNT_NOT_FOUND", "Account")
+
+
+class JournalEntryNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("JOURNAL_ENTRY_NOT_FOUND", "Journal entry")
+
+
+class AccountingPeriodNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("ACCOUNTING_PERIOD_NOT_FOUND", "Accounting period")
+
+
+class LedgerAccountCodeTakenError(ConflictError):
+    def __init__(self, code: str) -> None:
+        super().__init__("LEDGER_ACCOUNT_CODE_TAKEN", f"An account with code '{code}' already exists")
+
+
+class SystemAccountChangeError(ConflictError):
+    def __init__(self, field: str) -> None:
+        super().__init__(
+            "SYSTEM_ACCOUNT_LOCKED",
+            f"This account is used by automatic postings, so its '{field}' cannot be changed (renaming is allowed)",
+        )
+
+
+class UnbalancedEntryError(FinanceServiceError):
+    def __init__(self, debits, credits) -> None:
+        super().__init__(
+            422,
+            "ENTRY_NOT_BALANCED",
+            f"Debits ({debits:,.2f}) and credits ({credits:,.2f}) must be equal",
+            meta={"debits": f"{debits:.2f}", "credits": f"{credits:.2f}"},
+        )
+
+
+class PeriodClosedError(ConflictError):
+    def __init__(self, label: str) -> None:
+        super().__init__(
+            "PERIOD_CLOSED",
+            f"The books for {label} are closed, so nothing dated in it can be recorded or changed. "
+            "An accountant can reopen the month.",
+        )
+
+
+class PeriodStateError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("PERIOD_STATE", message)
+
+
+class SourceAlreadyPostedError(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "SOURCE_ALREADY_POSTED",
+            "This event was already posted with different lines; reverse it and post it under a new event",
+        )
+
+
+class EntryNotReversibleError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("ENTRY_NOT_REVERSIBLE", message)
