@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 
-from dependencies import DatabaseSession, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+from exceptions import PermissionDeniedError
 import permissions
 from schemas.finance import SettingsResponse, SettingsUpdate
 from services import settings_service
@@ -15,7 +16,9 @@ async def get_finance_settings(session: DatabaseSession, org_id: OrgId) -> Setti
 
 @router.patch("", response_model=SettingsResponse, dependencies=[Depends(require_permission(permissions.SETUP_MANAGE))])
 async def update_finance_settings(
-    body: SettingsUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId
+    body: SettingsUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId, actor: CurrentActor
 ) -> SettingsResponse:
-    """A new threshold applies to expenses recorded or changed from now on."""
+    """A new threshold applies to expenses recorded or changed from now on. The default bank or cash account also needs finance.ledger.manage."""
+    if "default_money_account_id" in body.model_fields_set and not actor.has(permissions.LEDGER_MANAGE):
+        raise PermissionDeniedError(permissions.LEDGER_MANAGE)
     return await settings_service.update(session, org_id, user_id, body)

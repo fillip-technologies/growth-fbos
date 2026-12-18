@@ -38,6 +38,8 @@ class FinanceSettings(Base):
     # `finance.expense.approve`. NULL: expenses never wait.
     expense_approval_threshold: Mapped[Optional[Decimal]] = mapped_column(MONEY, nullable=True)
     default_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    # The bank or cash ledger account money is paid from / received into unless a record names one.
+    default_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
 
@@ -54,6 +56,8 @@ class ExpenseCategory(Base):
     is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Switched off: kept for old expenses, not offered for new ones.
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The expense account its expenses post to; built-ins point at their template account.
+    ledger_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 
@@ -77,6 +81,8 @@ class Expense(Base):
     payment_status: Mapped[str] = mapped_column(String(20), nullable=False, default="unpaid")
     paid_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     payment_reference: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    # The bank or cash account it was paid from (the organization's default when not given).
+    paid_from_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # Links to other services' records (no foreign keys across services).
     work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     org_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
@@ -118,6 +124,8 @@ class Investment(Base):
     current_value_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     # active | matured | closed
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    # The bank or cash account the principal left (and comes back to on maturity).
+    paid_from_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
@@ -139,6 +147,8 @@ class IncomeEntry(Base):
     tax_deducted: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))  # TDS
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     received_on: Mapped[date] = mapped_column(Date, nullable=False)
+    # The bank or cash account it came into (the investment's, else the organization's default).
+    received_in_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

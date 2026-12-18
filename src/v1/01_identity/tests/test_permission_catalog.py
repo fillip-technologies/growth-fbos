@@ -337,3 +337,61 @@ def test_revenue_key_account_and_segment_codes_are_wired_in_catalog():
     assert "revenue.key_account.manage" not in member_codes
     assert "revenue.market_segment.manage" not in member_codes
     assert permission_catalog.GRANTED_WITH["revenue.key_account.manage"] == "revenue.lead.assign"
+
+
+LEDGER_CODES = {"finance.ledger.read", "finance.ledger.manage", "finance.journal.write", "finance.period.close"}
+
+
+async def _role_codes(db_session, role_id) -> set[str]:
+    return set((
+        await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == role_id))
+    ).scalars())
+
+
+def test_ledger_codes_are_wired_and_reading_the_books_stays_out_of_the_member_preset():
+    catalog = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    assert LEDGER_CODES <= catalog
+    assert "finance.ledger.read" not in permission_catalog.member_permission_codes(sorted(catalog))
+
+
+@pytest.mark.asyncio
+async def test_a_new_organization_gets_the_accountant_preset(async_client, db_session):
+    first_admin = await make_user(db_session, "first-admin-books@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    await db_session.commit()
+    codes = await _role_codes(db_session, (await preset(db_session, "accountant")).id)
+    assert LEDGER_CODES | {"finance.expense.approve", "revenue.invoice.read", "revenue.tds_receivable.read"} <= codes
+    assert not {code for code in codes if code.startswith(("people.", "identity."))}
+    assert "revenue.invoice.write" not in codes
+
+
+@pytest.mark.asyncio
+async def test_existing_organizations_get_the_accountant_preset_once_when_the_ledger_arrives(async_client, db_session):
+    first_admin = await make_user(db_session, "first-admin-books2@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    await db_session.commit()
+    # As before the ledger: no accountant preset and no ledger codes.
+    accountant = await preset(db_session, "accountant")
+    await db_session.execute(delete(RolePermission).where(RolePermission.role_id == accountant.id))
+    await db_session.execute(delete(Role).where(Role.id == accountant.id))
+    await db_session.execute(delete(UserPermission).where(UserPermission.permission_code.in_(LEDGER_CODES)))
+    await db_session.execute(delete(RolePermission).where(RolePermission.permission_code.in_(LEDGER_CODES)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(LEDGER_CODES)))
+    await db_session.commit()
+
+    added = await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    assert LEDGER_CODES <= set(added)
+    role = await preset(db_session, "accountant")
+    assert LEDGER_CODES <= await _role_codes(db_session, role.id)
+
+    # Deleted by the administrator afterwards: the next seed does not bring it back.
+    await db_session.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
+    await db_session.execute(delete(Role).where(Role.id == role.id))
+    await db_session.commit()
+    await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    left = (await db_session.execute(
+        select(Role.id).where(Role.organization_id == TEST_ORG_ID, Role.code == "accountant")
+    )).scalars().all()
+    assert left == []

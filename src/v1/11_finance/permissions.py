@@ -21,6 +21,16 @@ SETUP_MANAGE = "finance.setup.manage"
 # The business summary (CEO Command Center): expenses, other income and investments, totals only.
 SUMMARY_READ = "finance.summary.read"
 
+# The ledger (Money plan phase 1): chart of accounts, journal entries, the general ledger, the trial
+# balance, accounting periods and opening balances.
+LEDGER_READ = "finance.ledger.read"
+# Add and change accounts, set opening balances and the default bank or cash account.
+LEDGER_MANAGE = "finance.ledger.manage"
+# Make and reverse manual journal entries (an accountant's corrections).
+JOURNAL_WRITE = "finance.journal.write"
+# Close an accounting month (nothing dated in it can then change) and open it again with a reason.
+PERIOD_CLOSE = "finance.period.close"
+
 ALL = frozenset([
     EXPENSE_READ,
     EXPENSE_WRITE,
@@ -29,4 +39,8 @@ ALL = frozenset([
     INVESTMENT_WRITE,
     SETUP_MANAGE,
     SUMMARY_READ,
+    LEDGER_READ,
+    LEDGER_MANAGE,
+    JOURNAL_WRITE,
+    PERIOD_CLOSE,
 ])

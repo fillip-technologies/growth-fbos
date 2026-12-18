@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
     identity_timeout_seconds: float = 5.0
+    # How long the organizations' fiscal year starts read from identity are reused (the ledger's periods).
+    fiscal_year_cache_seconds: int = 600
 
     # Expenses over the approval threshold are approved through control's /internal/approvals
     # routes (gap plan C4.2).

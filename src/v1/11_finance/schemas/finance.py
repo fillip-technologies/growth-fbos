@@ -15,6 +15,17 @@ InvestmentStatus = Literal["active", "matured", "closed"]
 IncomeType = Literal["interest", "returns", "capital_gain", "dividend", "rent", "other"]
 
 
+class LedgerEntryRef(BaseModel):
+    """A journal entry a record posted to the accounts (its "posted to accounts" link)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    entry_no: str
+    entry_date: date
+    total: MoneyOut
+
+
 # --------------------------------------------------------------------------- categories
 
 
@@ -22,12 +33,14 @@ class CategoryCreate(BaseModel):
     code: str = Field(..., min_length=1, max_length=50, pattern="^[a-z0-9_]+$")
     name: str = Field(..., min_length=1, max_length=120)
     description: Optional[str] = Field(None, max_length=500)
+    ledger_account_id: Optional[uuid.UUID] = Field(None, description="Expense account it posts to; 'Other expenses' when not given")
 
 
 class CategoryUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=120)
     description: Optional[str] = Field(None, max_length=500)
     is_active: Optional[bool] = None
+    ledger_account_id: Optional[uuid.UUID] = Field(None, description="Expense account it posts to; null for the default")
 
 
 class CategoryResponse(BaseModel):
@@ -39,6 +52,7 @@ class CategoryResponse(BaseModel):
     description: Optional[str]
     is_builtin: bool
     is_active: bool
+    ledger_account_id: Optional[uuid.UUID] = None
 
 
 class CategoryRef(BaseModel):
@@ -63,6 +77,7 @@ class ExpenseCreate(BaseModel):
     payment_status: PaymentStatus = "unpaid"
     paid_on: Optional[date] = None
     payment_reference: Optional[str] = Field(None, max_length=120)
+    paid_from_account_id: Optional[uuid.UUID] = Field(None, description="Bank, cash or card account; the default one when not given")
     work_unit_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
@@ -92,6 +107,7 @@ class ExpenseUpdate(BaseModel):
     payment_status: Optional[PaymentStatus] = None
     paid_on: Optional[date] = None
     payment_reference: Optional[str] = Field(None, max_length=120)
+    paid_from_account_id: Optional[uuid.UUID] = Field(None, description="Bank, cash or card account; the default one when not given")
     work_unit_id: Optional[uuid.UUID] = None
     project_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
@@ -138,6 +154,7 @@ class ExpenseResponse(BaseModel):
     payment_status: str
     paid_on: Optional[date]
     payment_reference: Optional[str]
+    paid_from_account_id: Optional[uuid.UUID] = None
     work_unit_id: Optional[uuid.UUID]
     org_unit_id: Optional[uuid.UUID]
     document_id: Optional[uuid.UUID]
@@ -147,6 +164,7 @@ class ExpenseResponse(BaseModel):
     decision_comment: Optional[str]
     approval_request_id: Optional[uuid.UUID] = None
     notes: Optional[str]
+    ledger_entries: list[LedgerEntryRef] = Field(default_factory=list, description="Entries it posted to the accounts")
     created_by: uuid.UUID
     created_at: datetime
     updated_at: datetime
@@ -163,6 +181,7 @@ class ExpenseResponse(BaseModel):
 class SettingsResponse(BaseModel):
     expense_approval_threshold: Optional[MoneyOut]
     default_currency: str
+    default_money_account_id: Optional[uuid.UUID] = None
 
 
 class SettingsUpdate(BaseModel):
@@ -170,6 +189,9 @@ class SettingsUpdate(BaseModel):
 
     expense_approval_threshold: Optional[MoneyIn] = Field(None, ge=0)
     default_currency: Optional[Currency] = None
+    default_money_account_id: Optional[uuid.UUID] = Field(
+        None, description="Bank or cash account money is paid from and received into unless a record names one; null for 'Bank accounts'"
+    )
 
 
 # --------------------------------------------------------------------------- investments
@@ -188,6 +210,7 @@ class InvestmentCreate(BaseModel):
     expected_rate_pct: Optional[Decimal] = Field(None, ge=0, le=1000, max_digits=7, decimal_places=3)
     current_value: Optional[MoneyIn] = Field(None, ge=0)
     current_value_on: Optional[date] = None
+    paid_from_account_id: Optional[uuid.UUID] = None
     notes: Optional[str] = Field(None, max_length=5000)
 
 
@@ -205,6 +228,7 @@ class InvestmentUpdate(BaseModel):
     current_value: Optional[MoneyIn] = Field(None, ge=0)
     current_value_on: Optional[date] = None
     status: Optional[InvestmentStatus] = None
+    paid_from_account_id: Optional[uuid.UUID] = None
     notes: Optional[str] = Field(None, max_length=5000)
 
 
@@ -225,8 +249,10 @@ class InvestmentResponse(BaseModel):
     current_value: Optional[MoneyOut]
     current_value_on: Optional[date]
     status: str
+    paid_from_account_id: Optional[uuid.UUID] = None
     notes: Optional[str]
     income_to_date: MoneyOut = Decimal("0")
+    ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -241,6 +267,7 @@ class IncomeCreate(BaseModel):
     currency: Optional[Currency] = None
     received_on: date
     investment_id: Optional[uuid.UUID] = None
+    received_in_account_id: Optional[uuid.UUID] = None
     description: Optional[str] = Field(None, max_length=500)
 
 
@@ -251,6 +278,7 @@ class IncomeUpdate(BaseModel):
     currency: Optional[Currency] = None
     received_on: Optional[date] = None
     investment_id: Optional[uuid.UUID] = None
+    received_in_account_id: Optional[uuid.UUID] = None
     description: Optional[str] = Field(None, max_length=500)
 
 
@@ -265,7 +293,9 @@ class IncomeResponse(BaseModel):
     currency: str
     received_on: date
     investment_id: Optional[uuid.UUID]
+    received_in_account_id: Optional[uuid.UUID] = None
     description: Optional[str]
+    ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)
     created_by: uuid.UUID
     created_at: datetime
     updated_at: datetime

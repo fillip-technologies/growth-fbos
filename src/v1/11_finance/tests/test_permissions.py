@@ -62,11 +62,26 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/settings", permissions.EXPENSE_READ),
         ("patch", "/settings", permissions.SETUP_MANAGE),
         ("get", "/summaries/finance?from=2026-10-01&to=2026-10-31", permissions.SUMMARY_READ),
+        ("get", "/ledger-accounts", permissions.LEDGER_READ),
+        ("post", "/ledger-accounts", permissions.LEDGER_MANAGE),
+        ("get", f"/ledger-accounts/{SOME_ID}", permissions.LEDGER_READ),
+        ("patch", f"/ledger-accounts/{SOME_ID}", permissions.LEDGER_MANAGE),
+        ("get", f"/ledger-accounts/{SOME_ID}/transactions", permissions.LEDGER_READ),
+        ("get", "/money-accounts", permissions.LEDGER_READ),
+        ("get", "/journal-entries", permissions.LEDGER_READ),
+        ("post", "/journal-entries", permissions.JOURNAL_WRITE),
+        ("get", f"/journal-entries/{SOME_ID}", permissions.LEDGER_READ),
+        ("post", f"/journal-entries/{SOME_ID}/reversals", permissions.JOURNAL_WRITE),
+        ("get", "/trial-balance", permissions.LEDGER_READ),
+        ("get", "/accounting-periods", permissions.LEDGER_READ),
+        ("patch", f"/accounting-periods/{SOME_ID}", permissions.PERIOD_CLOSE),
+        ("get", "/opening-balances", permissions.LEDGER_READ),
+        ("put", "/opening-balances", permissions.LEDGER_MANAGE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
     client = client_as()
-    res = await client.request(method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch") else None)
+    res = await client.request(method.upper(), f"{BASE}{path}", json={} if method in ("post", "patch", "put") else None)
     assert res.status_code == 403, res.text
     detail = res.json()["detail"]
     assert detail["code"] == "PERMISSION_DENIED"
