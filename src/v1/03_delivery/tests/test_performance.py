@@ -251,3 +251,22 @@ async def test_team_performance_include_sub_units(act_as, db_session, people):
         )
     )
     assert limited["completed"] == 1
+
+
+async def test_a_late_review_does_not_make_work_handed_in_on_time_late(act_as, db_session):
+    # Due on the 12th, handed in on the 11th, passed on the 15th: on time.
+    on_time = await done_task(act_as, db_session, ASHA, at(15), due=at(12), original_due=at(12))
+    await history(db_session, on_time, "in_progress", "submitted", at(11))
+    await history(db_session, on_time, "submitted", "in_review", at(13))
+    await history(db_session, on_time, "in_review", "done", at(15))
+    # Due on the 12th, handed in on the 11th, sent back late on the 14th, handed in again on the 16th: late.
+    sent_back = await done_task(act_as, db_session, ASHA, at(18), due=at(12), original_due=at(12), review_round=1)
+    await history(db_session, sent_back, "in_progress", "submitted", at(11))
+    await history(db_session, sent_back, "submitted", "rework", at(14))
+    await history(db_session, sent_back, "rework", "submitted", at(16))
+    await history(db_session, sent_back, "submitted", "done", at(18))
+
+    mine = await ok(await act_as(person(ASHA)).get(f"{BASE}/tasks/performance", params=PERIOD))
+
+    assert (mine["completed_with_due_date"], mine["on_time"], mine["on_time_pct"]) == (2, 1, 50.0)
+    assert (mine["on_time_original"], mine["on_time_original_pct"]) == (1, 50.0)

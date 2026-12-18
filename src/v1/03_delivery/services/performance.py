@@ -11,6 +11,11 @@ Who may see what is decided here, on top of the route's `delivery.task.read`:
   TEAM_AVERAGE_MIN_PEOPLE people, never a task or a person, so it doesn't follow the task list's
   visibility.
 
+On time is judged by when the work was last handed in, not when a reviewer got to it: a task handed in
+by its due time is on time however late the review passes it. If the review sends it back, the work is
+handed in again, and that later hand-in decides (so a late send-back makes it late). A task that never went
+through review is judged by when it was finished.
+
 A finished task is credited to whoever was assigned it when it was done
 (`completed_by_assignee_id`), else, for tasks done before that was kept, to its assignee now;
 those are counted in `attribution_fallbacks`. Personal tasks (no team) count only in their
@@ -129,6 +134,18 @@ def _may_read_unit(actor: Actor, unit_id: uuid.UUID) -> None:
         raise PermissionDeniedError(permissions.PERFORMANCE_READ)
 
 
+def _handed_in_at():
+    """When the work was last handed in for review before the task was finished; else when it was finished."""
+    entered_review = select(func.max(TaskStatusHistory.changed_at)).where(
+        TaskStatusHistory.task_id == Task.id,
+        TaskStatusHistory.to_status.in_(REVIEW_STATUSES),
+        # A move from submitted to in review, or back from a hold, is not a new hand-in.
+        or_(TaskStatusHistory.from_status.is_(None), TaskStatusHistory.from_status.not_in((*REVIEW_STATUSES, "on_hold"))),
+        TaskStatusHistory.changed_at <= Task.completed_at,
+    )
+    return func.coalesce(entered_review.correlate(Task).scalar_subquery(), Task.completed_at)
+
+
 def _credited():
     return func.coalesce(Task.completed_by_assignee_id, Task.assignee_user_id)
 
@@ -171,9 +188,9 @@ async def _counts(session: AsyncSession, scope_conditions: list, period: Period)
             select(
                 func.count(),
                 func.sum(case((has_due, 1), else_=0)),
-                func.sum(case((and_(has_due, Task.completed_at <= Task.due_at), 1), else_=0)),
+                func.sum(case((and_(has_due, _handed_in_at() <= Task.due_at), 1), else_=0)),
                 func.sum(case((has_original, 1), else_=0)),
-                func.sum(case((and_(has_original, Task.completed_at <= Task.original_due_at), 1), else_=0)),
+                func.sum(case((and_(has_original, _handed_in_at() <= Task.original_due_at), 1), else_=0)),
                 func.sum(case((Task.id.in_(went_through_review), 1), else_=0)),
                 func.sum(case((Task.review_round > 0, 1), else_=0)),
                 func.sum(case((Task.completed_by_assignee_id.is_(None), 1), else_=0)),
