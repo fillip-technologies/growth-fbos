@@ -189,3 +189,31 @@ async def test_goal_perspective_set_filtered_and_cleared(async_client):
         "code": "BAD", "name": "Bad", "perspective": "invalid", "owner_user_id": str(TEST_USER_ID),
     })
     assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_fiscal_year_ends_the_day_before_the_company_start(async_client, identity):
+    from tests.conftest import TEST_ORG_ID
+
+    identity.fiscal_year_starts = {TEST_ORG_ID: "01-04"}  # identity's DD-MM: 1 April
+    wrong = await async_client.post(f"{BASE}/fiscal-years", json={"code": "CAL30", "start_date": "2030-01-01", "end_date": "2030-12-31"})
+    assert wrong.status_code == 422, wrong.text
+    assert "1 April" in wrong.json()["detail"]["details"][0]["issue"]
+
+    # A short first year (a company started in October) is fine: only the end is checked.
+    first = await ok(await async_client.post(f"{BASE}/fiscal-years", json={"code": "FY30", "start_date": "2030-10-15", "end_date": "2031-03-31"}), 201)
+    full = await ok(await async_client.post(f"{BASE}/fiscal-years", json={"code": "FY31", "start_date": "2031-04-01", "end_date": "2032-03-31"}), 201)
+
+    moved = await async_client.patch(f"{BASE}/fiscal-years/{full['id']}", json={"end_date": "2032-03-30"})
+    assert moved.status_code == 422, moved.text
+    renamed = await async_client.patch(f"{BASE}/fiscal-years/{first['id']}", json={"code": "FY30-31"})
+    assert renamed.status_code == 200, renamed.text
+
+
+@pytest.mark.asyncio
+async def test_fiscal_year_not_checked_when_identity_cannot_answer(async_client, identity):
+    from tests.conftest import TEST_ORG_ID
+
+    identity.fiscal_year_starts = {TEST_ORG_ID: "01-04"}
+    identity.down = True
+    await ok(await async_client.post(f"{BASE}/fiscal-years", json={"code": "CAL30", "start_date": "2030-01-01", "end_date": "2030-12-31"}), 201)
