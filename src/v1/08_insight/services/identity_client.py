@@ -14,9 +14,22 @@ import uuid
 
 import httpx
 
-from exceptions import InsightServiceError, AuthServiceUnavailableError
+from exceptions import AuthServiceUnavailableError, InsightServiceError, PeopleUnavailableError
 
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
+PEOPLE_PATH = "/api/identity/v1/internal/people"
+PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
+NAMES_LIMIT = 200  # identity's own limit on /internal/people/names
+
+
+@dataclass(frozen=True)
+class Person:
+    """An active person of the organization, as identity names them."""
+
+    id: uuid.UUID
+    name: str
+    home_unit_id: Optional[uuid.UUID] = None
+    manager_user_id: Optional[uuid.UUID] = None
 
 
 
@@ -73,6 +86,87 @@ class IdentityClient:
             unit_scopes={k: frozenset(uuid.UUID(u) for u in v) for k, v in (body.get("unit_scopes") or {}).items()},
             member_unit_ids=frozenset(uuid.UUID(u) for u in (body.get("member_unit_ids") or [])),
         )
+
+    async def people(
+        self,
+        organization_id: uuid.UUID,
+        unit_id: Optional[uuid.UUID] = None,
+        user_id: Optional[uuid.UUID] = None,
+    ) -> list[Person]:
+        """Active people of the organization (optionally narrowed to a unit and/or user)."""
+        found, _has_more = await self.people_page(organization_id, unit_id=unit_id, user_id=user_id)
+        return found
+
+    async def people_page(
+        self,
+        organization_id: uuid.UUID,
+        unit_id: Optional[uuid.UUID] = None,
+        user_id: Optional[uuid.UUID] = None,
+    ) -> tuple[list[Person], bool]:
+        """
+        Active people as identity answers them, and whether more matched than one answer
+        carries (identity stops at 1000). A caller listing a whole audience must say so.
+        """
+        params: dict[str, str] = {"organization_id": str(organization_id)}
+        if unit_id is not None:
+            params["unit_id"] = str(unit_id)
+        if user_id is not None:
+            params["user_id"] = str(user_id)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+
+        try:
+            response = await self._http.get(PEOPLE_PATH, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleUnavailableError() from exc
+
+        if response.status_code == 404 and _error_code(response) == "NOT_FOUND":
+            return [], False  # a unit that no longer exists has nobody in it
+        if response.status_code >= 400:
+            raise PeopleUnavailableError()
+        try:
+            body = response.json()
+            found = [
+                Person(
+                    id=uuid.UUID(p["id"]),
+                    name=p["name"],
+                    home_unit_id=uuid.UUID(p["home_unit_id"]) if p.get("home_unit_id") else None,
+                    manager_user_id=uuid.UUID(p["manager_user_id"]) if p.get("manager_user_id") else None,
+                )
+                for p in body["data"]
+            ]
+            return found, bool(body.get("has_more"))
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise PeopleUnavailableError() from exc
+
+    async def people_names(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Names of specific users (active or not) via identity's /internal/people/names."""
+        unique_ids = list(dict.fromkeys(user_ids))
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        names: dict[uuid.UUID, str] = {}
+        # Identity names at most NAMES_LIMIT users per call.
+        for start in range(0, len(unique_ids), NAMES_LIMIT):
+            chunk = unique_ids[start : start + NAMES_LIMIT]
+            params = [("organization_id", str(organization_id)), *(("user_id", str(uid)) for uid in chunk)]
+            try:
+                response = await self._http.get(PEOPLE_NAMES_PATH, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                raise PeopleUnavailableError() from exc
+            if response.status_code >= 400:
+                raise PeopleUnavailableError()
+            try:
+                names.update({uuid.UUID(p["id"]): p["name"] for p in response.json()["data"]})
+            except (ValueError, KeyError, TypeError) as exc:
+                raise PeopleUnavailableError() from exc
+        return names
+
+
+def _error_code(response: httpx.Response) -> Optional[str]:
+    try:
+        body: Any = response.json()
+    except ValueError:
+        return None
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
 
 
 def _relayed_error(response: httpx.Response) -> Optional[InsightServiceError]:

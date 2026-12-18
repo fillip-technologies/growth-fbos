@@ -37,6 +37,18 @@ ROLE_CHANGE_APPROVE = "people.role_change.approve"
 # Setup: who the standing approvers (HR head, finance) are.
 ROLE_CHANGE_MANAGE = "people.role_change.manage"
 
+# Appraisals. Everyone holds `read` for their own records (Identity's EVERYONE_HOLDS): the appraisals they
+# are the employee, manager or second-level reviewer of. A full `read` (HR) sees all of them. `manage`
+# sets up cycles, does the HR step, calibrates ratings and turns a result into a pay change.
+APPRAISAL_READ = "people.appraisal.read"
+APPRAISAL_MANAGE = "people.appraisal.manage"
+
+# Training: courses, sessions, enrolments, certificates and training needs. Everyone holds `read` for
+# their own records (and managers nominate direct reports and raise needs for them); `manage` sets up
+# courses and sessions, records attendance/completion/certificates, and sees everyone's training.
+TRAINING_READ = "people.training.read"
+TRAINING_MANAGE = "people.training.manage"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

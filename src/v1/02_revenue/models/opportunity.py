@@ -1,8 +1,8 @@
 import uuid
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric, String
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -33,3 +33,9 @@ class Opportunity(Base):
     loss_reason: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     scope_path: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True, index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+        nullable=True,
+    )

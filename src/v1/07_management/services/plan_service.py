@@ -165,6 +165,7 @@ async def get_plan(
             code=goal.code,
             name=goal.name,
             description=goal.description,
+            perspective=goal.perspective,
             period=PeriodRef(id=goal_period.id, name=goal_period.name) if goal_period else None,
             parent_goal_id=goal.parent_goal_id,
             scope=GoalScope(unit_id=goal.scope_unit_id, vertical_id=goal.scope_vertical_id),

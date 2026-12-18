@@ -143,6 +143,14 @@ TAX_ROUTES = [
     ("POST", f"/amcs/{SOME_ID}/usage", permissions.AMC_WRITE),
     ("DELETE", f"/amcs/{SOME_ID}/usage/{SOME_ID}", permissions.AMC_WRITE),
     ("POST", f"/amcs/{SOME_ID}/renew", permissions.AMC_WRITE),
+    ("GET", "/market-segments", permissions.CLIENT_READ),
+    ("POST", "/market-segments", permissions.MARKET_SEGMENT_MANAGE),
+    ("PATCH", f"/market-segments/{SOME_ID}", permissions.MARKET_SEGMENT_MANAGE),
+    ("GET", "/market-segments/summary", permissions.SUMMARY_READ),
+    ("GET", f"/clients/{SOME_ID}/account-plans", permissions.CLIENT_READ),
+    ("POST", f"/clients/{SOME_ID}/account-plans", permissions.CLIENT_WRITE),
+    ("PATCH", f"/account-plans/{SOME_ID}", permissions.CLIENT_WRITE),
+    ("POST", f"/account-plans/{SOME_ID}/reviews", permissions.CLIENT_WRITE),
 ]
 
 

@@ -11,6 +11,7 @@ from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.control_client import ControlClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
+from services.management_client import ManagementClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -23,6 +24,10 @@ def get_control_client(request: Request) -> ControlClient:
 
 def get_documents_client(request: Request) -> DocumentsClient:
     return request.app.state.documents_client
+
+
+def get_management_client(request: Request) -> ManagementClient:
+    return request.app.state.management_client
 
 
 async def get_actor(

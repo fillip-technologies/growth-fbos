@@ -5,6 +5,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from schemas.common import ClientRef, Money, PastDate, UnitRef, UserRef, VerticalRef
+from schemas.stakeholder_lesson import LessonCreate
 from schemas.template_structure import TemplateStructure
 
 WorkUnitStatus = Literal["draft", "planned", "active", "on_hold", "completed", "closed", "cancelled"]
@@ -188,6 +189,8 @@ class WorkUnitStatusChange(BaseModel):
     # Back-dating support: the actual start/end date recorded by this change.
     # When omitted, today is used.
     effective_on: Optional[PastDate] = None
+    # Optional lessons captured when closing a project.
+    lessons: list[LessonCreate] = Field(default_factory=list)
 
 
 class WorkUnitResponse(BaseModel):

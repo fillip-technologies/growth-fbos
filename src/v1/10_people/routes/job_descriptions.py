@@ -5,12 +5,12 @@ employee's own job description (self-service, under /workers/me, open to every s
 
 import uuid
 from datetime import date, datetime, timezone
-from typing import List
+from typing import Annotated, List, Optional
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 import permissions
-from dependencies import CurrentActor, DatabaseSession, require_any_permission, require_permission, worker_in_reach
+from dependencies import CurrentActor, DatabaseSession, get_management_client, require_any_permission, require_permission, worker_in_reach
 from exceptions import JobDescriptionNotFoundError
 from routes.positions import _may_read_pay_bands, _profile_response
 from schemas.job_description import (
@@ -33,20 +33,25 @@ from schemas.job_description import (
     MyJobDescriptions,
     PostJobProfileUpdate,
     TitleMatches,
+    WorkerSkillRequirements,
 )
 from schemas.position import JobProfileResponse
 from schemas.post import WorkerPostResponse
 import services.company_templates as company_templates
 import services.job_descriptions as service
 from services import posts
+from services.management_client import ManagementClient
 from services.worker_documents import ensure_worker
 
 router = APIRouter(tags=["job descriptions"])
+Management = Annotated[ManagementClient, Depends(get_management_client)]
 
 READERS = (
     permissions.EMPLOYEE_READ, permissions.RECRUITMENT_READ, permissions.JOB_DESCRIPTION_WRITE, permissions.JOB_DESCRIPTION_MANAGE,
 )
 CAN_READ = Depends(require_any_permission(*READERS))
+# Reach over current employees (recruitment.read reads job descriptions, not employees).
+EMPLOYEE_READERS = (permissions.EMPLOYEE_READ, permissions.JOB_DESCRIPTION_WRITE, permissions.JOB_DESCRIPTION_MANAGE)
 CAN_WRITE = Depends(require_any_permission(permissions.JOB_DESCRIPTION_WRITE, permissions.JOB_DESCRIPTION_MANAGE))
 CAN_MANAGE = Depends(require_permission(permissions.JOB_DESCRIPTION_MANAGE))
 CAN_LINK = Depends(require_any_permission(permissions.JOB_DESCRIPTION_MANAGE, permissions.EMPLOYEE_MANAGE))
@@ -93,9 +98,11 @@ async def list_job_description_templates(session: DatabaseSession, actor: Curren
     status_code=status.HTTP_201_CREATED,
     dependencies=[CAN_WRITE],
 )
-async def create_job_description_template(session: DatabaseSession, actor: CurrentActor, payload: JobDescriptionTemplateCreate):
+async def create_job_description_template(
+    session: DatabaseSession, actor: CurrentActor, payload: JobDescriptionTemplateCreate, management: Management
+):
     """A company template: from scratch, a copy of a built-in starter (from_code), or of a job description (from_job_description_id)."""
-    row = await company_templates.create(session, actor, payload)
+    row = await company_templates.create(session, actor, payload, management=management)
     await session.commit()
     return company_templates.to_response(row)
 
@@ -107,9 +114,9 @@ async def get_job_description_template(session: DatabaseSession, actor: CurrentA
 
 @router.patch("/job-description-templates/{template_id}", response_model=JobDescriptionTemplate, dependencies=[CAN_WRITE])
 async def update_job_description_template(
-    session: DatabaseSession, actor: CurrentActor, template_id: uuid.UUID, payload: JobDescriptionTemplateUpdate
+    session: DatabaseSession, actor: CurrentActor, template_id: uuid.UUID, payload: JobDescriptionTemplateUpdate, management: Management
 ):
-    row = await company_templates.update(session, actor, template_id, payload)
+    row = await company_templates.update(session, actor, template_id, payload, management=management)
     await session.commit()
     return company_templates.to_response(row)
 
@@ -205,9 +212,11 @@ async def get_job_description(session: DatabaseSession, actor: CurrentActor, jd_
 
 
 @router.patch("/job-descriptions/{jd_id}", response_model=JobDescriptionResponse, dependencies=[CAN_WRITE])
-async def update_job_description_draft(session: DatabaseSession, actor: CurrentActor, jd_id: uuid.UUID, payload: JobDescriptionUpdate):
+async def update_job_description_draft(
+    session: DatabaseSession, actor: CurrentActor, jd_id: uuid.UUID, payload: JobDescriptionUpdate, management: Management
+):
     """Change a draft (409 JOB_DESCRIPTION_PUBLISHED for a published or retired version)."""
-    jd = await service.update_draft(session, actor, jd_id, payload)
+    jd = await service.update_draft(session, actor, jd_id, payload, management=management)
     await session.commit()
     return service.to_response(jd)
 
@@ -285,3 +294,20 @@ async def acknowledge_my_job_description(session: DatabaseSession, actor: Curren
     ack = await service.acknowledge(session, actor, payload.job_description_id)
     await session.commit()
     return ack
+
+
+@router.get("/job-description-skill-requirements", response_model=WorkerSkillRequirements, dependencies=[CAN_READ])
+async def list_worker_skill_requirements(
+    session: DatabaseSession,
+    actor: CurrentActor,
+    unit_id: Optional[uuid.UUID] = Query(None),
+    worker_id: Optional[uuid.UUID] = Query(None),
+):
+    """
+    The skills each employee's published job description asks for, for one unit or one employee
+    (422 without either). Only employees in the caller's reach: recruiters reach no one here.
+    """
+    data = await service.skill_requirements_for_workers(
+        session, actor, unit_id=unit_id, worker_id=worker_id, permissions_checked=EMPLOYEE_READERS
+    )
+    return {"data": data}

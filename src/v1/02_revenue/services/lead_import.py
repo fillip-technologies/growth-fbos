@@ -36,6 +36,7 @@ from models.client import Client
 from services.campaign_service import load_campaign_matcher
 from models.lead import Lead
 from models.lead_import import LeadImport, LeadImportRow
+from models.market_segment import MarketSegment
 from permissions import LEAD_WRITE
 from schemas.lead_import import (
     MAX_BATCH_ROWS,
@@ -90,6 +91,7 @@ COLUMNS: list[ColumnFormat] = [
         description="Where the lead came from. Anything else, or blank, is recorded as other.",
     ),
     ColumnFormat(key="campaign", label="Campaign", required="no", example="Diwali-2025", description="Campaign name or code."),
+    ColumnFormat(key="segment", label="Market segment", required="no", example="ENT", description="Market segment code or name."),
     ColumnFormat(
         key="owner_email", label="Owner email", required="no", example="rahul@yourcompany.in",
         description="Email of the person handling the lead. Someone not found, or not allowed to work leads, leaves the lead unclaimed.",
@@ -266,6 +268,8 @@ def check_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
 
     data["company_name"] = _text(row, cells, "company_name", _LENGTHS["company_name"])
     data["campaign"] = _text(row, cells, "campaign", _LENGTHS["campaign"])
+    data["segment"] = _text(row, cells, "segment", 255)
+    data["market_segment_id"] = None
 
     source = column_key(cells.get("source", ""))
     if source and source not in SOURCES:
@@ -539,6 +543,11 @@ async def check_rows(
         org_id,
         {c.data["customer_code"] for c in checked.values() if c.data["status"] == "converted" and c.data.get("customer_code")},
     )
+    segments = list(
+        (await session.execute(select(MarketSegment).where(MarketSegment.organization_id == org_id))).scalars().all()
+    )
+    seg_by_code = {s.code.strip().lower(): s for s in segments}
+    seg_by_name = {s.name.strip().lower(): s for s in segments}
 
     first_row_of_ref: dict[str, int] = {}
     kept: list[LeadImportRow] = []
@@ -546,6 +555,16 @@ async def check_rows(
         row = checked[row_no]
         data = row.data
         _place_owner(row, owners)
+        seg_raw = data.get("segment")
+        if seg_raw:
+            seg_key = seg_raw.strip().lower()
+            matched_seg = seg_by_code.get(seg_key) or seg_by_name.get(seg_key)
+            if matched_seg is None:
+                row.error("segment", f"Unknown market segment '{seg_raw}'.")
+            elif matched_seg.archived:
+                row.error("segment", f"Market segment '{seg_raw}' is archived.")
+            else:
+                data["market_segment_id"] = str(matched_seg.id)
         if data["status"] == "converted" and data.get("customer_code"):
             ccode = data["customer_code"]
             client = customers_by_code.get(ccode.lower()) or customers_by_ref.get(ccode)
@@ -755,6 +774,7 @@ def _new_lead(
         company_name=data.get("company_name"),
         company_ref=data.get("campaign"),
         campaign_id=campaign_id,
+        market_segment_id=uuid.UUID(data["market_segment_id"]) if data.get("market_segment_id") else None,
         source=data.get("source"),
         owner_user_id=uuid.UUID(owner) if owner else None,
         status=data.get("status") or "new",
@@ -780,6 +800,8 @@ def _update_lead(
             setattr(lead, attribute, data[attribute])
     if lead.campaign_id is None and campaign_id is not None:
         lead.campaign_id = campaign_id
+    if lead.market_segment_id is None and data.get("market_segment_id"):
+        lead.market_segment_id = uuid.UUID(data["market_segment_id"])
     follow_up = data.get("next_follow_up_on")
     if follow_up and lead.status in OPEN_STATUSES:
         lead.next_follow_up_on = date.fromisoformat(follow_up)

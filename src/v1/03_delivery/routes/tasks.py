@@ -8,6 +8,7 @@ import permissions
 import services.performance as performance
 import services.task_activity as task_activity
 import services.stats as stats
+import services.time_limit_stats as time_limit_stats
 import services.task_deletion as task_deletion
 import services.tasks as service
 import services.template_deletion as template_deletion
@@ -33,7 +34,7 @@ from schemas.common import PageMeta, PageResponse
 from schemas.deletion import DeletionImpact
 from schemas.performance import TaskPerformance, TeamAverage
 from schemas.task_activity import ActivityItem
-from schemas.stats import TaskStats, TimeSummary
+from schemas.stats import TaskStats, TimeLimitSummary, TimeSummary
 from schemas.tasks import (
     AssignmentResponse,
     BoardResponse,
@@ -64,6 +65,7 @@ from schemas.tasks import (
     TaskHold,
     TaskCancel,
     TaskCreate,
+    TaskEditResponse,
     TaskHistoryItemResponse,
     TaskResponse,
     TaskSource,
@@ -323,14 +325,32 @@ async def get_task_stats(
     )
 
 
+@router.get("/tasks/time-limits/summary", response_model=TimeLimitSummary, dependencies=[CAN_READ])
+async def get_task_time_limit_summary(
+    session: DatabaseSession,
+    org_id: OrgId,
+    caller_user_id: UserId,
+    filters: Filters,
+    date_from: date = Query(..., alias="from", description="First day of the period (UTC)"),
+    date_to: date = Query(..., alias="to", description="Last day of the period (UTC), at most 366 days after `from`"),
+) -> TimeLimitSummary:
+    """
+    Time-limit (SLA) counts over open tasks now and tasks finished in the period: overall, per
+    owning team, per task type, and the most breached open tasks.
+    """
+    return await time_limit_stats.time_limit_summary(session, org_id, caller_user_id, filters, date_from, date_to)
+
+
 @router.get("/tasks/performance", response_model=TaskPerformance, dependencies=[CAN_READ])
 async def get_task_performance(
     session: DatabaseSession,
     actor: CurrentActor,
+    people: People,
     date_from: date = Query(..., alias="from", description="First day of the period (UTC)"),
     date_to: date = Query(..., alias="to", description="Last day of the period (UTC), at most 366 days after `from`"),
     assignee: Optional[str] = Query(None, description="'me' or a user id; with neither this nor owning_unit_id: 'me'"),
     owning_unit_id: Optional[uuid.UUID] = Query(None, description="A team's figures instead of one person's"),
+    include_sub_units: bool = Query(False, description="Also include sub-units under owning_unit_id"),
     compare: Literal["previous_period", "none"] = Query("previous_period"),
 ) -> TaskPerformance:
     """
@@ -339,7 +359,15 @@ async def get_task_performance(
     `previous`. Your own figures need nothing more; anyone else's need delivery.performance.read.
     """
     return await performance.task_performance(
-        session, actor, assignee, owning_unit_id, date_from, date_to, compare == "previous_period"
+        session,
+        actor,
+        assignee,
+        owning_unit_id,
+        date_from,
+        date_to,
+        compare == "previous_period",
+        include_sub_units=include_sub_units,
+        people=people,
     )
 
 
@@ -728,6 +756,19 @@ async def get_task_history(
 ) -> PageResponse[TaskHistoryItemResponse]:
     """Get the status history."""
     return await names(await service.get_task_history(session, org_id, task_id, limit, cursor))
+
+
+@router.get("/tasks/{task_id}/edits", response_model=PageResponse[TaskEditResponse], dependencies=[CAN_READ, IN_VIEW])
+async def get_task_edits(
+    names: NameUsers,
+    task_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = Query(None),
+) -> PageResponse[TaskEditResponse]:
+    """Get the edit log: who changed the task's details, when, and each field's old and new value."""
+    return await names(await service.list_task_edits(session, org_id, task_id, limit, cursor))
 
 
 # --- Time entries ------------------------------------------------------

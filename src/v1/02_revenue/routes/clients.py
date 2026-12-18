@@ -22,6 +22,8 @@ async def list_clients(
     session: DatabaseSession,
     org_id: OrgId,
     status: Optional[str] = Query(None, description="Filter by status: prospect, active, inactive"),
+    key_account: Optional[bool] = Query(None, description="Filter by key account flag"),
+    market_segment_id: Optional[str] = Query(None, description="Filter by market segment id, or 'none'"),
     q: Optional[str] = Query(
         None,
         max_length=100,
@@ -38,6 +40,8 @@ async def list_clients(
         session=session,
         org_id=org_id,
         status=status,
+        key_account=key_account,
+        market_segment_id=market_segment_id,
         q=q,
         limit=limit,
         cursor=cursor,
@@ -105,6 +109,7 @@ async def update_client(
         org_id=org_id,
         payload=payload,
         if_match=if_match,
+        actor=actor,
     )
     await session.commit()
     if payload.owner_user_id is not None:

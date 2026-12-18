@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -31,6 +31,14 @@ class Client(Base):
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active")
     billing_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     owner_user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    is_key_account: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false(), index=True)
+    account_manager_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    market_segment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType,
+        ForeignKey("market_segments.id", name="fk_clients_market_segment_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     source: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     closed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     attributes: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

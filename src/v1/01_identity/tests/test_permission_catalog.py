@@ -236,11 +236,14 @@ async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(asyn
     await db_session.commit()
     db_session.expire_all()
 
+    hr_only_codes = {
+        code for code, target in permission_catalog.GRANTED_WITH.items() if target == "people.employee.manage"
+    }
     hr_codes = set((
         await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == hr_role_id))
     ).scalars())
-    assert new_codes <= hr_codes
-    for code in new_codes:
+    assert hr_only_codes <= hr_codes
+    for code in hr_only_codes:
         [head_grant] = await grants_of(db_session, hr_head_id, code)
         assert (head_grant.scope_unit_id, head_grant.self_only, head_grant.source_role_id) == (None, False, hr_role_id)
         [dept_grant] = await grants_of(db_session, dept_hr_id, code)
@@ -253,3 +256,84 @@ async def test_a_code_that_splits_off_another_reaches_its_roles_and_holders(asyn
     await db_session.commit()
     assert await permission_catalog.ensure_permission_catalog(db_session) == []
     assert await grants_of(db_session, hr_head_id, "people.job_description.manage") == []
+
+
+def test_training_codes_and_hr_skill_reads_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"people.training.read", "people.training.manage"} <= catalog_codes
+    assert "people.training.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert "people.training.read" not in member_codes
+    assert ("people.training.read", True) in permission_catalog.EVERYONE_HOLDS
+    for code in (
+        "people.training.read",
+        "people.training.manage",
+        "management.skill.read",
+        "management.resource.read",
+    ):
+        assert permission_catalog.GRANTED_WITH[code] == "people.employee.manage"
+
+
+def test_knowledge_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"delivery.knowledge.read", "delivery.knowledge.write", "delivery.knowledge.manage"} <= catalog_codes
+    assert "delivery.knowledge.read" not in permission_catalog.SENSITIVE_READ_CODES
+    assert "delivery.knowledge.read" in member_codes
+    assert "delivery.knowledge.write" not in member_codes
+    assert "delivery.knowledge.manage" not in member_codes
+    assert permission_catalog.GRANTED_WITH["delivery.knowledge.write"] == "delivery.support.write"
+    assert permission_catalog.GRANTED_WITH["delivery.knowledge.manage"] == "delivery.support.write"
+
+
+@pytest.mark.asyncio
+async def test_knowledge_codes_reach_support_write_holders(async_client, db_session):
+    first_admin = await make_user(db_session, "first-admin-kb@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    support_role = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="support_lead", name="Support lead")
+    db_session.add(support_role)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=support_role.id, permission_code="delivery.support.write"))
+    lead = await make_user(db_session, "support-lead@example.com")
+    db_session.add(UserPermission(
+        organization_id=TEST_ORG_ID, user_id=lead.id, permission_code="delivery.support.write",
+        source_role_id=support_role.id,
+    ))
+    await db_session.commit()
+    support_role_id, lead_id = support_role.id, lead.id
+
+    kb_codes = {"delivery.knowledge.write", "delivery.knowledge.manage"}
+    await db_session.execute(delete(UserPermission).where(UserPermission.permission_code.in_(kb_codes)))
+    await db_session.execute(delete(RolePermission).where(RolePermission.permission_code.in_(kb_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(kb_codes)))
+    await db_session.commit()
+
+    added = await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    assert kb_codes <= set(added)
+
+    role_codes = set((
+        await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == support_role_id))
+    ).scalars())
+    assert kb_codes <= role_codes
+    for code in kb_codes:
+        assert len(await grants_of(db_session, lead_id, code)) == 1
+
+
+def test_committee_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"management.committee.read", "management.committee.manage"} <= catalog_codes
+    assert "management.committee.read" not in permission_catalog.SENSITIVE_READ_CODES
+    assert "management.committee.read" in member_codes
+    assert "management.committee.manage" not in member_codes
+    assert permission_catalog.GRANTED_WITH["management.committee.manage"] == "management.meeting.manage"
+
+
+def test_revenue_key_account_and_segment_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    assert {"revenue.key_account.manage", "revenue.market_segment.manage"} <= catalog_codes
+    assert "revenue.key_account.manage" not in member_codes
+    assert "revenue.market_segment.manage" not in member_codes
+    assert permission_catalog.GRANTED_WITH["revenue.key_account.manage"] == "revenue.lead.assign"

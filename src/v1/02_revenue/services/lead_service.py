@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
     ClientNotFoundError,
+    InvalidFilterError,
     InvalidStateTransitionError,
     LeadAlreadyClaimedError,
     LeadAssigneeNotAllowedError,
@@ -54,6 +55,7 @@ from services.outbox_tasks import queue_linked_task, queue_linked_task_close
 from services.client_service import ClientService
 from services.identity_client import Actor, IdentityClient
 from services.list_search import contains, search_term
+from services.market_segment_service import segment_names_by_id, validate_active_segment
 from services.opportunity_service import format_opportunity_detail
 from services.opportunity_stage import OPEN_STAGES
 
@@ -94,7 +96,11 @@ def merge_attributes(stored: Optional[dict], changes: dict) -> dict:
     return {key: value for key, value in merged.items() if value not in (None, "", [])}
 
 
-def format_lead_response(lead: Lead, campaigns: Optional[dict[uuid.UUID, AdCampaign]] = None) -> LeadResponse:
+def format_lead_response(
+    lead: Lead,
+    campaigns: Optional[dict[uuid.UUID, AdCampaign]] = None,
+    segment_names: Optional[dict[uuid.UUID, str]] = None,
+) -> LeadResponse:
     score = None
     if lead.attributes and isinstance(lead.attributes, dict):
         score = lead.attributes.get("score")
@@ -112,11 +118,16 @@ def format_lead_response(lead: Lead, campaigns: Optional[dict[uuid.UUID, AdCampa
         else None
     )
 
+    segment_id = getattr(lead, "market_segment_id", None)
+    segment_name = segment_names.get(segment_id) if (segment_names and segment_id) else None
+
     return LeadResponse(
         id=lead.id,
         code=code,
         deal_id=getattr(lead, "deal_id", None),
         vertical=VerticalRef(id=lead.vertical_id, name="Vertical") if lead.vertical_id else None,
+        market_segment_id=segment_id,
+        market_segment_name=segment_name,
         status=lead.status,
         source=lead.source,
         campaign_ref=lead.company_ref,
@@ -144,7 +155,8 @@ async def _enrich_lead_responses(
 ) -> list[LeadResponse]:
     campaign_ids = {ld.campaign_id for ld in leads if ld.campaign_id is not None}
     campaigns = await campaigns_by_ids(session, org_id, campaign_ids) if campaign_ids else {}
-    return [format_lead_response(ld, campaigns) for ld in leads]
+    seg_names = await segment_names_by_id(session, org_id, [ld.market_segment_id for ld in leads])
+    return [format_lead_response(ld, campaigns, seg_names) for ld in leads]
 
 
 async def _enrich_lead_response(session: AsyncSession, org_id: uuid.UUID, lead: Lead) -> LeadResponse:
@@ -227,6 +239,7 @@ async def _restore_lost_opportunities(session: AsyncSession, org_id: uuid.UUID, 
     for opp in opportunities:
         opp.status = stage
         opp.loss_reason = None
+        opp.updated_at = now_utc()
         opp.version += 1
 
 
@@ -372,6 +385,7 @@ class LeadService:
         owner_user_id: Optional[uuid.UUID] = None,
         source: Optional[str] = None,
         campaign_id: Optional[uuid.UUID] = None,
+        market_segment_id: Optional[str] = None,
         limit: int = 25,
         cursor: Optional[str] = None,
         unclaimed: bool = False,
@@ -394,6 +408,15 @@ class LeadService:
             query = query.where(Lead.source == source)
         if campaign_id:
             query = query.where(Lead.campaign_id == campaign_id)
+        if market_segment_id is not None:
+            if market_segment_id == "none":
+                query = query.where(Lead.market_segment_id.is_(None))
+            else:
+                try:
+                    seg_uuid = uuid.UUID(market_segment_id)
+                except ValueError as exc:
+                    raise InvalidFilterError(f"Invalid market_segment_id '{market_segment_id}'.") from exc
+                query = query.where(Lead.market_segment_id == seg_uuid)
         term = search_term(q)
         if term:
             query = query.where(
@@ -467,9 +490,12 @@ class LeadService:
             if matched_campaign is not None:
                 campaign_id = matched_campaign.id
 
+        segment = await validate_active_segment(session, org_id, payload.market_segment_id)
+
         lead = Lead(
             organization_id=org_id,
             vertical_id=payload.vertical_id,
+            market_segment_id=segment.id if segment else None,
             name=lead_code(await next_lead_number(session, org_id)),
             contact_name=payload.contact_name,
             contact_email=str(payload.contact_email) if payload.contact_email else None,
@@ -554,6 +580,11 @@ class LeadService:
             if payload.campaign_id is not None:
                 await get_campaign(session, org_id, payload.campaign_id)
             lead.campaign_id = payload.campaign_id
+
+        if "market_segment_id" in payload.model_fields_set:
+            if payload.market_segment_id is not None:
+                await validate_active_segment(session, org_id, payload.market_segment_id)
+            lead.market_segment_id = payload.market_segment_id
 
         if payload.score is not None:
             lead.attributes = merge_attributes(lead.attributes, {"score": payload.score})
@@ -877,6 +908,10 @@ class LeadService:
             raise ClientNotFoundError("Either existing_client_id or new_client must be provided")
         if await _copy_lead_contact(session, lead, client_entity):
             client_resp = await ClientService.get_client(session, client_entity.id, org_id)
+        if lead.market_segment_id is not None and client_entity.market_segment_id is None:
+            client_entity.market_segment_id = lead.market_segment_id
+            await session.flush()
+            client_resp = await ClientService.get_client(session, client_entity.id, org_id)
 
         # 2. Create Deal
         deal = Deal(
@@ -902,6 +937,7 @@ class LeadService:
             expected_close_date=payload.opportunity.expected_close_date,
             owner_user_id=lead.owner_user_id,
             version=1,
+            updated_at=now_utc(),
         )
         if value:
             opp.currency = value.currency
@@ -980,6 +1016,7 @@ class LeadService:
         for opp in opportunities:
             opp.status = "lost"
             opp.loss_reason = f"{DISQUALIFIED_LOSS_PREFIX}{reason}"[:512]
+            opp.updated_at = now_utc()
             opp.version += 1
 
         record_event(
@@ -1066,6 +1103,10 @@ async def convert_on_acceptance(
     lead.converted_by_user_id = lead.owner_user_id
     lead.next_follow_up_on = None
     lead.version += 1
+    if lead.client_id is not None and lead.market_segment_id is not None:
+        client = await session.get(Client, lead.client_id)
+        if client is not None and client.market_segment_id is None:
+            client.market_segment_id = lead.market_segment_id
     queue_linked_task_close(
         session, org_id, aggregate_type="lead", aggregate_id=lead.id,
         link_key=f"revenue.lead:{lead.id}:call", outcome="converted", actor_user_id=actor_user_id,

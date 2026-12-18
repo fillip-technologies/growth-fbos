@@ -61,7 +61,8 @@ async def test_grants_with_units_includes_sub_units_and_member_teams(async_clien
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["is_superuser"] is False
-    assert set(body["own_records_only"]) == {"people.leave.approve"}
+    # people.appraisal.read and people.training.read: everyone reads their own (EVERYONE_HOLDS).
+    assert set(body["own_records_only"]) == {"people.leave.approve", "people.appraisal.read", "people.training.read"}
     # Department grant covers ENG and both child teams CORE and QA
     assert set(body["unit_scopes"]["delivery.task.read"]) == {dept, team, other_team}
     # Membership includes BLR (root), ENG (ancestor of CORE), CORE (home), and QA (extra team)

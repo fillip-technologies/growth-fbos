@@ -598,6 +598,16 @@ def resolution_sla(task: Task, profile: Profile, now: datetime, calendar: Option
     }
 
 
+def responded_at_of(task: Task) -> Optional[datetime]:
+    """When the task was first picked up (started); a task done without being started, when it was done."""
+    responded = (task.attributes or {}).get("responded_at")
+    if responded:
+        return as_utc(datetime.fromisoformat(responded))
+    if task.status == "done" and task.completed_at:
+        return as_utc(task.completed_at)
+    return None
+
+
 def response_sla(task: Task, profile: Profile, now: datetime, calendar: Optional[WorkCalendar] = None) -> Optional[dict]:
     """Time to first response: the task is started (picked up) within the target."""
     target = profile.response_sla_minutes.get(task.priority)
@@ -605,10 +615,7 @@ def response_sla(task: Task, profile: Profile, now: datetime, calendar: Optional
         return None
     created_at = as_utc(task.created_at)
     due_at = clock_add(created_at, target, calendar)
-    responded = (task.attributes or {}).get("responded_at")
-    responded_at = as_utc(datetime.fromisoformat(responded)) if responded else None
-    if responded_at is None and task.status == "done" and task.completed_at:
-        responded_at = as_utc(task.completed_at)
+    responded_at = responded_at_of(task)
     elapsed = clock_minutes(created_at, responded_at or now, calendar)
     consumed = round(max(0.0, elapsed) / target * 100, 1)
     if responded_at:

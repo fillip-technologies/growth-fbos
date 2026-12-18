@@ -22,9 +22,11 @@ from models.financial import CostEntry, WorkBudget
 from models.project_import import ProjectImportRow
 from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
 from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.knowledge import KbTicketLink
 from models.support import SupportTicket, SupportTicketComment
 from models.task import Task
 from models.task_assignment import Handover
+from models.stakeholder_lesson import WorkUnitLesson, WorkUnitStakeholder
 from models.task_template import RecurringTaskRule
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod, WorkUnitService
 from models.work_unit_tracking import Baseline, ProgressSnapshot, StatusHistory
@@ -192,6 +194,21 @@ async def local_work_unit_impact_rows(
         "Change requests",
         await _count(
             session, select(func.count()).select_from(ChangeRequest).where(ChangeRequest.work_unit_id.in_(wu_ids))
+        ),
+    )
+    _add(
+        "stakeholders",
+        "Stakeholders",
+        await _count(
+            session,
+            select(func.count()).select_from(WorkUnitStakeholder).where(WorkUnitStakeholder.work_unit_id.in_(wu_ids)),
+        ),
+    )
+    _add(
+        "lessons",
+        "Lessons learned",
+        await _count(
+            session, select(func.count()).select_from(WorkUnitLesson).where(WorkUnitLesson.work_unit_id.in_(wu_ids))
         ),
     )
     _add(
@@ -373,6 +390,7 @@ async def _delete_qa_dev_support_for_work_units(
         await session.execute(delete(DevSprint).where(DevSprint.id.in_(sprint_ids)))
 
     if ticket_ids:
+        await session.execute(delete(KbTicketLink).where(KbTicketLink.ticket_id.in_(ticket_ids)))
         await session.execute(delete(SupportTicketComment).where(SupportTicketComment.ticket_id.in_(ticket_ids)))
         await session.execute(delete(SupportTicket).where(SupportTicket.id.in_(ticket_ids)))
 
@@ -491,6 +509,8 @@ async def delete_work_units_locally(
     await session.execute(delete(Risk).where(Risk.work_unit_id.in_(wu_ids)))
     await session.execute(delete(Issue).where(Issue.work_unit_id.in_(wu_ids)))
     await session.execute(delete(ChangeRequest).where(ChangeRequest.work_unit_id.in_(wu_ids)))
+    await session.execute(delete(WorkUnitStakeholder).where(WorkUnitStakeholder.work_unit_id.in_(wu_ids)))
+    await session.execute(delete(WorkUnitLesson).where(WorkUnitLesson.work_unit_id.in_(wu_ids)))
     await session.execute(delete(Closure).where(Closure.work_unit_id.in_(wu_ids)))
     await session.execute(delete(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id.in_(wu_ids)))
     await session.execute(delete(WorkUnitService).where(WorkUnitService.work_unit_id.in_(wu_ids)))

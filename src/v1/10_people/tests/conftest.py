@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import settings
 from database.base import Base
 from database.session import get_db
-from dependencies import get_actor, get_control_client, get_identity_client
+from dependencies import get_actor, get_control_client, get_identity_client, get_management_client
 from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from exceptions import AuthServiceUnavailableError
@@ -64,6 +64,7 @@ class FakeIdentity:
         self.any_login_is_an_employee = True
         self.timezones: dict[uuid.UUID, str] = {}  # organization id -> IANA zone; none known: the default
         self.units_by_code: dict[str, IdentityOrgUnit] = {}
+        self.units: dict[uuid.UUID, IdentityOrgUnit] = {}
         self.taken_emails: set[str] = set()
         self.provisioned_users: list[dict] = []
         self.provision_limit: Optional[int] = None  # logins Identity will still make (the user quota)
@@ -123,10 +124,26 @@ class FakeIdentity:
     async def organization_timezones(self) -> dict[uuid.UUID, str]:
         return dict(self.timezones)
 
-    def add_unit(self, code: str, name: str, status: str = "active", unit_id: Optional[uuid.UUID] = None) -> uuid.UUID:
-        unit = IdentityOrgUnit(id=unit_id or uuid.uuid4(), code=code, name=name, status=status)
+    def add_unit(
+        self,
+        code: str,
+        name: str,
+        status: str = "active",
+        unit_id: Optional[uuid.UUID] = None,
+        parent_id: Optional[uuid.UUID] = None,
+    ) -> uuid.UUID:
+        uid = unit_id or uuid.uuid4()
+        parent_path = self.units[parent_id].path if parent_id and parent_id in self.units else "/"
+        path = f"{parent_path}{uid}/"
+        unit = IdentityOrgUnit(id=uid, code=code, name=name, status=status, path=path)
         self.units_by_code[code.lower()] = unit
+        self.units[uid] = unit
         return unit.id
+
+    async def org_units(self, organization_id: uuid.UUID, unit_ids: list[uuid.UUID]) -> dict[uuid.UUID, IdentityOrgUnit]:
+        if self.down:
+            return {}
+        return {uid: self.units[uid] for uid in unit_ids if uid in self.units}
 
     async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
         if self.down:
@@ -359,6 +376,37 @@ class FakeControl:
         return DecisionOutcome(ApprovalState(request_id, status), step_completed=True, request_completed=True)
 
 
+class FakeManagement:
+    """Stands in for Management's person KPI targets (AP2) and skills catalog. `down` makes it unable to answer."""
+
+    def __init__(self) -> None:
+        self.targets: list = []  # services.management_client.PersonTarget
+        self.skills: set[str] = set()
+        self.down = False
+        self.calls: list[tuple] = []
+
+    async def person_targets(self, organization_id, date_from, date_to):
+        self.calls.append((organization_id, date_from, date_to))
+        if self.down:
+            return None
+        by_person: dict = {}
+        for target in self.targets:
+            by_person.setdefault(target.user_id, []).append(target)
+        return by_person
+
+    async def skill_codes(self, organization_id):
+        from exceptions import ManagementUnavailableError
+
+        if self.down:
+            raise ManagementUnavailableError()
+        return set(self.skills)
+
+
+@pytest.fixture
+def management() -> FakeManagement:
+    return FakeManagement()
+
+
 @pytest.fixture
 def control() -> FakeControl:
     return FakeControl()
@@ -398,7 +446,7 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(
-    db_session: AsyncSession, identity: FakeIdentity, control: FakeControl
+    db_session: AsyncSession, identity: FakeIdentity, control: FakeControl, management: FakeManagement
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     async def override_get_db():
         yield db_session
@@ -421,6 +469,7 @@ async def async_client(
     app.dependency_overrides[get_actor] = override_get_actor
     app.dependency_overrides[get_identity_client] = lambda: identity
     app.dependency_overrides[get_control_client] = lambda: control
+    app.dependency_overrides[get_management_client] = lambda: management
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

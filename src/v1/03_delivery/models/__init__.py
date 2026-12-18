@@ -13,7 +13,7 @@ from models.task_assignment import Handover, TaskAssignment
 from models.task_template import RecurringTaskRule, TaskTemplate, TaskType
 from models.task_type_profile import TaskTypeProfile
 from models.task_type_workflow import TaskTypeWorkflow
-from models.task_tracking import TaskComment, TaskReview, TaskStatusHistory, TimeEntry
+from models.task_tracking import TaskComment, TaskReview, TaskEdit, TaskStatusHistory, TimeEntry
 from models.workflow_definition import WorkflowDefinition, WorkflowVersion
 from models.workflow_execution import ActionExecution, TransitionLog
 from models.workflow_instance import PendingSignal, StageRun, WorkflowInstance
@@ -21,8 +21,16 @@ from models.workflow_stage import AutomationRule, Stage, StageTaskTemplate, Tran
 from models.work_unit import WorkUnit, WorkUnitMember, WorkUnitPeriod, WorkUnitService
 from models.project_import import ProjectImport, ProjectImportRow
 from models.software_dev import DevRelease, DevRequirement, DevSprint
+from models.stakeholder_lesson import WorkUnitLesson, WorkUnitStakeholder
 from models.qa import QaDefect, QaReleaseSignoff, QaTestCase, QaTestRun, QaTestRunResult
 from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
+from models.knowledge import (
+    KbArticle,
+    KbArticleFeedback,
+    KbArticleRevision,
+    KbCategory,
+    KbTicketLink,
+)
 from models.work_unit_template import WorkTemplate, WorkTemplateVersion, WorkUnitType
 from models.work_unit_tracking import Baseline, ProgressSnapshot, StatusHistory
 
@@ -56,6 +64,8 @@ __all__ = [
     "Issue",
     "ChangeRequest",
     "Closure",
+    "WorkUnitStakeholder",
+    "WorkUnitLesson",
     "WorkBudget",
     "CostEntry",
     "Baseline",
@@ -88,11 +98,18 @@ __all__ = [
     "TimeEntry",
     "TaskReview",
     "TaskComment",
+    "TaskEdit",
     "TaskStatusHistory",
     # Support desk (M6)
     "SupportSlaPolicy",
     "SupportTicket",
     "SupportTicketComment",
+    # Knowledge base (C1)
+    "KbCategory",
+    "KbArticle",
+    "KbArticleRevision",
+    "KbArticleFeedback",
+    "KbTicketLink",
     # Software development (M7)
     "DevSprint",
     "DevRequirement",

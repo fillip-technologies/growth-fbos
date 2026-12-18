@@ -71,6 +71,10 @@ MEETING_READ = "management.meeting.read"
 MEETING_WRITE = "management.meeting.write"
 MEETING_MANAGE = "management.meeting.manage"
 
+# Committees
+COMMITTEE_READ = "management.committee.read"
+COMMITTEE_MANAGE = "management.committee.manage"
+
 ALL = frozenset(
     value for name, value in dict(globals()).items() if name.isupper() and isinstance(value, str)
 )

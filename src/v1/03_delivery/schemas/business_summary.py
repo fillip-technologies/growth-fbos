@@ -42,6 +42,16 @@ class ClientProjects(BaseModel):
     count: int
 
 
+class DepartmentSummary(BaseModel):
+    unit_id: uuid.UUID
+    name: str
+    open: int
+    overdue: int
+    finished: int
+    met_pct: Optional[float] = None
+    open_over_limit: int
+
+
 class DeliveryBusinessSummary(BaseModel):
     currency: str
     mixed_currencies: bool
@@ -54,6 +64,11 @@ class DeliveryBusinessSummary(BaseModel):
     partners: List[PartnerWork]  # most paid first
     # Running projects per customer; the gateway asks Revenue each customer's state.
     running_by_client: List[ClientProjects] = []
+    # Only with ?departments=true: one row per top-level department, worst first; null when
+    # Identity couldn't name the units. `departments_truncated`: the time-limit figures were
+    # worked out from the oldest open tasks only (the scan's cap).
+    departments: Optional[List[DepartmentSummary]] = None
+    departments_truncated: bool = False
 
 
 MAX_WORKLOAD_USERS = 2000

@@ -23,6 +23,7 @@ RelatedType = Literal[
     "delivery.work_unit",
     "management.goal",
     "management.initiative",
+    "management.committee",
 ]
 ActionPriority = Literal["p1", "p2", "p3", "p4"]
 ActionStatus = Literal["open", "in_progress", "done", "dropped"]

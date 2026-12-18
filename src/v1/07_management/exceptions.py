@@ -260,6 +260,16 @@ class MeetingMinutesNotFoundError(ManagementServiceError):
         super().__init__(*_not_found("MEETING_MINUTES_NOT_FOUND", "Meeting minutes", version))
 
 
+class CommitteeNotFoundError(ManagementServiceError):
+    def __init__(self, committee_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("COMMITTEE_NOT_FOUND", "Committee", committee_id))
+
+
+class CommitteeMemberNotFoundError(ManagementServiceError):
+    def __init__(self, member_id: Optional[str] = None) -> None:
+        super().__init__(*_not_found("COMMITTEE_MEMBER_NOT_FOUND", "Committee member", member_id))
+
+
 class SubjectNotFoundError(ManagementServiceError):
     def __init__(self, subject: Optional[str] = None) -> None:
         super().__init__(*_not_found("SUBJECT_NOT_FOUND", "Subject", subject))
@@ -491,4 +501,49 @@ class PeopleDirectoryUnavailableError(ManagementServiceError):
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "PEOPLE_DIRECTORY_UNAVAILABLE",
             "Could not look up participant names right now. Try again in a minute.",
+        )
+
+
+# --- Committees ---------------------------------------------------------------
+
+
+class CommitteeCodeTakenError(ManagementServiceError):
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "COMMITTEE_CODE_TAKEN",
+            f"Committee with code '{code}' already exists.",
+        )
+
+
+class CommitteeVersionConflictError(ManagementServiceError):
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "VERSION_CONFLICT",
+            f"Current version is {current_version}.",
+            meta={"current_version": current_version},
+        )
+
+
+class CommitteeDissolvedError(ManagementServiceError):
+    def __init__(self, action: str = "modify") -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "COMMITTEE_DISSOLVED",
+            f"Cannot {action} a dissolved committee.",
+        )
+
+
+class CommitteeMemberConflictError(ManagementServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "COMMITTEE_MEMBER_CONFLICT", message)
+
+
+class MembershipAlreadyStartedError(ManagementServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MEMBERSHIP_ALREADY_STARTED",
+            "This membership has already started; set its end date (to_date) instead.",
         )

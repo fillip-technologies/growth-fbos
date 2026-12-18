@@ -172,11 +172,12 @@ async def list_kpi_targets(
     actor: CurrentActor,
     period_id: Optional[uuid.UUID] = Query(None),
     kpi_code: Optional[str] = Query(None),
+    user_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
     limit: int = Limit,
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[KpiTargetResponse]:
-    return await service.list_targets(session, actor, period_id, kpi_code, status_, limit, cursor)
+    return await service.list_targets(session, actor, period_id, kpi_code, status_, limit, cursor, user_id=user_id)
 
 
 @router.post("/kpi-targets", response_model=KpiTargetResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE_TARGETS])
@@ -278,10 +279,14 @@ async def restate_kpi_result(
 
 @router.get("/scorecard", response_model=ScorecardResponse, dependencies=[CAN_READ_RESULTS])
 async def get_scorecard(
-    session: DatabaseSession, actor: CurrentActor, names: Names, period_id: uuid.UUID = Query(...)
+    session: DatabaseSession,
+    actor: CurrentActor,
+    names: Names,
+    period_id: uuid.UUID = Query(...),
+    unit_id: Optional[uuid.UUID] = Query(None, description="Only the goals of this branch, department or team"),
 ) -> ScorecardResponse:
     """Goals with their KPIs' achievement next to the owner's latest confidence."""
-    return await service.scorecard(session, actor, period_id, names)
+    return await service.scorecard(session, actor, period_id, names, unit_id=unit_id)
 
 
 # --- Corrective actions -------------------------------------------------------

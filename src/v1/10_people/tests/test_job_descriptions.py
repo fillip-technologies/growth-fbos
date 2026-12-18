@@ -442,3 +442,102 @@ async def test_only_writers_keep_templates_and_another_company_cannot_see_them(a
     assert (await async_client.patch(f"/v1/job-description-templates/{made['id']}", json={"job_level": "L1"})).status_code == 200
     as_requester()
 
+
+@pytest.mark.asyncio
+async def test_skill_requirements_checked_against_management_and_exposed_for_workers(async_client, management):
+    management.skills = {"PY", "SEC"}
+    profile_id = await make_profile(async_client, "Security Engineer", code="SEC_ENG")
+    d = await draft(async_client, profile_id)
+
+    # Validation errors on bad combinations before calling Management.
+    bad_no_code = await async_client.patch(
+        f"/v1/job-descriptions/{d['id']}",
+        json={"requirements": [{"kind": "skill", "text": "Python", "min_level": 3}]},
+    )
+    assert bad_no_code.status_code == 422
+
+    bad_range = await async_client.patch(
+        f"/v1/job-descriptions/{d['id']}",
+        json={"requirements": [{"kind": "skill", "text": "Python", "skill_code": "PY", "min_level": 6}]},
+    )
+    assert bad_range.status_code == 422
+
+    bad_kind = await async_client.patch(
+        f"/v1/job-descriptions/{d['id']}",
+        json={"requirements": [{"kind": "education", "text": "Python", "skill_code": "PY", "min_level": 3}]},
+    )
+    assert bad_kind.status_code == 422
+
+    # Unknown skill code rejected 422 UNKNOWN_SKILL; Management down rejected 503.
+    unknown = await async_client.patch(
+        f"/v1/job-descriptions/{d['id']}",
+        json={"requirements": [{"kind": "skill", "text": "Rust", "skill_code": "RUST", "min_level": 3}]},
+    )
+    assert unknown.status_code == 422 and unknown.json()["code"] == "UNKNOWN_SKILL"
+
+    management.down = True
+    down_res = await async_client.patch(
+        f"/v1/job-descriptions/{d['id']}",
+        json={"requirements": [{"kind": "skill", "text": "Python", "skill_code": "PY", "min_level": 3}]},
+    )
+    assert down_res.status_code == 503 and down_res.json()["code"] == "MANAGEMENT_UNAVAILABLE"
+    management.down = False
+
+    # Valid save & publish + old requirements without skill_code keep working.
+    updated = await edit(
+        async_client,
+        d["id"],
+        purpose="Builds secure backends.",
+        responsibilities=[DUTY],
+        requirements=[
+            {"kind": "skill", "text": "Python backend", "skill_code": "PY", "min_level": 3},
+            {"kind": "education", "text": "B.Tech"},
+        ],
+    )
+    assert updated["requirements"][0]["skill_code"] == "PY" and updated["requirements"][0]["min_level"] == 3
+    await publish(async_client, d["id"])
+
+    # Company template also checks skill_code against Management.
+    bad_tmpl = await async_client.post(
+        "/v1/job-description-templates",
+        json={"title": "SecOps", "requirements": [{"kind": "skill", "text": "Unknown", "skill_code": "NOPE", "min_level": 2}]},
+    )
+    assert bad_tmpl.status_code == 422 and bad_tmpl.json()["code"] == "UNKNOWN_SKILL"
+    good_tmpl = await async_client.post(
+        "/v1/job-description-templates",
+        json={"title": "SecOps", "requirements": [{"kind": "skill", "text": "AppSec", "skill_code": "SEC", "min_level": 4}]},
+    )
+    assert good_tmpl.status_code == 201 and good_tmpl.json()["requirements"][0]["skill_code"] == "SEC"
+
+    # Active holder's published JD skill requirements are listed for unit/gap screens.
+    worker_id = await make_worker(async_client, email="seceng@example.com")
+    await link(async_client, worker_id, profile_id)
+    reqs = await async_client.get(f"/v1/job-description-skill-requirements?worker_id={worker_id}")
+    assert reqs.status_code == 200
+    rows = reqs.json()["data"]
+    assert len(rows) == 1 and rows[0]["worker_id"] == worker_id and rows[0]["skill_code"] == "PY" and rows[0]["min_level"] == 3
+
+
+
+@pytest.mark.asyncio
+async def test_skill_requirements_need_a_filter_and_reach_no_one_for_recruiters(async_client, management):
+    management.skills = {"PY"}
+    profile_id = await make_profile(async_client, "Backend Engineer", code="BE_ENG")
+    d = await draft(async_client, profile_id)
+    await edit(
+        async_client, d["id"], purpose="Builds backends.", responsibilities=[DUTY],
+        requirements=[{"kind": "skill", "text": "Python", "skill_code": "PY", "min_level": 2}],
+    )
+    await publish(async_client, d["id"])
+    worker_id = await make_worker(async_client, email="be@example.com")
+    await link(async_client, worker_id, profile_id)
+
+    assert (await async_client.get("/v1/job-description-skill-requirements")).status_code == 422
+
+    act_as(OTHER_USER, "people.recruitment.read")
+    res = await async_client.get(f"/v1/job-description-skill-requirements?worker_id={worker_id}")
+    assert res.status_code == 200 and res.json()["data"] == []
+    act_as(OTHER_USER, "people.employee.read")
+    res = await async_client.get(f"/v1/job-description-skill-requirements?worker_id={worker_id}")
+    assert [r["skill_code"] for r in res.json()["data"]] == ["PY"]
+    as_requester()

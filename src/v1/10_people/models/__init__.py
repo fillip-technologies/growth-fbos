@@ -1,5 +1,6 @@
 from database.base import Base
 from models.absence import LeaveAccrualLedger, LeavePlan, LeaveRequest
+from models.appraisal import Appraisal, AppraisalCycle, AppraisalLine
 from models.attendance import (
     AttendanceRegularization,
     DailyAttendance,
@@ -45,6 +46,7 @@ from models.separation import (
     SeparationCase,
 )
 from models.role_change import RoleChange, RoleChangeApprover, RoleChangeDelegation, RoleChangeStep
+from models.training import TrainingCourse, TrainingEnrollment, TrainingNeed, TrainingSession
 from models.worker_post import WorkerPost
 from models.worker_import import WorkerImport, WorkerImportRow
 from models.worker import (
@@ -113,8 +115,16 @@ __all__ = [
     "CompensationRevision",
     "BonusDisbursement",
     "PromotionRecord",
+    "AppraisalCycle",
+    "Appraisal",
+    "AppraisalLine",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",
     "FullAndFinalSettlement",
+    # Training
+    "TrainingCourse",
+    "TrainingSession",
+    "TrainingNeed",
+    "TrainingEnrollment",
 ]

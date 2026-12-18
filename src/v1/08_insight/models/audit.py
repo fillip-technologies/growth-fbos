@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, func, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, func, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -62,6 +62,7 @@ class GovernancePolicy(Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, default="policy", index=True)
     version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, nullable=True, index=True
@@ -69,6 +70,9 @@ class GovernancePolicy(Base):
     effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     review_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     owner_user_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    owner_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    audience_unit_ids: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    acknowledgement_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="draft", index=True)
 
 
@@ -142,6 +146,7 @@ class GovernancePolicyVersion(Base):
     category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    steps: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     document_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     effective_from: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     review_by: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
@@ -149,6 +154,23 @@ class GovernancePolicyVersion(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", index=True)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     published_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PolicyLink(Base):
+    """Link from a Policy or SOP to the task type or workflow definition it governs."""
+
+    __tablename__ = "policy_links"
+    __table_args__ = (UniqueConstraint("policy_id", "target_type", "target_id", name="uq_policy_links_target"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("governance_policies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    target_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

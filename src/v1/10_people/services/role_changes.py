@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +39,7 @@ from models.worker import PositionAssignment, Worker, WorkerTimelineEvent
 from models.worker_post import WorkerPost
 from schemas.progression import CompensationRevisionCreate
 from schemas.role_change import RoleChangeCreate
+from services.access_scope import refuse_self_decision, worker_in_scope
 from services.identity_client import Actor, IdentityClient
 import services.designation as designation
 import services.identity_sync as identity_sync
@@ -50,7 +52,7 @@ from services.notification_client import notification_client
 import services.post_roles as post_roles
 import services.posts as posts
 from services.payroll_service import get_worker_salary_structure
-from services.progression_service import record_compensation_revision
+from services.progression_service import record_compensation_revision, revised_ctc
 from services.worker_documents import ensure_worker
 
 logger = logging.getLogger("people.role_changes")
@@ -534,6 +536,39 @@ async def request_change(
     session.add_all(steps)
     await session.flush()
     return change
+
+
+def change_request(**fields) -> RoleChangeCreate:
+    """The role change a progression request becomes; what it cannot carry answers 422, not a server error."""
+    try:
+        return RoleChangeCreate(**fields)
+    except PydanticValidationError as error:
+        first = error.errors()[0]
+        raise ValidationFailedError(str(first["loc"][-1]) if first.get("loc") else "body", first["msg"]) from None
+
+
+async def request_salary_revision(
+    session: AsyncSession, actor: Actor, identity: IdentityClient, worker_id: uuid.UUID,
+    data: CompensationRevisionCreate, approvals: Optional[RoleChangeApprovals] = None,
+) -> RoleChange:
+    """
+    Ask for a salary revision. It is a role change: others approve it (finance among them) before the new
+    salary takes effect, and the revision is recorded then.
+    """
+    actor.require_permission(permissions.COMPENSATION_MANAGE)
+    refuse_self_decision(actor, await worker_in_scope(session, actor, worker_id, permissions.COMPENSATION_MANAGE), "salary revision")
+    current = await get_worker_salary_structure(session, actor.organization_id, worker_id)
+    if current is None:
+        raise ValidationFailedError("previous_annual_ctc", "Set this employee's salary first, then revise it")
+    request = change_request(
+        change_type="salary_revision",
+        revision_type=data.revision_type,
+        effective_date=data.effective_date,
+        reason=(data.notes or "").strip() or data.revision_type.replace("_", " ").capitalize(),
+        new_annual_ctc=revised_ctc(current.annual_ctc, data),
+        letter_doc_id=data.increment_letter_doc_id,
+    )
+    return await request_change(session, actor, identity, worker_id, request, approvals)
 
 
 async def preview_change(

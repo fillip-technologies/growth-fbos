@@ -12,14 +12,19 @@ from exceptions import (
     ClientNotFoundError,
     DuplicateClientError,
     GSTINInvalidError,
+    InvalidFilterError,
+    KeyAccountManageRequiredError,
     PreconditionRequiredError,
     VersionConflictError,
 )
+import permissions
 from models.client import Client, ClientContact
 from schemas.client import ClientCreate, ClientResponse, ClientUpdate, ContactCreate, ContactResponse, ProspectCreate
 from schemas.common import Address, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.opportunity import UserRef
+from services.identity_client import Actor
 from services.list_search import contains, search_term
+from services.market_segment_service import segment_names_by_id, validate_active_segment
 from services.pagination import count_rows, page_offset
 from services.tax_service import parse_address
 
@@ -59,7 +64,11 @@ def address_location(address: Address) -> tuple[str, Optional[str]]:
     return country, state_code
 
 
-def format_client_response(client: Client, contacts: list[ClientContact]) -> ClientResponse:
+def format_client_response(
+    client: Client,
+    contacts: list[ClientContact],
+    segment_names: Optional[dict[uuid.UUID, str]] = None,
+) -> ClientResponse:
     billing_addr: Optional[Address] = None
     if client.billing_address:
         try:
@@ -67,6 +76,9 @@ def format_client_response(client: Client, contacts: list[ClientContact]) -> Cli
             billing_addr = Address(**addr_dict)
         except (json.JSONDecodeError, TypeError, ValueError):
             billing_addr = None
+
+    segment_id = getattr(client, "market_segment_id", None)
+    segment_name = segment_names.get(segment_id) if (segment_names and segment_id) else None
 
     return ClientResponse(
         id=client.id,
@@ -79,6 +91,10 @@ def format_client_response(client: Client, contacts: list[ClientContact]) -> Cli
         state_code=billing_addr.state_code if billing_addr else None,
         billing_address=billing_addr,
         owner=UserRef(id=client.owner_user_id, name="Assigned Owner"),
+        is_key_account=bool(getattr(client, "is_key_account", False)),
+        account_manager_user_id=getattr(client, "account_manager_user_id", None),
+        market_segment_id=segment_id,
+        market_segment_name=segment_name,
         status=client.status,
         source=client.source,
         attributes=client.attributes or {},
@@ -100,10 +116,23 @@ class ClientService:
         cursor: Optional[str] = None,
         page: Optional[int] = None,
         q: Optional[str] = None,
+        key_account: Optional[bool] = None,
+        market_segment_id: Optional[str] = None,
     ) -> PageResponse[ClientResponse]:
         query = select(Client).where(Client.organization_id == org_id)
         if status:
             query = query.where(Client.status == status)
+        if key_account is not None:
+            query = query.where(Client.is_key_account.is_(key_account))
+        if market_segment_id is not None:
+            if market_segment_id == "none":
+                query = query.where(Client.market_segment_id.is_(None))
+            else:
+                try:
+                    seg_uuid = uuid.UUID(market_segment_id)
+                except ValueError as exc:
+                    raise InvalidFilterError(f"Invalid market_segment_id '{market_segment_id}'.") from exc
+                query = query.where(Client.market_segment_id == seg_uuid)
         term = search_term(q)
         if term:
             by_contact = select(ClientContact.client_id).where(
@@ -141,8 +170,9 @@ class ClientService:
             for contact in c_res.scalars().all():
                 contact_map[contact.client_id].append(contact)
 
+        seg_names = await segment_names_by_id(session, org_id, [c.market_segment_id for c in data_rows])
         return PageResponse(
-            data=[format_client_response(c, contact_map.get(c.id, [])) for c in data_rows],
+            data=[format_client_response(c, contact_map.get(c.id, []), seg_names) for c in data_rows],
             page=PageMeta(next_cursor=next_cursor, has_more=has_more, limit=limit, total=total, page=page),
         )
 
@@ -176,6 +206,8 @@ class ClientService:
             if existing:
                 raise DuplicateClientError(existing.id, field="PAN")
 
+        segment = await validate_active_segment(session, org_id, getattr(payload, "market_segment_id", None))
+
         count_res = await session.execute(
             select(func.count(Client.id)).where(Client.organization_id == org_id)
         )
@@ -193,6 +225,7 @@ class ClientService:
             status=status,
             billing_address=address.model_dump_json() if address else None,
             owner_user_id=payload.owner_user_id,
+            market_segment_id=segment.id if segment else None,
             source=payload.source,
             version=1,
         )
@@ -202,7 +235,8 @@ class ClientService:
             client.created_at = datetime.combine(payload.created_on, datetime.min.time())
         session.add(client)
         await session.flush()
-        return format_client_response(client, [])
+        seg_names = {segment.id: segment.name} if segment else {}
+        return format_client_response(client, [], seg_names)
 
     @staticmethod
     async def get_client(
@@ -221,7 +255,8 @@ class ClientService:
             select(ClientContact).where(ClientContact.client_id == client.id)
         )
         contacts = list(c_res.scalars().all())
-        return format_client_response(client, contacts)
+        seg_names = await segment_names_by_id(session, org_id, [client.market_segment_id])
+        return format_client_response(client, contacts, seg_names)
 
     @staticmethod
     async def update_client(
@@ -230,7 +265,15 @@ class ClientService:
         org_id: uuid.UUID,
         payload: ClientUpdate,
         if_match: Optional[str] = None,
+        actor: Optional[Actor] = None,
     ) -> ClientResponse:
+        if (
+            "is_key_account" in payload.model_fields_set
+            or "account_manager_user_id" in payload.model_fields_set
+        ):
+            if actor is None or not actor.has(permissions.KEY_ACCOUNT_MANAGE):
+                raise KeyAccountManageRequiredError()
+
         res = await session.execute(
             select(Client).where(Client.id == client_id, Client.organization_id == org_id)
         )
@@ -243,6 +286,11 @@ class ClientService:
         expected_version = int(if_match.strip('"').replace("W/", ""))
         if client.version != expected_version:
             raise VersionConflictError(client.version)
+
+        if "market_segment_id" in payload.model_fields_set:
+            if payload.market_segment_id is not None:
+                await validate_active_segment(session, org_id, payload.market_segment_id)
+            client.market_segment_id = payload.market_segment_id
 
         if payload.gstin:
             state_code = "10"
@@ -267,6 +315,10 @@ class ClientService:
             client.owner_user_id = payload.owner_user_id
         if payload.status is not None:
             client.status = payload.status
+        if "is_key_account" in payload.model_fields_set and payload.is_key_account is not None:
+            client.is_key_account = payload.is_key_account
+        if "account_manager_user_id" in payload.model_fields_set:
+            client.account_manager_user_id = payload.account_manager_user_id
 
         client.version += 1
         await session.flush()
@@ -275,7 +327,8 @@ class ClientService:
             select(ClientContact).where(ClientContact.client_id == client.id)
         )
         contacts = list(c_res.scalars().all())
-        return format_client_response(client, contacts)
+        seg_names = await segment_names_by_id(session, org_id, [client.market_segment_id])
+        return format_client_response(client, contacts, seg_names)
 
     @staticmethod
     async def add_contact(

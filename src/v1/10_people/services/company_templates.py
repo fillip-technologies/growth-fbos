@@ -21,6 +21,7 @@ from schemas.job_description import (
 from services.identity_client import Actor
 import services.job_descriptions as job_descriptions
 from services.job_description_templates import get_template, list_templates
+from services.management_client import ManagementClient
 
 TEXT_FIELDS = ("title", "job_family", "job_level", "purpose", "working_conditions")
 
@@ -31,7 +32,7 @@ def _duties(items: list[Responsibility]) -> list[dict]:
 
 
 def _requirements(items: list[Requirement]) -> list[dict]:
-    return [item.model_dump(mode="json") for item in items]
+    return [item.model_dump(mode="json", exclude_none=True) for item in items]
 
 
 def _clean(value: Optional[str]) -> Optional[str]:
@@ -106,7 +107,12 @@ async def _starting_point(session: AsyncSession, actor: Actor, data: JobDescript
     return {"responsibilities": [], "requirements": []}
 
 
-async def create(session: AsyncSession, actor: Actor, data: JobDescriptionTemplateCreate) -> CompanyJobDescriptionTemplate:
+async def create(
+    session: AsyncSession,
+    actor: Actor,
+    data: JobDescriptionTemplateCreate,
+    management: Optional[ManagementClient] = None,
+) -> CompanyJobDescriptionTemplate:
     job_descriptions.require_write(actor)
     values = await _starting_point(session, actor, data)
     sent = data.model_fields_set
@@ -116,7 +122,10 @@ async def create(session: AsyncSession, actor: Actor, data: JobDescriptionTempla
     if "responsibilities" in sent and data.responsibilities is not None:
         values["responsibilities"] = _duties(data.responsibilities)
     if "requirements" in sent and data.requirements is not None:
+        await job_descriptions.validate_requirement_skills(management, actor.organization_id, data.requirements)
         values["requirements"] = _requirements(data.requirements)
+    elif values.get("requirements"):
+        await job_descriptions.validate_requirement_skills(management, actor.organization_id, values["requirements"])
     title = _clean(values.get("title"))
     if title is None:
         raise ValidationFailedError("title", "Give the template a title")
@@ -140,7 +149,11 @@ async def create(session: AsyncSession, actor: Actor, data: JobDescriptionTempla
 
 
 async def update(
-    session: AsyncSession, actor: Actor, template_id: uuid.UUID, data: JobDescriptionTemplateUpdate
+    session: AsyncSession,
+    actor: Actor,
+    template_id: uuid.UUID,
+    data: JobDescriptionTemplateUpdate,
+    management: Optional[ManagementClient] = None,
 ) -> CompanyJobDescriptionTemplate:
     job_descriptions.require_write(actor)
     row = await get(session, actor.organization_id, template_id)
@@ -156,6 +169,7 @@ async def update(
     if "responsibilities" in sent:
         row.responsibilities = _duties(data.responsibilities or [])
     if "requirements" in sent:
+        await job_descriptions.validate_requirement_skills(management, actor.organization_id, data.requirements or [])
         row.requirements = _requirements(data.requirements or [])
     row.updated_by = actor.user_id
     await session.flush()

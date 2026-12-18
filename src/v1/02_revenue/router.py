@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from routes.activities import router as activities_router
+from routes.account_plans import router as account_plans_router
 from routes.amc_plans import router as amc_plans_router
 from routes.amc_settings import router as amc_settings_router
 from routes.amcs import router as amcs_router
@@ -18,6 +19,7 @@ from routes.invoices import router as invoices_router
 from routes.letterhead import router as letterhead_router
 from routes.lead_imports import router as lead_imports_router
 from routes.leads import router as leads_router
+from routes.market_segments import router as market_segments_router
 from routes.offerings import router as offerings_router
 from routes.opportunities import router as opportunities_router
 from routes.payments import router as payments_router
@@ -40,6 +42,8 @@ core_router.include_router(summaries_router)
 core_router.include_router(journeys_router)
 core_router.include_router(search_router)
 core_router.include_router(clients_router)
+core_router.include_router(account_plans_router)
+core_router.include_router(market_segments_router)
 core_router.include_router(client_imports_router)
 core_router.include_router(client_tax_profiles_router)
 core_router.include_router(client_services_router)

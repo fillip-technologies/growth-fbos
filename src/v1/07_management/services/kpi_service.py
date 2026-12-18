@@ -82,6 +82,8 @@ from schemas.kpi import (
     MeasurementReversal,
     MeasurementValue,
     MeasurementWriteResponse,
+    PersonTargetItem,
+    PersonTargetPeriod,
     RestatementCreate,
     ScorecardCheckIn,
     ScorecardGoal,
@@ -89,7 +91,7 @@ from schemas.kpi import (
     ScorecardResponse,
     SnapshotResponse,
 )
-from schemas.planning import PeriodCloseResponse, PeriodRef
+from schemas.planning import GoalScope, PeriodCloseResponse, PeriodRef
 from services import kpi_engine
 from services.common import Directory, check_if_match, get_in_org
 from services.control_client import ControlClient
@@ -604,10 +606,14 @@ async def list_targets(
     status: Optional[str],
     limit: int,
     cursor: Optional[str],
+    *,
+    user_id: Optional[uuid.UUID] = None,
 ) -> PageResponse[KpiTargetResponse]:
     query = select(KPITarget).where(KPITarget.organization_id == actor.organization_id)
     if period_id is not None:
         query = query.where(KPITarget.period_id == period_id)
+    if user_id is not None:
+        query = query.where(KPITarget.scope_user_id == user_id)
     if status is not None:
         query = query.where(KPITarget.status == status)
     if kpi_code is not None:
@@ -619,6 +625,42 @@ async def list_targets(
     rows, page = await paginate_by_id(session, query, KPITarget, limit, cursor)
     refs = _Refs(session)
     return PageResponse(data=[await _target_response(row, refs) for row in rows], page=page)
+
+
+async def person_targets(
+    session: AsyncSession, org_id: uuid.UUID, date_from: date, date_to: date, user_id: Optional[uuid.UUID] = None
+) -> list[PersonTargetItem]:
+    """
+    The approved targets set for one person (any target with a person in its scope) whose period overlaps
+    `date_from`..`date_to`, oldest period first. For People's appraisals; no actor, so no reach applies.
+    """
+    query = (
+        select(KPITarget, KPIDefinition, PlanningPeriod)
+        .join(KPIDefinition, KPIDefinition.id == KPITarget.kpi_definition_id)
+        .join(PlanningPeriod, PlanningPeriod.id == KPITarget.period_id)
+        .where(
+            KPITarget.organization_id == org_id,
+            KPITarget.status == "approved",
+            KPITarget.scope_user_id.is_not(None),
+            PlanningPeriod.start_date <= date_to,
+            PlanningPeriod.end_date >= date_from,
+        )
+        .order_by(PlanningPeriod.start_date, KPIDefinition.code, KPITarget.id)
+    )
+    if user_id is not None:
+        query = query.where(KPITarget.scope_user_id == user_id)
+    rows = (await session.execute(query)).all()
+    return [
+        PersonTargetItem(
+            id=target.id,
+            user_id=target.scope_user_id,
+            kpi=KpiRefWithDirection(code=kpi.code, name=kpi.name, unit=kpi.unit, direction=kpi.direction),
+            period=PersonTargetPeriod(id=period.id, name=period.name, start_date=period.start_date, end_date=period.end_date),
+            target_value=float(target.target_value),
+            stretch_value=float(target.stretch_value) if target.stretch_value is not None else None,
+        )
+        for target, kpi, period in rows
+    ]
 
 
 async def create_target(session: AsyncSession, org_id: uuid.UUID, data: KpiTargetCreate) -> KpiTargetResponse:
@@ -1001,10 +1043,15 @@ def active_goals_in(org_id: uuid.UUID, period: PlanningPeriod):
     )
 
 
-async def scorecard(session: AsyncSession, actor: Actor, period_id: uuid.UUID, directory: Directory) -> ScorecardResponse:
-    """Each active goal the period falls in: its KPIs' results for the goal's scope, its weighted score, and the owner's latest check-in."""
+async def scorecard(
+    session: AsyncSession, actor: Actor, period_id: uuid.UUID, directory: Directory, *, unit_id: Optional[uuid.UUID] = None
+) -> ScorecardResponse:
+    """Each active goal the period falls in (only one unit's, given `unit_id`): its KPIs' results for the goal's scope,
+    its weighted score, and the owner's latest check-in."""
     period = await period_reference(session, actor.organization_id, period_id)
     query = active_goals_in(actor.organization_id, period)
+    if unit_id is not None:
+        query = query.where(StrategicGoal.scope_unit_id == unit_id)
     if actor.only_own(permissions.RESULT_READ):
         query = query.where(StrategicGoal.owner_user_id == actor.user_id)
     goals = (await session.execute(query.order_by(StrategicGoal.code))).scalars().all()
@@ -1029,7 +1076,9 @@ async def scorecard(session: AsyncSession, actor: Actor, period_id: uuid.UUID, d
         computed = kpi_engine.rag(Decimal(str(score)), kpi_engine.DEFAULT_GREEN, kpi_engine.DEFAULT_AMBER) if score is not None else None
         check_in = await latest_check_in(session, goal_id=goal.id)
         rows.append(ScorecardGoal(
-            goal_id=goal.id, code=goal.code, name=goal.name, owner=await directory.user(goal.owner_user_id),
+            goal_id=goal.id, code=goal.code, name=goal.name, perspective=goal.perspective,
+            owner=await directory.user(goal.owner_user_id),
+            scope=GoalScope(unit_id=goal.scope_unit_id, vertical_id=goal.scope_vertical_id),
             score_pct=score, computed_rag=computed,
             check_in=ScorecardCheckIn(
                 confidence=float(check_in.confidence), confidence_band=confidence_band(float(check_in.confidence)),

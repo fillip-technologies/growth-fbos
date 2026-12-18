@@ -1,5 +1,6 @@
 from database.base import Base
 from models.accounting import AccountingExport
+from models.account_plan import AccountPlan, AccountReview
 from models.activity import Activity
 from models.amc import (
     Amc,
@@ -27,6 +28,7 @@ from models.invoice_series import InvoiceSeries
 from models.lead import Lead, LeadEvent
 from models.letterhead import OrgLetterhead
 from models.lead_import import LeadImport, LeadImportRow
+from models.market_segment import MarketSegment
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.outbox import Outbox
@@ -45,6 +47,9 @@ __all__ = [
     # Commercial (CRM) models
     "Client",
     "ClientContact",
+    "MarketSegment",
+    "AccountPlan",
+    "AccountReview",
     "ClientImport",
     "ClientImportRow",
     "ServiceCategory",

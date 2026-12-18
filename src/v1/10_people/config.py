@@ -99,7 +99,9 @@ class Settings(BaseSettings):
     documents_service_url: str = "http://localhost:8005"
     documents_timeout_seconds: float = 5.0
     communication_service_url: str = "http://localhost:8006"
+    # Appraisal cycles read people's approved KPI targets from Management (gaps plan AP2).
     management_service_url: str = "http://localhost:8007"
+    management_timeout_seconds: float = 5.0
 
 
 @lru_cache

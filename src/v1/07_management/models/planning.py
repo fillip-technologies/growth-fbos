@@ -69,6 +69,7 @@ class StrategicGoal(Base):
     code: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    perspective: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
     priority: Mapped[str] = mapped_column(String(50), nullable=False, default="high")
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

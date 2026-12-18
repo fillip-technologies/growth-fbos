@@ -116,12 +116,13 @@ class FakePeopleDirectory:
         code: Optional[str] = None,
         parent_id: Optional[uuid.UUID] = None,
         path: Optional[str] = None,
+        unit_type: str = "team",
     ) -> uuid.UUID:
         resolved_code = code or name.upper().replace(" ", "-")
         resolved_id = unit_id or uuid.uuid4()
         parent = self.units.get(parent_id) if parent_id else None
         resolved_path = path or (f"{parent.path}{resolved_id}/" if parent and parent.path else f"/{resolved_id}/")
-        unit = OrgUnit(id=resolved_id, name=name, status=status, code=resolved_code, path=resolved_path)
+        unit = OrgUnit(id=resolved_id, name=name, status=status, code=resolved_code, path=resolved_path, unit_type=unit_type)
         self.units[unit.id] = unit
         self.units_by_code[resolved_code.lower()] = unit
         return unit.id

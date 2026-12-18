@@ -18,6 +18,7 @@ from exceptions import (
     WorkUnitNotFoundError,
 )
 from models.outbox import OutboxEvent
+from models.knowledge import KbArticle, KbTicketLink
 from models.support import SupportSlaPolicy, SupportTicket, SupportTicketComment
 from models.work_unit import WorkUnit
 from schemas.common import PageMeta, PageResponse
@@ -28,6 +29,7 @@ from schemas.support import (
     SupportSummaryResponse,
     SupportTicketAmcRef,
     SupportTicketCreate,
+    SupportTicketKbArticleRef,
     SupportTicketResponse,
     SupportTicketUpdate,
     TicketAssign,
@@ -161,6 +163,7 @@ async def _to_response(
     include_comments: bool = True,
 ) -> SupportTicketResponse:
     comments: list[TicketCommentResponse] = []
+    kb_articles: list[SupportTicketKbArticleRef] = []
     if include_comments:
         rows = (
             await session.execute(
@@ -170,6 +173,30 @@ async def _to_response(
             )
         ).scalars().all()
         comments = [TicketCommentResponse.model_validate(c) for c in rows]
+        kb_rows = (
+            await session.execute(
+                select(
+                    KbArticle.id,
+                    KbArticle.number,
+                    KbArticle.title,
+                    KbArticle.audience,
+                    KbTicketLink.kind,
+                )
+                .join(KbTicketLink, KbTicketLink.article_id == KbArticle.id)
+                .where(KbTicketLink.ticket_id == ticket.id)
+                .order_by(KbTicketLink.created_at.asc())
+            )
+        ).all()
+        kb_articles = [
+            SupportTicketKbArticleRef(
+                id=row.id,
+                number=row.number,
+                title=row.title,
+                audience=row.audience,
+                kind=row.kind,
+            )
+            for row in kb_rows
+        ]
     return SupportTicketResponse(
         id=ticket.id,
         organization_id=ticket.organization_id,
@@ -214,6 +241,7 @@ async def _to_response(
         created_at=ticket.created_at,
         updated_at=ticket.updated_at,
         comments=comments,
+        kb_articles=kb_articles,
     )
 
 

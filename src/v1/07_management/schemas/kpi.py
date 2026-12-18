@@ -5,7 +5,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 from schemas.common import UserRef
-from schemas.planning import PeriodRef
+from schemas.planning import GoalScope, PeriodRef
 
 Direction = Literal["higher_is_better", "lower_is_better"]
 Aggregation = Literal["sum", "avg", "last", "min", "max", "count_distinct", "ratio"]
@@ -193,6 +193,24 @@ class KpiTargetResponse(BaseModel):
     version: int
 
 
+class PersonTargetPeriod(BaseModel):
+    id: uuid.UUID
+    name: str
+    start_date: date
+    end_date: date
+
+
+class PersonTargetItem(BaseModel):
+    """An approved KPI target of one person, for another FBOS service (appraisals)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    kpi: KpiRefWithDirection
+    period: PersonTargetPeriod
+    target_value: float
+    stretch_value: Optional[float] = None
+
+
 # --- Results ------------------------------------------------------------------
 
 
@@ -262,7 +280,10 @@ class ScorecardGoal(BaseModel):
     goal_id: uuid.UUID
     code: str
     name: str
+    perspective: Optional[str] = None
     owner: UserRef
+    # Whom the goal is for; its KPIs are read for this scope.
+    scope: GoalScope = Field(default_factory=GoalScope)
     score_pct: Optional[float] = None  # weighted achievement of its KPIs that have one
     computed_rag: Optional[str] = None
     check_in: Optional[ScorecardCheckIn] = None

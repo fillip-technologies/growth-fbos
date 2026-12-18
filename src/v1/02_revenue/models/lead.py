@@ -30,6 +30,12 @@ class Lead(Base):
     campaign_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("ad_campaigns.id", name="fk_leads_campaign_id", ondelete="SET NULL"), nullable=True, index=True
     )
+    market_segment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUIDType,
+        ForeignKey("market_segments.id", name="fk_leads_market_segment_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     source: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     # "Sales outreach by": who handles the lead. None while it waits to be claimed. Changes only
     # by claim and transfer, each written to `lead_events`.

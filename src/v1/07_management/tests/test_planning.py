@@ -155,3 +155,37 @@ async def test_goals_belong_to_a_unit_and_are_listed_by_it(async_client):
     assert [g["code"] for g in listed["data"]] == ["TEAM"]
     everything = await ok(await async_client.get(f"{BASE}/goals"))
     assert {g["code"] for g in everything["data"]} >= {"CO", "DEP", "TEAM"}
+
+
+async def test_goal_perspective_set_filtered_and_cleared(async_client):
+    fin = await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "FIN", "name": "Grow revenue", "perspective": "financial", "owner_user_id": str(TEST_USER_ID),
+    }), 201)
+    assert fin["perspective"] == "financial"
+    await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "CUST", "name": "Retain clients", "perspective": "customer", "owner_user_id": str(TEST_USER_ID),
+    }), 201)
+    await ok(await async_client.post(f"{BASE}/goals", json={
+        "code": "PLAIN", "name": "Plain", "owner_user_id": str(TEST_USER_ID),
+    }), 201)
+
+    filtered = await ok(await async_client.get(f"{BASE}/goals", params={"perspective": "financial"}))
+    assert [g["code"] for g in filtered["data"]] == ["FIN"]
+
+    plan = await ok(await async_client.get(f"{BASE}/plan"))
+    by_code = {g["code"]: g["perspective"] for g in plan["goals"]}
+    assert by_code == {"FIN": "financial", "CUST": "customer", "PLAIN": None}
+
+    cleared = await ok(await async_client.patch(
+        f"{BASE}/goals/{fin['id']}",
+        json={"perspective": None},
+        headers={"If-Match": str(fin["version"])},
+    ))
+    assert cleared["perspective"] is None
+    after_clear = await ok(await async_client.get(f"{BASE}/goals", params={"perspective": "financial"}))
+    assert after_clear["data"] == []
+
+    bad = await async_client.post(f"{BASE}/goals", json={
+        "code": "BAD", "name": "Bad", "perspective": "invalid", "owner_user_id": str(TEST_USER_ID),
+    })
+    assert bad.status_code == 422

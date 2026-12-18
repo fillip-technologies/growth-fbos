@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, date
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, computed_field, field_validator, model_validator
 
@@ -465,6 +465,23 @@ class TaskHistoryItemResponse(BaseModel):
     to_status: str
     by: Optional[UserRef] = None
     reason: Optional[str] = None
+
+
+class TaskEditChange(BaseModel):
+    field: str
+    from_value: Any = Field(None, alias="from")
+    to_value: Any = Field(None, alias="to")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class TaskEditResponse(BaseModel):
+    """One edit of the task's details: who, when, and what each field was and became."""
+
+    id: uuid.UUID
+    at: datetime
+    by: Optional[UserRef] = None
+    changes: list[TaskEditChange]
 
 
 # --- Reviews ---------------------------------------------------------------

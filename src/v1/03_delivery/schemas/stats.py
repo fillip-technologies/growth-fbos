@@ -155,4 +155,51 @@ class TimeSummary(BaseModel):
     by_week: list[WeekMinutes]  # oldest first
 
 
+class ClockCounts(BaseModel):
+    open_running: int = 0
+    open_at_risk: int = 0
+    open_breached: int = 0
+    open_paused: int = 0
+    met: int = 0
+    missed: int = 0
+    met_pct: Optional[float] = None
+    no_limit: int = 0
+
+
+class UnitTimeLimits(BaseModel):
+    unit_id: Optional[uuid.UUID] = None
+    resolution: ClockCounts
+    response: ClockCounts
+
+
+class TaskTypeTimeLimits(BaseModel):
+    task_type_id: uuid.UUID
+    code: str
+    name: str
+    resolution: ClockCounts
+
+
+class BreachedTaskRef(BaseModel):
+    id: uuid.UUID
+    code: str
+    title: str
+    owning_unit_id: Optional[uuid.UUID] = None
+    assignee_user_id: Optional[uuid.UUID] = None
+    due_at: datetime
+    consumed_pct: float
+
+
+class TimeLimitSummary(BaseModel):
+    as_of: datetime
+    from_: date = Field(serialization_alias="from")
+    to: date
+    truncated: bool = False
+    working_hours: bool = False
+    resolution: ClockCounts
+    response: ClockCounts
+    units: list[UnitTimeLimits] = []
+    task_types: list[TaskTypeTimeLimits] = []
+    breached_open: list[BreachedTaskRef] = []
+
+
 ProjectStats.model_rebuild()

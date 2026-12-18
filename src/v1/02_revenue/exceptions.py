@@ -1405,3 +1405,93 @@ class AmcContractManagedOnAmcError(RevenueServiceError):
             "AMC_CONTRACT_MANAGED_ON_AMC",
             "Change it on the AMC page.",
         )
+
+
+# --- Key accounts & market segments -------------------------------------------
+
+
+class KeyAccountManageRequiredError(RevenueServiceError):
+    """403: Changing key account status or account manager requires revenue.key_account.manage."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "KEY_ACCOUNT_MANAGE_REQUIRED",
+            "You need the 'revenue.key_account.manage' permission to change key account settings.",
+            meta={"required_permission": "revenue.key_account.manage"},
+        )
+
+
+class NotKeyAccountError(RevenueServiceError):
+    """409: Account plans can only be created for customers marked as key accounts."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "NOT_KEY_ACCOUNT",
+            "Mark this customer as a key account before creating an account plan.",
+        )
+
+
+class AccountPlanNotFoundError(RevenueServiceError):
+    """404: Account plan not found."""
+
+    def __init__(self, plan_id: Optional[str] = None) -> None:
+        message = f"Account plan '{plan_id}' not found" if plan_id else "Account plan not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "ACCOUNT_PLAN_NOT_FOUND", message)
+
+
+class DuplicateAccountPlanError(RevenueServiceError):
+    """409: Only one account plan per customer per period_label."""
+
+    def __init__(self, period_label: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_ACCOUNT_PLAN",
+            f"An account plan for '{period_label}' already exists on this customer.",
+        )
+
+
+class AccountPlanVersionConflictError(RevenueServiceError):
+    """409: Version in PATCH body does not match current account plan version."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "VERSION_CONFLICT",
+            f"The resource was modified by another request. Current version is {current_version}.",
+            meta={"current_version": current_version},
+        )
+
+
+class MarketSegmentNotFoundError(RevenueServiceError):
+    """404: Market segment not found."""
+
+    def __init__(self, segment_id: Optional[str] = None) -> None:
+        message = f"Market segment '{segment_id}' not found" if segment_id else "Market segment not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "MARKET_SEGMENT_NOT_FOUND", message)
+
+
+class MarketSegmentCodeTakenError(RevenueServiceError):
+    """409: Market segment code already used in this organization."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "MARKET_SEGMENT_CODE_TAKEN",
+            f"Market segment with code '{code}' already exists.",
+        )
+
+
+class InvalidMarketSegmentError(RevenueServiceError):
+    """422: Selected market segment does not exist in this organization or is archived."""
+
+    def __init__(self, message: str = "Market segment not found or is archived.") -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_MARKET_SEGMENT", message)
+
+
+class InvalidFilterError(RevenueServiceError):
+    """422: Invalid query parameter filter."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_FILTER", message)

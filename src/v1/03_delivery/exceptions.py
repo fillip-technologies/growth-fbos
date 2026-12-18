@@ -1163,3 +1163,49 @@ class AmcClientMismatchError(DeliveryServiceError):
             "AMC_CLIENT_MISMATCH",
             "The ticket's customer does not match the chosen AMC's customer.",
         )
+
+
+class KbCategoryNotFoundError(DeliveryServiceError):
+    def __init__(self, category_id: Optional[str] = None) -> None:
+        message = f"Knowledge category '{category_id}' not found" if category_id else "Knowledge category not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "KB_CATEGORY_NOT_FOUND", message)
+
+
+class KbCategoryExistsError(DeliveryServiceError):
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "KB_CATEGORY_EXISTS",
+            f"A knowledge category named '{name}' already exists.",
+            meta={"name": name},
+        )
+
+
+class KbArticleNotFoundError(DeliveryServiceError):
+    def __init__(self, article_id: Optional[str] = None) -> None:
+        message = f"Knowledge article '{article_id}' not found" if article_id else "Knowledge article not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "KB_ARTICLE_NOT_FOUND", message)
+
+
+class KbVersionConflictError(DeliveryServiceError):
+    """409: Article version sent in PATCH does not match the current stored version."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "VERSION_CONFLICT",
+            f"The article was updated by someone else. Current version is {current_version}.",
+            meta={"current_version": current_version},
+        )
+
+
+class StakeholderNotFoundError(DeliveryServiceError):
+    def __init__(self, stakeholder_id: Optional[str] = None) -> None:
+        message = f"Stakeholder '{stakeholder_id}' not found" if stakeholder_id else "Stakeholder not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "STAKEHOLDER_NOT_FOUND", message)
+
+
+class LessonNotFoundError(DeliveryServiceError):
+    def __init__(self, lesson_id: Optional[str] = None) -> None:
+        message = f"Lesson '{lesson_id}' not found" if lesson_id else "Lesson not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "LESSON_NOT_FOUND", message)

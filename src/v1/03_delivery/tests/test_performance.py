@@ -218,3 +218,55 @@ async def test_another_teams_average_needs_the_permission(act_as):
         f"{BASE}/tasks/performance/team-average", params={**PERIOD, "owning_unit_id": str(OTHER_TEAM)}
     )
     assert response.status_code == 403 and error_code(response) == "PERMISSION_DENIED"
+
+
+async def test_team_performance_include_sub_units(act_as, db_session, people):
+    dept = people.add_unit("Marketing", code="MKT")
+    team_a = people.add_unit("SEO", code="SEO", parent_id=dept)
+    other = people.add_unit("Finance", code="FIN")
+
+    await done_task(act_as, db_session, ASHA, at(10), team=dept, due=at(12), started=at(9))
+    await done_task(act_as, db_session, RAVI, at(11), team=team_a, due=at(9), started=at(10))
+    await done_task(act_as, db_session, MEERA, at(12), team=other, due=at(15), started=at(11))
+
+    exact = await ok(await act_as(ADMIN).get(f"{BASE}/tasks/performance", params={**PERIOD, "owning_unit_id": str(dept)}))
+    assert exact["completed"] == 1 and exact["on_time_pct"] == 100.0
+
+    tree = await ok(
+        await act_as(ADMIN).get(
+            f"{BASE}/tasks/performance",
+            params={**PERIOD, "owning_unit_id": str(dept), "include_sub_units": "true"},
+        )
+    )
+    assert tree["completed"] == 2 and tree["on_time_pct"] == 50.0
+
+    # A unit-limited reader sees only the sub-units included in their scope.
+    scoped_lead = act_as(
+        person(MEERA, permissions.PERFORMANCE_READ, units={permissions.PERFORMANCE_READ: frozenset({dept})})
+    )
+    limited = await ok(
+        await scoped_lead.get(
+            f"{BASE}/tasks/performance",
+            params={**PERIOD, "owning_unit_id": str(dept), "include_sub_units": "true"},
+        )
+    )
+    assert limited["completed"] == 1
+
+
+async def test_a_late_review_does_not_make_work_handed_in_on_time_late(act_as, db_session):
+    # Due on the 12th, handed in on the 11th, passed on the 15th: on time.
+    on_time = await done_task(act_as, db_session, ASHA, at(15), due=at(12), original_due=at(12))
+    await history(db_session, on_time, "in_progress", "submitted", at(11))
+    await history(db_session, on_time, "submitted", "in_review", at(13))
+    await history(db_session, on_time, "in_review", "done", at(15))
+    # Due on the 12th, handed in on the 11th, sent back late on the 14th, handed in again on the 16th: late.
+    sent_back = await done_task(act_as, db_session, ASHA, at(18), due=at(12), original_due=at(12), review_round=1)
+    await history(db_session, sent_back, "in_progress", "submitted", at(11))
+    await history(db_session, sent_back, "submitted", "rework", at(14))
+    await history(db_session, sent_back, "rework", "submitted", at(16))
+    await history(db_session, sent_back, "submitted", "done", at(18))
+
+    mine = await ok(await act_as(person(ASHA)).get(f"{BASE}/tasks/performance", params=PERIOD))
+
+    assert (mine["completed_with_due_date"], mine["on_time"], mine["on_time_pct"]) == (2, 1, 50.0)
+    assert (mine["on_time_original"], mine["on_time_original_pct"]) == (1, 50.0)

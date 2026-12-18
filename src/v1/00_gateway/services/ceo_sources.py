@@ -119,6 +119,29 @@ class SummaryReader:
         # A refused internal call is the gateway's token, not the caller's access.
         return SourceResult("unavailable") if result.status == "no_access" else result
 
+    async def get(
+        self, base_url: str, path: str, params: dict[str, Any], organization_id: uuid.UUID
+    ) -> SourceResult:
+        return await self._get(base_url, path, params, organization_id)
+
+    async def get_all(
+        self, base_url: str, path: str, params: dict[str, Any], organization_id: uuid.UUID
+    ) -> SourceResult:
+        """Read all cursor-paginated items from a `{ data, page }` endpoint."""
+        items: list[dict[str, Any]] = []
+        cursor: Optional[str] = None
+        while True:
+            query = {**params, "limit": "100"} | ({"cursor": cursor} if cursor else {})
+            res = await self._get(base_url, path, query, organization_id)
+            if not res.ok:
+                return res
+            body = res.data or {}
+            items.extend(body.get("data") or [])
+            page = body.get("page") or {}
+            cursor = page.get("next_cursor")
+            if not (page.get("has_more") and cursor):
+                return SourceResult("ok", {"data": items})
+
     async def _get(
         self, base_url: str, path: str, params: dict[str, Any], organization_id: uuid.UUID
     ) -> SourceResult:

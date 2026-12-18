@@ -9,6 +9,7 @@ from schemas.common import UserRef
 PeriodType = Literal["half_year", "quarter", "month", "sprint", "week"]
 GeneratedPeriodType = Literal["quarter", "month"]
 Priority = Literal["low", "medium", "high", "critical"]
+GoalPerspective = Literal["financial", "customer", "process", "people", "growth"]
 GoalStatus = Literal["active", "achieved", "missed", "cancelled"]
 InitiativeStatus = Literal["planned", "in_progress", "on_hold", "completed", "cancelled"]
 MilestoneStatus = Literal["pending", "in_progress", "done", "missed"]
@@ -116,6 +117,7 @@ class GoalCreate(BaseModel):
     code: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=255)
     description: Optional[str] = None
+    perspective: Optional[GoalPerspective] = None
     period_id: Optional[uuid.UUID] = None
     parent_goal_id: Optional[uuid.UUID] = None
     scope: GoalScope = Field(default_factory=GoalScope)
@@ -126,6 +128,7 @@ class GoalCreate(BaseModel):
 class GoalUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=255)
     description: Optional[str] = None
+    perspective: Optional[GoalPerspective] = None
     period_id: Optional[uuid.UUID] = None
     parent_goal_id: Optional[uuid.UUID] = None
     scope: Optional[GoalScope] = None
@@ -154,6 +157,7 @@ class GoalResponse(BaseModel):
     code: str
     name: str
     description: Optional[str] = None
+    perspective: Optional[str] = None
     period: Optional[PeriodRef] = None
     parent_goal_id: Optional[uuid.UUID] = None
     scope: GoalScope

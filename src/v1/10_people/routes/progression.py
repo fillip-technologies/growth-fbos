@@ -4,19 +4,16 @@ import uuid
 from typing import Annotated, List, Optional
 
 from fastapi import Depends, Query
-from pydantic import ValidationError as PydanticValidationError
 
 from fastapi import APIRouter, status
 
 from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_identity_client
-from exceptions import ValidationFailedError
 from permissions import COMPENSATION_MANAGE, COMPENSATION_READ, EMPLOYEE_MANAGE
-from schemas.role_change import RoleChangeCreate, RoleChangeResponse
+from schemas.role_change import RoleChangeResponse
 from models.progression import BonusDisbursement
 import services.pending_lists as pending
 from services.access_scope import refuse_self_decision, scoped_worker_ids, worker_in_scope
 from services.identity_client import IdentityClient
-from services.payroll_service import get_worker_salary_structure
 import services.role_changes as role_changes
 from routes.role_changes import Approvals
 from schemas.progression import (
@@ -30,22 +27,12 @@ from schemas.progression import (
 from services.progression_service import (
     award_bonus,
     decide_bonus,
-    revised_ctc,
     list_bonuses,
     list_compensation_revisions,
     list_promotions,
 )
 
 router = APIRouter(tags=["Progression & Appraisals"])
-
-
-def _role_change_request(**fields) -> RoleChangeCreate:
-    """The role change a progression request becomes; what it cannot carry answers 422, not a server error."""
-    try:
-        return RoleChangeCreate(**fields)
-    except PydanticValidationError as error:
-        first = error.errors()[0]
-        raise ValidationFailedError(str(first["loc"][-1]) if first.get("loc") else "body", first["msg"]) from None
 
 
 # ---------------------------------------------------------
@@ -69,20 +56,7 @@ async def record_compensation_revision_endpoint(
     Ask for a salary revision. It is a role change: others approve it (finance among them) before the new
     salary takes effect, and the revision is recorded then. Answers the waiting request.
     """
-    actor.require_permission(COMPENSATION_MANAGE)
-    refuse_self_decision(actor, await worker_in_scope(session, actor, id, COMPENSATION_MANAGE), "salary revision")
-    current = await get_worker_salary_structure(session, org_id, id)
-    if current is None:
-        raise ValidationFailedError("previous_annual_ctc", "Set this employee's salary first, then revise it")
-    request = _role_change_request(
-        change_type="salary_revision",
-        revision_type=data.revision_type,
-        effective_date=data.effective_date,
-        reason=(data.notes or "").strip() or data.revision_type.replace("_", " ").capitalize(),
-        new_annual_ctc=revised_ctc(current.annual_ctc, data),
-        letter_doc_id=data.increment_letter_doc_id,
-    )
-    change = await role_changes.request_change(session, actor, identity, id, request, approvals)
+    change = await role_changes.request_salary_revision(session, actor, identity, id, data, approvals)
     await session.commit()
     return (await role_changes.to_responses(session, actor, [change]))[0]
 
@@ -124,7 +98,7 @@ async def record_promotion_endpoint(
     """
     actor.require_permission(EMPLOYEE_MANAGE)
     refuse_self_decision(actor, await worker_in_scope(session, actor, id, EMPLOYEE_MANAGE), "promotion")
-    request = _role_change_request(
+    request = role_changes.change_request(
         change_type="promotion",
         effective_date=data.effective_date,
         reason=f"Promotion to {data.new_title} ({data.new_level})",

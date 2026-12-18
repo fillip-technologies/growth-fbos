@@ -149,6 +149,13 @@ SOME_ID = uuid.uuid4()
         ("post", "/meeting-series", permissions.MEETING_WRITE),
         ("patch", f"/meeting-series/{SOME_ID}", permissions.MEETING_WRITE),
         ("post", f"/meeting-series/{SOME_ID}/next", permissions.MEETING_WRITE),
+        ("get", "/committees", permissions.COMMITTEE_READ),
+        ("post", "/committees", permissions.COMMITTEE_MANAGE),
+        ("get", f"/committees/{SOME_ID}", permissions.COMMITTEE_READ),
+        ("patch", f"/committees/{SOME_ID}", permissions.COMMITTEE_MANAGE),
+        ("post", f"/committees/{SOME_ID}/members", permissions.COMMITTEE_MANAGE),
+        ("patch", f"/committee-members/{SOME_ID}", permissions.COMMITTEE_MANAGE),
+        ("delete", f"/committee-members/{SOME_ID}", permissions.COMMITTEE_MANAGE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required):
@@ -250,6 +257,13 @@ async def test_own_records_only_shows_results_and_targets_scoped_to_me_or_my_goa
 
     targets = (await ok(await mine.get(f"{BASE}/kpi-targets"))).get("data")
     assert {t["scope"]["user_id"] for t in targets} == {str(me)}
+    own_filtered = (await ok(await mine.get(f"{BASE}/kpi-targets", params={"user_id": str(me)}))).get("data")
+    assert {t["scope"]["user_id"] for t in own_filtered} == {str(me)}
+    others_filtered = (await ok(await mine.get(f"{BASE}/kpi-targets", params={"user_id": str(colleague)}))).get("data")
+    assert others_filtered == []
+
+    all_colleague = (await ok(await async_client.get(f"{BASE}/kpi-targets", params={"user_id": str(colleague)}))).get("data")
+    assert {t["scope"]["user_id"] for t in all_colleague} == {str(colleague)}
     colleague_target = next(
         t for t in (await ok(await async_client.get(f"{BASE}/kpi-targets")))["data"] if t["scope"]["user_id"] == str(colleague)
     )

@@ -42,11 +42,16 @@ async def get_subject_access(
 ) -> SubjectAccessResponse:
     if subject_type != EMPLOYEE_SUBJECT:
         raise WorkerNotFoundError()
-    required = permissions.EMPLOYEE_MANAGE if action == "attach" else permissions.EMPLOYEE_READ
-    if not actor.has(required):
-        raise PermissionDeniedError(required)
-
-    worker = await worker_in_scope(session, actor, subject_id, required)  # 404 outside the caller's reach
+    if action == "attach":
+        if not (actor.has(permissions.EMPLOYEE_MANAGE) or actor.has(permissions.TRAINING_MANAGE)):
+            raise PermissionDeniedError(permissions.EMPLOYEE_MANAGE)
+        worker = await worker_in_scope(
+            session, actor, subject_id, permissions.EMPLOYEE_MANAGE, permissions.TRAINING_MANAGE
+        )
+    else:
+        if not actor.has(permissions.EMPLOYEE_READ):
+            raise PermissionDeniedError(permissions.EMPLOYEE_READ)
+        worker = await worker_in_scope(session, actor, subject_id, permissions.EMPLOYEE_READ)  # 404 outside the caller's reach
     return SubjectAccessResponse(
         type=subject_type,
         id=worker.id,

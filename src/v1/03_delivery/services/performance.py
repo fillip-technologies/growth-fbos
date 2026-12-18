@@ -11,6 +11,11 @@ Who may see what is decided here, on top of the route's `delivery.task.read`:
   TEAM_AVERAGE_MIN_PEOPLE people, never a task or a person, so it doesn't follow the task list's
   visibility.
 
+On time is judged by when the work was last handed in, not when a reviewer got to it: a task handed in
+by its due time is on time however late the review passes it. If the review sends it back, the work is
+handed in again, and that later hand-in decides (so a late send-back makes it late). A task that never went
+through review is judged by when it was finished.
+
 A finished task is credited to whoever was assigned it when it was done
 (`completed_by_assignee_id`), else, for tasks done before that was kept, to its assignee now;
 those are counted in `attribution_fallbacks`. Personal tasks (no team) count only in their
@@ -39,6 +44,7 @@ from services.calendars import working_calendars
 from services.identity_client import Actor
 from services.settings import working_hours
 from services.task_profiles import as_utc, clock_minutes
+from services.tasks import owning_unit_condition, resolve_scope_path
 
 MAX_PERIOD_DAYS = 366
 # Tasks timed one by one for the average completion time; above this the average is null.
@@ -56,7 +62,9 @@ class Scope:
     kind: str  # "person" or "team"
     user_id: Optional[uuid.UUID] = None
     unit_id: Optional[uuid.UUID] = None
-    # Another person's figures read under a unit-limited grant: only their tasks in these units.
+    include_sub_units: bool = False
+    scope_path: Optional[str] = None
+    # Another person's figures, or a team tree, read under a unit-limited grant: only tasks in these units.
     unit_ids: Optional[frozenset[uuid.UUID]] = None
     # The person's own figures include their personal tasks (no team).
     own: bool = False
@@ -91,13 +99,25 @@ def _user_id(field: str, value: str, caller: uuid.UUID) -> uuid.UUID:
         raise ValidationFailedError(field, "Use 'me' or a user id") from None
 
 
-def performance_scope(actor: Actor, assignee: Optional[str], owning_unit_id: Optional[uuid.UUID]) -> Scope:
+def performance_scope(
+    actor: Actor,
+    assignee: Optional[str],
+    owning_unit_id: Optional[uuid.UUID],
+    include_sub_units: bool = False,
+    scope_path: Optional[str] = None,
+) -> Scope:
     """Whose figures the caller asked for, if they may see them (see the module docstring)."""
     if assignee is not None and owning_unit_id is not None:
         raise ValidationFailedError("assignee", "Ask for one person or one team, not both")
     if owning_unit_id is not None:
         _may_read_unit(actor, owning_unit_id)
-        return Scope(kind="team", unit_id=owning_unit_id)
+        return Scope(
+            kind="team",
+            unit_id=owning_unit_id,
+            include_sub_units=include_sub_units,
+            scope_path=scope_path,
+            unit_ids=actor.units_for(permissions.PERFORMANCE_READ) if include_sub_units else None,
+        )
     user_id = _user_id("assignee", assignee, actor.user_id) if assignee else actor.user_id
     if user_id == actor.user_id:
         return Scope(kind="person", user_id=user_id, own=True)
@@ -114,6 +134,18 @@ def _may_read_unit(actor: Actor, unit_id: uuid.UUID) -> None:
         raise PermissionDeniedError(permissions.PERFORMANCE_READ)
 
 
+def _handed_in_at():
+    """When the work was last handed in for review before the task was finished; else when it was finished."""
+    entered_review = select(func.max(TaskStatusHistory.changed_at)).where(
+        TaskStatusHistory.task_id == Task.id,
+        TaskStatusHistory.to_status.in_(REVIEW_STATUSES),
+        # A move from submitted to in review, or back from a hold, is not a new hand-in.
+        or_(TaskStatusHistory.from_status.is_(None), TaskStatusHistory.from_status.not_in((*REVIEW_STATUSES, "on_hold"))),
+        TaskStatusHistory.changed_at <= Task.completed_at,
+    )
+    return func.coalesce(entered_review.correlate(Task).scalar_subquery(), Task.completed_at)
+
+
 def _credited():
     return func.coalesce(Task.completed_by_assignee_id, Task.assignee_user_id)
 
@@ -122,7 +154,15 @@ def _in_scope(org_id: uuid.UUID, scope: Scope, person_column=None) -> list:
     """The tasks a scope covers, whatever their status. `person_column`: who a row is credited to."""
     conditions = [Task.organization_id == org_id]
     if scope.kind == "team":
-        conditions.append(Task.owning_unit_id == scope.unit_id)
+        unit_cond = owning_unit_condition(
+            scope.unit_id,
+            include_sub_units=scope.include_sub_units,
+            scope_path=scope.scope_path,
+        )
+        if unit_cond is not None:
+            conditions.append(unit_cond)
+        if scope.unit_ids is not None:
+            conditions.append(Task.owning_unit_id.in_(scope.unit_ids))
         return conditions
     conditions.append((person_column if person_column is not None else _credited()) == scope.user_id)
     if not scope.own:
@@ -148,9 +188,9 @@ async def _counts(session: AsyncSession, scope_conditions: list, period: Period)
             select(
                 func.count(),
                 func.sum(case((has_due, 1), else_=0)),
-                func.sum(case((and_(has_due, Task.completed_at <= Task.due_at), 1), else_=0)),
+                func.sum(case((and_(has_due, _handed_in_at() <= Task.due_at), 1), else_=0)),
                 func.sum(case((has_original, 1), else_=0)),
-                func.sum(case((and_(has_original, Task.completed_at <= Task.original_due_at), 1), else_=0)),
+                func.sum(case((and_(has_original, _handed_in_at() <= Task.original_due_at), 1), else_=0)),
                 func.sum(case((Task.id.in_(went_through_review), 1), else_=0)),
                 func.sum(case((Task.review_round > 0, 1), else_=0)),
                 func.sum(case((Task.completed_by_assignee_id.is_(None), 1), else_=0)),
@@ -260,8 +300,16 @@ async def figures(session: AsyncSession, org_id: uuid.UUID, scope: Scope, period
 async def task_performance(
     session: AsyncSession, actor: Actor, assignee: Optional[str], owning_unit_id: Optional[uuid.UUID],
     date_from: date, date_to: date, compare: bool,
+    include_sub_units: bool = False, people=None,
 ) -> TaskPerformance:
-    scope = performance_scope(actor, assignee, owning_unit_id)
+    scope_path = (
+        await resolve_scope_path(people, actor.organization_id, owning_unit_id)
+        if include_sub_units and owning_unit_id is not None
+        else None
+    )
+    scope = performance_scope(
+        actor, assignee, owning_unit_id, include_sub_units=include_sub_units, scope_path=scope_path
+    )
     period = period_of(date_from, date_to)
     current, _ = await figures(session, actor.organization_id, scope, period)
     previous = (await figures(session, actor.organization_id, scope, period.before))[0] if compare else None

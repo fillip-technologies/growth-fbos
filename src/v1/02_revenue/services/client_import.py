@@ -27,6 +27,7 @@ from finance.tax.registrations import _gstin_problem
 from models.activity import Activity
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
+from models.market_segment import MarketSegment
 from permissions import CLIENT_WRITE
 from schemas.client_import import (
     ClientImportCreate,
@@ -144,6 +145,10 @@ COLUMNS: list[ColumnFormat] = [
     ColumnFormat(
         key="source", label="Source", required="no", example="migration",
         description="Origin label; defaults to import.",
+    ),
+    ColumnFormat(
+        key="segment", label="Market segment", required="no", example="ENT",
+        description="Market segment code or name.",
     ),
     ColumnFormat(
         key="created_on", label="Customer since", required="no", example="2024-04-01",
@@ -356,6 +361,8 @@ def check_values(values: dict[str, Optional[str]], today: Optional[date] = None)
     data["owner_user_id"] = None
 
     data["source"] = _text(row, cells, "source", _LENGTHS["source"]) or "import"
+    data["segment"] = _text(row, cells, "segment", 255)
+    data["market_segment_id"] = None
 
     created_on: Optional[date] = None
     raw_created = cells.get("created_on")
@@ -606,6 +613,11 @@ async def check_rows(
     existing_by_ref, existing_by_code = await _existing_by_refs_and_codes(session, org_id, refs, codes_lower)
     prior_refs, prior_codes = await _seen_elsewhere_in_file(session, job.id, refs, codes_lower, row_nos)
     matcher = await client_matches.ClientMatcher.load(session, org_id)
+    segments = list(
+        (await session.execute(select(MarketSegment).where(MarketSegment.organization_id == org_id))).scalars().all()
+    )
+    seg_by_code = {s.code.strip().lower(): s for s in segments}
+    seg_by_name = {s.name.strip().lower(): s for s in segments}
 
     first_ref_in_batch: dict[str, tuple[int, str]] = {}
     first_code_in_batch: dict[str, tuple[int, str]] = {}
@@ -624,6 +636,17 @@ async def check_rows(
                 row.warn("owner_email", f"No active person who may manage customers has email {email}: assigned to importer.")
         else:
             data["owner_user_id"] = str(actor_user_id)
+
+        seg_raw = data.get("segment")
+        if seg_raw:
+            seg_key = seg_raw.strip().lower()
+            matched_seg = seg_by_code.get(seg_key) or seg_by_name.get(seg_key)
+            if matched_seg is None:
+                row.error("segment", f"Unknown market segment '{seg_raw}'.")
+            elif matched_seg.archived:
+                row.error("segment", f"Market segment '{seg_raw}' is archived.")
+            else:
+                data["market_segment_id"] = str(matched_seg.id)
 
         ref = data["external_ref"]
         code_lower = data["code"].lower() if data["code"] else None
@@ -854,6 +877,8 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
                 existing.state_code = data["state_code"]
             if data.get("source"):
                 existing.source = data["source"]
+            if data.get("market_segment_id"):
+                existing.market_segment_id = uuid.UUID(data["market_segment_id"])
             created_at = _created_at(data)
             if created_at is not None:
                 existing.created_at = created_at
@@ -903,6 +928,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             country=data.get("country") or HOME_COUNTRY,
             state_code=data.get("state_code"),
             owner_user_id=owner_uid,
+            market_segment_id=uuid.UUID(data["market_segment_id"]) if data.get("market_segment_id") else None,
             source=data.get("source") or "import",
             attributes={"imported": _imported_details(row, job)},
             created_at=_created_at(data) or now_utc(),

@@ -88,6 +88,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.amc.read", "revenue", "View AMCs, coverage, usage, declines and AMC settings"),
     ("revenue.amc.write", "revenue", "Choose AMCs at onboarding, add and edit AMCs, covered items and manual usage"),
     ("revenue.amc_plan.manage", "revenue", "Set up AMC settings, AMC plans and AMC options on offerings"),
+    ("revenue.key_account.manage", "revenue", "Mark key accounts, pick account managers and edit any account plan"),
+    ("revenue.market_segment.manage", "revenue", "Create, edit and archive market segments"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),
@@ -110,6 +112,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("delivery.workflow.approve", "delivery", "Approve or reject workflow steps that need approval"),
     ("delivery.support.read", "delivery", "View customer support tickets, SLAs and satisfaction scores"),
     ("delivery.support.write", "delivery", "Create, assign, escalate, resolve and close support tickets"),
+    ("delivery.knowledge.read", "delivery", "View published knowledge base articles and categories"),
+    ("delivery.knowledge.write", "delivery", "Write draft knowledge base articles, edit your own articles and link articles to support tickets"),
+    ("delivery.knowledge.manage", "delivery", "Publish, archive and edit any knowledge base article, and manage categories"),
     ("delivery.dev.read", "delivery", "View software requirements, sprints, releases and PR links"),
     ("delivery.dev.write", "delivery", "Create and manage software sprints, backlog requirements, PR links and releases"),
     ("delivery.qa.read", "delivery", "View QA test cases, test runs, defects and release sign-offs"),
@@ -235,6 +240,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "management",
         "See and edit every meeting in the company (approving minutes stays with each meeting's chair)",
     ),
+    ("management.committee.read", "management", "View committees, their mandates and their members"),
+    ("management.committee.manage", "management", "Create and edit committees and manage their members"),
     # People (HCM & ATS: recruitment, employee directory, shifts, attendance, overtime, leaves, compensation, separation)
     ("people.recruitment.read", "people", "View job requisitions, candidate pipeline and applications"),
     ("people.recruitment.manage", "people", "Manage job postings, schedule interviews, and issue offers"),
@@ -257,6 +264,26 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "people.job_description.manage",
         "people",
         "Publish and retire job descriptions, edit designations, link people to them, see who accepted, and switch job descriptions on for the company",
+    ),
+    (
+        "people.appraisal.read",
+        "people",
+        "See everyone's appraisals (without it, people see only the appraisals they are the employee, manager or reviewer of)",
+    ),
+    (
+        "people.appraisal.manage",
+        "people",
+        "Set up appraisal cycles, do the HR step, calibrate ratings and turn a finished appraisal into a pay change",
+    ),
+    (
+        "people.training.read",
+        "people",
+        "Browse courses and open sessions, and see your own enrolments, certificates and training needs (without it, everyone sees only their own)",
+    ),
+    (
+        "people.training.manage",
+        "people",
+        "Set up courses and sessions, enrol anyone, record attendance, completion and certificates, and see everyone's training",
     ),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
@@ -352,6 +379,9 @@ SENSITIVE_READ_CODES = {
     "insight.retainers.read",
     # Delivery: how well other people and teams work (everyone sees their own without it).
     "delivery.performance.read",
+    # People: everyone's appraisals and training (everyone sees their own without it).
+    "people.appraisal.read",
+    "people.training.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -386,14 +416,30 @@ MEMBER_ACTION_CODES = {
 GRANTED_WITH = {
     "people.job_description.write": "people.employee.manage",
     "people.job_description.manage": "people.employee.manage",
+    "people.appraisal.read": "people.employee.manage",
+    "people.appraisal.manage": "people.employee.manage",
+    "people.training.read": "people.employee.manage",
+    "people.training.manage": "people.employee.manage",
+    "management.skill.read": "people.employee.manage",
+    "management.resource.read": "people.employee.manage",
+    "delivery.knowledge.write": "delivery.support.write",
+    "delivery.knowledge.manage": "delivery.support.write",
+    "management.committee.manage": "management.meeting.manage",
+    "revenue.key_account.manage": "revenue.lead.assign",
 }
 
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):
-# keeping their own tasks that belong to no team, and reading their own tasks (assigned to them,
-# to review, or created by them) so they can work them. A grant of the same code given to the
+# keeping their own tasks that belong to no team, reading their own tasks (assigned to them,
+# to review, or created by them) so they can work them, and reading the appraisals they are the
+# employee, manager or reviewer of, plus their own training. A grant of the same code given to the
 # person replaces it (services/access_control.py, load_grants).
-EVERYONE_HOLDS = (("delivery.task.personal", False), ("delivery.task.read", True))
+EVERYONE_HOLDS = (
+    ("delivery.task.personal", False),
+    ("delivery.task.read", True),
+    ("people.appraisal.read", True),
+    ("people.training.read", True),
+)
 
 
 def member_permission_codes(catalog_codes: list[str]) -> list[str]:

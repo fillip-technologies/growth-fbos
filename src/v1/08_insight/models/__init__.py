@@ -22,6 +22,7 @@ from models.audit import (
     GovernancePolicyVersion,
     InternalAudit,
     PolicyAcknowledgement,
+    PolicyLink,
 )
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     "GovernancePolicy",
     "GovernancePolicyVersion",
     "PolicyAcknowledgement",
+    "PolicyLink",
     "ComplianceRequirement",
     "ComplianceEvidence",
     "EnterpriseRisk",

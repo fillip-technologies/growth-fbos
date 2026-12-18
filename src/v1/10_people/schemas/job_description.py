@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from schemas.role_change import RoleSpec
 
@@ -26,6 +26,19 @@ class Requirement(BaseModel):
     text: str = Field(..., min_length=1, max_length=500)
     years: Optional[int] = Field(None, ge=0, le=60)
     required: bool = True
+    skill_code: Optional[str] = Field(None, min_length=1, max_length=100)
+    min_level: Optional[int] = Field(None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _check_skill_fields(self) -> "Requirement":
+        if self.skill_code is not None:
+            cleaned = self.skill_code.strip()
+            self.skill_code = cleaned or None
+        if self.min_level is not None and self.skill_code is None:
+            raise ValueError("min_level requires skill_code")
+        if self.skill_code is not None and self.kind != "skill":
+            raise ValueError("skill_code is only allowed on skill requirements")
+        return self
 
 
 class JobDescriptionDraftCreate(BaseModel):
@@ -208,6 +221,21 @@ class MyJobDescriptionPost(BaseModel):
     accepted_version: Optional[int] = None
     accepted_at: Optional[datetime] = None
     needs_acceptance: bool = False
+
+
+class WorkerSkillRequirementItem(BaseModel):
+    worker_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    unit_id: Optional[uuid.UUID] = None
+    job_profile_id: uuid.UUID
+    skill_code: str
+    min_level: Optional[int] = None
+    text: str
+    required: bool = True
+
+
+class WorkerSkillRequirements(BaseModel):
+    data: List[WorkerSkillRequirementItem] = []
 
 
 class MyJobDescriptions(BaseModel):
