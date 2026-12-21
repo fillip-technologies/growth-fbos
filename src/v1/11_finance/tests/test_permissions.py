@@ -164,6 +164,9 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("delete", f"/statutory-payments/{SOME_ID}", permissions.STATUTORY_WRITE),
         # Subscriptions (Money plan phase 5).
         ("get", "/subscriptions", permissions.SUBSCRIPTION_READ),
+        ("get", "/subscriptions/mrr", permissions.SUBSCRIPTION_READ),
+        ("get", "/subscriptions/margin", permissions.SUBSCRIPTION_READ),
+        ("get", "/subscriptions/renewals", permissions.SUBSCRIPTION_READ),
         ("post", "/subscriptions", permissions.SUBSCRIPTION_WRITE),
         ("get", f"/subscriptions/{SOME_ID}", permissions.SUBSCRIPTION_READ),
         ("patch", f"/subscriptions/{SOME_ID}", permissions.SUBSCRIPTION_WRITE),

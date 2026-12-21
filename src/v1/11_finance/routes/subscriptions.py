@@ -1,5 +1,6 @@
 """Subscription routes (Money plan phase 5, step 5.3)."""
-from typing import Optional
+from datetime import date
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
@@ -17,7 +18,7 @@ from schemas.recurring import (
     SubscriptionResponse,
     SubscriptionUpdate,
 )
-from services import subscriptions as service
+from services import recurring_reports as reports, subscriptions as service
 
 router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
 
@@ -71,6 +72,44 @@ async def create_subscription(
     return sub
 
 
+@router.get("/mrr", dependencies=[CAN_READ])
+async def get_mrr_report(
+    session: DatabaseSession,
+    org_id: OrgId,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+) -> dict:
+    today = date.today()
+    end = to_date or today
+    start = from_date or date(end.year, end.month, 1)
+    return await reports.mrr_report(session, org_id, start, end)
+
+
+@router.get("/margin", dependencies=[CAN_READ])
+async def get_margin_report(
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    group: Literal["subscription", "customer", "offering"] = Query("subscription"),
+) -> dict:
+    today = date.today()
+    end = to_date or today
+    start = from_date or date(end.year, end.month, 1)
+    has_ledger = permissions.LEDGER_READ in actor.permissions
+    return await reports.margin_report(session, org_id, start, end, group=group, has_ledger_access=has_ledger)
+
+
+@router.get("/renewals", dependencies=[CAN_READ])
+async def get_renewals_report(
+    session: DatabaseSession,
+    org_id: OrgId,
+    within: int = Query(90, ge=0, le=3650),
+) -> dict:
+    return await reports.renewals_report(session, org_id, within=within)
+
+
 @router.get("/{subscription_id}", response_model=SubscriptionDetailResponse, dependencies=[CAN_READ])
 async def get_subscription(
     subscription_id: uuid.UUID,
@@ -80,7 +119,14 @@ async def get_subscription(
     response: Response,
 ) -> SubscriptionDetailResponse:
     has_ledger = permissions.LEDGER_READ in actor.permissions
-    sub = await service.get_subscription(session, org_id, subscription_id, has_ledger_access=has_ledger)
+    ledger_totals = (
+        await reports.subscription_ledger_totals(session, org_id, subscription_id)
+        if has_ledger
+        else None
+    )
+    sub = await service.get_subscription(
+        session, org_id, subscription_id, has_ledger_access=has_ledger, ledger_totals=ledger_totals
+    )
     response.headers["ETag"] = f'"{sub.version}"'
     return sub
 
