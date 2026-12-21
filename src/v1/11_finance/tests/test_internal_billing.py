@@ -141,3 +141,16 @@ async def test_customer_record_counts_block_the_crm_delete(async_client: httpx.A
     }
     await draft(async_client, customer_id)
     assert (await async_client.get(url, params={"organization_id": str(TEST_ORG_ID)})).json()["invoices"] == 1
+
+
+async def test_customer_versions_lists_only_the_asked_organization(async_client: httpx.AsyncClient):
+    customer_id = str(uuid.uuid4())
+    other_org = uuid.uuid4()
+    other_id = uuid.uuid4()
+    assert (await async_client.post(f"{INTERNAL}/customers", json=_customer_body(customer_id, version=4))).status_code == 200
+    assert (await async_client.post(f"{INTERNAL}/customers", json={
+        "organization_id": str(other_org), "id": str(other_id), "code": "C-O", "name": "Other", "version": 9,
+    })).status_code == 200
+    res = await async_client.get(f"{INTERNAL}/customers/versions", params={"organization_id": str(TEST_ORG_ID)})
+    assert res.status_code == 200, res.text
+    assert res.json()["versions"] == {customer_id: 4}

@@ -401,6 +401,7 @@ class FakeFinance:
     def __init__(self) -> None:
         self.down = False
         self.customers: dict[uuid.UUID, dict] = {}
+        self.synced_customers: list[dict] = []
         self.deleted_customers: list[tuple[uuid.UUID, uuid.UUID]] = []
         self.record_counts: dict[uuid.UUID, dict[str, int]] = {}
         self.registrations_by_org: dict[uuid.UUID, list[dict]] = {
@@ -514,7 +515,19 @@ class FakeFinance:
     async def sync_customer(self, body: dict) -> None:
         self._check()
         cid = uuid.UUID(str(body["id"]))
+        self.synced_customers.append(dict(body))
+        existing = self.customers.get(cid)
+        if existing is not None and int(existing.get("version") or 0) > int(body.get("version") or 0):
+            return
         self.customers[cid] = dict(body)
+
+    async def customer_versions(self, organization_id: uuid.UUID) -> dict[str, int]:
+        self._check()
+        return {
+            str(cid): int(data.get("version") or 0)
+            for cid, data in self.customers.items()
+            if str(data.get("organization_id")) == str(organization_id)
+        }
 
     async def delete_customer(self, organization_id: uuid.UUID, customer_id: uuid.UUID) -> None:
         self._check()

@@ -22,6 +22,7 @@ from dependencies import DatabaseSession, verify_internal_caller
 from schemas.internal_billing import (
     CustomerSync,
     CustomerSyncResponse,
+    CustomerVersionsResponse,
     InvoiceFactsList,
     JourneyBilling,
     SearchHitList,
@@ -47,6 +48,12 @@ async def sync_customer(body: CustomerSync, session: DatabaseSession) -> Custome
     customer = await billing_internal.sync_customer(session, body)
     await session.commit()
     return CustomerSyncResponse(id=customer.id, source_version=customer.source_version)
+
+
+@router.get("/customers/versions", response_model=CustomerVersionsResponse, summary="Copied customer versions for an org (internal)")
+async def get_customer_versions(session: DatabaseSession, organization_id: uuid.UUID = Query(...)) -> CustomerVersionsResponse:
+    """Used by the CRM's sync_customers.py to skip copies that are already at the current version."""
+    return CustomerVersionsResponse(versions=await customers.versions(session, organization_id))
 
 
 @router.delete("/customers/{customer_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Drop a CRM customer's copy (internal)")

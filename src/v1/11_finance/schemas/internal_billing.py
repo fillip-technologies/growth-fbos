@@ -33,6 +33,10 @@ class CustomerSyncResponse(BaseModel):
     source_version: int
 
 
+class CustomerVersionsResponse(BaseModel):
+    versions: dict[str, int]
+
+
 class TaxLineInput(BaseModel):
     """One line to work out tax for (`services/tax_service.DocumentLineSpec`)."""
 

@@ -60,6 +60,14 @@ async def upsert(session: AsyncSession, organization_id: uuid.UUID, body: dict) 
     return customer
 
 
+async def versions(session: AsyncSession, organization_id: uuid.UUID) -> dict[str, int]:
+    """Every copied customer's id -> source_version for one organization (used by sync_customers.py)."""
+    rows = await session.execute(
+        select(Customer.id, Customer.source_version).where(Customer.organization_id == organization_id)
+    )
+    return {str(cid): int(ver or 0) for cid, ver in rows.all()}
+
+
 async def remove(session: AsyncSession, organization_id: uuid.UUID, customer_id: uuid.UUID) -> None:
     """The CRM deleted the customer: its copy goes (billing records of it were removed first)."""
     customer = await session.get(Customer, customer_id)
