@@ -13,7 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finance.money import ZERO, to_decimal
-from models.bill import Bill, BillLine
+from models.bill import (
+    Bill,
+    BillLine,
+    VendorCredit,
+    VendorCreditLine,
+    VendorPayment,
+    VendorPaymentAllocation,
+)
 from models.finance import ExpenseCategory
 from models.ledger import JournalEntry
 from services import chart_of_accounts as chart
@@ -150,6 +157,122 @@ async def sync_bill(session: AsyncSession, bill: Bill, *, created_by: Optional[u
         )
 
     await sync_source(session, source_of(org, BILL, bill.id), desired, created_by=created_by)
+
+
+async def sync_vendor_payment(
+    session: AsyncSession,
+    payment: VendorPayment,
+    *,
+    remove: bool = False,
+    created_by: Optional[uuid.UUID] = None,
+) -> None:
+    """
+    Post a vendor payment (`paid`: Dr payables + Dr advances / Cr bank) and each later advance
+    application (`applied:<bill_id>`: Dr payables / Cr advances). Pass `remove=True` to reverse all.
+    """
+    org = payment.organization_id
+    desired: dict[str, Desired] = {}
+    if not remove and payment.currency == BOOKS_CURRENCY:
+        allocs = (
+            await session.execute(
+                select(VendorPaymentAllocation)
+                .where(VendorPaymentAllocation.payment_id == payment.id)
+                .order_by(VendorPaymentAllocation.applied_on, VendorPaymentAllocation.id)
+            )
+        ).scalars().all()
+        paid_from = payment.paid_from_account_id
+        if paid_from is None:
+            from services import settings_service
+            paid_from = await settings_service.default_money_account_id(session, org) or await _key(session, org, "bank")
+
+        payables_id = await _key(session, org, "payables")
+        advances_id = await _key(session, org, "vendor_advances")
+        vdims = _vendor_dims(payment.vendor_id)
+        total = to_decimal(payment.amount)
+        init_adv = to_decimal(payment.initial_advance_amount)
+        init_alloc = total - init_adv
+
+        paid_lines: list[LineSpec] = []
+        if init_alloc > ZERO:
+            paid_lines.append(LineSpec(payables_id, debit=init_alloc, memo=f"Vendor payment {payment.reference or ''}".strip(), dimensions=vdims))
+        if init_adv > ZERO:
+            paid_lines.append(LineSpec(advances_id, debit=init_adv, memo=f"Vendor advance {payment.reference or ''}".strip(), dimensions=vdims))
+        paid_lines.append(LineSpec(paid_from, credit=total, memo=f"Vendor payment {payment.reference or ''}".strip()))
+        desired["paid"] = Desired(payment.payment_date, paid_lines, f"Vendor payment ({payment.mode})")
+
+        for alloc in allocs:
+            if not alloc.is_advance_application:
+                continue
+            amt = to_decimal(alloc.amount)
+            if amt > ZERO:
+                desired[f"applied:{alloc.bill_id}"] = Desired(
+                    alloc.applied_on,
+                    [
+                        LineSpec(payables_id, debit=amt, memo="Advance applied to bill", dimensions=vdims),
+                        LineSpec(advances_id, credit=amt, memo="Advance applied to bill", dimensions=vdims),
+                    ],
+                    "Vendor advance applied to bill",
+                )
+
+    await sync_source(session, source_of(org, VENDOR_PAYMENT, payment.id), desired, created_by=created_by)
+
+
+async def sync_vendor_credit(
+    session: AsyncSession,
+    credit: VendorCredit,
+    *,
+    remove: bool = False,
+    created_by: Optional[uuid.UUID] = None,
+) -> None:
+    """Mirror of a bill: Dr payables / Cr expense, Cr GST input."""
+    org = credit.organization_id
+    desired: dict[str, Desired] = {}
+    if not remove and credit.currency == BOOKS_CURRENCY:
+        clines = (
+            await session.execute(
+                select(VendorCreditLine)
+                .where(VendorCreditLine.vendor_credit_id == credit.id)
+                .order_by(VendorCreditLine.line_no)
+            )
+        ).scalars().all()
+        jlines: list[LineSpec] = []
+        claim_cgst = claim_sgst = claim_igst = ZERO
+        for cl in clines:
+            taxable = to_decimal(cl.taxable_amount)
+            cgst = to_decimal(cl.cgst_amount)
+            sgst = to_decimal(cl.sgst_amount)
+            igst = to_decimal(cl.igst_amount)
+            tax = cgst + sgst + igst
+            dims = _cost_dims(cl.work_unit_id, cl.org_unit_id)
+            if cl.itc_claimable:
+                cost = taxable
+                claim_cgst += cgst
+                claim_sgst += sgst
+                claim_igst += igst
+            else:
+                cost = taxable + tax
+            if cost > ZERO:
+                jlines.append(LineSpec(cl.ledger_account_id, credit=cost, memo=cl.description, dimensions=dims))
+        for amt, key in (
+            (claim_cgst, "gst_input_cgst"),
+            (claim_sgst, "gst_input_sgst"),
+            (claim_igst, "gst_input_igst"),
+        ):
+            if amt > ZERO:
+                jlines.append(LineSpec(await _key(session, org, key), credit=amt))
+        grand = to_decimal(credit.grand_total)
+        if grand > ZERO:
+            jlines.append(
+                LineSpec(
+                    await _key(session, org, "payables"),
+                    debit=grand,
+                    memo=f"Vendor credit {credit.credit_no}",
+                    dimensions=_vendor_dims(credit.vendor_id),
+                )
+            )
+        desired["recorded"] = Desired(credit.credit_date, jlines, f"Vendor credit {credit.credit_no}")
+
+    await sync_source(session, source_of(org, VENDOR_CREDIT, credit.id), desired, created_by=created_by)
 
 
 async def standing_entries(

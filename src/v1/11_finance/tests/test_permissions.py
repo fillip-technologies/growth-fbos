@@ -146,6 +146,16 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", f"/bills/{SOME_ID}/submit", permissions.BILL_WRITE),
         ("post", f"/bills/{SOME_ID}/decisions", permissions.BILL_APPROVE),
         ("post", f"/bills/{SOME_ID}/void", permissions.BILL_WRITE),
+        ("get", "/vendor-payments", permissions.BILL_READ),
+        ("post", "/vendor-payments", permissions.BILL_PAY),
+        ("get", f"/vendor-payments/{SOME_ID}", permissions.BILL_READ),
+        ("post", f"/vendor-payments/{SOME_ID}/allocations", permissions.BILL_PAY),
+        ("delete", f"/vendor-payments/{SOME_ID}", permissions.BILL_PAY),
+        ("get", "/vendor-credits", permissions.BILL_READ),
+        ("post", "/vendor-credits", permissions.BILL_PAY),
+        ("get", f"/vendor-credits/{SOME_ID}", permissions.BILL_READ),
+        ("post", f"/vendor-credits/{SOME_ID}/apply", permissions.BILL_PAY),
+        ("delete", f"/vendor-credits/{SOME_ID}", permissions.BILL_PAY),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

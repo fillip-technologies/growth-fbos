@@ -1,6 +1,15 @@
 from database.base import Base
 from models.accounting import AccountingExport
-from models.bill import Bill, BillCounter, BillLine
+from models.bill import (
+    Bill,
+    BillCounter,
+    BillLine,
+    VendorCredit,
+    VendorCreditApplication,
+    VendorCreditLine,
+    VendorPayment,
+    VendorPaymentAllocation,
+)
 from models.banking import (
     BankImport,
     BankImportRow,
@@ -73,5 +82,10 @@ __all__ = [
     "TaxPackApplication",
     "TdsReceivable",
     "Vendor",
+    "VendorCredit",
+    "VendorCreditApplication",
+    "VendorCreditLine",
+    "VendorPayment",
+    "VendorPaymentAllocation",
     "WebhookInbox",
 ]

@@ -572,3 +572,18 @@ class BillSelfApprovalError(FinanceServiceError):
             "SELF_APPROVAL_NOT_ALLOWED",
             "Someone else must approve a bill you recorded",
         )
+
+
+class VendorPaymentNotFoundError(NotFoundError):
+    def __init__(self, payment_id: Optional[str] = None) -> None:
+        super().__init__("VENDOR_PAYMENT_NOT_FOUND", f"Vendor payment '{payment_id}' not found" if payment_id else "Vendor payment not found")
+
+
+class VendorCreditNotFoundError(NotFoundError):
+    def __init__(self, credit_id: Optional[str] = None) -> None:
+        super().__init__("VENDOR_CREDIT_NOT_FOUND", f"Vendor credit '{credit_id}' not found" if credit_id else "Vendor credit not found")
+
+
+class PayablesAllocationError(FinanceServiceError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(422, code, message)

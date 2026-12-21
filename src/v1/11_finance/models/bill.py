@@ -131,3 +131,111 @@ class BillLine(Base):
     igst_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
     tax_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
     line_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+
+
+class VendorPayment(Base):
+    __tablename__ = "vendor_payments"
+    __table_args__ = (
+        Index("ix_vendor_payments_org_vendor", "organization_id", "vendor_id"),
+        Index("ix_vendor_payments_org_date", "organization_id", "payment_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    vendor_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("vendors.id"), nullable=False, index=True)
+    payment_date: Mapped[date] = mapped_column(Date, nullable=False)
+    paid_from_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    allocated_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    unallocated_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    # The amount that was unallocated when the payment was first posted (kept so advance applications stay balanced).
+    initial_advance_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    mode: Mapped[str] = mapped_column(String(30), nullable=False, default="bank_transfer")
+    reference: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class VendorPaymentAllocation(Base):
+    __tablename__ = "vendor_payment_allocations"
+    __table_args__ = (
+        Index("ix_vpa_payment", "payment_id"),
+        Index("ix_vpa_bill", "bill_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    payment_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("vendor_payments.id", ondelete="CASCADE"), nullable=False)
+    bill_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("bills.id"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    # True when allocated after payment creation (posts `applied:<bill_id>` Dr payables / Cr vendor_advances).
+    is_advance_application: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    applied_on: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class VendorCredit(Base):
+    __tablename__ = "vendor_credits"
+    __table_args__ = (
+        Index("ix_vendor_credits_org_vendor", "organization_id", "vendor_id"),
+        Index("ix_vendor_credits_org_date", "organization_id", "credit_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    vendor_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("vendors.id"), nullable=False, index=True)
+    credit_no: Mapped[str] = mapped_column(String(60), nullable=False)
+    vendor_note_no: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    credit_date: Mapped[date] = mapped_column(Date, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    taxable_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    cgst_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    sgst_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    igst_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    tax_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    grand_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    applied_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    refunded_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    unapplied_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class VendorCreditLine(Base):
+    __tablename__ = "vendor_credit_lines"
+    __table_args__ = (Index("ix_vcl_credit", "vendor_credit_id", "line_no"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    vendor_credit_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("vendor_credits.id", ondelete="CASCADE"), nullable=False
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    ledger_account_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    taxable_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    cgst_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    sgst_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    igst_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0.00"))
+    itc_claimable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    org_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+
+
+class VendorCreditApplication(Base):
+    __tablename__ = "vendor_credit_applications"
+    __table_args__ = (
+        Index("ix_vca_credit", "vendor_credit_id"),
+        Index("ix_vca_bill", "bill_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    vendor_credit_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("vendor_credits.id", ondelete="CASCADE"), nullable=False
+    )
+    bill_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("bills.id"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
+    applied_on: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)

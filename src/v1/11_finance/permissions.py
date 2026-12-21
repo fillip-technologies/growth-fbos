@@ -42,6 +42,7 @@ VENDOR_WRITE = "finance.vendor.write"
 BILL_READ = "finance.bill.read"
 BILL_WRITE = "finance.bill.write"
 BILL_APPROVE = "finance.bill.approve"
+BILL_PAY = "finance.bill.pay"
 
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
@@ -100,4 +101,5 @@ ALL = frozenset([
     BILL_READ,
     BILL_WRITE,
     BILL_APPROVE,
+    BILL_PAY,
 ]) | BILLING

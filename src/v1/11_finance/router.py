@@ -19,6 +19,7 @@ from routes.settings import router as settings_router
 from routes.summaries import router as summaries_router
 from routes.tax import router as tax_router
 from routes.tax_registrations import router as tax_registrations_router
+from routes.vendor_payments import router as vendor_payments_router
 from routes.vendors import router as vendors_router
 from routes.webhooks import router as webhooks_router
 
@@ -33,6 +34,7 @@ core_router.include_router(ledger_router)
 core_router.include_router(banking_router)
 core_router.include_router(vendors_router)
 core_router.include_router(bills_router)
+core_router.include_router(vendor_payments_router)
 # Billing (moved from the CRM, Money plan phase 2).
 core_router.include_router(invoices_router)
 core_router.include_router(payments_router)
