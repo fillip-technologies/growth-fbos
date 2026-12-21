@@ -93,7 +93,7 @@ Before analyzing, writing, modifying, or reviewing any code in this repository, 
   # People service (port 8010) — Workers, attendance, leave, payroll, recruitment
   uvicorn main:app --app-dir src/v1/10_people --reload --host 0.0.0.0 --port 8010
 
-  # Finance service (port 8011) — Money: invoices, payments, receivables, tax engine, ledger, operating expenses, investments, other income
+  # Finance service (port 8011) — Money: invoices, payments, receivables, tax engine, ledger, banking, operating expenses, investments, other income
   uvicorn main:app --app-dir src/v1/11_finance --reload --host 0.0.0.0 --port 8011
   ```
 - **Run Tests** (per service — tests must be run from within the service directory):
@@ -135,11 +135,13 @@ src/v1/
 ├── 08_insight/           # Insight service (port 8008) — /api/insight/v1 — Audit, Analytics
 ├── 09_assets/            # Assets service (port 8009) — /api/assets/v1 — Assets
 ├── 10_people/            # People service (port 8010) — /api/people/v1 — HCM and recruitment
-└── 11_finance/           # Finance service (port 8011) — /api/finance/v1 — Money: invoices, payments, receivables, tax engine, ledger, operating expenses, investments, other income
+└── 11_finance/           # Finance service (port 8011) — /api/finance/v1 — Money: invoices, payments, receivables, tax engine, ledger, banking, operating expenses, investments, other income
 ```
 
 Money boundaries: Finance (Money) owns invoices, payments, receivables, collections, the tax
-engine and packs, the double-entry ledger, operating expenses, investments and other income.
+engine and packs, the double-entry ledger, banking (money accounts for bank/cash/card/gateway,
+statement imports, transactions, matching, rules, transfers, and reconciliation), operating
+expenses, investments and other income.
 Revenue keeps the CRM (leads, opportunities, proposals, quotations and their tax lines, contracts,
 AMCs, letterhead) and billing schedules (the contract's plan), calling Finance for tax calculation
 and invoice drafts. Hardware purchases stay in inventory (Fixly), salaries in people, project costs
