@@ -157,6 +157,21 @@ async def proxy_jwks(request: Request) -> Response:
 
 
 @router.api_route(
+    "/api/revenue/v1/webhooks/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+async def proxy_legacy_revenue_webhooks(request: Request, path: str) -> Response:
+    """Temporary alias (Money plan phase 2, 2.9 / P2-e): webhooks moved from Revenue to Finance.
+    Remove after one release once Razorpay points at /api/finance/v1/webhooks/*."""
+    return await _forward_request(
+        request=request,
+        target_base_url=settings.finance_service_url,
+        path_suffix=f"/api/finance/v1/webhooks/{path}",
+    )
+
+
+@router.api_route(
     "/api/{service}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     include_in_schema=False,
