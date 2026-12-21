@@ -53,6 +53,7 @@ from services.finance_client import billed_invoice_id
 from services.amc_plans import PERIOD_MONTHS, add_months_preserving_day, quote_amc
 from services.amc_usage import usage_warning_map
 from services.billing_schedule_service import replan_schedule, skipped_periods
+from services.contract_term_sync import queue_contract_terms
 
 NextContractNoFn = Callable[[AsyncSession, uuid.UUID], Awaitable[str]]
 LogTimelineFn = Callable[[AsyncSession, Contract, Optional[uuid.UUID], str, str], Awaitable[None]]
@@ -293,6 +294,7 @@ async def _create_amc_records(
     )
     session.add(amc)
     await session.flush()
+    await queue_contract_terms(session, amc_contract)
 
     today = date.today()
     if terms.covers in ("devices", "other"):
@@ -937,6 +939,7 @@ async def update_amc(
             amc.status = "scheduled" if amc.start_date > date.today() else "active"
 
         await session.flush()
+        await queue_contract_terms(session, amc_contract, terms=list(payment_terms))
         if schedule is not None:
             schedule.basis_amount = amc.price
             skipped = await skipped_periods(session, schedule)

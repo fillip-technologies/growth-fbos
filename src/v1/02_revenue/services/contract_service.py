@@ -47,6 +47,7 @@ from services import amc_service
 from services.finance_client import billed_invoice_id
 from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule, replan_schedule, skipped_periods
+from services.contract_term_sync import queue_contract_term_delete, queue_contract_terms
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.outbox_tasks import queue_linked_task_close
@@ -355,6 +356,7 @@ async def _activate_single_contract(
     await session.flush()
     # Staged billing: the contract's money is invoiced line by line from its schedule.
     await build_schedule(session, contract)
+    await queue_contract_terms(session, contract)
     await log_on_timeline(session, contract, actor_user_id, f"Contract {contract.contract_no} activated.", "activated")
 
 
@@ -368,6 +370,7 @@ async def _cancel_single_contract(
     contract.status = "cancelled"
     contract.end_reason = reason
     contract.version += 1
+    await queue_contract_terms(session, contract)
     schedule = await _schedule_of(session, contract)
     if schedule is not None:
         schedule.status = "cancelled"
@@ -734,10 +737,14 @@ class ContractService:
         contract.start_date, contract.end_date, contract.sla_tier = start_date, end_date, sla_tier
         contract.customer_po_number, contract.customer_po_date = po_number, po_date
         if new_terms is not None:
+            old_recurring_ids = [t.id for t in old_terms if t.trigger_type == "recurring"]
             await session.execute(delete(ContractPaymentTerm).where(ContractPaymentTerm.contract_id == contract.id))
             session.add_all(new_terms)
+            for old_id in old_recurring_ids:
+                queue_contract_term_delete(session, contract.organization_id, old_id)
         contract.version += 1
         await session.flush()
+        await queue_contract_terms(session, contract)
         if schedule is not None:
             await replan_schedule(session, schedule, contract, skipped)
         await log_on_timeline(

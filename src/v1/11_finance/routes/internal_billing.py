@@ -20,6 +20,8 @@ from sqlalchemy.exc import IntegrityError
 
 from dependencies import DatabaseSession, verify_internal_caller
 from schemas.internal_billing import (
+    ContractTermSync,
+    ContractTermSyncResponse,
     CustomerSync,
     CustomerSyncResponse,
     CustomerVersionsResponse,
@@ -188,3 +190,33 @@ async def list_search_hits(
     limit: int = Query(5, ge=1, le=50),
 ) -> SearchHitList:
     return await billing_internal.search_hits(session, organization_id, q, kind, limit)
+
+
+@router.post(
+    "/subscriptions/contract-terms",
+    response_model=ContractTermSyncResponse,
+    summary="Mirror a Revenue recurring contract payment term (internal)",
+)
+async def sync_contract_term(
+    body: ContractTermSync,
+    session: DatabaseSession,
+) -> ContractTermSyncResponse:
+    """Idempotent version-ordered upsert of a recurring ContractPaymentTerm as a read-only subscription."""
+    sub, updated = await billing_internal.sync_contract_term(session, body)
+    await session.commit()
+    return ContractTermSyncResponse(id=sub.id, version=sub.version, updated=updated)
+
+
+@router.delete(
+    "/subscriptions/contract-terms/{term_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a mirrored contract-term subscription (internal)",
+)
+async def delete_contract_term(
+    term_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+) -> Response:
+    await billing_internal.delete_contract_term(session, organization_id, term_id)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

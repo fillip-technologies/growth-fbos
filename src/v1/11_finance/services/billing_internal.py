@@ -22,8 +22,10 @@ from models.client_tax_profile import ClientTaxProfile
 from models.customer import Customer
 from models.invoice import Invoice, InvoiceLine
 from models.payment import Payment, PaymentAllocation
+from models.recurring import Subscription, SubscriptionItem
 from models.tax_registration import OrgTaxRegistration
 from schemas.internal_billing import (
+    ContractTermSync,
     CustomerSync,
     EarnedInvoice,
     EarnedLine,
@@ -134,6 +136,7 @@ async def draft_from_plan(session: AsyncSession, body: PlanInvoiceCreate) -> tup
         DraftLine(
             description=line.description,
             offering_id=line.offering_id,
+            subscription_id=line.subscription_id,
             spec=DocumentLineSpec(
                 line_no=position,
                 quantity=line.quantity,
@@ -365,3 +368,92 @@ async def search_hits(
             for row, name in rows.all()
         ]
     return SearchHitList(data=hits)
+
+
+_CONTRACT_STATUS_MAP = {
+    "active": "active",
+    "completed": "expired",
+    "expired": "expired",
+    "terminated": "cancelled",
+    "cancelled": "cancelled",
+    "paused": "paused",
+}
+
+
+async def sync_contract_term(session: AsyncSession, body: ContractTermSync) -> tuple[Subscription, bool]:
+    """Idempotent version-ordered upsert of a Revenue recurring payment term (P5-a)."""
+    await sync_customer(session, body.customer)
+    existing = await session.get(Subscription, body.id)
+    if existing is not None:
+        if existing.organization_id != body.organization_id:
+            from exceptions import SubscriptionNotFoundError
+
+            raise SubscriptionNotFoundError(str(body.id))
+        if existing.version >= body.version:
+            return existing, False
+        sub = existing
+    else:
+        sub = Subscription(
+            id=body.id,
+            organization_id=body.organization_id,
+            customer_id=body.customer.id,
+            source="contract_term",
+            billing="contract",
+            contract_id=body.contract_id,
+            name=body.name,
+            version=body.version,
+        )
+        session.add(sub)
+
+    period = body.period if body.period in ("month", "quarter", "half_year", "year", "other", "one_time") else "month"
+    mapped_status = _CONTRACT_STATUS_MAP.get(body.status, "paused")
+    sub.customer_id = body.customer.id
+    sub.source = "contract_term"
+    sub.billing = "contract"
+    sub.contract_id = body.contract_id
+    sub.name = body.name[:255]
+    sub.currency = (body.currency or "INR").upper()[:3]
+    sub.period = period
+    sub.bill_timing = body.bill_timing if body.bill_timing in ("advance", "arrears") else "advance"
+    sub.prorate_first_period = bool(body.prorate_first_period)
+    sub.start_date = body.start_date
+    sub.end_date = body.end_date
+    sub.renewal_date = body.end_date
+    sub.status = mapped_status
+    sub.managed_by = "us"
+    sub.attributes = {
+        **(body.attributes or {}),
+        "fee_type": body.fee_type or "fixed",
+        "fee_percent": str(body.fee_percent) if body.fee_percent is not None else None,
+        "minimum_fee": str(body.minimum_fee) if body.minimum_fee is not None else None,
+    }
+    sub.version = body.version
+    await session.flush()
+
+    old_items = (
+        await session.execute(select(SubscriptionItem).where(SubscriptionItem.subscription_id == sub.id))
+    ).scalars().all()
+    for item in old_items:
+        await session.delete(item)
+    await session.flush()
+
+    item_price = to_decimal(body.amount) if (body.fee_type or "fixed") == "fixed" else to_decimal(body.minimum_fee)
+    session.add(
+        SubscriptionItem(
+            subscription_id=sub.id,
+            line_no=1,
+            offering_id=body.offering_id,
+            description=(body.description or body.name)[:500],
+            quantity=Decimal("1.000"),
+            unit_price=round_money(item_price, sub.currency),
+        )
+    )
+    await session.flush()
+    return sub, True
+
+
+async def delete_contract_term(session: AsyncSession, organization_id: uuid.UUID, term_id: uuid.UUID) -> None:
+    sub = await session.get(Subscription, term_id)
+    if sub is not None and sub.organization_id == organization_id and sub.source == "contract_term":
+        await session.delete(sub)
+        await session.flush()

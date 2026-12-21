@@ -145,6 +145,16 @@ class FinanceClient:
     async def sync_customer(self, body: dict) -> None:
         await self._send("POST", CUSTOMERS_PATH, json=body)
 
+    async def sync_contract_term(self, body: dict) -> dict:
+        return (await self._send("POST", "/api/finance/v1/internal/subscriptions/contract-terms", json=body)).json()
+
+    async def delete_contract_term(self, organization_id: uuid.UUID, term_id: uuid.UUID) -> None:
+        await self._send(
+            "DELETE",
+            f"/api/finance/v1/internal/subscriptions/contract-terms/{term_id}",
+            params={"organization_id": str(organization_id)},
+        )
+
     async def customer_versions(self, organization_id: uuid.UUID) -> dict[str, int]:
         """Money's copied customer id -> source_version for this organization."""
         body = (await self._send("GET", f"{CUSTOMERS_PATH}/versions", params={"organization_id": str(organization_id)})).json()

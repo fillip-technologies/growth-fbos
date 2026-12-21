@@ -22,7 +22,7 @@ from models.client_service import ClientServiceRecord, ServiceProvider
 from models.contract import Contract
 from models.finance_settings import BillingSettings
 from models.outbox import Outbox
-from services import customer_sync
+from services import contract_term_sync, customer_sync
 
 logger = logging.getLogger("revenue.outbox")
 
@@ -272,11 +272,20 @@ async def enqueue_due_subscription_renewals(
 
 
 FINANCE_CUSTOMERS_PATH = "/api/finance/v1/internal/customers"
+FINANCE_CONTRACT_TERMS_PATH = "/api/finance/v1/internal/subscriptions/contract-terms"
 
 
 async def _send_to_finance(http: httpx.AsyncClient, headers: dict[str, str], row: Outbox) -> httpx.Response:
     if row.event_type == customer_sync.SYNC_EVENT:
         return await http.post(FINANCE_CUSTOMERS_PATH, json=row.payload, headers=headers)
+    if row.event_type == contract_term_sync.SYNC_EVENT:
+        return await http.post(FINANCE_CONTRACT_TERMS_PATH, json=row.payload, headers=headers)
+    if row.event_type == contract_term_sync.DELETE_EVENT:
+        return await http.delete(
+            f"{FINANCE_CONTRACT_TERMS_PATH}/{row.payload['id']}",
+            params={"organization_id": row.payload["organization_id"]},
+            headers=headers,
+        )
     return await http.delete(
         f"{FINANCE_CUSTOMERS_PATH}/{row.payload['id']}", params={"organization_id": row.payload["organization_id"]},
         headers=headers,
@@ -292,7 +301,7 @@ async def _deliver_row(
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
     path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
     try:
-        if row.event_type in customer_sync.EVENTS:
+        if row.event_type in customer_sync.EVENTS or row.event_type in contract_term_sync.EVENTS:
             if finance_http is None:
                 return "Money is not set up"
             resp = await _send_to_finance(finance_http, headers, row)
@@ -319,7 +328,9 @@ async def relay_pending(
 ) -> dict[str, int]:
     """Deliver pending outbox rows to Delivery (and, given `finance_http`, customer copies to Money);
     returns `{sent, deferred}` counts."""
-    event_types = (UPSERT_EVENT, CLOSE_EVENT) + (customer_sync.EVENTS if finance_http is not None else ())
+    event_types = (UPSERT_EVENT, CLOSE_EVENT) + (
+        (customer_sync.EVENTS + contract_term_sync.EVENTS) if finance_http is not None else ()
+    )
     now = now or datetime.now(timezone.utc)
     async with session_factory() as session:
         rows = list(

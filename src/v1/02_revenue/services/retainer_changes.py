@@ -33,6 +33,7 @@ from models.quotation import QuotationItem
 from schemas.retainers import BilledAfterEnd, FeeChange, RetainerEnd, RetainerEnded, RetainerEnding
 from services.billing_schedule_service import plan_recurring_lines, plan_through
 from services.contract_service import ContractService, log_on_timeline
+from services.contract_term_sync import queue_contract_terms
 from services.delivery_client import DeliveryClient
 from services.versioning import check_version
 
@@ -170,6 +171,7 @@ async def change_fee(
         await plan_recurring_lines(session, schedule, contract, plan_through(today))
         await _carry_skips(session, schedule, lines, new, payload.effective_from)
     contract.version += 1
+    await queue_contract_terms(session, contract, terms=[current, new])
     note = f"Fee changed from {payload.effective_from.isoformat()}" + (f": {payload.reason}" if payload.reason else ".")
     await log_on_timeline(session, contract, actor_user_id, note, "fee_changed")
     await session.flush()
@@ -237,6 +239,7 @@ async def end_retainer(
     contract.notice_given_on = today
     contract.end_reason = payload.reason
     contract.version += 1
+    await queue_contract_terms(session, contract, terms=terms)
 
     removed = 0
     billed_after: list[BilledAfterEnd] = []

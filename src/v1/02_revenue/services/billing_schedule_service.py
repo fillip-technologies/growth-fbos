@@ -63,9 +63,9 @@ class DraftLine:
     spec: DocumentLineSpec
 
 
-def _plan_line(line: DraftLine) -> dict:
+def _plan_line(line: DraftLine, subscription_id: Optional[uuid.UUID] = None) -> dict:
     spec = line.spec
-    return {
+    payload = {
         "description": line.description,
         "offering_id": str(line.offering_id) if line.offering_id else None,
         "quantity": str(spec.quantity),
@@ -75,6 +75,9 @@ def _plan_line(line: DraftLine) -> dict:
         "legacy_rate": str(spec.legacy_rate) if spec.legacy_rate is not None else None,
         "classification_code": spec.classification_code,
     }
+    if subscription_id is not None:
+        payload["subscription_id"] = str(subscription_id)
+    return payload
 
 
 class NoSpendToBillError(FinanceConflictError):
@@ -521,6 +524,16 @@ class BillingScheduleService:
                 raise NoSpendToBillError()
             line.amount = amount
         drafted = await _draft_lines_for(session, org_id, contract, line, schedule.currency, term)
+        subscription_id: Optional[uuid.UUID] = None
+        if term is not None and term.trigger_type == "recurring":
+            subscription_id = term.id
+        elif contract.contract_type == "amc":
+            subscription_id = await session.scalar(
+                select(ContractPaymentTerm.id)
+                .where(ContractPaymentTerm.contract_id == contract.id, ContractPaymentTerm.trigger_type == "recurring")
+                .order_by(ContractPaymentTerm.seq)
+                .limit(1)
+            )
         due_date = date.today() + timedelta(days=term.due_offset_days) if term and term.due_offset_days is not None else None
         # Money drafts it (one invoice per schedule line, so a retry answers the same draft).
         body = await finance_client.current().draft_plan_invoice({
@@ -535,7 +548,7 @@ class BillingScheduleService:
             "service_period_end": line.period_end.isoformat() if line.period_start and line.period_end else None,
             "customer_po_number": contract.customer_po_number,
             "customer_po_date": contract.customer_po_date.isoformat() if contract.customer_po_date else None,
-            "lines": [_plan_line(drafted_line) for drafted_line in drafted],
+            "lines": [_plan_line(drafted_line, subscription_id) for drafted_line in drafted],
         })
         invoice = InvoiceResponse.model_validate(body)
         line.invoice_id, line.status = invoice.id, "invoiced"

@@ -33,6 +33,37 @@ class CustomerSyncResponse(BaseModel):
     source_version: int
 
 
+class ContractTermSync(BaseModel):
+    """A Revenue recurring ContractPaymentTerm mirrored as a read-only subscription (P5-a)."""
+
+    organization_id: uuid.UUID
+    id: uuid.UUID  # = payment_term_id
+    customer: CustomerSync
+    contract_id: uuid.UUID
+    name: str = Field(..., min_length=1, max_length=255)
+    currency: str = "INR"
+    period: str = "month"
+    bill_timing: str = "advance"
+    prorate_first_period: bool = True
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    status: str = "active"
+    offering_id: Optional[uuid.UUID] = None
+    description: Optional[str] = None
+    amount: Optional[Decimal] = None
+    fee_type: str = "fixed"
+    fee_percent: Optional[Decimal] = None
+    minimum_fee: Optional[Decimal] = None
+    attributes: Optional[dict[str, Any]] = None
+    version: int = 1
+
+
+class ContractTermSyncResponse(BaseModel):
+    id: uuid.UUID
+    version: int
+    updated: bool
+
+
 class CustomerVersionsResponse(BaseModel):
     versions: dict[str, int]
 
@@ -102,6 +133,7 @@ class TaxRegistrationRef(BaseModel):
 class PlanLineInput(BaseModel):
     description: str = Field(..., min_length=1)
     offering_id: Optional[uuid.UUID] = None
+    subscription_id: Optional[uuid.UUID] = None
     quantity: Decimal = Decimal(1)
     unit_price: Decimal
     discount_amount: Decimal = Decimal(0)
