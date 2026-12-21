@@ -87,7 +87,11 @@ async def _invoice_lines(
         taxable = to_decimal(line.taxable_value)
         if taxable == ZERO:
             continue
-        dims = {**party, **({"offering_id": line.offering_id} if line.offering_id else {})}
+        dims = {
+            **party,
+            **({"offering_id": line.offering_id} if line.offering_id else {}),
+            **({"subscription_id": line.subscription_id} if line.subscription_id else {}),
+        }
         lines.append(LineSpec(income, **_side(taxable, not income_is_credit), memo=line.description[:500], dimensions=dims))
 
     taxes: dict[str, Decimal] = defaultdict(lambda: ZERO)

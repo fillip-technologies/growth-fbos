@@ -11,6 +11,7 @@ from schemas.tax import DeadlineInfo, LineTax, TaxAmount, WithholdingPreview
 
 class InvoiceLineInput(BaseModel):
     offering_id: Optional[uuid.UUID] = None
+    subscription_id: Optional[uuid.UUID] = None
     description: str = Field(..., min_length=1)
     # HSN/SAC; defaults to the offering's, then to the tax category's classification.
     sac_code: Optional[str] = Field(None, max_length=20)
@@ -84,6 +85,7 @@ class InvoiceLineResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     line_no: int
+    subscription_id: Optional[uuid.UUID] = None
     description: str
     sac_code: Optional[str] = None
     quantity: float

@@ -140,6 +140,7 @@ def draft_lines_from_inputs(lines: List[InvoiceLineInput], offerings: dict[uuid.
         drafted.append(DraftLine(
             description=line.description,
             offering_id=line.offering_id,
+            subscription_id=line.subscription_id,
             spec=DocumentLineSpec(
                 line_no=line_no,
                 quantity=to_decimal(line.quantity),
@@ -290,6 +291,7 @@ def format_invoice_response(
             igst=_money(line.igst_amount, currency),
             line_total=_money(line.line_total, currency),
             tax_category_code=line.tax_category_code,
+            subscription_id=line.subscription_id,
             taxes=_line_taxes(tax_lines, line.line_no, currency),
         )
         for line in lines

@@ -173,6 +173,15 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", f"/subscriptions/{SOME_ID}/renew", permissions.SUBSCRIPTION_WRITE),
         ("post", f"/subscriptions/{SOME_ID}/charges", permissions.SUBSCRIPTION_WRITE),
         ("delete", f"/subscriptions/{SOME_ID}/charges/{SOME_ID}", permissions.SUBSCRIPTION_WRITE),
+        # Recurring bills (Money plan phase 5, P5-e).
+        ("get", "/recurring-bills", permissions.BILL_READ),
+        ("post", "/recurring-bills", permissions.BILL_WRITE),
+        ("get", f"/recurring-bills/{SOME_ID}", permissions.BILL_READ),
+        ("patch", f"/recurring-bills/{SOME_ID}", permissions.BILL_WRITE),
+        ("post", f"/recurring-bills/{SOME_ID}/pause", permissions.BILL_WRITE),
+        ("post", f"/recurring-bills/{SOME_ID}/resume", permissions.BILL_WRITE),
+        ("post", f"/recurring-bills/{SOME_ID}/end", permissions.BILL_WRITE),
+        ("post", f"/recurring-bills/{SOME_ID}/run", permissions.BILL_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

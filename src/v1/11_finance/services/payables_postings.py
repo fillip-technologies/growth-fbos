@@ -102,6 +102,8 @@ async def sync_bill(session: AsyncSession, bill: Bill, *, created_by: Optional[u
             tax = cgst + sgst + igst
             acct_id = await _line_account_id(session, org, bl)
             dims = _cost_dims(bl.work_unit_id, bl.org_unit_id)
+            if bl.subscription_id is not None:
+                dims["subscription_id"] = bl.subscription_id
 
             if bl.itc_claimable:
                 cost = taxable

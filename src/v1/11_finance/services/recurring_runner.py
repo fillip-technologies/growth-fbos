@@ -302,10 +302,15 @@ async def run_forever(
     comm_http=None,
     internal_token: str = "",
 ) -> None:
+    from services.recurring_bills import run_recurring_bills
     from services.subscription_reminders import remind_due_subscriptions
 
     while True:
         await run_once()
+        try:
+            await run_recurring_bills(AsyncSessionLocal, date.today())
+        except SQLAlchemyError as exc:
+            logger.warning("Recurring bills sweep failed: %s", exc)
         try:
             await remind_due_subscriptions(
                 AsyncSessionLocal, comm_http=comm_http, internal_token=internal_token

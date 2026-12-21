@@ -553,6 +553,7 @@ async def _replace_lines_and_taxes(session: AsyncSession, bill: Bill, computed: 
             work_unit_id=cl.spec.work_unit_id,
             org_unit_id=cl.spec.org_unit_id,
             asset_id=cl.spec.asset_id,
+            subscription_id=cl.spec.subscription_id,
             taxable_amount=cl.taxable_amount,
             cgst_amount=cl.cgst_amount,
             sgst_amount=cl.sgst_amount,
@@ -921,6 +922,7 @@ async def update_bill(
                 work_unit_id=l.work_unit_id,
                 org_unit_id=l.org_unit_id,
                 asset_id=l.asset_id,
+                subscription_id=l.subscription_id,
             )
             for l in existing_lines
         ]

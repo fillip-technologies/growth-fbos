@@ -27,6 +27,7 @@ class BillLineInput(BaseModel):
     work_unit_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
     asset_id: Optional[uuid.UUID] = None
+    subscription_id: Optional[uuid.UUID] = None
 
 
 class BillLineResponse(BaseModel):
@@ -47,6 +48,7 @@ class BillLineResponse(BaseModel):
     work_unit_id: Optional[uuid.UUID] = None
     org_unit_id: Optional[uuid.UUID] = None
     asset_id: Optional[uuid.UUID] = None
+    subscription_id: Optional[uuid.UUID] = None
     taxable_amount: MoneyOut
     cgst_amount: MoneyOut
     sgst_amount: MoneyOut
