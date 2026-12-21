@@ -9,6 +9,7 @@ one (a second bank account under "Bank accounts").
 """
 from dataclasses import dataclass
 from decimal import Decimal
+import re
 from typing import Optional
 import uuid
 
@@ -117,7 +118,32 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("expense_other", "5900", "Other expenses", "expense", "expense"),
     TemplateAccount("round_off", "5910", "Rounding off", "expense", "expense",
                     description="Invoice totals rounded to the rupee (rounding up is a negative balance)"),
+    # Reverse-charge GST payable (Money plan phase 4, P4-f). Appended so existing keys are never renamed.
+    TemplateAccount("gst_rcm_payable_cgst", "2104", "GST payable on reverse charge: CGST", "liability", "tax"),
+    TemplateAccount("gst_rcm_payable_sgst", "2105", "GST payable on reverse charge: SGST/UTGST", "liability", "tax"),
+    TemplateAccount("gst_rcm_payable_igst", "2106", "GST payable on reverse charge: IGST", "liability", "tax"),
 )
+
+# Short section code (<=10 chars for ledger_accounts.tds_section) and display label for TDS sub-accounts (P4-d).
+TDS_SECTION_META: dict[str, tuple[str, str]] = {
+    "SALARY": ("192", "TDS payable: Salary (192)"),
+    "192": ("192", "TDS payable: Salary (192)"),
+    "PROFESSIONAL_FEES": ("194J", "TDS payable: Professional fees (194J)"),
+    "194J": ("194J", "TDS payable: Professional fees (194J)"),
+    "194J(B)": ("194JB", "TDS payable: Professional fees (194J(b))"),
+    "TECHNICAL_FEES": ("194JA", "TDS payable: Technical fees (194J(a))"),
+    "194J(A)": ("194JA", "TDS payable: Technical fees (194J(a))"),
+    "CONTRACTOR": ("194C", "TDS payable: Contractors (194C)"),
+    "194C": ("194C", "TDS payable: Contractors (194C)"),
+    "COMMISSION": ("194H", "TDS payable: Commission (194H)"),
+    "194H": ("194H", "TDS payable: Commission (194H)"),
+    "RENT_PLANT_MACHINERY": ("194IA", "TDS payable: Rent - plant (194I(a))"),
+    "194I(A)": ("194IA", "TDS payable: Rent - plant (194I(a))"),
+    "RENT_LAND_BUILDING": ("194IB", "TDS payable: Rent - building (194I(b))"),
+    "194I(B)": ("194IB", "TDS payable: Rent - building (194I(b))"),
+    "DIRECTOR_FEES": ("194JBA", "TDS payable: Director fees (194J(ba))"),
+    "194J(BA)": ("194JBA", "TDS payable: Director fees (194J(ba))"),
+}
 
 TEMPLATE_BY_KEY = {account.key: account for account in TEMPLATE}
 # Sub-types of the accounts money is paid from and received into.
@@ -161,6 +187,52 @@ async def system_account(session: AsyncSession, organization_id: uuid.UUID, key:
     if account is None:  # someone replaced the row's id: find it by key
         account = await session.scalar(
             select(LedgerAccount).where(LedgerAccount.organization_id == organization_id, LedgerAccount.system_key == key)
+        )
+    if account is None:
+        raise LedgerAccountNotFoundError()
+    return account
+
+
+def normalize_tds_section(section: str) -> tuple[str, str]:
+    """Return `(short_section <= 10 chars, account_name)` for a TDS section code or alias."""
+    raw = (section or "").strip().upper()
+    if raw in TDS_SECTION_META:
+        return TDS_SECTION_META[raw]
+    cleaned = re.sub(r"[^A-Z0-9]", "", raw)[:10] or "OTHER"
+    return cleaned, f"TDS payable: {raw[:80] or cleaned}"
+
+
+async def tds_section_account(
+    session: AsyncSession, organization_id: uuid.UUID, section: str
+) -> LedgerAccount:
+    """Get or create the TDS payable sub-account for a section under `tds_payable` (P4-d)."""
+    parent = await system_account(session, organization_id, "tds_payable")
+    short, label = normalize_tds_section(section)
+    acct_id = uuid.uuid5(_TEMPLATE_NAMESPACE, f"{organization_id}:tds_payable:{short}")
+    code = f"2110-{short}"[:20]
+    row = {
+        "id": acct_id,
+        "organization_id": organization_id,
+        "code": code,
+        "name": label[:120],
+        "description": f"TDS deducted under section {short}",
+        "account_type": "liability",
+        "sub_type": "tax",
+        "parent_id": parent.id,
+        "system_key": f"tds_payable_{short.lower()}"[:40],
+        "is_system": True,
+        "is_active": True,
+        "tds_section": short,
+    }
+    await session.execute(insert_ignore(LedgerAccount), [row])
+    account = await session.get(LedgerAccount, acct_id)
+    if account is None:
+        account = await session.scalar(
+            select(LedgerAccount).where(
+                LedgerAccount.organization_id == organization_id,
+                LedgerAccount.parent_id == parent.id,
+                LedgerAccount.tds_section == short,
+            )
         )
     if account is None:
         raise LedgerAccountNotFoundError()
