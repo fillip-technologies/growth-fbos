@@ -179,26 +179,38 @@ async def test_rule_with_switched_off_account_or_closed_month_is_skipped_and_rep
     assert applied.status_code == 200, applied.text
     assert any(s["rule_id"] == rule_bad["id"] and "switched off" in s["reason"] for s in applied.json()["skipped"])
 
-    # Closed month skips auto-apply without failing import.
+    # Closed month skips auto-apply without failing import, leaves 0 splits & 0 entries, while open-month line still auto-applies.
     periods = (await admin.get(f"{BASE}/accounting-periods", params={"on": "2026-09-10"})).json()["data"]
     sep_period = next(p for p in periods if p["starts_on"] == "2026-09-01")
     assert (await admin.patch(f"{BASE}/accounting-periods/{sep_period['id']}", json={"status": "closed"})).status_code == 200
-    await admin.post(
-        f"{BASE}/banking/rules",
-        json={
-            "name": "Closed month auto",
-            "text_contains": "hosting",
-            "priority": 1,
-            "ledger_account_id": accts["expense_software"]["id"],
-            "apply_automatically": True,
-        },
-    )
-    sep_lines = await _import_lines(
+    r_hosting = (
+        await admin.post(
+            f"{BASE}/banking/rules",
+            json={
+                "name": "Closed month auto",
+                "text_contains": "hosting",
+                "priority": 1,
+                "ledger_account_id": accts["expense_software"]["id"],
+                "apply_automatically": True,
+            },
+        )
+    ).json()
+    mixed_lines = await _import_lines(
         admin,
         hdfc["id"],
-        [{"date": "2026-09-10", "description": "HOSTING FEE", "reference": "H1", "debit": "100.00", "credit": ""}],
+        [
+            {"date": "2026-09-10", "description": "HOSTING FEE", "reference": "H1", "debit": "100.00", "credit": ""},
+            {"date": "2026-10-10", "description": "HOSTING FEE OCT", "reference": "H2", "debit": "200.00", "credit": ""},
+        ],
     )
-    assert sep_lines["H1"]["status"] == "unreviewed"
+    assert mixed_lines["H1"]["status"] == "unreviewed"
+    assert mixed_lines["H1"]["rule_id"] == r_hosting["id"]
+    assert mixed_lines["H1"]["splits"] == []
+    assert mixed_lines["H1"]["ledger_entries"] == []
+    assert mixed_lines["H2"]["status"] == "categorized"
+    assert mixed_lines["H2"]["rule_id"] == r_hosting["id"]
+    assert len(mixed_lines["H2"]["splits"]) == 1
+    assert len(mixed_lines["H2"]["ledger_entries"]) == 1
 
     # Tenant isolation.
     other = client_as(*permissions.ALL, org_id=OTHER_ORG_ID)

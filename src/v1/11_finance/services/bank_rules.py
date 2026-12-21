@@ -12,7 +12,7 @@ import uuid
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import BankRuleNotFoundError, PeriodClosedError, ValidationFailedError
+from exceptions import BankRuleNotFoundError, FinanceServiceError, ValidationFailedError
 from finance.money import to_decimal
 from models.banking import BankRule, BankTransaction, MoneyAccount
 from models.ledger import LedgerAccount
@@ -290,14 +290,22 @@ async def apply_rules(
                     ]
                 )
                 try:
-                    await bank_transactions.apply_categorization(session, txn, cat_body, user_id=user_id)
-                except PeriodClosedError:
+                    # Savepoint rolls back partial split inserts if posting fails (e.g. closed month).
+                    async with session.begin_nested():
+                        await bank_transactions.apply_categorization(session, txn, cat_body, user_id=user_id)
+                        await session.flush()
+                except FinanceServiceError as exc:
+                    reason = (
+                        exc.detail.get("message", exc.detail.get("code", "auto-categorization failed"))
+                        if isinstance(exc.detail, dict)
+                        else str(exc.detail)
+                    )
                     result.skipped.append(
                         BankRuleSkipped(
                             rule_id=rule.id,
                             rule_name=rule.name,
                             transaction_id=txn.id,
-                            reason="accounting month is closed",
+                            reason=reason,
                         )
                     )
                     result.suggested += 1
