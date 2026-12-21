@@ -19,6 +19,7 @@ from models.finance import Expense, ExpenseCategory, FinanceSettings, IncomeEntr
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, JournalLine, LedgerAccount
+from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
 from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
@@ -57,6 +58,7 @@ __all__ = [
     "MoneyAccount",
     "MoneyTransfer",
     "OrgTaxRegistration",
+    "Outbox",
     "Payment",
     "PaymentAllocation",
     "Refund",

@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
@@ -14,6 +15,7 @@ from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 from services import org_fiscal, revenue_client
+from services.outbox_worker import start_outbox_loop
 from services.revenue_client import RevenueClient
 
 
@@ -28,13 +30,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
     ) as delivery_http, httpx.AsyncClient(
         base_url=settings.revenue_service_url, timeout=settings.revenue_timeout_seconds
-    ) as revenue_http:
+    ) as revenue_http, httpx.AsyncClient(
+        base_url=settings.assets_service_url, timeout=settings.assets_timeout_seconds
+    ) as assets_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         org_fiscal.start(app.state.identity_client)
         revenue_client.start(RevenueClient(revenue_http, settings.internal_service_token))
+        outbox_task = None
+        if settings.outbox_worker_enabled:
+            outbox_task = start_outbox_loop(
+                {
+                    "assets": assets_http if settings.assets_service_url else None,
+                    "revenue": revenue_http if settings.revenue_service_url else None,
+                },
+                settings.internal_service_token,
+                settings.outbox_interval_seconds,
+            )
         yield
+        if outbox_task is not None:
+            outbox_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await outbox_task
         revenue_client.stop()
         org_fiscal.stop()
     await dispose_engine()

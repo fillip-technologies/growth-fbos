@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     revenue_service_url: str = "http://revenue:8000"
     revenue_timeout_seconds: float = 5.0
 
+    # Vendor copies are pushed to Assets and Revenue via the transactional outbox.
+    assets_service_url: str = "http://assets:8000"
+    assets_timeout_seconds: float = 5.0
+    outbox_worker_enabled: bool = True
+    outbox_interval_seconds: float = 5.0
+
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.
     default_tax_packs: str = "core,in_gst,in_itd"
