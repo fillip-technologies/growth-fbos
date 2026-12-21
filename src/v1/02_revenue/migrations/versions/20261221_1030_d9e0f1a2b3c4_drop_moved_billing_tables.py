@@ -11,6 +11,7 @@ Keeps `invoice_series` (for leads, quotations, market segments), `document_tax_l
 tax lines), and `finance_settings` (CRM columns; Money-side columns are kept until the copy
 command has run).
 """
+import os
 from typing import Sequence, Union
 
 from alembic import op
@@ -24,7 +25,7 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 # Child tables before parents so foreign keys never block the drop on MySQL or SQLite.
-DROP_ORDER = (
+DOCUMENT_TABLES = (
     "collection_followups",
     "collection_case_invoices",
     "collection_cases",
@@ -37,31 +38,48 @@ DROP_ORDER = (
     "invoices",
     "webhook_inbox",
     "accounting_exports",
+)
+TAX_SETUP_TABLES = (
     "tax_pack_applications",
     "tax_config_revisions",
     "tax_config_entries",
     "client_tax_profiles",
     "org_tax_registrations",
 )
+DROP_ORDER = DOCUMENT_TABLES + TAX_SETUP_TABLES
+TAX_COPIED_ENV = "REVENUE_TAX_SETUP_COPIED"
+
+
+def _non_empty(bind: sa.engine.Connection, existing: set[str], tables: tuple[str, ...]) -> list[str]:
+    found: list[str] = []
+    for table in tables:
+        if table not in existing:
+            continue
+        count = int(bind.execute(sa.select(sa.func.count()).select_from(sa.table(table))).scalar_one() or 0)
+        if count > 0:
+            found.append(f"{table}={count}")
+    return found
 
 
 def upgrade() -> None:
     bind = op.get_bind()
     existing = set(sa.inspect(bind).get_table_names())
     # Count rows in every table before dropping anything (MySQL commits each DROP).
-    non_empty: list[str] = []
-    for table in DROP_ORDER:
-        if table not in existing:
-            continue
-        count = int(bind.execute(sa.select(sa.func.count()).select_from(sa.table(table))).scalar_one() or 0)
-        if count > 0:
-            non_empty.append(f"{table}={count}")
-    if non_empty:
-        raise RuntimeError(
-            "Refusing to drop moved billing tables with data still present: "
-            + ", ".join(non_empty)
-            + ". Run sync_customers.py and copy_tax_setup.py first."
+    doc_rows = _non_empty(bind, existing, DOCUMENT_TABLES)
+    tax_rows = _non_empty(bind, existing, TAX_SETUP_TABLES)
+    tax_copied = os.environ.get(TAX_COPIED_ENV) == "1"
+
+    problems: list[str] = []
+    if doc_rows:
+        problems.append(f"document tables ({', '.join(doc_rows)}): these must be empty; stop")
+    if tax_rows and not tax_copied:
+        problems.append(
+            f"tax setup tables ({', '.join(tax_rows)}): run sync_customers.py and copy_tax_setup.py --apply, "
+            f"check its report shows every row already in Money, then set {TAX_COPIED_ENV}=1 for this deploy"
         )
+    if problems:
+        raise RuntimeError("Refusing to drop moved billing tables — " + "; ".join(problems))
+
     for table in DROP_ORDER:
         if table in existing:
             op.drop_table(table)

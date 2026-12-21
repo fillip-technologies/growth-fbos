@@ -1,5 +1,5 @@
 """Revenue's Alembic chain has one head, models match metadata, and both f4a5b6c7d8e0 and the
-drop-billing migration upgrade and downgrade cleanly on SQLite."""
+drop-billing migration (with its document and tax-setup guards) behave cleanly on SQLite."""
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
@@ -7,8 +7,8 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect
 import pytest
+from sqlalchemy import create_engine, inspect
 
 from database.base import Base
 import models  # noqa: F401
@@ -37,6 +37,22 @@ DROPPED_TABLES = {
     "org_tax_registrations",
 }
 KEPT_TABLES = {"invoice_series", "document_tax_lines", "finance_settings", "billing_schedule_lines", "clients"}
+INSERT_TAX_REG = (
+    "INSERT INTO org_tax_registrations "
+    "(id, organization_id, regime_code, registration_no, legal_name, registration_type, is_default, status, created_at, version) "
+    "VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', "
+    "'IN-GST', '29AABCF9876L1Z5', 'Test Co', 'regular', 1, 'active', '2026-01-01T00:00:00', 1)"
+)
+INSERT_INVOICE = (
+    "INSERT INTO invoices "
+    "(id, organization_id, doc_type, client_id, supplier_gstin, place_of_supply, reverse_charge, "
+    "currency, exchange_rate, taxable_total, igst_total, cgst_total, sgst_total, grand_total, "
+    "amount_settled, balance_due, status, round_off, expected_withholding, credited_amount, "
+    "written_off_amount, created_at, version) "
+    "VALUES ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000002', "
+    "'tax_invoice', '00000000-0000-0000-0000-000000000003', '29AABCF9876L1Z5', '29', 0, "
+    "'INR', 1, 100, 0, 9, 9, 118, 0, 118, 'issued', 0, 0, 0, 0, '2026-01-01T00:00:00', 1)"
+)
 
 
 def _alembic_config() -> tuple[Config, ScriptDirectory]:
@@ -60,6 +76,12 @@ def _invoice_id_fks(connection) -> list[dict]:
     ]
 
 
+def _seed_pre_drop(conn, config: Config, script: ScriptDirectory) -> None:
+    conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+    conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
+    _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
+
+
 def test_single_head():
     _, script = _alembic_config()
     assert script.get_heads() == [DROP_REV]
@@ -80,11 +102,7 @@ def test_f4a5b6c7d8e0_up_down_up(tmp_path):
     Base.metadata.create_all(engine)
 
     with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
-
-        # Recreate the pre-drop tables (including invoices) so f4a5b6c7d8e0 can re-add the FK.
-        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
+        _seed_pre_drop(conn, config, script)
         assert "invoice_id" in {col["name"] for col in inspect(conn).get_columns("billing_schedule_lines")}
         assert _invoice_id_fks(conn) == []
 
@@ -98,16 +116,14 @@ def test_f4a5b6c7d8e0_up_down_up(tmp_path):
     engine.dispose()
 
 
-def test_drop_billing_migration_up_down_up(tmp_path):
+def test_drop_billing_migration_up_down_up_when_empty(tmp_path, monkeypatch):
+    monkeypatch.delenv("REVENUE_TAX_SETUP_COPIED", raising=False)
     config, script = _alembic_config()
     engine = create_engine(f"sqlite:///{tmp_path / 'revenue.db'}")
     Base.metadata.create_all(engine)
 
     with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
-
-        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
+        _seed_pre_drop(conn, config, script)
         tables_after_down = set(inspect(conn).get_table_names())
         assert DROPPED_TABLES.issubset(tables_after_down)
         assert KEPT_TABLES.issubset(tables_after_down)
@@ -117,7 +133,6 @@ def test_drop_billing_migration_up_down_up(tmp_path):
         assert DROPPED_TABLES.isdisjoint(tables_after_up)
         assert KEPT_TABLES.issubset(tables_after_up)
 
-        # Re-downgrade and re-upgrade to prove full round-trip idempotency.
         _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
         assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
         _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
@@ -126,28 +141,45 @@ def test_drop_billing_migration_up_down_up(tmp_path):
     engine.dispose()
 
 
-def test_refuses_to_drop_when_any_table_has_rows(tmp_path):
+def test_document_row_refuses_drop_even_with_tax_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("REVENUE_TAX_SETUP_COPIED", "1")
     config, script = _alembic_config()
-    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_nonempty.db'}")
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_inv.db'}")
     Base.metadata.create_all(engine)
 
     with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
-        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(PREV_REV, rev), PREV_REV)
+        _seed_pre_drop(conn, config, script)
+        conn.exec_driver_sql(INSERT_INVOICE)
 
-        conn.exec_driver_sql(
-            "INSERT INTO org_tax_registrations "
-            "(id, organization_id, regime_code, registration_no, legal_name, registration_type, is_default, status, created_at, version) "
-            "VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', "
-            "'IN-GST', '29AABCF9876L1Z5', 'Test Co', 'regular', 1, 'active', '2026-01-01T00:00:00', 1)"
-        )
-
-        with pytest.raises(RuntimeError, match=r"org_tax_registrations=1"):
+        with pytest.raises(RuntimeError, match=r"invoices=1.*these must be empty; stop"):
             _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
 
-        # Every table must still exist because the guard ran before the first DROP.
         assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
         assert KEPT_TABLES.issubset(set(inspect(conn).get_table_names()))
+
+    engine.dispose()
+
+
+def test_tax_setup_row_requires_override_flag(tmp_path, monkeypatch):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_tax.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        _seed_pre_drop(conn, config, script)
+        conn.exec_driver_sql(INSERT_TAX_REG)
+
+        # Without the flag: refused and every table still exists.
+        monkeypatch.delenv("REVENUE_TAX_SETUP_COPIED", raising=False)
+        with pytest.raises(RuntimeError, match=r"org_tax_registrations=1.*REVENUE_TAX_SETUP_COPIED=1"):
+            _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
+        assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
+
+        # With the flag: all dropped, CRM tables kept.
+        monkeypatch.setenv("REVENUE_TAX_SETUP_COPIED", "1")
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
+        tables_after_up = set(inspect(conn).get_table_names())
+        assert DROPPED_TABLES.isdisjoint(tables_after_up)
+        assert KEPT_TABLES.issubset(tables_after_up)
 
     engine.dispose()
