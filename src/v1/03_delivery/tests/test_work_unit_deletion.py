@@ -404,7 +404,7 @@ async def test_project_deletion_impact_and_delete_cascades_everything(
 async def test_project_with_invoices_is_blocked_409(async_client, db_session, fake_subject_cleanup):
     ids = await _seed_project_graph(db_session)
     fake_subject_cleanup.add_impact(
-        "revenue",
+        "finance",
         "work_unit",
         ids["root"],
         unlinks=[ImpactRow(kind="invoices", label="Invoices", count=2)],
@@ -432,11 +432,11 @@ async def test_project_with_invoices_is_blocked_409(async_client, db_session, fa
     assert fake_subject_cleanup.delete_calls == []
 
 
-async def test_project_delete_fails_closed_when_revenue_or_cleanup_unavailable(
+async def test_project_delete_fails_closed_when_money_or_cleanup_unavailable(
     async_client, db_session, fake_subject_cleanup
 ):
     ids = await _seed_project_graph(db_session)
-    fake_subject_cleanup.unavailable_services.add("revenue")
+    fake_subject_cleanup.unavailable_services.add("finance")
 
     res = await async_client.delete(f"{BASE}/work-units/{ids['root']}")
     assert res.status_code == 503
@@ -472,15 +472,15 @@ async def test_project_delete_non_admin_403(client_as, db_session):  # noqa: F81
     assert (await db_session.get(WorkUnit, own_ids["root"])) is not None
 
 
-async def test_project_delete_fails_closed_when_revenue_is_not_configured(async_client, db_session):
-    """Without Revenue nobody can say the project has no invoices, so nothing is deleted."""
+async def test_project_delete_fails_closed_when_money_is_not_configured(async_client, db_session):
+    """Without Money (which keeps invoices) nobody can say the project has no invoices, so nothing is deleted."""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(204 if request.method == "DELETE" else 200, json={"deletes": [], "unlinks": []})
 
     ids = await _seed_project_graph(db_session)
     app.state.subject_cleanup_client = SubjectCleanupClient(
         httpx.AsyncClient(transport=httpx.MockTransport(handler)),
-        {"control": "http://control/api/control/v1", "revenue": ""},
+        {"control": "http://control/api/control/v1", "finance": ""},
         "token",
     )
 

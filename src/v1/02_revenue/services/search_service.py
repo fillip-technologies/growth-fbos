@@ -12,13 +12,13 @@ from sqlalchemy.sql import func
 
 from models.client import Client
 from models.contract import Contract
-from models.invoice import Invoice
 from models.lead import Lead
 from models.opportunity import Opportunity
-from models.payment import Payment
 from models.quotation import Quotation
 from schemas.common import Money
 from schemas.search import SearchHit, SearchResponse
+from exceptions import FinanceServiceUnavailableError
+from services import finance_client
 from services.identity_client import Actor
 
 # Who may find each kind: the read permission of its list.
@@ -62,10 +62,13 @@ class SearchService:
             hits += await _quotations(session, org_id, term, per_type)
         if "contract" in allowed:
             hits += await _contracts(session, org_id, term, per_type)
-        if "invoice" in allowed:
-            hits += await _invoices(session, org_id, term, per_type)
-        if "payment" in allowed:
-            hits += await _payments(session, org_id, term, per_type)
+        billing_kinds = [kind for kind in ("invoice", "payment") if kind in allowed]
+        if billing_kinds:
+            try:
+                hits += await _billing_hits(org_id, term, billing_kinds, per_type)
+            except FinanceServiceUnavailableError:
+                # Invoices and payments are Money's: when it can't be reached they are named as not searched.
+                not_searched += billing_kinds
         return SearchResponse(q=q, data=hits, not_searched=not_searched)
 
 
@@ -139,29 +142,9 @@ async def _contracts(session, org_id, term, limit) -> list[SearchHit]:
     ]
 
 
-async def _invoices(session, org_id, term, limit) -> list[SearchHit]:
-    rows = await session.execute(
-        select(Invoice, Client.name)
-        .join(Client, Client.id == Invoice.client_id)
-        .where(Invoice.organization_id == org_id, _like(Invoice.invoice_no, term))
-        .order_by(Invoice.issue_date.desc())
-        .limit(limit)
-    )
+async def _billing_hits(org_id: uuid.UUID, term: str, kinds: list[str], limit: int) -> list[SearchHit]:
+    """Invoices by number and payments by receipt or bank reference, from Money."""
     return [
-        SearchHit(type="invoice", id=i.id, title=i.invoice_no, subtitle=client_name, status=i.status, amount=_money(i.grand_total, i.currency))
-        for i, client_name in rows.all()
-    ]
-
-
-async def _payments(session, org_id, term, limit) -> list[SearchHit]:
-    rows = await session.execute(
-        select(Payment, Client.name)
-        .join(Client, Client.id == Payment.client_id)
-        .where(Payment.organization_id == org_id, or_(_like(Payment.receipt_no, term), _like(Payment.bank_reference, term)))
-        .order_by(Payment.received_at.desc())
-        .limit(limit)
-    )
-    return [
-        SearchHit(type="payment", id=p.id, title=p.receipt_no, subtitle=client_name, status=p.status, amount=_money(p.amount, p.currency))
-        for p, client_name in rows.all()
+        SearchHit(type=hit.type, id=hit.id, title=hit.title, subtitle=hit.subtitle, status=hit.status, amount=_money(hit.amount, hit.currency))
+        for hit in await finance_client.current().search_hits(org_id, term, kinds, limit)
     ]

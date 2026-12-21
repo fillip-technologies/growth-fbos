@@ -24,21 +24,17 @@ from models.campaign import AdCampaign
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
 from models.client_service import ClientServiceRecord
-from models.client_tax_profile import ClientTaxProfile
-from models.collection import CollectionCase
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
-from models.invoice import Invoice
 from models.lead import Lead
 from models.opportunity import Opportunity
-from models.payment import Payment
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
-from models.receivables import TdsReceivable
 from models.renewal import Renewal
 from models.tender import Tender
 from schemas.deletion import Blocker, DeletionImpact, ImpactRow
+from services import finance_client
 from services.audit_client import audit_client
 from services.identity_client import Actor
 from services.lead_deletion import delete_leads_locally, local_lead_impact_rows, merge_impact_rows
@@ -67,6 +63,16 @@ class ClientDeletionScope:
     account_plan_ids: tuple[uuid.UUID, ...]
 
 
+# (blocker code, Money's count, message with {count} and {noun}, noun for one, noun for more)
+BILLING_BLOCKERS = (
+    ("HAS_INVOICES", "invoices", "This customer has {count} {noun}. Invoices are kept for tax records.", "invoice", "invoices"),
+    ("HAS_PAYMENTS", "payments", "This customer has {count} {noun}. Payment receipts are kept for accounting records.",
+     "payment", "payments"),
+    ("HAS_COLLECTIONS", "collection_cases", "This customer has {count} collections {noun}.", "case", "cases"),
+    ("HAS_RECEIVABLES", "tds_receivables", "This customer has {count} TDS {noun} kept for tax records.", "receivable", "receivables"),
+)
+
+
 async def load_client_or_404(session: AsyncSession, org_id: uuid.UUID, client_id: uuid.UUID) -> Client:
     row = (
         await session.execute(select(Client).where(Client.id == client_id, Client.organization_id == org_id))
@@ -87,69 +93,13 @@ async def collect_client_blockers(
 ) -> list[Blocker]:
     blockers: list[Blocker] = []
 
-    inv_count = await _count(
-        session,
-        select(func.count())
-        .select_from(Invoice)
-        .where(Invoice.organization_id == org_id, Invoice.client_id == client_id),
-    )
-    if inv_count > 0:
-        noun = "invoice" if inv_count == 1 else "invoices"
-        blockers.append(
-            Blocker(
-                code="HAS_INVOICES",
-                message=f"This customer has {inv_count} {noun}. Invoices are kept for tax records.",
-                count=inv_count,
-            )
-        )
-
-    pay_count = await _count(
-        session,
-        select(func.count())
-        .select_from(Payment)
-        .where(Payment.organization_id == org_id, Payment.client_id == client_id),
-    )
-    if pay_count > 0:
-        noun = "payment" if pay_count == 1 else "payments"
-        blockers.append(
-            Blocker(
-                code="HAS_PAYMENTS",
-                message=f"This customer has {pay_count} {noun}. Payment receipts are kept for accounting records.",
-                count=pay_count,
-            )
-        )
-
-    coll_count = await _count(
-        session,
-        select(func.count())
-        .select_from(CollectionCase)
-        .where(CollectionCase.organization_id == org_id, CollectionCase.client_id == client_id),
-    )
-    if coll_count > 0:
-        noun = "case" if coll_count == 1 else "cases"
-        blockers.append(
-            Blocker(
-                code="HAS_COLLECTIONS",
-                message=f"This customer has {coll_count} collections {noun}.",
-                count=coll_count,
-            )
-        )
-
-    tds_count = await _count(
-        session,
-        select(func.count())
-        .select_from(TdsReceivable)
-        .where(TdsReceivable.organization_id == org_id, TdsReceivable.client_id == client_id),
-    )
-    if tds_count > 0:
-        noun = "receivable" if tds_count == 1 else "receivables"
-        blockers.append(
-            Blocker(
-                code="HAS_RECEIVABLES",
-                message=f"This customer has {tds_count} TDS {noun} kept for tax records.",
-                count=tds_count,
-            )
-        )
+    # Billing records are Money's: it counts them (kept for tax and accounts, so they block).
+    counts = await finance_client.current().customer_record_counts(org_id, client_id)
+    for code, key, message, singular, plural in BILLING_BLOCKERS:
+        count = int(counts.get(key) or 0)
+        if count > 0:
+            noun = singular if count == 1 else plural
+            blockers.append(Blocker(code=code, message=message.format(count=count, noun=noun), count=count))
 
     sched_count = await _count(
         session,
@@ -533,7 +483,6 @@ async def delete_client_locally(
         await session.execute(delete(AccountReview).where(AccountReview.account_plan_id.in_(scope.account_plan_ids)))
         await session.execute(delete(AccountPlan).where(AccountPlan.id.in_(scope.account_plan_ids)))
     await session.execute(delete(ClientContact).where(ClientContact.client_id == cid))
-    await session.execute(delete(ClientTaxProfile).where(ClientTaxProfile.client_id == cid))
     await session.execute(delete(ClientServiceRecord).where(ClientServiceRecord.client_id == cid))
     await session.execute(delete(Client).where(Client.organization_id == org_id, Client.id == cid))
 

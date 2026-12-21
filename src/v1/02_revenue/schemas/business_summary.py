@@ -53,7 +53,7 @@ class AmcSummary(BaseModel):
     active_value: Money
     clients: int  # customers with an active AMC contract
     renewals_due: int  # pending renewals dated within RENEWAL_WINDOW_DAYS from today
-    revenue: Money  # in the period, from invoices billed against AMC contracts
+    revenue: Optional[Money] = None  # in the period, from invoices billed against AMC contracts; None when billing is unavailable
     revenue_previous: Optional[Money] = None
 
 
@@ -78,12 +78,13 @@ class WorkUnitSegment(BaseModel):
 class RevenueBusinessSummary(BaseModel):
     currency: str
     mixed_currencies: bool
+    billing_available: bool = True  # False when Money cannot be reached; billing figures are then None / empty
     period: Period
     previous_period: Period  # the same number of days just before `period`
-    revenue: Money
-    revenue_previous: Money
-    receivables: Money  # balance due today on issued invoices
-    overdue: Money
+    revenue: Optional[Money] = None
+    revenue_previous: Optional[Money] = None
+    receivables: Optional[Money] = None  # balance due today on issued invoices
+    overdue: Optional[Money] = None
     pipeline: Money  # value of open opportunities today
     clients: ClientCounts
     revenue_by_month: List[MonthAmount]

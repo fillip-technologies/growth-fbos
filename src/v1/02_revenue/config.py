@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # Quotation discounts are approved through the control service (gap plan C4.4): its
     # /internal/approvals routes, with the internal token.
     control_service_url: str = "http://localhost:8004"
+    # Money (the finance service): invoices, payments and the tax setup live there (Money plan phase 2).
+    finance_service_url: str = "http://localhost:8011"
+    finance_timeout_seconds: float = 10.0
     control_timeout_seconds: float = 5.0
 
     # Peer services notified when a lead or customer is deleted by a client admin.

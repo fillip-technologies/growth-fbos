@@ -7,7 +7,7 @@ one-time lines only, and each invoice bills only its own lines.
 import httpx
 import pytest
 
-from tests.test_finance_flow import TODAY, amount, key
+from tests.helpers import TODAY, amount, key
 from tests.test_quotation_recurring_lines import _offering, _retainer_quote
 from tests.test_sales_flow import BASE, _accepted_proposal, _act, _qualified_lead
 

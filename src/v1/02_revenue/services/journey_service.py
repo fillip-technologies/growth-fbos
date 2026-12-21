@@ -8,23 +8,24 @@ there is), then down to everything made from it.
 Stages the caller may not read are left empty and named in `hidden`.
 """
 import uuid
-from collections import defaultdict
-from typing import Iterable, Optional
+from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import ContractNotFoundError, InvoiceNotFoundError, LeadNotFoundError, OpportunityNotFoundError
+from exceptions import (
+    ContractNotFoundError, FinanceServiceUnavailableError, InvoiceNotFoundError, LeadNotFoundError, OpportunityNotFoundError,
+)
 from models.client import Client
 from models.contract import Contract
-from models.invoice import Invoice
 from models.lead import Lead
 from models.opportunity import Opportunity
-from models.payment import Payment, PaymentAllocation
 from models.proposal import Proposal
 from models.quotation import Quotation
 from schemas.common import Money
 from schemas.journey import JourneyClient, JourneyRecord, JourneyResponse, JourneySubject, JourneyTotals
+from services import finance_client
+from services.finance_client import InvoiceFacts, JourneyBilling, JourneyPayment
 from services.identity_client import Actor
 from services.quotation_service import get_quote_in_org
 from services.revenue_rules import REVENUE_DOC_TYPES
@@ -105,22 +106,22 @@ def _contract_record(contract: Contract) -> JourneyRecord:
     )
 
 
-def _invoice_record(invoice: Invoice) -> JourneyRecord:
+def _invoice_record(invoice: InvoiceFacts) -> JourneyRecord:
     return JourneyRecord(
         id=invoice.id, number=invoice.invoice_no, status=invoice.status,
         amount=_money(invoice.grand_total, invoice.currency), date=invoice.issue_date, kind=invoice.doc_type,
     )
 
 
-def _payment_record(payment: Payment, applied: float) -> JourneyRecord:
+def _payment_record(payment: JourneyPayment) -> JourneyRecord:
     """A payment as far as it went to this journey's invoices (cash plus TDS withheld)."""
     return JourneyRecord(
         id=payment.id, number=payment.receipt_no, name=payment.method, status=payment.status,
-        amount=_money(applied, payment.currency), date=payment.received_at.date() if payment.received_at else None,
+        amount=_money(payment.applied, payment.currency), date=payment.received_on,
     )
 
 
-def _signed(invoice: Invoice) -> float:
+def _signed(invoice: InvoiceFacts) -> float:
     """What an invoice adds to what was billed: credit notes take it back."""
     total = float(invoice.grand_total or 0)
     return -abs(total) if invoice.doc_type == "credit_note" else total
@@ -134,7 +135,7 @@ class _Anchors:
         self.opportunity: Optional[Opportunity] = None
         self.quotation: Optional[Quotation] = None
         self.contract: Optional[Contract] = None
-        self.invoice: Optional[Invoice] = None
+        self.invoice: Optional[InvoiceFacts] = None
         self.client_id: Optional[uuid.UUID] = None
 
 
@@ -151,13 +152,18 @@ class JourneyService:
         proposals = await _proposals(session, opp)
         contracts = await _contracts(session, org_id, opp, anchors.contract)
         accepted = {c.accepted_quotation_id for c in contracts if c.accepted_quotation_id}
-        invoices = await _invoices(session, org_id, contracts, anchors.invoice)
-        payments = await _payments(session, org_id, invoices)
+        # Invoices and payments are Money's; when it can't be reached they are left out and named in `hidden`.
+        unavailable: list[str] = []
+        try:
+            billing = await _billing(org_id, contracts, anchors.invoice)
+        except FinanceServiceUnavailableError:
+            billing, unavailable = JourneyBilling(invoices=[], payments=[]), ["invoices", "payments"]
+        invoices, payments = billing.invoices, billing.payments
 
         # A proforma shows on the timeline but bills nothing.
         billed = [i for i in invoices if i.status not in NOT_BILLED and i.doc_type in REVENUE_DOC_TYPES]
         currency = next((i.currency for i in billed), None) or next((c.currency for c in contracts), "INR")
-        received = sum(applied for _, applied in payments)
+        received = sum(float(payment.applied) for payment in payments)
         totals = JourneyTotals(
             invoiced=Money(amount=sum(_signed(i) for i in billed), currency=currency),
             received=Money(amount=received, currency=currency),
@@ -175,9 +181,9 @@ class JourneyService:
             quotations=[_quotation_record(q, accepted) for q in quotations] if can["quotations"] else [],
             contracts=[_contract_record(c) for c in contracts] if can["contracts"] else [],
             invoices=[_invoice_record(i) for i in invoices] if can["invoices"] else [],
-            payments=[_payment_record(p, applied) for p, applied in payments] if can["payments"] else [],
-            totals=totals if can["invoices"] else None,
-            hidden=[stage for stage, allowed in can.items() if not allowed],
+            payments=[_payment_record(p) for p in payments] if can["payments"] else [],
+            totals=totals if can["invoices"] and not unavailable else None,
+            hidden=[stage for stage, allowed in can.items() if not allowed or stage in unavailable],
         )
 
 
@@ -199,7 +205,8 @@ async def _walk_up(session: AsyncSession, org_id: uuid.UUID, subject_type: str, 
         found.contract = _found(await _in_org(session, Contract, subject_id, org_id), ContractNotFoundError(str(subject_id)))
         await _up_from_contract(session, org_id, found)
     elif subject_type == "invoice":
-        found.invoice = _found(await _in_org(session, Invoice, subject_id, org_id), InvoiceNotFoundError(str(subject_id)))
+        asked = (await finance_client.current().journey_billing(org_id, [], subject_id)).invoices
+        found.invoice = _found(next((i for i in asked if i.id == subject_id), None), InvoiceNotFoundError(str(subject_id)))
         found.client_id = found.invoice.client_id
         if found.invoice.contract_id:
             found.contract = await _in_org(session, Contract, found.invoice.contract_id, org_id)
@@ -278,40 +285,8 @@ async def _contracts(
     return list(rows)
 
 
-async def _invoices(
-    session: AsyncSession, org_id: uuid.UUID, contracts: Iterable[Contract], invoice: Optional[Invoice],
-) -> list[Invoice]:
-    contract_ids = [c.id for c in contracts]
-    if not contract_ids:
-        return [invoice] if invoice else []
-    rows = (
-        await session.execute(
-            select(Invoice)
-            .where(Invoice.organization_id == org_id, Invoice.contract_id.in_(contract_ids))
-            .order_by(Invoice.issue_date.is_(None), Invoice.issue_date.asc(), Invoice.created_at.asc())
-        )
-    ).scalars().all()
-    if invoice and all(i.id != invoice.id for i in rows):
-        rows = [*rows, invoice]
-    return list(rows)
-
-
-async def _payments(session: AsyncSession, org_id: uuid.UUID, invoices: Iterable[Invoice]) -> list[tuple[Payment, float]]:
-    """Payments allocated to the invoices, with how much of each went to them (cash and TDS)."""
-    invoice_ids = [i.id for i in invoices]
-    if not invoice_ids:
-        return []
-    rows = (
-        await session.execute(
-            select(PaymentAllocation, Payment)
-            .join(Payment, Payment.id == PaymentAllocation.payment_id)
-            .where(Payment.organization_id == org_id, PaymentAllocation.invoice_id.in_(invoice_ids))
-            .order_by(Payment.received_at.asc())
-        )
-    ).all()
-    applied: dict[uuid.UUID, float] = defaultdict(float)
-    payments: dict[uuid.UUID, Payment] = {}
-    for allocation, payment in rows:
-        applied[payment.id] += float(allocation.amount or 0) + float(allocation.tds_amount or 0)
-        payments[payment.id] = payment
-    return [(payment, applied[pid]) for pid, payment in payments.items()]
+async def _billing(org_id: uuid.UUID, contracts: list[Contract], invoice: Optional[InvoiceFacts]) -> JourneyBilling:
+    """The invoices made on the contracts (plus the one the journey was opened from) and their payments."""
+    if not contracts and invoice is None:
+        return JourneyBilling(invoices=[], payments=[])
+    return await finance_client.current().journey_billing(org_id, [c.id for c in contracts], invoice.id if invoice else None)

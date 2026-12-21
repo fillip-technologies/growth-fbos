@@ -5,11 +5,12 @@ from typing import Iterable, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import AmcOptionsInvalidError, DuplicateCodeError, OfferingNotFoundError, OfferingTermsInvalidError
+from exceptions import (
+    AmcOptionsInvalidError, DuplicateCodeError, FinanceServiceUnavailableError, OfferingNotFoundError, OfferingTermsInvalidError,
+)
 from finance.errors import TaxConfigError
 from finance.money import as_float
 from finance.tax.snapshot import ConfigSnapshot
-from finance.tax.store import load_snapshot
 from models.offering import Offering
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.offering import (
@@ -22,7 +23,7 @@ from schemas.offering import (
 )
 from schemas.opportunity import VerticalRef
 from services.amc_plans import load_offering_amc_options
-from services.tax_service import legacy_rate
+from services.tax_service import legacy_rate, tax_snapshot
 
 
 def _gst_rate(offering: Offering, snapshot: Optional[ConfigSnapshot]) -> Optional[float]:
@@ -37,9 +38,14 @@ def _gst_rate(offering: Offering, snapshot: Optional[ConfigSnapshot]) -> Optiona
 
 
 async def _snapshot_if_needed(session: AsyncSession, org_id: uuid.UUID, offerings: Iterable[Offering]) -> Optional[ConfigSnapshot]:
+    """The tax setup, to show category rates; None when no offering has a category or Money can't be reached
+    (the rate is shown blank rather than the list failing)."""
     if not any(offering.tax_category_code for offering in offerings):
         return None
-    return await load_snapshot(session, org_id, date.today())
+    try:
+        return await tax_snapshot(org_id, date.today())
+    except FinanceServiceUnavailableError:
+        return None
 
 
 def format_offering_response(
@@ -181,7 +187,7 @@ class OfferingService:
         )
         if existing.scalars().first():
             raise DuplicateCodeError(payload.code)
-        snapshot = await load_snapshot(session, org_id, date.today())
+        snapshot = await tax_snapshot(org_id, date.today())
         _check_category(snapshot, payload.tax_category_code)
 
         offering = Offering(
@@ -249,7 +255,7 @@ class OfferingService:
             offering.product_line = payload.product_line
         if "tax_category_code" in payload.model_fields_set:
             code = (payload.tax_category_code or "").strip() or None
-            _check_category(await load_snapshot(session, org_id, date.today()), code)
+            _check_category(await tax_snapshot(org_id, date.today()), code)
             offering.tax_category_code = code
             offering.gst_code = None  # a chosen (or cleared) category replaces any legacy rate
         if "sac_code" in payload.model_fields_set:

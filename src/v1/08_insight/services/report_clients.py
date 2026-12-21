@@ -12,7 +12,7 @@ import httpx
 
 
 SOURCE_PATHS: dict[str, str] = {
-    "sales": "/api/revenue/v1/internal/report-rows/sales",
+    "sales": "/api/finance/v1/internal/report-rows/sales",
     "tasks": "/api/delivery/v1/internal/report-rows/tasks",
     "leave": "/api/people/v1/internal/report-rows/leave",
     "expenses": "/api/finance/v1/internal/report-rows/expenses",

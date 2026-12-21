@@ -28,7 +28,6 @@ from models.activity import Activity
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
-from models.invoice import Invoice
 from models.offering import Offering
 from models.quotation import QuotationItem
 from schemas.amc import AmcAddRequest, AmcRenewRequest, AmcResponse
@@ -45,6 +44,7 @@ from schemas.contract import (
 )
 from schemas.opportunity import ClientRef
 from services import amc_service
+from services.finance_client import billed_invoice_id
 from services.list_search import contains, customer_matches, opportunity_ids_matching, search_term
 from services.billing_schedule_service import build_schedule, replan_schedule, skipped_periods
 from services.delivery_client import DeliveryClient
@@ -294,14 +294,7 @@ def _day(value: Optional[date]) -> str:
 async def _ensure_not_billed(session: AsyncSession, contract: Contract) -> None:
     """Nothing of the contract is invoiced: no invoice made against it (a cancelled one or a proforma
     doesn't count) and no schedule line invoiced."""
-    invoice_id = await session.scalar(
-        select(Invoice.id).where(
-            Invoice.organization_id == contract.organization_id,
-            Invoice.contract_id == contract.id,
-            Invoice.doc_type.in_(BILLING_DOCUMENTS),
-            Invoice.status != "cancelled",
-        ).limit(1)
-    )
+    invoice_id = await billed_invoice_id(contract.organization_id, contract.id, BILLING_DOCUMENTS)
     if invoice_id is None:
         billed_line = (await session.execute(
             select(BillingScheduleLine.invoice_id)

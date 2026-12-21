@@ -1,7 +1,8 @@
 """
-Transactional outbox for automatic linked tasks pushed to Delivery (T5-2).
+Transactional outbox for automatic linked tasks pushed to Delivery (T5-2), and for the customer
+copies Money keeps (services/customer_sync.py, Money plan phase 2).
 Mutations write rows into `outbox` inside their own database transaction so saving a
-lead, opportunity, quotation, or contract never fails when Delivery is temporarily unreachable.
+lead, opportunity, quotation, contract or client never fails when Delivery or Money is unreachable.
 """
 
 import asyncio
@@ -21,6 +22,7 @@ from models.client_service import ClientServiceRecord, ServiceProvider
 from models.contract import Contract
 from models.finance_settings import BillingSettings
 from models.outbox import Outbox
+from services import customer_sync
 
 logger = logging.getLogger("revenue.outbox")
 
@@ -269,15 +271,33 @@ async def enqueue_due_subscription_renewals(
     return queued
 
 
+FINANCE_CUSTOMERS_PATH = "/api/finance/v1/internal/customers"
+
+
+async def _send_to_finance(http: httpx.AsyncClient, headers: dict[str, str], row: Outbox) -> httpx.Response:
+    if row.event_type == customer_sync.SYNC_EVENT:
+        return await http.post(FINANCE_CUSTOMERS_PATH, json=row.payload, headers=headers)
+    return await http.delete(
+        f"{FINANCE_CUSTOMERS_PATH}/{row.payload['id']}", params={"organization_id": row.payload["organization_id"]},
+        headers=headers,
+    )
+
+
 async def _deliver_row(
     http: httpx.AsyncClient,
     internal_token: str,
     row: Outbox,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> Optional[str]:
-    path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
+    path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
     try:
-        resp = await http.post(path, json=row.payload, headers=headers)
+        if row.event_type in customer_sync.EVENTS:
+            if finance_http is None:
+                return "Money is not set up"
+            resp = await _send_to_finance(finance_http, headers, row)
+        else:
+            resp = await http.post(path, json=row.payload, headers=headers)
     except httpx.HTTPError as exc:
         return f"{type(exc).__name__}: {exc}"[:500]
     if resp.status_code < 300:
@@ -295,8 +315,11 @@ async def relay_pending(
     internal_token: str,
     *,
     now: Optional[datetime] = None,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> dict[str, int]:
-    """Deliver pending outbox rows to Delivery; returns `{sent, deferred}` counts."""
+    """Deliver pending outbox rows to Delivery (and, given `finance_http`, customer copies to Money);
+    returns `{sent, deferred}` counts."""
+    event_types = (UPSERT_EVENT, CLOSE_EVENT) + (customer_sync.EVENTS if finance_http is not None else ())
     now = now or datetime.now(timezone.utc)
     async with session_factory() as session:
         rows = list(
@@ -305,7 +328,7 @@ async def relay_pending(
                     select(Outbox)
                     .where(
                         Outbox.published_at.is_(None),
-                        Outbox.event_type.in_((UPSERT_EVENT, CLOSE_EVENT)),
+                        Outbox.event_type.in_(event_types),
                         or_(Outbox.next_attempt_at.is_(None), Outbox.next_attempt_at <= now),
                     )
                     .order_by(Outbox.created_at.asc(), Outbox.id.asc())
@@ -318,7 +341,7 @@ async def relay_pending(
     sent = 0
     deferred = 0
     for row in rows:
-        err = await _deliver_row(delivery_http, internal_token, row)
+        err = await _deliver_row(delivery_http, internal_token, row, finance_http)
         attempts = row.attempts + 1
         async with session_factory() as session:
             if err is None:
@@ -343,6 +366,7 @@ async def run_forever(
     delivery_http: httpx.AsyncClient,
     internal_token: str,
     interval_seconds: float = 5.0,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> None:
     last_renewal_scan: Optional[datetime] = None
     while True:
@@ -355,7 +379,7 @@ async def run_forever(
                     if queued > 0:
                         await session.commit()
                 last_renewal_scan = now
-            await relay_pending(async_session_factory, delivery_http, internal_token)
+            await relay_pending(async_session_factory, delivery_http, internal_token, finance_http=finance_http)
         except (SQLAlchemyError, httpx.HTTPError) as exc:
             logger.warning("Revenue task outbox relay sweep error: %s", exc)
         await asyncio.sleep(max(1.0, interval_seconds))
@@ -365,8 +389,9 @@ def start_task_outbox_loop(
     delivery_http: httpx.AsyncClient,
     internal_token: str,
     interval_seconds: float,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> asyncio.Task:
-    task = asyncio.create_task(run_forever(delivery_http, internal_token, interval_seconds))
+    task = asyncio.create_task(run_forever(delivery_http, internal_token, interval_seconds, finance_http))
 
     def _log_crash(done: asyncio.Task) -> None:
         if not done.cancelled() and done.exception():

@@ -12,19 +12,6 @@ from schemas.client import (
     ContactCreate,
     ContactResponse,
 )
-from schemas.collection import (
-    CollectionCaseResponse,
-    CollectionFollowUpCreate,
-)
-from schemas.common import (
-    Address,
-    Consent,
-    Money,
-    PageMeta,
-    PageResponse,
-    decode_cursor,
-    encode_cursor,
-)
 from schemas.contract import (
     ContractCreate,
     ContractResponse,
@@ -58,13 +45,6 @@ from schemas.opportunity import (
     UserRef,
     VerticalRef,
 )
-from schemas.payment import (
-    AllocationBatch,
-    PaymentAllocationInput,
-    PaymentAllocationResponse,
-    PaymentCreate,
-    PaymentResponse,
-)
 from schemas.quotation import (
     QuotationCreate,
     QuotationItemInput,
@@ -74,7 +54,6 @@ from schemas.quotation import (
     QuotationResponse,
     QuotationTotals,
 )
-from schemas.webhook import WebhookResponse
 
 __all__ = [
     "Address",
@@ -127,12 +106,4 @@ __all__ = [
     "InvoiceTotals",
     "InvoiceResponse",
     "DownloadUrl",
-    "PaymentAllocationInput",
-    "PaymentAllocationResponse",
-    "PaymentCreate",
-    "AllocationBatch",
-    "PaymentResponse",
-    "CollectionFollowUpCreate",
-    "CollectionCaseResponse",
-    "WebhookResponse",
 ]

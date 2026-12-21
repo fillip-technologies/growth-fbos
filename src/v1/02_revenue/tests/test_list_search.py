@@ -1,4 +1,5 @@
-"""`q` on the opportunity, contract, invoice and payment lists, and their new filters."""
+"""`q` on the opportunity, contract and client lists, and their filters.
+Invoice and payment list searches moved to Money (`11_finance`)."""
 from datetime import date
 
 import pytest
@@ -31,8 +32,8 @@ async def other_customer(db: AsyncSession) -> None:
     await db.commit()
 
 
-async def test_each_list_finds_by_number_customer_or_opportunity(db_session: AsyncSession, client_as):
-    await _sale(db_session)
+async def test_each_list_finds_by_number_customer_or_opportunity(db_session: AsyncSession, client_as, fake_finance):
+    await _sale(db_session, fake_finance)
     await other_customer(db_session)
     me = client_as(*EVERYTHING)
 
@@ -41,32 +42,21 @@ async def test_each_list_finds_by_number_customer_or_opportunity(db_session: Asy
     assert await found(me, "contracts", q="ct-1") == ["CT-1"]
     assert await found(me, "contracts", q="Website") == ["CT-1"]  # the opportunity it came from
     assert await found(me, "contracts", q="globex") == []
-    assert await found(me, "invoices", q="inv-2") == ["INV-2"]
-    assert sorted(await found(me, "invoices", q="acme"), key=str) == sorted(["INV-1", "INV-2", None], key=str)
-    assert len(await found(me, "invoices", q="website")) == 3
-    assert await found(me, "payments", q="rc-1") == ["RC-1"]
-    assert await found(me, "payments", q="ACME") == ["RC-1"]
-    assert await found(me, "payments", q="globex") == []
 
 
-async def test_short_queries_narrow_nothing_and_wildcards_are_literal(db_session: AsyncSession, client_as):
-    await _sale(db_session)
+async def test_short_queries_narrow_nothing_and_wildcards_are_literal(db_session: AsyncSession, client_as, fake_finance):
+    await _sale(db_session, fake_finance)
     me = client_as(*EVERYTHING)
-    assert len(await found(me, "invoices", q="a")) == 3
-    assert await found(me, "invoices", q="%%") == []
+    assert len(await found(me, "contracts", q="c")) == 1
+    assert await found(me, "contracts", q="%%") == []
 
 
-async def test_opportunities_by_expected_close_and_invoices_by_type(db_session: AsyncSession, client_as):
+async def test_opportunities_by_expected_close(db_session: AsyncSession, client_as):
     await other_customer(db_session)
     me = client_as(*EVERYTHING)
     assert await found(me, "opportunities", expected_close_from="2027-03-01", expected_close_to="2027-03-01") == ["ERP rollout"]
     assert await found(me, "opportunities", expected_close_from="2027-03-02") == []
     assert await found(me, "opportunities", expected_close_to="2027-02-28") == []
-
-    await _sale(db_session)
-    assert len(await found(me, "invoices", doc_type="tax_invoice")) == 3
-    assert await found(me, "invoices", doc_type="proforma") == []
-    assert (await me.get(f"{BASE}/invoices", params={"doc_type": "receipt"})).status_code == 422
 
 
 async def test_customers_list_finds_by_code_name_gstin_or_contact(db_session: AsyncSession, client_as):

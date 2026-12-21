@@ -37,6 +37,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as delivery_http, httpx.AsyncClient(
         base_url=settings.revenue_service_url, timeout=settings.source_timeout_seconds
     ) as revenue_http, httpx.AsyncClient(
+        base_url=settings.finance_service_url, timeout=settings.source_timeout_seconds
+    ) as finance_http, httpx.AsyncClient(
         base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
     ) as documents_http, httpx.AsyncClient(
         base_url=settings.communication_service_url, timeout=settings.communication_timeout_seconds
@@ -46,7 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
         app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
-        app.state.revenue_client = RevenueClient(revenue_http, settings.internal_service_token)
+        app.state.revenue_client = RevenueClient(finance_http, settings.internal_service_token)
         app.state.revenue_activity_client = RevenueActivityClient(revenue_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.communication_client = CommunicationClient(communication_http, settings.internal_service_token)

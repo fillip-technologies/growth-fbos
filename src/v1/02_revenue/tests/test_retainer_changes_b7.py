@@ -12,7 +12,7 @@ from sqlalchemy import update
 
 from models.contract import Contract
 from models.quotation import QuotationItem
-from tests.test_finance_flow import BASE, TODAY, accepted_contract
+from tests.helpers import BASE, TODAY, accepted_contract
 from tests.test_spend_fees_b4 import LAST_MONTH, THIS_MONTH, _lines
 
 pytestmark = pytest.mark.asyncio

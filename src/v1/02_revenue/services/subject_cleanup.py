@@ -1,4 +1,4 @@
-"""Internal subject impact & cleanup for Revenue (invoices, campaigns, activities unlinking)."""
+"""Internal subject impact & cleanup for Revenue (campaigns, activities unlinking). Invoices are Money's."""
 
 import uuid
 
@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.activity import Activity
 from models.campaign import AdCampaign
-from models.invoice import Invoice
 
 SUBJECT_ALIASES: dict[str, tuple[str, ...]] = {
     "task": ("delivery.task", "task.task", "task"),
@@ -34,19 +33,6 @@ async def get_subject_impact(
     unlinks: list[dict] = []
 
     if kind == "work_unit":
-        invoice_count = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(Invoice)
-                    .where(Invoice.organization_id == organization_id, Invoice.work_unit_id == subject_id)
-                )
-            ).scalar_one()
-            or 0
-        )
-        if invoice_count > 0:
-            unlinks.append({"kind": "invoices", "label": "Invoices", "count": invoice_count})
-
         campaign_count = int(
             (
                 await session.execute(
@@ -90,11 +76,6 @@ async def delete_subject(
     kind = resolve_kind(subject_type)
 
     if kind == "work_unit":
-        await session.execute(
-            update(Invoice)
-            .where(Invoice.organization_id == organization_id, Invoice.work_unit_id == subject_id)
-            .values(work_unit_id=None)
-        )
         await session.execute(
             update(AdCampaign)
             .where(AdCampaign.organization_id == organization_id, AdCampaign.project_id == subject_id)

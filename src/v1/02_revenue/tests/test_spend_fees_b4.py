@@ -18,7 +18,7 @@ from models.client import Client
 from schemas.contract import PaymentTermInput
 from services.billing_schedule_service import draft_due_fees
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
-from tests.test_finance_flow import TODAY, accepted_contract, amount
+from tests.helpers import TODAY, accepted_contract, amount
 from tests.test_sales_flow import BASE
 
 pytestmark = pytest.mark.asyncio
@@ -109,7 +109,7 @@ async def _lines(client: httpx.AsyncClient, contract: dict) -> list[dict]:
     return schedule["lines"]
 
 
-async def test_spend_we_paid_is_billed_back_after_the_wait(async_client, fake_documents, fake_delivery, db_session):
+async def test_spend_we_paid_is_billed_back_after_the_wait(async_client, fake_documents, fake_delivery, fake_finance, db_session):
     contract, project_id = await _spend_contract(async_client, fake_documents, fake_delivery, {"fee_type": "spend_rebill"})
     assert contract["payment_terms"][0]["fee_type"] == "spend_rebill"
     await _campaign_with_spend(async_client, db_session, project_id, "agency", 12345.5)
@@ -123,7 +123,7 @@ async def test_spend_we_paid_is_billed_back_after_the_wait(async_client, fake_do
     assert await draft_due_fees(db_session, THIS_MONTH + timedelta(days=3), fake_delivery) == 1
     last_month = (await _lines(async_client, contract))[0]
     assert last_month["status"] == "invoiced" and amount(last_month["amount"]) == "12345.50"
-    invoice = (await async_client.get(f"{BASE}/invoices/{last_month['invoice_id']}")).json()
+    invoice = fake_finance.invoices[uuid.UUID(last_month["invoice_id"])]["response"]
     assert invoice["status"] == "draft"
 
 

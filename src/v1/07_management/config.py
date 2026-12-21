@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     people_service_url: str = "http://people:8000"
     delivery_service_url: str = "http://delivery:8000"
     revenue_service_url: str = "http://revenue:8000"
+    # Money (the finance service) keeps invoices: revenue actuals come from it (Money plan phase 2).
+    finance_service_url: str = "http://finance:8000"
     source_timeout_seconds: float = 5.0
 
     # Documents stores approved meeting minutes PDFs.

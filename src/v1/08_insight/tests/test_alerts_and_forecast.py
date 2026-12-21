@@ -192,7 +192,7 @@ async def test_metric_and_revenue_cash_deterministic_forecasts(client_as, db_ses
     seen_calls: list[dict[str, str]] = []
 
     def _sales_handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/revenue/v1/internal/report-rows/sales"
+        assert request.url.path == "/api/finance/v1/internal/report-rows/sales"
         params = dict(request.url.params)
         seen_calls.append(params)
         after = params.get("after")

@@ -12,7 +12,7 @@ import pytest
 
 from finance.billing.strategies import ContractFacts, TermFacts, calendar_periods, plan_recurring
 from services.billing_schedule_service import extend_recurring_lines, plan_through
-from tests.test_finance_flow import TODAY, accepted_contract, amount
+from tests.helpers import TODAY, accepted_contract, amount
 from tests.test_sales_flow import BASE
 
 pytestmark = pytest.mark.asyncio
@@ -96,7 +96,8 @@ async def _open_ended(client: httpx.AsyncClient, fake_documents) -> dict:
     ], start=TODAY.replace(day=1))
 
 
-async def test_the_fee_due_today_is_drafted_once(async_client: httpx.AsyncClient, fake_documents, db_session):
+async def test_the_fee_due_today_is_drafted_once(async_client: httpx.AsyncClient, fake_documents, fake_finance, db_session):
+    import uuid
     from services.billing_schedule_service import draft_due_fees
 
     contract = await _open_ended(async_client, fake_documents)
@@ -106,7 +107,7 @@ async def test_the_fee_due_today_is_drafted_once(async_client: httpx.AsyncClient
     this_month, next_month = schedule["lines"]
     assert this_month["status"] == "invoiced" and next_month["status"] == "planned"
 
-    invoice = (await async_client.get(f"{BASE}/invoices/{this_month['invoice_id']}")).json()
+    invoice = fake_finance.invoices[uuid.UUID(this_month["invoice_id"])]["response"]
     assert invoice["status"] == "draft"  # never issued by FBOS
     assert (invoice["service_period_start"], invoice["service_period_end"]) == (this_month["period_start"], this_month["period_end"])
 

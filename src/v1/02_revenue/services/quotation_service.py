@@ -26,7 +26,6 @@ from exceptions import (
 )
 from finance.money import ZERO, as_float, to_decimal
 from finance.numbering import next_document_number
-from finance.tax.store import load_snapshot
 from models.client import Client
 from models.document_tax import DocumentTaxLine
 from models.offering import Offering
@@ -70,6 +69,7 @@ from services.tax_service import (
     legacy_split,
     load_tax_lines,
     replace_tax_lines,
+    tax_snapshot,
     totals_of,
     withholding_json,
 )
@@ -201,7 +201,7 @@ async def _store_calculation(
 ) -> list[QuotationItem]:
     """Write totals, items and frozen tax lines from a calculation, replacing any previous ones."""
     result = calculation.result
-    quote.tax_registration_id = calculation.registration.id
+    quote.tax_registration_id = calculation.registration_id
     quote.place_of_supply = result.place_of_supply or quote.place_of_supply
     quote.supply_type = result.supply_type
     quote.config_revision = result.config_revision
@@ -349,7 +349,7 @@ def format_quotation_response(
 
 
 async def _quote_number(session: AsyncSession, org_id: uuid.UUID, on: date) -> str:
-    snapshot = await load_snapshot(session, org_id, on)
+    snapshot = await tax_snapshot(org_id, on)
 
     async def numbers_used() -> list[str]:
         rows = await session.execute(

@@ -22,18 +22,14 @@ from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
 from models.client_service import ClientServiceRecord, ServiceProvider
 from models.client_tax_profile import ClientTaxProfile
-from models.collection import CollectionCase
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
-from models.invoice import Invoice
 from models.lead import Lead, LeadEvent
 from models.offering import Offering
 from models.opportunity import Opportunity
-from models.payment import Payment
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
-from models.receivables import TdsReceivable
 from models.renewal import Renewal
 from models.tender import Tender
 import permissions
@@ -458,47 +454,20 @@ async def _make_client(db: AsyncSession, org_id: uuid.UUID = TEST_ORG_ID) -> Cli
     return c
 
 
-async def test_all_customer_deletion_blockers(async_client, db_session: AsyncSession, fake_subject_cleanup):
+async def test_all_customer_deletion_blockers(async_client, db_session: AsyncSession, fake_subject_cleanup, fake_finance):
     today = date(2026, 5, 1)
 
     c_inv = await _make_client(db_session)
-    db_session.add(
-        Invoice(
-            organization_id=TEST_ORG_ID,
-            doc_type="invoice",
-            client_id=c_inv.id,
-            supplier_gstin=TEST_SUPPLIER_GSTIN,
-            place_of_supply="29",
-        )
-    )
+    fake_finance.record_counts[c_inv.id] = {"invoices": 1}
 
     c_pay = await _make_client(db_session)
-    pay = Payment(
-        organization_id=TEST_ORG_ID,
-        client_id=c_pay.id,
-        receipt_no=f"REC-{uuid.uuid4().hex[:6]}",
-        amount=1000,
-        method="bank_transfer",
-        recorded_by=TEST_USER_ID,
-    )
-    db_session.add(pay)
-    await db_session.flush()
+    fake_finance.record_counts[c_pay.id] = {"payments": 1}
 
     c_tds = await _make_client(db_session)
-    db_session.add(
-        TdsReceivable(
-            organization_id=TEST_ORG_ID,
-            client_id=c_tds.id,
-            payment_id=pay.id,
-            amount=Decimal("100.00"),
-            deducted_on=today,
-            fiscal_year="2026-27",
-            quarter=1,
-        )
-    )
+    fake_finance.record_counts[c_tds.id] = {"tds_receivables": 1}
 
     c_coll = await _make_client(db_session)
-    db_session.add(CollectionCase(organization_id=TEST_ORG_ID, client_id=c_coll.id, owner_user_id=TEST_USER_ID))
+    fake_finance.record_counts[c_coll.id] = {"collection_cases": 1}
 
     c_sched = await _make_client(db_session)
     db_session.add(

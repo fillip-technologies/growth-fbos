@@ -1495,3 +1495,12 @@ class InvalidFilterError(RevenueServiceError):
 
     def __init__(self, message: str) -> None:
         super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_FILTER", message)
+
+
+class FinanceServiceUnavailableError(RevenueServiceError):
+    """503: Money (the finance service), which keeps invoices and the tax setup, could not be reached."""
+
+    def __init__(
+        self, message: str = "Billing could not be reached right now, so nothing was saved. Try again shortly.",
+    ) -> None:
+        super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "FINANCE_SERVICE_UNAVAILABLE", message)

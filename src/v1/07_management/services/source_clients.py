@@ -6,7 +6,8 @@ push, so any window can simply be asked for again).
   -> {"data": [{"user_id", "starts_on", "ends_on", "half_day": bool}]}  (approved absences only)
 - Delivery `GET /api/delivery/v1/internal/effort?organization_id&from&to`
   -> {"data": [{"user_id", "day", "minutes", "billable": bool, "productive": bool}]}
-- Revenue `GET /api/revenue/v1/internal/revenue-actuals?organization_id&from&to`
+- Money (finance) `GET /api/finance/v1/internal/revenue-actuals?organization_id&from&to` (invoices moved
+  there from Revenue in the Money plan's phase 2; same rows)
   -> {"data": [{"id", "doc_type", "occurred_on", "amount", "currency"}]}  (issued documents at their
   taxable value, credit notes negative; `id` never changes)
 
@@ -27,7 +28,7 @@ logger = logging.getLogger("management.sources")
 ABSENCES_PATH = "/api/people/v1/internal/absences"
 EFFORT_PATH = "/api/delivery/v1/internal/effort"
 DELIVERY_COSTS_PATH = "/api/delivery/v1/internal/cost-entries"
-REVENUE_ACTUALS_PATH = "/api/revenue/v1/internal/revenue-actuals"
+REVENUE_ACTUALS_PATH = "/api/finance/v1/internal/revenue-actuals"
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,7 @@ class EffortClient(SourceClient):
 
 class RevenueClient(SourceClient):
     def __init__(self, http: httpx.AsyncClient, internal_token: str) -> None:
-        super().__init__(http, internal_token, REVENUE_ACTUALS_PATH, "revenue")
+        super().__init__(http, internal_token, REVENUE_ACTUALS_PATH, "finance")
 
     async def revenue_actuals(self, organization_id: uuid.UUID, from_date: date, to_date: date) -> Optional[list[RevenueActual]]:
         rows = await self._rows(organization_id, from_date, to_date)

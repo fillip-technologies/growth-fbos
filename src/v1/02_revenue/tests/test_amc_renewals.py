@@ -25,7 +25,7 @@ from tests.conftest import TEST_ORG_ID
 from tests.test_amc_onboarding import _make_accepted_quote, _setup_catalog
 from tests.test_amc_plans import _base_terms
 from tests.test_amcs import _onboard_with_amc
-from tests.test_finance_flow import TODAY
+from tests.helpers import TODAY
 from tests.test_sales_flow import BASE, _act
 
 
