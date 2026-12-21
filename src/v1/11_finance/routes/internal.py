@@ -10,7 +10,7 @@ from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedErro
 import permissions
 from schemas.finance import LedgerEntryRef, ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
-from services import expense_service, investment_service, ledger_service, payroll_postings, subject_cleanup
+from services import bill_service, expense_service, investment_service, ledger_service, payroll_postings, subject_cleanup
 from services.delivery_client import DeliveryClient
 from services.invoice_service import InvoiceService
 from services.identity_client import IdentityClient
@@ -19,21 +19,23 @@ router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(
 
 EXPENSE_SUBJECT = "finance.expense"
 INVESTMENT_SUBJECT = "finance.investment"
+BILL_SUBJECT = "finance.bill"
 # subject type -> (permission to see its documents, permission to attach one)
 SUBJECT_PERMISSIONS = {
     EXPENSE_SUBJECT: (permissions.EXPENSE_READ, permissions.EXPENSE_WRITE),
     INVESTMENT_SUBJECT: (permissions.INVESTMENT_READ, permissions.INVESTMENT_WRITE),
+    BILL_SUBJECT: (permissions.BILL_READ, permissions.BILL_WRITE),
 }
 
 
 @router.get(
     "/subject-access/{subject_type}/{subject_id}",
     response_model=SubjectAccessResponse,
-    summary="May the caller see / attach documents to this expense or investment? (internal)",
+    summary="May the caller see / attach documents to this expense, investment or bill? (internal)",
     description=(
         "Asked by the documents service with the user's forwarded credentials (bills, receipts, "
-        "FD certificates). 200 when allowed; 404 for an unknown or other-organization record, "
-        "403 without the permission."
+        "FD certificates, vendor invoices). 200 when allowed; 404 for an unknown or "
+        "other-organization record, 403 without the permission."
     ),
 )
 async def get_subject_access(
@@ -53,6 +55,9 @@ async def get_subject_access(
     if subject_type == EXPENSE_SUBJECT:
         expense = await expense_service.get_expense(session, actor.organization_id, subject_id)
         organization_id, label = expense.organization_id, expense.description
+    elif subject_type == BILL_SUBJECT:
+        bill = await bill_service.get_bill(session, actor.organization_id, subject_id)
+        organization_id, label = bill.organization_id, bill.bill_no
     else:
         investment = await investment_service.get_investment(session, actor.organization_id, subject_id)
         organization_id, label = investment.organization_id, investment.name

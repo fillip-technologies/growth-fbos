@@ -176,3 +176,27 @@ async def test_bill_aging_and_org_isolation(admin, client_as):
 
     other = client_as("finance.bill.read", org_id=OTHER_ORG_ID)
     assert (await other.get(f"{BASE}/bills")).json()["data"] == []
+
+
+async def test_documents_may_attach_to_a_bill(client_as, admin):
+    acct = await _account_id(admin, "expense_other")
+    vendor = await _make_vendor(admin, tag="DOC")
+    bill = (await admin.post(f"{BASE}/bills", json={
+        "vendor_id": vendor["id"],
+        "bill_date": "2026-11-10",
+        "submit": False,
+        "lines": [{"line_kind": "expense", "ledger_account_id": acct, "description": "Invoice PDF", "quantity": 1, "unit_price": "500.00"}],
+    })).json()
+    path = f"{BASE}/internal/subject-access/finance.bill/{bill['id']}"
+
+    reader = client_as("finance.bill.read")
+    ok = await reader.get(path, params={"action": "read"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["label"] == bill["bill_no"]
+    assert (await reader.get(path, params={"action": "attach"})).status_code == 403
+
+    writer = client_as("finance.bill.read", "finance.bill.write")
+    assert (await writer.get(path, params={"action": "attach"})).status_code == 200
+
+    outsider = client_as("finance.bill.read", "finance.bill.write", org_id=OTHER_ORG_ID)
+    assert (await outsider.get(path)).status_code == 404
