@@ -15,10 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.insert_ignore import insert_ignore
 from exceptions import (
+    ApprovalsUnavailableError,
     BillHasAllocationsError,
     BillNotFoundError,
+    BillSelfApprovalError,
     BillStateError,
     DuplicateVendorInvoiceNoError,
+    FinanceServiceError,
     ValidationFailedError,
     VendorNotFoundError,
 )
@@ -44,6 +47,7 @@ from models.vendor import Vendor
 from schemas.bill import (
     BillAgingBucket,
     BillCreate,
+    BillDecision,
     BillLineInput,
     BillLineResponse,
     BillPreviewLine,
@@ -56,9 +60,19 @@ from schemas.bill import (
 )
 from schemas.common import PageResponse
 from schemas.finance import LedgerEntryRef
-from services import periods
+from services import periods, settings_service
+from services.control_client import ControlClient
+from services.identity_client import Actor
 from services.pagination import paginate
 from services.versioning import check_version
+
+SUBJECT_TYPE, REQUEST_TYPE = "finance.bill", "bill"
+
+
+@dataclass(frozen=True)
+class BillApprovals:
+    control: Optional[ControlClient]
+    actor: Actor
 
 BILL_DOC_TYPE = "bill"
 MSME_LIMIT_DAYS = 45
@@ -743,12 +757,112 @@ async def create_bill(
     return await get_bill(session, org_id, bill.id)
 
 
-async def _submit_bill(session: AsyncSession, bill: Bill, vendor: Vendor, *, approvals=None, actor_user_id=None) -> None:
-    # Step 4.6 overrides/extends this with Control approval. Step 4.7 posts on open.
+async def _withdraw_bill_request(approvals: Optional[BillApprovals], bill: Bill, reason: str) -> None:
+    if bill.approval_request_id is None or bill.status != "awaiting_approval":
+        return
+    if approvals is None or approvals.control is None:
+        raise ApprovalsUnavailableError()
+    try:
+        await approvals.control.withdraw(approvals.actor, bill.approval_request_id, reason)
+    except FinanceServiceError as exc:
+        if exc.status_code != 404:
+            raise
+
+
+async def _raise_bill_request(approvals: BillApprovals, bill: Bill, vendor: Vendor) -> uuid.UUID:
+    if approvals.control is None:
+        raise ApprovalsUnavailableError()
+    total = Decimal(bill.grand_total)
+    state = await approvals.control.raise_request(
+        approvals.actor,
+        subject_type=SUBJECT_TYPE,
+        subject_id=bill.id,
+        subject_version=str(bill.approval_version),
+        request_type=REQUEST_TYPE,
+        title=f"Bill {bill.bill_no}: {vendor.name[:80]} ({bill.currency} {total:,.2f})",
+        context={
+            "amount": float(total),
+            "currency": bill.currency,
+            "vendor_id": str(vendor.id),
+            "vendor_name": vendor.name,
+            "bill_no": bill.bill_no,
+            "no_approve_user_ids": [],
+        },
+        requester_user_id=bill.created_by,
+    )
+    return state.id
+
+
+async def _submit_bill(
+    session: AsyncSession,
+    bill: Bill,
+    vendor: Vendor,
+    *,
+    approvals: Optional[BillApprovals] = None,
+    actor_user_id=None,
+) -> None:
+    # Check closed month BEFORE calling Control so nothing is raised when the month is closed.
     await periods.open_period_on(session, bill.organization_id, bill.bill_date)
-    bill.status = "open"
-    bill.balance_due = max(ZERO, Decimal(bill.net_payable) - Decimal(bill.paid_amount or 0) - Decimal(bill.credit_applied or 0))
+    threshold = await settings_service.bill_approval_threshold(session, bill.organization_id)
+    waits = threshold is not None and Decimal(bill.grand_total) > Decimal(threshold)
+    await _withdraw_bill_request(approvals, bill, "The bill changed; it is approved afresh")
+    bill.approval_request_id = None
+    bill.decided_by = None
+    bill.decided_at = None
+    bill.decision_comment = None
+    if waits:
+        if approvals is None or approvals.control is None:
+            raise ApprovalsUnavailableError()
+        bill.approval_version = (bill.approval_version or 0) + 1
+        bill.approval_request_id = await _raise_bill_request(approvals, bill, vendor)
+        bill.status = "awaiting_approval"
+    else:
+        bill.status = "open"
+        bill.balance_due = max(ZERO, Decimal(bill.net_payable) - Decimal(bill.paid_amount or 0) - Decimal(bill.credit_applied or 0))
     await _sync_posting(session, bill, created_by=actor_user_id)
+
+
+async def decide_bill(
+    session: AsyncSession,
+    bill_id: uuid.UUID,
+    body: BillDecision,
+    approvals: BillApprovals,
+) -> BillResponse:
+    actor = approvals.actor
+    bill = await _get_bill_model(session, actor.organization_id, bill_id)
+    if bill.status != "awaiting_approval":
+        raise BillStateError(f"Only a bill waiting for approval can be decided (currently {bill.status})")
+    if bill.created_by == actor.user_id and not actor.is_superuser:
+        raise BillSelfApprovalError()
+    if approvals.control is None:
+        raise ApprovalsUnavailableError()
+    if body.decision == "approve":
+        await periods.open_period_on(session, actor.organization_id, bill.bill_date)
+
+    vendor = await _get_vendor(session, actor.organization_id, bill.vendor_id)
+    if bill.approval_request_id is None:
+        bill.approval_version = (bill.approval_version or 0) + 1
+        bill.approval_request_id = await _raise_bill_request(approvals, bill, vendor)
+
+    outcome = await approvals.control.decide(
+        actor,
+        bill.approval_request_id,
+        decision="approve" if body.decision == "approve" else "reject",
+        subject_version=str(bill.approval_version),
+        comment=body.comment,
+    )
+    if outcome.request_completed:
+        bill.status = "open" if body.decision == "approve" else "rejected"
+        bill.decided_by = actor.user_id
+        bill.decided_at = datetime.now(timezone.utc)
+        bill.decision_comment = body.comment
+        if bill.status == "open":
+            bill.balance_due = max(ZERO, Decimal(bill.net_payable) - Decimal(bill.paid_amount or 0) - Decimal(bill.credit_applied or 0))
+    bill.version += 1
+    bill.updated_at = datetime.now(timezone.utc)
+    await _sync_posting(session, bill, created_by=actor.user_id)
+    await session.commit()
+    return await get_bill(session, actor.organization_id, bill.id)
 
 
 async def _sync_posting(session: AsyncSession, bill: Bill, *, created_by=None) -> None:
@@ -893,6 +1007,7 @@ async def void_bill(
         raise BillHasAllocationsError()
     if bill.status == "open":
         await periods.open_period_on(session, org_id, bill.bill_date)
+    await _withdraw_bill_request(approvals, bill, reason or "The bill was voided")
     bill.status = "void"
     bill.balance_due = ZERO
     if reason:

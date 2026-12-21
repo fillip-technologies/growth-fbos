@@ -19,9 +19,10 @@ async def load(session: AsyncSession, organization_id: uuid.UUID) -> Optional[Fi
 async def read(session: AsyncSession, organization_id: uuid.UUID) -> SettingsResponse:
     row = await load(session, organization_id)
     if row is None:
-        return SettingsResponse(expense_approval_threshold=None, default_currency=DEFAULT_CURRENCY)
+        return SettingsResponse(expense_approval_threshold=None, bill_approval_threshold=None, default_currency=DEFAULT_CURRENCY)
     return SettingsResponse(
         expense_approval_threshold=row.expense_approval_threshold,
+        bill_approval_threshold=row.bill_approval_threshold,
         default_currency=row.default_currency,
         default_money_account_id=row.default_money_account_id,
     )
@@ -30,6 +31,11 @@ async def read(session: AsyncSession, organization_id: uuid.UUID) -> SettingsRes
 async def approval_threshold(session: AsyncSession, organization_id: uuid.UUID) -> Optional[Decimal]:
     row = await load(session, organization_id)
     return row.expense_approval_threshold if row else None
+
+
+async def bill_approval_threshold(session: AsyncSession, organization_id: uuid.UUID) -> Optional[Decimal]:
+    row = await load(session, organization_id)
+    return row.bill_approval_threshold if row else None
 
 
 async def default_money_account_id(session: AsyncSession, organization_id: uuid.UUID) -> Optional[uuid.UUID]:
@@ -52,6 +58,8 @@ async def update(
     changes = body.model_dump(exclude_unset=True)
     if "expense_approval_threshold" in changes:
         row.expense_approval_threshold = changes["expense_approval_threshold"]
+    if "bill_approval_threshold" in changes:
+        row.bill_approval_threshold = changes["bill_approval_threshold"]
     if changes.get("default_currency"):
         row.default_currency = changes["default_currency"]
     if "default_money_account_id" in changes:

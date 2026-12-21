@@ -180,6 +180,7 @@ class ExpenseResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     expense_approval_threshold: Optional[MoneyOut]
+    bill_approval_threshold: Optional[MoneyOut] = None
     default_currency: str
     default_money_account_id: Optional[uuid.UUID] = None
 
@@ -188,6 +189,7 @@ class SettingsUpdate(BaseModel):
     """Send `expense_approval_threshold: null` to stop expenses waiting for approval."""
 
     expense_approval_threshold: Optional[MoneyIn] = Field(None, ge=0)
+    bill_approval_threshold: Optional[MoneyIn] = Field(None, ge=0)
     default_currency: Optional[Currency] = None
     default_money_account_id: Optional[uuid.UUID] = Field(
         None, description="Bank or cash account money is paid from and received into unless a record names one; null for 'Bank accounts'"

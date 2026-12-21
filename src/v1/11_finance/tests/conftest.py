@@ -89,7 +89,12 @@ class FakeControl:
             raise FinanceServiceError(409, "INVALID_STATE_TRANSITION", "The request is closed")
         if request["subject_version"] != subject_version:
             raise FinanceServiceError(409, "SUBJECT_CHANGED", "The expense changed")
-        allowed = actor.is_superuser or actor.user_id in self.approvers or "finance.expense.approve" in actor.permissions
+        allowed = (
+            actor.is_superuser
+            or actor.user_id in self.approvers
+            or "finance.expense.approve" in actor.permissions
+            or "finance.bill.approve" in actor.permissions
+        )
         if not allowed:
             raise FinanceServiceError(403, "NOT_ALLOWED_TO_DECIDE", "You are not an approver of this request.")
         self.decisions.append({"request_id": request_id, "actor": actor.user_id, "decision": decision, "comment": comment})

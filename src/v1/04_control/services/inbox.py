@@ -28,6 +28,7 @@ LINKS = {
     "revenue.ad_campaign": "/marketing/campaigns/{id}",
     "people.leave_request": "/people/leaves",
     "finance.expense": "/expenses/{id}",
+    "finance.bill": "/bills/{id}",
     "management.budget": "/budgets/{id}",
     "people.role_change": "/people/role-changes",
 }

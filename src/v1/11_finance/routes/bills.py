@@ -1,15 +1,23 @@
 """Bill routes (Money plan phase 4, steps 4.5–4.7)."""
 from datetime import date
-from typing import Optional
+from typing import Annotated, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
+from dependencies import (
+    CurrentActor,
+    DatabaseSession,
+    OrgId,
+    UserId,
+    get_control_client,
+    require_permission,
+)
 import permissions
 from schemas.bill import (
     BillAgingBucket,
     BillCreate,
+    BillDecision,
     BillPreviewRequest,
     BillPreviewResponse,
     BillResponse,
@@ -18,11 +26,24 @@ from schemas.bill import (
 )
 from schemas.common import PageResponse
 from services import bill_service as service
+from services.bill_service import BillApprovals
+from services.control_client import ControlClient
 
 router = APIRouter(prefix="/bills", tags=["bills"])
 
 CAN_READ = Depends(require_permission(permissions.BILL_READ))
 CAN_WRITE = Depends(require_permission(permissions.BILL_WRITE))
+CAN_APPROVE = Depends(require_permission(permissions.BILL_APPROVE))
+
+
+def get_bill_approvals(
+    actor: CurrentActor,
+    control: ControlClient = Depends(get_control_client),
+) -> BillApprovals:
+    return BillApprovals(control=control, actor=actor)
+
+
+Approvals = Annotated[BillApprovals, Depends(get_bill_approvals)]
 
 
 @router.get("/aging", response_model=list[BillAgingBucket], dependencies=[CAN_READ])
@@ -67,9 +88,10 @@ async def create_bill(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    approvals: Approvals,
     response: Response,
 ) -> BillResponse:
-    bill = await service.create_bill(session, org_id, user_id, payload)
+    bill = await service.create_bill(session, org_id, user_id, payload, approvals=approvals)
     response.headers["ETag"] = f'"{bill.version}"'
     return bill
 
@@ -93,10 +115,11 @@ async def update_bill(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    approvals: Approvals,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> BillResponse:
-    bill = await service.update_bill(session, org_id, user_id, bill_id, payload, if_match)
+    bill = await service.update_bill(session, org_id, user_id, bill_id, payload, if_match, approvals=approvals)
     response.headers["ETag"] = f'"{bill.version}"'
     return bill
 
@@ -107,9 +130,23 @@ async def submit_bill(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    approvals: Approvals,
     response: Response,
 ) -> BillResponse:
-    bill = await service.submit_bill(session, org_id, user_id, bill_id)
+    bill = await service.submit_bill(session, org_id, user_id, bill_id, approvals=approvals)
+    response.headers["ETag"] = f'"{bill.version}"'
+    return bill
+
+
+@router.post("/{bill_id}/decisions", response_model=BillResponse, dependencies=[CAN_APPROVE])
+async def decide_bill(
+    bill_id: uuid.UUID,
+    payload: BillDecision,
+    session: DatabaseSession,
+    approvals: Approvals,
+    response: Response,
+) -> BillResponse:
+    bill = await service.decide_bill(session, bill_id, payload, approvals)
     response.headers["ETag"] = f'"{bill.version}"'
     return bill
 
@@ -121,8 +158,9 @@ async def void_bill(
     session: DatabaseSession,
     org_id: OrgId,
     user_id: UserId,
+    approvals: Approvals,
     response: Response,
 ) -> BillResponse:
-    bill = await service.void_bill(session, org_id, user_id, bill_id, reason=payload.reason)
+    bill = await service.void_bill(session, org_id, user_id, bill_id, reason=payload.reason, approvals=approvals)
     response.headers["ETag"] = f'"{bill.version}"'
     return bill
