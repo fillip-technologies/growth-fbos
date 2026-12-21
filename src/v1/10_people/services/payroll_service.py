@@ -454,8 +454,17 @@ async def _attach_posting_status(
             run.posting_status = "posted"
             run.posting_error = None
         elif outbox.last_error:
-            run.posting_status = "failed"
-            run.posting_error = outbox.last_error
+            # Show "failed" only for permanent 4xx refusals (not 404/429 or transient network/5xx retries, R5.3).
+            is_refusal = (
+                outbox.last_error.startswith("HTTP 4")
+                and not outbox.last_error.startswith(("HTTP 404", "HTTP 429"))
+            )
+            if is_refusal:
+                run.posting_status = "failed"
+                run.posting_error = outbox.last_error
+            else:
+                run.posting_status = "pending"
+                run.posting_error = None
         else:
             run.posting_status = "pending"
             run.posting_error = None

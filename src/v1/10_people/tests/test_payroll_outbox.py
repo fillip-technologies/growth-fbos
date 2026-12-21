@@ -164,3 +164,41 @@ async def test_late_joiner_deductions_capped_for_balanced_posting(test_engine):
             Decimal(p["total_net"]) + Decimal(p["total_pf"]) + Decimal(p["total_pt"]) + Decimal(p["total_tds"])
             == Decimal(p["total_gross"])
         )
+
+
+async def test_posting_status_pending_on_transient_error_failed_on_4xx(test_engine):
+    from models.payroll import PayrollRun
+    from services.payroll_service import get_payroll_run
+
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        run_net = PayrollRun(
+            organization_id=TEST_ORG_ID, payroll_code="PR-NET", year=2026, month=9,
+            total_workers=1, total_gross=Decimal("100.00"), total_net=Decimal("100.00"),
+            total_deductions=Decimal("0.00"), status="disbursed",
+        )
+        run_ref = PayrollRun(
+            organization_id=TEST_ORG_ID, payroll_code="PR-REF", year=2026, month=10,
+            total_workers=1, total_gross=Decimal("100.00"), total_net=Decimal("100.00"),
+            total_deductions=Decimal("0.00"), status="disbursed",
+        )
+        session.add_all([run_net, run_ref])
+        await session.flush()
+        session.add_all([
+            Outbox(
+                organization_id=TEST_ORG_ID, aggregate_type="payroll_run", aggregate_id=run_net.id,
+                event_type=PAYROLL_DISBURSED_EVENT, payload={}, last_error="ConnectError: timeout",
+            ),
+            Outbox(
+                organization_id=TEST_ORG_ID, aggregate_type="payroll_run", aggregate_id=run_ref.id,
+                event_type=PAYROLL_DISBURSED_EVENT, payload={}, last_error='HTTP 422: {"code": "PERIOD_CLOSED"}',
+            ),
+        ])
+        await session.commit()
+
+        loaded_net = await get_payroll_run(session, TEST_ORG_ID, run_net.id)
+        loaded_ref = await get_payroll_run(session, TEST_ORG_ID, run_ref.id)
+        assert loaded_net.posting_status == "pending"
+        assert loaded_net.posting_error is None
+        assert loaded_ref.posting_status == "failed"
+        assert "PERIOD_CLOSED" in (loaded_ref.posting_error or "")
