@@ -509,3 +509,30 @@ class CrmUnavailableError(FinanceServiceError):
             "CRM_UNAVAILABLE",
             "Customer and contract records could not be reached right now, so nothing was changed. Try again shortly.",
         )
+
+
+# --------------------------------------------------------------------------- payables (Money plan phase 4)
+
+
+class VendorNotFoundError(NotFoundError):
+    def __init__(self, vendor_id: Optional[str] = None) -> None:
+        msg = f"Vendor '{vendor_id}' not found" if vendor_id else "Vendor not found"
+        super().__init__("VENDOR_NOT_FOUND", msg)
+
+
+class VendorCodeTakenError(ConflictError):
+    def __init__(self, code: str) -> None:
+        super().__init__("VENDOR_CODE_TAKEN", f"A vendor with code '{code}' already exists")
+
+
+class VendorNameTakenError(ConflictError):
+    def __init__(self, name: str) -> None:
+        super().__init__("VENDOR_NAME_TAKEN", f"A vendor named '{name}' already exists")
+
+
+class VendorHasBillsError(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "VENDOR_HAS_BILLS",
+            "This vendor has bills recorded against it and cannot be deleted; mark it inactive instead",
+        )

@@ -13,7 +13,9 @@ from schemas.activity import ActivityResponse, InternalActivityCreate
 from schemas.amc import AmcCoverageResponse, AmcUsageEntryResponse, InternalAmcUsageCreate
 from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
 from schemas.subject_access import SubjectAccessResponse
+from schemas.client_service import InternalServiceProviderUpsert, ServiceProviderResponse
 from services import amc_usage, notifications, subject_cleanup
+from services.client_service_service import ClientServiceService
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
 from services.subject_access_service import check_subject_access
@@ -39,6 +41,20 @@ async def get_subject_access(
     action: Literal["read", "attach"] = Query("read"),
 ) -> SubjectAccessResponse:
     return await check_subject_access(session, actor, subject_type, subject_id, action)
+
+
+@router.post(
+    "/service-providers",
+    response_model=ServiceProviderResponse,
+    summary="Receive a vendor copy from Money (internal, category-less upsert by id)",
+)
+async def upsert_service_provider(
+    payload: InternalServiceProviderUpsert,
+    session: DatabaseSession,
+) -> ServiceProviderResponse:
+    provider = await ClientServiceService.upsert_provider(session, payload)
+    await session.commit()
+    return provider
 
 
 @router.post(

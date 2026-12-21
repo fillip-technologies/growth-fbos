@@ -18,9 +18,20 @@ def _inr(amount: float) -> dict:
     return {"amount": amount, "currency": "INR"}
 
 
+from tests.conftest import TEST_ORG_ID
+
+
 async def _provider(async_client: httpx.AsyncClient, name: str = "Hostinger") -> str:
-    res = await async_client.post(f"{BASE}/service-providers", json={"name": f"{name} {uuid.uuid4().hex[:6]}"})
-    assert res.status_code == 201, res.json()
+    res = await async_client.post(
+        f"{BASE}/internal/service-providers",
+        json={
+            "id": str(uuid.uuid4()),
+            "organization_id": str(TEST_ORG_ID),
+            "name": f"{name} {uuid.uuid4().hex[:6]}",
+            "version": 1,
+        },
+    )
+    assert res.status_code == 200, res.json()
     return res.json()["id"]
 
 

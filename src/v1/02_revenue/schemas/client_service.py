@@ -58,6 +58,20 @@ class ServiceProviderUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class InternalServiceProviderUpsert(BaseModel):
+    """Vendor copy pushed from Money (category-less upsert by id)."""
+
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    name: str = Field(..., min_length=1, max_length=255)
+    contact_name: Optional[str] = Field(None, max_length=255)
+    phone: Optional[str] = Field(None, max_length=50)
+    email: Optional[str] = Field(None, max_length=255)
+    website: Optional[str] = Field(None, max_length=512)
+    notes: Optional[str] = None
+    version: int = Field(1, ge=1)
+
+
 class ProviderUsage(BaseModel):
     """What a provider's active services add up to across clients."""
 

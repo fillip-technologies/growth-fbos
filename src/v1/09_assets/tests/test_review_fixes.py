@@ -46,8 +46,14 @@ async def test_unknown_type_filter_returns_nothing(async_client):
 
 
 async def test_vendor_account_of_another_org_is_rejected(async_client):
-    vendor = (await async_client.post(f"{BASE}/vendors", json={"name": "Other Co", "vendor_type": "oem"},
-                                      headers={"X-Organization-Id": OTHER_ORG})).json()
+    vendor = (await async_client.post(f"{BASE}/internal/vendors", json={
+        "id": str(uuid.uuid4()),
+        "organization_id": OTHER_ORG,
+        "code": "VND-OTHER",
+        "name": "Other Co",
+        "vendor_type": "oem",
+        "status": "active",
+    })).json()
     account = (await async_client.post(
         f"{BASE}/vendor-accounts",
         json={"vendor_id": vendor["id"], "account_identifier": "OTHER-1"},

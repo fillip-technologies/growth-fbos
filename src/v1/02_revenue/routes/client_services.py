@@ -11,9 +11,7 @@ from schemas.client_service import (
     ServiceCategoryCreate,
     ServiceCategoryResponse,
     ServiceCategoryUpdate,
-    ServiceProviderCreate,
     ServiceProviderResponse,
-    ServiceProviderUpdate,
 )
 from schemas.common import PageResponse
 from services.client_service_service import ClientServiceService
@@ -78,44 +76,12 @@ async def list_service_providers(
     )
 
 
-@router.post(
-    "/service-providers", response_model=ServiceProviderResponse, status_code=status.HTTP_201_CREATED,
-    dependencies=[CAN_WRITE],
-)
-async def create_service_provider(
-    payload: ServiceProviderCreate, session: DatabaseSession, org_id: OrgId, response: Response
-) -> ServiceProviderResponse:
-    """Add a service provider."""
-    provider = await ClientServiceService.create_provider(session=session, org_id=org_id, payload=payload)
-    await session.commit()
-    response.headers["ETag"] = f'"{provider.version}"'
-    return provider
-
-
 @router.get("/service-providers/{provider_id}", response_model=ServiceProviderResponse, dependencies=[CAN_READ])
 async def get_service_provider(
     provider_id: uuid.UUID, session: DatabaseSession, org_id: OrgId, response: Response
 ) -> ServiceProviderResponse:
-    """Retrieve a service provider."""
+    """Retrieve a service provider (copy kept from Money)."""
     provider = await ClientServiceService.get_provider(session=session, org_id=org_id, provider_id=provider_id)
-    response.headers["ETag"] = f'"{provider.version}"'
-    return provider
-
-
-@router.patch("/service-providers/{provider_id}", response_model=ServiceProviderResponse, dependencies=[CAN_WRITE])
-async def update_service_provider(
-    provider_id: uuid.UUID,
-    payload: ServiceProviderUpdate,
-    session: DatabaseSession,
-    org_id: OrgId,
-    response: Response,
-    if_match: Optional[str] = Header(None, alias="If-Match"),
-) -> ServiceProviderResponse:
-    """Update a service provider with optimistic concurrency control."""
-    provider = await ClientServiceService.update_provider(
-        session=session, org_id=org_id, provider_id=provider_id, payload=payload, if_match=if_match
-    )
-    await session.commit()
     response.headers["ETag"] = f'"{provider.version}"'
     return provider
 

@@ -53,23 +53,49 @@ async def test_categories_defaults_and_custom(async_client: httpx.AsyncClient):
     assert dup.json()["detail"]["code"] == "DUPLICATE_NAME"
 
 
+from tests.conftest import TEST_ORG_ID
+
+
+async def _upsert_provider(async_client: httpx.AsyncClient, name: str, *, org_id=TEST_ORG_ID, **extra) -> httpx.Response:
+    return await async_client.post(
+        f"{BASE}/internal/service-providers",
+        json={"id": str(uuid.uuid4()), "organization_id": str(org_id), "name": name, "version": 1, **extra},
+    )
+
+
 async def test_client_service_lifecycle(async_client: httpx.AsyncClient):
     client_id = await _create_client(async_client)
     insurance_id = await _category_id(async_client, "Insurance")
 
-    prov = await async_client.post(
-        f"{BASE}/service-providers",
-        json={"name": "LIC", "category_id": insurance_id, "phone": "1800-000-000"},
-    )
-    assert prov.status_code == 201
+    # Public POST/PATCH are removed (Money owns vendors)
+    assert (await async_client.post(f"{BASE}/service-providers", json={"name": "Nope"})).status_code == 405
+
+    prov = await _upsert_provider(async_client, "LIC", phone="1800-000-000")
+    assert prov.status_code == 200
     provider_id = prov.json()["id"]
-    assert prov.json()["category"]["name"] == "Insurance"
+    assert prov.json()["category"] is None
+    assert (await async_client.patch(f"{BASE}/service-providers/{provider_id}", json={"name": "Nope"})).status_code == 405
+
+    # Re-upserting with a newer version updates fields without clearing category
+    from models.client_service import ServiceProvider
+    assert (await async_client.post(
+        f"{BASE}/internal/service-providers",
+        json={"id": provider_id, "organization_id": str(TEST_ORG_ID), "name": "LIC India", "phone": "1800-111-111", "version": 2},
+    )).status_code == 200
+    # Older version is ignored
+    stale = await async_client.post(
+        f"{BASE}/internal/service-providers",
+        json={"id": provider_id, "organization_id": str(TEST_ORG_ID), "name": "Old Name", "version": 1},
+    )
+    assert stale.status_code == 200
+    assert stale.json()["name"] == "LIC India"
 
     # Category defaults to the provider's; start date may be in the past
     create = await async_client.post(
         f"{BASE}/clients/{client_id}/services",
         json={
             "provider_id": provider_id,
+            "category_id": insurance_id,
             "name": "Fire insurance policy",
             "reference_no": "POL-123",
             "managed_by": "client",
@@ -83,7 +109,7 @@ async def test_client_service_lifecycle(async_client: httpx.AsyncClient):
     assert create.status_code == 201
     record = create.json()
     assert record["category"]["name"] == "Insurance"
-    assert record["provider"]["name"] == "LIC"
+    assert record["provider"]["name"] == "LIC India"
     assert record["cost"]["amount"] == "12000.00"
     assert record["attributes"]["sum_insured"] == "5000000"
     record_id = record["id"]
@@ -121,7 +147,7 @@ async def test_client_service_lifecycle(async_client: httpx.AsyncClient):
 
 async def test_client_service_validation(async_client: httpx.AsyncClient):
     client_id = await _create_client(async_client)
-    prov = await async_client.post(f"{BASE}/service-providers", json={"name": "Hostinger"})
+    prov = await _upsert_provider(async_client, "Hostinger")
     provider_id = prov.json()["id"]
 
     future_start = (date.today() + timedelta(days=1)).isoformat()
@@ -153,7 +179,7 @@ async def test_client_service_validation(async_client: httpx.AsyncClient):
 
 async def test_client_services_are_org_scoped(async_client: httpx.AsyncClient):
     client_id = await _create_client(async_client)
-    prov = await async_client.post(f"{BASE}/service-providers", json={"name": "Airtel"})
+    prov = await _upsert_provider(async_client, "Airtel")
     create = await async_client.post(
         f"{BASE}/clients/{client_id}/services",
         json={"provider_id": prov.json()["id"], "name": "Leased line"},

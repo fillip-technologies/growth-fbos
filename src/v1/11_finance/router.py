@@ -18,6 +18,7 @@ from routes.settings import router as settings_router
 from routes.summaries import router as summaries_router
 from routes.tax import router as tax_router
 from routes.tax_registrations import router as tax_registrations_router
+from routes.vendors import router as vendors_router
 from routes.webhooks import router as webhooks_router
 
 core_router = APIRouter()
@@ -29,6 +30,7 @@ core_router.include_router(settings_router)
 core_router.include_router(summaries_router)
 core_router.include_router(ledger_router)
 core_router.include_router(banking_router)
+core_router.include_router(vendors_router)
 # Billing (moved from the CRM, Money plan phase 2).
 core_router.include_router(invoices_router)
 core_router.include_router(payments_router)

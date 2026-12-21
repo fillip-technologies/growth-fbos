@@ -24,6 +24,7 @@ from models.payment import Payment, PaymentAllocation, Refund
 from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
+from models.vendor import Vendor
 from models.webhook import WebhookInbox
 
 __all__ = [
@@ -67,5 +68,6 @@ __all__ = [
     "TaxConfigRevision",
     "TaxPackApplication",
     "TdsReceivable",
+    "Vendor",
     "WebhookInbox",
 ]

@@ -11,9 +11,7 @@ from schemas.vendors import (
     VendorAccountCreate,
     VendorAccountResponse,
     VendorAccountUpdate,
-    VendorCreate,
     VendorResponse,
-    VendorUpdate,
 )
 
 router = APIRouter(tags=["vendors"])
@@ -22,7 +20,7 @@ CAN_READ = Depends(require_permission(permissions.ASSET_READ))
 CAN_MANAGE_SETUP = Depends(require_permission(permissions.SETUP_MANAGE))
 
 
-# --- Vendors -----------------------------------------------------------------
+# --- Vendors (read-only copy owned by Money) ---------------------------------
 
 
 @router.get("/vendors", response_model=PageResponse[VendorResponse], dependencies=[CAN_READ])
@@ -34,25 +32,8 @@ async def list_vendors(
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = Query(None),
 ) -> PageResponse[VendorResponse]:
-    """List vendors."""
+    """List vendors (copy kept from Money)."""
     return await service.list_vendors(session, org_id, vendor_type, status_, limit, cursor)
-
-
-@router.post(
-    "/vendors",
-    response_model=VendorResponse,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[CAN_MANAGE_SETUP],
-)
-async def create_vendor(
-    payload: VendorCreate,
-    session: DatabaseSession,
-    org_id: OrgId,
-) -> VendorResponse:
-    """Create a vendor."""
-    v = await service.create_vendor(session, org_id, payload)
-    await session.commit()
-    return v
 
 
 @router.get("/vendors/{vendor_id}", response_model=VendorResponse, dependencies=[CAN_READ])
@@ -61,21 +42,8 @@ async def get_vendor(
     session: DatabaseSession,
     org_id: OrgId,
 ) -> VendorResponse:
-    """Get a vendor."""
+    """Get a vendor (copy kept from Money)."""
     return await service.get_vendor(session, org_id, vendor_id)
-
-
-@router.patch("/vendors/{vendor_id}", response_model=VendorResponse, dependencies=[CAN_MANAGE_SETUP])
-async def update_vendor(
-    vendor_id: uuid.UUID,
-    payload: VendorUpdate,
-    session: DatabaseSession,
-    org_id: OrgId,
-) -> VendorResponse:
-    """Update a vendor."""
-    v = await service.update_vendor(session, org_id, vendor_id, payload)
-    await session.commit()
-    return v
 
 
 # --- Vendor Accounts ---------------------------------------------------------

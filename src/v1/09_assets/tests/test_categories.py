@@ -83,16 +83,30 @@ async def test_create_custom_asset_type(async_client: httpx.AsyncClient):
 
 
 async def test_vendor_and_vendor_accounts(async_client: httpx.AsyncClient):
-    """Test vendor and vendor account creation and listing."""
+    """Test vendor upsert (internal) and vendor account creation/listing."""
+    vendor_id = str(uuid.uuid4())
     vendor_data = {
+        "id": vendor_id,
+        "organization_id": str(TEST_ORG_ID),
+        "code": "VND-0001",
         "name": "Apple India Private Limited",
         "vendor_type": "oem",
         "gstin": "29AAAAA0000A1Z5",
+        "status": "active",
     }
-    vendor = await ok(await async_client.post(f"{BASE}/vendors", json=vendor_data), 201)
+    vendor = await ok(await async_client.post(f"{BASE}/internal/vendors", json=vendor_data), 200)
     assert vendor["name"] == "Apple India Private Limited"
-    assert vendor["code"].startswith("VND-")
-    vendor_id = vendor["id"]
+    assert vendor["code"] == "VND-0001"
+
+    # Idempotent upsert updates in place
+    vendor_data["name"] = "Apple India Pvt Ltd"
+    updated = await ok(await async_client.post(f"{BASE}/internal/vendors", json=vendor_data), 200)
+    assert updated["id"] == vendor_id
+    assert updated["name"] == "Apple India Pvt Ltd"
+
+    # Public POST/PATCH are removed (Money owns vendors)
+    assert (await async_client.post(f"{BASE}/vendors", json={"name": "Nope"})).status_code == 405
+    assert (await async_client.patch(f"{BASE}/vendors/{vendor_id}", json={"name": "Nope"})).status_code == 405
 
     # Create account with vendor
     acc_data = {

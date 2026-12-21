@@ -97,7 +97,7 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/banking/transactions/{SOME_ID}/suggestions", permissions.BANK_READ),
         ("put", f"/banking/transactions/{SOME_ID}/matches", permissions.BANK_WRITE),
         ("delete", f"/banking/transactions/{SOME_ID}/matches", permissions.BANK_WRITE),
-        ("post", f"/banking/transactions/{SOME_ID}/payment", permissions.BANK_WRITE),
+        ("post", "/banking/transactions/{SOME_ID}/payment".replace("{SOME_ID}", str(SOME_ID)), permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/expense", permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/income", permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/transfer", permissions.BANK_WRITE),
@@ -131,6 +131,12 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("patch", "/billing-settings", permissions.TAX_MANAGE),
         ("get", "/tds-receivables", permissions.TDS_RECEIVABLE_READ),
         ("get", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_READ),
+        # Vendors (Money plan phase 4).
+        ("get", "/vendors", permissions.VENDOR_READ),
+        ("post", "/vendors", permissions.VENDOR_WRITE),
+        ("get", f"/vendors/{SOME_ID}", permissions.VENDOR_READ),
+        ("patch", f"/vendors/{SOME_ID}", permissions.VENDOR_WRITE),
+        ("delete", f"/vendors/{SOME_ID}", permissions.VENDOR_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

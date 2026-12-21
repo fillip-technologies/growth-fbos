@@ -354,6 +354,41 @@ class ClientServiceService:
         return _format_provider(provider, await _category_refs(session, {provider.category_id}))
 
     @staticmethod
+    async def upsert_provider(session: AsyncSession, payload) -> ServiceProviderResponse:
+        """Upsert Money's copy of a vendor into service_providers (keeps any existing category)."""
+        provider = await session.get(ServiceProvider, payload.id)
+        if provider is not None and provider.organization_id != payload.organization_id:
+            raise ServiceProviderNotFoundError(str(payload.id))
+        if provider is not None and provider.version > payload.version:
+            categories = await _category_refs(session, {provider.category_id})
+            return _format_provider(provider, categories)
+        if provider is None:
+            provider = ServiceProvider(
+                id=payload.id,
+                organization_id=payload.organization_id,
+                name=payload.name,
+                contact_name=payload.contact_name,
+                phone=payload.phone,
+                email=payload.email,
+                website=payload.website,
+                notes=payload.notes,
+                version=payload.version,
+            )
+            session.add(provider)
+        else:
+            provider.name = payload.name
+            provider.contact_name = payload.contact_name
+            provider.phone = payload.phone
+            provider.email = payload.email
+            provider.website = payload.website
+            provider.notes = payload.notes
+            provider.version = payload.version
+        await session.flush()
+        await session.refresh(provider)
+        categories = await _category_refs(session, {provider.category_id})
+        return _format_provider(provider, categories)
+
+    @staticmethod
     async def delete_provider(session: AsyncSession, org_id: uuid.UUID, provider_id: uuid.UUID) -> None:
         provider = await session.get(ServiceProvider, provider_id)
         if not provider or provider.organization_id != org_id:
