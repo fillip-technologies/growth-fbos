@@ -46,7 +46,22 @@ DROP_ORDER = (
 
 
 def upgrade() -> None:
-    existing = set(sa.inspect(op.get_bind()).get_table_names())
+    bind = op.get_bind()
+    existing = set(sa.inspect(bind).get_table_names())
+    # Count rows in every table before dropping anything (MySQL commits each DROP).
+    non_empty: list[str] = []
+    for table in DROP_ORDER:
+        if table not in existing:
+            continue
+        count = int(bind.execute(sa.select(sa.func.count()).select_from(sa.table(table))).scalar_one() or 0)
+        if count > 0:
+            non_empty.append(f"{table}={count}")
+    if non_empty:
+        raise RuntimeError(
+            "Refusing to drop moved billing tables with data still present: "
+            + ", ".join(non_empty)
+            + ". Run sync_customers.py and copy_tax_setup.py first."
+        )
     for table in DROP_ORDER:
         if table in existing:
             op.drop_table(table)

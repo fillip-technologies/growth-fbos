@@ -8,6 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
+import pytest
 
 from database.base import Base
 import models  # noqa: F401
@@ -121,5 +122,32 @@ def test_drop_billing_migration_up_down_up(tmp_path):
         assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
         _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
         assert DROPPED_TABLES.isdisjoint(set(inspect(conn).get_table_names()))
+
+    engine.dispose()
+
+
+def test_refuses_to_drop_when_any_table_has_rows(tmp_path):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_nonempty.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(PREV_REV, rev), PREV_REV)
+
+        conn.exec_driver_sql(
+            "INSERT INTO org_tax_registrations "
+            "(id, organization_id, regime_code, registration_no, legal_name, registration_type, is_default, status, created_at, version) "
+            "VALUES ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002', "
+            "'IN-GST', '29AABCF9876L1Z5', 'Test Co', 'regular', 1, 'active', '2026-01-01T00:00:00', 1)"
+        )
+
+        with pytest.raises(RuntimeError, match=r"org_tax_registrations=1"):
+            _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
+
+        # Every table must still exist because the guard ran before the first DROP.
+        assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
+        assert KEPT_TABLES.issubset(set(inspect(conn).get_table_names()))
 
     engine.dispose()
