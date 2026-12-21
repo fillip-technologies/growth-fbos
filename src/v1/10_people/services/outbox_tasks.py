@@ -252,6 +252,11 @@ async def _deliver_row(
         return None
     if resp.status_code == 429 or resp.status_code >= 500 or resp.status_code == 404:
         return f"HTTP {resp.status_code}: {resp.text[:300]}"
+    err = f"HTTP {resp.status_code}: {resp.text[:300]}"
+    if row.event_type == PAYROLL_DISBURSED_EVENT:
+        # Keep refused payroll postings unpublished and visible so operators can fix closed periods or balances (R4.1).
+        logger.warning("People payroll outbox event %s refused (%s): %s", row.id, resp.status_code, resp.text[:300])
+        return err
     logger.warning("People outbox event %s permanently refused (%s): %s", row.id, resp.status_code, resp.text[:300])
     return None
 
@@ -297,10 +302,17 @@ async def relay_pending(
                 )
                 sent += 1
             else:
+                # Retry refused 4xx payroll postings slowly (1h) while keeping them visible as unpublished.
+                is_payroll_refusal = (
+                    row.event_type == PAYROLL_DISBURSED_EVENT
+                    and err.startswith("HTTP 4")
+                    and not err.startswith(("HTTP 404", "HTTP 429"))
+                )
+                delay = timedelta(hours=1) if is_payroll_refusal else _retry_delay(attempts)
                 await session.execute(
                     update(Outbox)
                     .where(Outbox.id == row.id)
-                    .values(attempts=attempts, last_error=err, next_attempt_at=now + _retry_delay(attempts))
+                    .values(attempts=attempts, last_error=err, next_attempt_at=now + delay)
                 )
                 deferred += 1
             await session.commit()

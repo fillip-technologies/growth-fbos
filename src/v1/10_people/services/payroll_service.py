@@ -360,12 +360,26 @@ async def calculate_payroll_run(
         post_allowance_pay = sum((Decimal(line["amount"]) for line in post_lines), Decimal("0.0"))
 
         # PF follows the basic actually earned; professional tax and TDS are monthly amounts.
+        # Quantize gross before capping so withheld deductions always equal gross_earned - net_payable.
+        gross_earned = (
+            basic_earned + allowances_earned + overtime_pay + reimbursements_pay + bonus_pay + post_allowance_pay
+        ).quantize(Decimal("0.01"))
         pf_amt = (struct.pf_deduction * prorate_ratio).quantize(Decimal("0.01"))
         pt_amt = Decimal(struct.pt_deduction).quantize(Decimal("0.01"))
         tds_amt = Decimal(struct.tds_tax).quantize(Decimal("0.01"))
-        worker_deductions = pf_amt + pt_amt + tds_amt
-        gross_earned = basic_earned + allowances_earned + overtime_pay + reimbursements_pay + bonus_pay + post_allowance_pay
-        net_payable = max(gross_earned - worker_deductions, Decimal("0.0"))
+        excess = (pf_amt + pt_amt + tds_amt) - gross_earned
+        if excess > Decimal("0.00"):
+            # Reduce TDS first, then PT, then PF so payroll postings always stay balanced (R4.1).
+            cut_tds = min(tds_amt, excess)
+            tds_amt -= cut_tds
+            excess -= cut_tds
+            cut_pt = min(pt_amt, excess)
+            pt_amt -= cut_pt
+            excess -= cut_pt
+            cut_pf = min(pf_amt, excess)
+            pf_amt -= cut_pf
+        worker_deductions = (pf_amt + pt_amt + tds_amt).quantize(Decimal("0.01"))
+        net_payable = (gross_earned - worker_deductions).quantize(Decimal("0.01"))
 
         payslip = Payslip(
             organization_id=organization_id,
@@ -382,12 +396,12 @@ async def calculate_payroll_run(
             bonus_pay=bonus_pay.quantize(Decimal("0.01")),
             post_allowance_pay=post_allowance_pay.quantize(Decimal("0.01")),
             post_allowance_lines=post_lines or None,
-            gross_earned=gross_earned.quantize(Decimal("0.01")),
+            gross_earned=gross_earned,
             pf_amount=pf_amt,
             pt_amount=pt_amt,
             tds_amount=tds_amt,
-            total_deductions=worker_deductions.quantize(Decimal("0.01")),
-            net_payable=net_payable.quantize(Decimal("0.01")),
+            total_deductions=worker_deductions,
+            net_payable=net_payable,
             currency=struct.currency,
             status="generated",
         )
@@ -409,6 +423,43 @@ async def calculate_payroll_run(
 
 
 
+async def _attach_posting_status(
+    session: AsyncSession, organization_id: uuid.UUID, runs: list[PayrollRun]
+) -> None:
+    if not runs:
+        return
+    run_ids = [r.id for r in runs]
+    rows = (
+        await session.execute(
+            select(Outbox)
+            .where(
+                Outbox.organization_id == organization_id,
+                Outbox.aggregate_type == "payroll_run",
+                Outbox.event_type == "PayrollDisbursed",
+                Outbox.aggregate_id.in_(run_ids),
+            )
+            .order_by(Outbox.created_at.desc())
+        )
+    ).scalars().all()
+    latest: dict[uuid.UUID, Outbox] = {}
+    for row in rows:
+        latest.setdefault(row.aggregate_id, row)
+    for run in runs:
+        outbox = latest.get(run.id)
+        if outbox is None:
+            run.posting_status = None
+            run.posting_error = None
+        elif outbox.published_at is not None:
+            run.posting_status = "posted"
+            run.posting_error = None
+        elif outbox.last_error:
+            run.posting_status = "failed"
+            run.posting_error = outbox.last_error
+        else:
+            run.posting_status = "pending"
+            run.posting_error = None
+
+
 async def get_payroll_run(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -425,6 +476,7 @@ async def get_payroll_run(
     run = result.scalar_one_or_none()
     if not run:
         raise WorkerNotFoundError("Payroll run not found")
+    await _attach_posting_status(session, organization_id, [run])
     return run
 
 
@@ -437,7 +489,9 @@ async def list_payroll_runs(
         .where(PayrollRun.organization_id == organization_id)
         .order_by(desc(PayrollRun.year), desc(PayrollRun.month))
     )
-    return list(result.scalars().all())
+    runs = list(result.scalars().all())
+    await _attach_posting_status(session, organization_id, runs)
+    return runs
 
 
 async def disburse_payroll_run(
@@ -513,4 +567,5 @@ async def disburse_payroll_run(
 
     await session.flush()
     await session.refresh(run)
+    await _attach_posting_status(session, organization_id, [run])
     return run
