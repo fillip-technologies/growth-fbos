@@ -263,6 +263,16 @@ class BankRuleNotFoundError(NotFoundError):
         super().__init__("BANK_RULE_NOT_FOUND", "Banking rule")
 
 
+class ReconciliationNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("RECONCILIATION_NOT_FOUND", "Reconciliation")
+
+
+class ReconciliationStateError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("RECONCILIATION_STATE", message)
+
+
 # --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
 
 

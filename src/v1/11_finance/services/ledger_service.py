@@ -159,11 +159,14 @@ async def create_manual_entry(
 async def reverse_by_hand(
     session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, entry_id: uuid.UUID, memo: Optional[str]
 ) -> JournalEntryResponse:
+    from services import bank_transactions
+
     entry = await get_entry(session, organization_id, entry_id)
     if entry.source_service != ledger_postings.SERVICE or entry.source_type not in HAND_REVERSIBLE:
         raise EntryNotReversibleError(
             "This entry follows the record that made it; change or delete that record instead"
         )
+    await bank_transactions.ensure_record_not_reconciled(session, organization_id, "journal_entry", entry.id)
     reversal = await reverse_entry(session, entry, created_by=user_id, memo=memo)
     await session.commit()
     return await entry_response(session, reversal)

@@ -24,11 +24,15 @@ from schemas.finance import (
     InvestmentUpdate,
     LedgerEntryRef,
 )
-from services import chart_of_accounts, ledger_postings, settings_service
+from services import bank_transactions, chart_of_accounts, ledger_postings, settings_service
 from services.pagination import paginate
 
 INVESTMENT_REQUIRED = ("name", "investment_type", "principal", "currency", "start_date", "status")
 INCOME_REQUIRED = ("income_type", "amount", "tax_deducted", "currency", "received_on")
+INVESTMENT_RECONCILED_FIELDS = (
+    "principal", "start_date", "maturity_date", "current_value", "current_value_on", "paid_from_account_id", "status", "currency",
+)
+INCOME_RECONCILED_FIELDS = ("amount", "tax_deducted", "received_on", "received_in_account_id", "currency")
 
 
 def _check_dates(investment: Investment) -> None:
@@ -116,6 +120,8 @@ async def update_investment(
     investment = await get_investment(session, organization_id, investment_id)
     changes = body.model_dump(exclude_unset=True)
     _require(changes, INVESTMENT_REQUIRED)
+    if any(field in changes and changes[field] != getattr(investment, field) for field in INVESTMENT_RECONCILED_FIELDS):
+        await bank_transactions.ensure_record_not_reconciled(session, organization_id, "investment", investment.id)
     for field, value in changes.items():
         setattr(investment, field, value)
     _check_dates(investment)
@@ -128,6 +134,7 @@ async def update_investment(
 
 async def delete_investment(session: AsyncSession, organization_id: uuid.UUID, investment_id: uuid.UUID) -> None:
     investment = await get_investment(session, organization_id, investment_id)
+    await bank_transactions.ensure_record_not_reconciled(session, organization_id, "investment", investment.id)
     has_income = await session.scalar(select(IncomeEntry.id).where(IncomeEntry.investment_id == investment.id).limit(1))
     if has_income:
         raise InvestmentHasIncomeError()
@@ -220,6 +227,8 @@ async def update_income(
     entry = await get_income(session, organization_id, entry_id)
     changes = body.model_dump(exclude_unset=True)
     _require(changes, INCOME_REQUIRED)
+    if any(field in changes and changes[field] != getattr(entry, field) for field in INCOME_RECONCILED_FIELDS):
+        await bank_transactions.ensure_record_not_reconciled(session, organization_id, "income", entry.id)
     for field, value in changes.items():
         setattr(entry, field, value)
     await _check_income(session, entry)
@@ -231,6 +240,7 @@ async def update_income(
 
 async def delete_income(session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID) -> None:
     entry = await get_income(session, organization_id, entry_id)
+    await bank_transactions.ensure_record_not_reconciled(session, organization_id, "income", entry.id)
     await ledger_postings.remove(session, organization_id, ledger_postings.INCOME, entry.id)
     await session.delete(entry)
     await session.commit()

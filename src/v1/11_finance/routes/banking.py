@@ -16,6 +16,7 @@ from schemas.banking import (
     BankImportRowResponse,
     BankImportRowsBatch,
     BankImportRun,
+    BankMatchRecordType,
     BankMatchSuggestionsResponse,
     BankRuleApplyRequest,
     BankRuleApplyResponse,
@@ -38,16 +39,22 @@ from schemas.banking import (
     MoneyTransferCreate,
     MoneyTransferResponse,
     MoneyTransferUpdate,
+    ReconciliationCreate,
+    ReconciliationList,
+    ReconciliationResponse,
+    ReconciliationUndo,
+    RecordMatchesResponse,
     StatementImportFormat,
 )
 from schemas.common import PageResponse
-from services import bank_import, bank_matching, bank_rules, bank_transactions, money_accounts, money_transfers
+from services import bank_import, bank_matching, bank_rules, bank_transactions, money_accounts, money_transfers, reconciliations
 from services.expense_service import ExpenseApprovals
 
 router = APIRouter(prefix="/banking", tags=["banking"])
 
 CAN_READ = Depends(require_permission(permissions.BANK_READ))
 CAN_WRITE = Depends(require_permission(permissions.BANK_WRITE))
+CAN_RECONCILE = Depends(require_permission(permissions.BANK_RECONCILE))
 CAN_PAYMENT_WRITE = Depends(require_permission(permissions.PAYMENT_WRITE))
 CAN_EXPENSE_WRITE = Depends(require_permission(permissions.EXPENSE_WRITE))
 CAN_INVESTMENT_WRITE = Depends(require_permission(permissions.INVESTMENT_WRITE))
@@ -518,3 +525,91 @@ async def delete_rule(
 ) -> Response:
     await bank_rules.delete_rule(session, org_id, rule_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- matches lookup
+
+
+@router.get("/matches", response_model=RecordMatchesResponse, dependencies=[CAN_READ])
+async def list_record_matches(
+    session: DatabaseSession,
+    org_id: OrgId,
+    record_type: BankMatchRecordType = Query(...),
+    record_id: uuid.UUID = Query(...),
+) -> RecordMatchesResponse:
+    return RecordMatchesResponse(
+        data=await bank_transactions.matches_for_record(session, org_id, record_type, record_id)
+    )
+
+
+# --------------------------------------------------------------------------- reconciliations
+
+
+@router.get(
+    "/accounts/{account_id}/reconciliations",
+    response_model=ReconciliationList,
+    dependencies=[CAN_READ],
+)
+async def list_account_reconciliations(
+    account_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> ReconciliationList:
+    return ReconciliationList(data=await reconciliations.list_reconciliations(session, org_id, account_id))
+
+
+@router.post(
+    "/accounts/{account_id}/reconciliations",
+    response_model=ReconciliationResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_RECONCILE],
+)
+async def start_reconciliation(
+    account_id: uuid.UUID,
+    body: ReconciliationCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> ReconciliationResponse:
+    return await reconciliations.start_reconciliation(session, org_id, account_id, body)
+
+
+@router.get(
+    "/reconciliations/{reconciliation_id}",
+    response_model=ReconciliationResponse,
+    dependencies=[CAN_READ],
+)
+async def get_reconciliation(
+    reconciliation_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> ReconciliationResponse:
+    return await reconciliations.read_reconciliation(session, org_id, reconciliation_id)
+
+
+@router.post(
+    "/reconciliations/{reconciliation_id}/finish",
+    response_model=ReconciliationResponse,
+    dependencies=[CAN_RECONCILE],
+)
+async def finish_reconciliation(
+    reconciliation_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> ReconciliationResponse:
+    return await reconciliations.finish_reconciliation(session, org_id, user_id, reconciliation_id)
+
+
+@router.post(
+    "/reconciliations/{reconciliation_id}/undo",
+    response_model=ReconciliationResponse,
+    dependencies=[CAN_RECONCILE],
+)
+async def undo_reconciliation(
+    reconciliation_id: uuid.UUID,
+    body: ReconciliationUndo,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> ReconciliationResponse:
+    return await reconciliations.undo_reconciliation(session, org_id, user_id, reconciliation_id, body.reason)

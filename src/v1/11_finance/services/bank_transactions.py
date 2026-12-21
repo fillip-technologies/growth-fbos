@@ -34,6 +34,7 @@ from schemas.banking import (
     BankTransactionMatchResponse,
     BankTransactionResponse,
     BankTransactionSplitResponse,
+    RecordStatementMatch,
 )
 from schemas.common import PageMeta
 from schemas.finance import LedgerEntryRef
@@ -69,6 +70,59 @@ def ensure_not_reconciled(txn: BankTransaction) -> None:
 def ensure_not_matched(txn: BankTransaction) -> None:
     if txn.status in ("matched", "transfer"):
         raise LineAlreadyMatchedError("Unmatch this line first")
+
+
+async def ensure_record_not_reconciled(
+    session: AsyncSession, organization_id: uuid.UUID, record_type: str, record_id: uuid.UUID
+) -> None:
+    """P3-j: refuse changing money fields or deleting a record matched to a reconciled line."""
+    hit = await session.scalar(
+        select(BankTransaction.id)
+        .join(BankTransactionMatch, BankTransactionMatch.bank_transaction_id == BankTransaction.id)
+        .where(
+            BankTransactionMatch.organization_id == organization_id,
+            BankTransactionMatch.record_type == record_type,
+            BankTransactionMatch.record_id == record_id,
+            BankTransaction.reconciliation_id.is_not(None),
+        )
+        .limit(1)
+    )
+    if hit is not None:
+        raise ReconciledLineError()
+
+
+async def matches_for_record(
+    session: AsyncSession, organization_id: uuid.UUID, record_type: str, record_id: uuid.UUID
+) -> list[RecordStatementMatch]:
+    rows = (
+        await session.execute(
+            select(BankTransactionMatch, BankTransaction, LedgerAccount.name)
+            .join(BankTransaction, BankTransaction.id == BankTransactionMatch.bank_transaction_id)
+            .join(MoneyAccount, MoneyAccount.id == BankTransaction.money_account_id)
+            .join(LedgerAccount, LedgerAccount.id == MoneyAccount.ledger_account_id)
+            .where(
+                BankTransactionMatch.organization_id == organization_id,
+                BankTransactionMatch.record_type == record_type,
+                BankTransactionMatch.record_id == record_id,
+            )
+            .order_by(BankTransaction.txn_date.desc())
+        )
+    ).all()
+    return [
+        RecordStatementMatch(
+            bank_transaction_id=txn.id,
+            money_account_id=txn.money_account_id,
+            money_account_name=account_name,
+            txn_date=txn.txn_date,
+            direction=txn.direction,
+            amount=txn.amount,
+            matched_amount=match.amount,
+            description=txn.description,
+            reconciled=txn.reconciliation_id is not None,
+            reconciliation_id=txn.reconciliation_id,
+        )
+        for match, txn, account_name in rows
+    ]
 
 
 async def build_responses(

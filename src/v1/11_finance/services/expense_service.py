@@ -26,7 +26,7 @@ import permissions
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate, LedgerEntryRef
-from services import categories, chart_of_accounts, ledger_postings, settings_service
+from services import bank_transactions, categories, chart_of_accounts, ledger_postings, settings_service
 from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate
@@ -34,6 +34,8 @@ from services.pagination import paginate
 PENDING, APPROVED, REJECTED = "pending_approval", "approved", "rejected"
 # Changing any of these on an approved expense means what was approved no longer stands.
 APPROVED_FIELDS = ("amount", "tax_amount", "category_id", "expense_date")
+# Money fields locked while the expense is matched to a finished reconciliation (P3-j).
+RECONCILED_LOCKED_FIELDS = ("amount", "tax_amount", "expense_date", "paid_on", "paid_from_account_id", "payment_status", "currency")
 REQUIRED_FIELDS = ("category_id", "description", "expense_date", "amount", "tax_amount", "currency", "payment_status")
 
 
@@ -193,6 +195,8 @@ async def update_expense(
     for field in REQUIRED_FIELDS:
         if field in changes and changes[field] is None:
             raise ValidationFailedError(field, "cannot be empty")
+    if any(field in changes and changes[field] != getattr(expense, field) for field in RECONCILED_LOCKED_FIELDS):
+        await bank_transactions.ensure_record_not_reconciled(session, organization_id, "expense", expense.id)
     if "category_id" in changes and changes["category_id"] != expense.category_id:
         await categories.usable_category(session, organization_id, changes["category_id"])
 
@@ -273,6 +277,7 @@ async def _decide_in_control(session: AsyncSession, approvals: ExpenseApprovals,
 async def delete_expense(session: AsyncSession, approvals: ExpenseApprovals, expense_id: uuid.UUID) -> None:
     """A waiting expense takes its control request back first, so it leaves nobody's inbox empty-handed."""
     expense = await get_expense(session, approvals.actor.organization_id, expense_id)
+    await bank_transactions.ensure_record_not_reconciled(session, approvals.actor.organization_id, "expense", expense.id)
     await ledger_postings.remove(
         session, expense.organization_id, ledger_postings.EXPENSE, expense.id, created_by=approvals.actor.user_id
     )

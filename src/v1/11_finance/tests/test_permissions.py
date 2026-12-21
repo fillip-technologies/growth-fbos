@@ -112,6 +112,12 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/banking/rules/{SOME_ID}", permissions.BANK_READ),
         ("patch", f"/banking/rules/{SOME_ID}", permissions.BANK_WRITE),
         ("delete", f"/banking/rules/{SOME_ID}", permissions.BANK_WRITE),
+        ("get", f"/banking/matches?record_type=payment&record_id={SOME_ID}", permissions.BANK_READ),
+        ("get", f"/banking/accounts/{SOME_ID}/reconciliations", permissions.BANK_READ),
+        ("post", f"/banking/accounts/{SOME_ID}/reconciliations", permissions.BANK_RECONCILE),
+        ("get", f"/banking/reconciliations/{SOME_ID}", permissions.BANK_READ),
+        ("post", f"/banking/reconciliations/{SOME_ID}/finish", permissions.BANK_RECONCILE),
+        ("post", f"/banking/reconciliations/{SOME_ID}/undo", permissions.BANK_RECONCILE),
         # Billing (moved from the CRM with its revenue.* codes).
         ("get", "/invoices", permissions.INVOICE_READ),
         ("post", "/invoices", permissions.INVOICE_WRITE),

@@ -452,3 +452,88 @@ class BankRuleApplyResponse(BaseModel):
     suggested: int = 0
     categorized: int = 0
     skipped: list[BankRuleSkipped] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- matches lookup
+
+
+class RecordStatementMatch(BaseModel):
+    bank_transaction_id: uuid.UUID
+    money_account_id: uuid.UUID
+    money_account_name: Optional[str] = None
+    txn_date: date
+    direction: str
+    amount: MoneyOut
+    matched_amount: MoneyOut
+    description: str
+    reconciled: bool = False
+    reconciliation_id: Optional[uuid.UUID] = None
+
+
+class RecordMatchesResponse(BaseModel):
+    data: list[RecordStatementMatch]
+
+
+# --------------------------------------------------------------------------- reconciliations
+
+
+class ReconciliationCreate(BaseModel):
+    statement_date: date
+    statement_balance: MoneyIn
+
+
+class ReconciliationUndo(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class ReconciliationBankOnlyItem(BaseModel):
+    bank_transaction_id: uuid.UUID
+    txn_date: date
+    direction: str
+    amount: MoneyOut
+    description: str
+    reference: Optional[str] = None
+    status: str
+    reason: str
+
+
+class ReconciliationBooksOnlyItem(BaseModel):
+    entry_id: uuid.UUID
+    entry_no: str
+    entry_date: date
+    source_type: str
+    source_id: Optional[uuid.UUID] = None
+    memo: Optional[str] = None
+    debit: MoneyOut
+    credit: MoneyOut
+    amount: MoneyOut = Field(description="Signed effect on the account balance in its normal direction")
+
+
+class ReconciliationSummary(BaseModel):
+    id: uuid.UUID
+    money_account_id: uuid.UUID
+    money_account_name: Optional[str] = None
+    statement_date: date
+    statement_balance: MoneyOut
+    books_balance: MoneyOut
+    uncleared_total: MoneyOut
+    status: str
+    finished_by: Optional[uuid.UUID] = None
+    finished_at: Optional[datetime] = None
+    undone_by: Optional[uuid.UUID] = None
+    undone_at: Optional[datetime] = None
+    undo_reason: Optional[str] = None
+    created_at: datetime
+
+
+class ReconciliationResponse(ReconciliationSummary):
+    bank_only: list[ReconciliationBankOnlyItem] = Field(default_factory=list)
+    books_only: list[ReconciliationBooksOnlyItem] = Field(default_factory=list)
+    adjusted_books_balance: MoneyOut = Decimal("0")
+    difference: MoneyOut = Decimal("0")
+    can_finish: bool = False
+    is_latest_finished: bool = False
+
+
+class ReconciliationList(BaseModel):
+    data: list[ReconciliationSummary]
