@@ -1,5 +1,6 @@
 from database.base import Base
 from models.accounting import AccountingExport
+from models.bill import Bill, BillCounter, BillLine
 from models.banking import (
     BankImport,
     BankImportRow,
@@ -37,6 +38,9 @@ __all__ = [
     "BankTransactionMatch",
     "BankTransactionSplit",
     "Base",
+    "Bill",
+    "BillCounter",
+    "BillLine",
     "ClientTaxProfile",
     "CollectionCase",
     "CollectionCaseInvoice",

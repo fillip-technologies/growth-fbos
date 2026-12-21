@@ -307,6 +307,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Finance: payables (Money plan phase 4).
     ("finance.vendor.read", "finance", "View vendors, their tax details, balances owed and advances"),
     ("finance.vendor.write", "finance", "Add, edit and deactivate vendors"),
+    ("finance.bill.read", "finance", "View vendor bills, their taxes, TDS, approval status and aging"),
+    ("finance.bill.write", "finance", "Create, edit, submit and void vendor bills"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -428,6 +430,7 @@ SENSITIVE_READ_CODES = {
     "finance.bank.read",
     # Finance: payables.
     "finance.vendor.read",
+    "finance.bill.read",
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",

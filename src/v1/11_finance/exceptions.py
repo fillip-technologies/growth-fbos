@@ -536,3 +536,39 @@ class VendorHasBillsError(ConflictError):
             "VENDOR_HAS_BILLS",
             "This vendor has bills recorded against it and cannot be deleted; mark it inactive instead",
         )
+
+
+class BillNotFoundError(NotFoundError):
+    def __init__(self, bill_id: Optional[str] = None) -> None:
+        msg = f"Bill '{bill_id}' not found" if bill_id else "Bill not found"
+        super().__init__("BILL_NOT_FOUND", msg)
+
+
+class DuplicateVendorInvoiceNoError(ConflictError):
+    def __init__(self, invoice_no: str) -> None:
+        super().__init__(
+            "DUPLICATE_VENDOR_INVOICE_NO",
+            f"A bill with vendor invoice number '{invoice_no}' already exists for this vendor",
+        )
+
+
+class BillStateError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("BILL_STATE", message)
+
+
+class BillHasAllocationsError(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "BILL_HAS_ALLOCATIONS",
+            "This bill has payments or vendor credits applied; reverse or remove them before voiding",
+        )
+
+
+class BillSelfApprovalError(FinanceServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "SELF_APPROVAL_NOT_ALLOWED",
+            "Someone else must approve a bill you recorded",
+        )

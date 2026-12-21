@@ -39,6 +39,8 @@ BANK_RECONCILE = "finance.bank.reconcile"
 # Payables (Money plan phase 4): vendors, bills, vendor payments, advances, credits and statutory payments.
 VENDOR_READ = "finance.vendor.read"
 VENDOR_WRITE = "finance.vendor.write"
+BILL_READ = "finance.bill.read"
+BILL_WRITE = "finance.bill.write"
 
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
@@ -94,4 +96,6 @@ ALL = frozenset([
     BANK_RECONCILE,
     VENDOR_READ,
     VENDOR_WRITE,
+    BILL_READ,
+    BILL_WRITE,
 ]) | BILLING
