@@ -374,3 +374,81 @@ class MoneyTransferResponse(BaseModel):
     version: int
     created_at: datetime
     ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- rules
+
+
+class BankRuleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    money_account_id: Optional[uuid.UUID] = None
+    direction: Optional[BankTxnDirection] = None
+    text_contains: str = Field(..., min_length=1, max_length=120)
+    amount_min: Optional[MoneyIn] = Field(None, ge=0)
+    amount_max: Optional[MoneyIn] = Field(None, ge=0)
+    priority: int = Field(100, ge=0, le=10000)
+    ledger_account_id: uuid.UUID
+    party_type: Optional[BankPartyType] = None
+    party_id: Optional[uuid.UUID] = None
+    memo: Optional[str] = Field(None, max_length=500)
+    apply_automatically: bool = False
+    is_active: bool = True
+
+
+class BankRuleUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=120)
+    money_account_id: Optional[uuid.UUID] = None
+    direction: Optional[BankTxnDirection] = None
+    text_contains: Optional[str] = Field(None, min_length=1, max_length=120)
+    amount_min: Optional[MoneyIn] = Field(None, ge=0)
+    amount_max: Optional[MoneyIn] = Field(None, ge=0)
+    priority: Optional[int] = Field(None, ge=0, le=10000)
+    ledger_account_id: Optional[uuid.UUID] = None
+    party_type: Optional[BankPartyType] = None
+    party_id: Optional[uuid.UUID] = None
+    memo: Optional[str] = Field(None, max_length=500)
+    apply_automatically: Optional[bool] = None
+    is_active: Optional[bool] = None
+
+
+class BankRuleResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    money_account_id: Optional[uuid.UUID] = None
+    direction: Optional[str] = None
+    text_contains: str
+    amount_min: Optional[MoneyOut] = None
+    amount_max: Optional[MoneyOut] = None
+    priority: int
+    ledger_account_id: uuid.UUID
+    ledger_account_code: Optional[str] = None
+    ledger_account_name: Optional[str] = None
+    party_type: Optional[str] = None
+    party_id: Optional[uuid.UUID] = None
+    memo: Optional[str] = None
+    apply_automatically: bool
+    is_active: bool
+    times_used: int
+    created_at: datetime
+
+
+class BankRuleList(BaseModel):
+    data: list[BankRuleResponse]
+
+
+class BankRuleApplyRequest(BaseModel):
+    account_id: Optional[uuid.UUID] = None
+
+
+class BankRuleSkipped(BaseModel):
+    rule_id: uuid.UUID
+    rule_name: str
+    transaction_id: Optional[uuid.UUID] = None
+    reason: str
+
+
+class BankRuleApplyResponse(BaseModel):
+    matched: int = 0
+    suggested: int = 0
+    categorized: int = 0
+    skipped: list[BankRuleSkipped] = Field(default_factory=list)

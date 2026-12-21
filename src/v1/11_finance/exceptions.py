@@ -258,6 +258,11 @@ class MoneyTransferNotFoundError(NotFoundError):
         super().__init__("MONEY_TRANSFER_NOT_FOUND", "Transfer")
 
 
+class BankRuleNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("BANK_RULE_NOT_FOUND", "Banking rule")
+
+
 # --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
 
 

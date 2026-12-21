@@ -726,6 +726,7 @@ async def run_import(
     import_id: uuid.UUID,
     *,
     skip_errors: bool,
+    user_id: Optional[uuid.UUID] = None,
 ) -> BankImportResponse:
     job = await get_import(session, organization_id, import_id)
     if job.status == "imported":
@@ -751,11 +752,14 @@ async def run_import(
     seq_by_row_id = {row.id: seq for seq, row in enumerate(ordered_valid)}
 
     to_insert = [row for row in ordered_valid if row.duplicate_of_id is None]
+    inserted_ids: list[uuid.UUID] = []
     for row in to_insert:
         parsed = row.parsed
+        txn_id = uuid.uuid4()
+        inserted_ids.append(txn_id)
         session.add(
             BankTransaction(
-                id=uuid.uuid4(),
+                id=txn_id,
                 organization_id=organization_id,
                 money_account_id=job.money_account_id,
                 txn_date=date.fromisoformat(parsed["txn_date"]),
@@ -776,6 +780,18 @@ async def run_import(
     job.status = "imported"
     job.imported_at = utcnow()
     try:
+        await session.flush()
+        if inserted_ids:
+            from services import bank_rules
+
+            await bank_rules.apply_rules(
+                session,
+                organization_id,
+                account_id=job.money_account_id,
+                txn_ids=inserted_ids,
+                user_id=user_id,
+                commit=False,
+            )
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()

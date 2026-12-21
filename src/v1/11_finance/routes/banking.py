@@ -17,6 +17,12 @@ from schemas.banking import (
     BankImportRowsBatch,
     BankImportRun,
     BankMatchSuggestionsResponse,
+    BankRuleApplyRequest,
+    BankRuleApplyResponse,
+    BankRuleCreate,
+    BankRuleList,
+    BankRuleResponse,
+    BankRuleUpdate,
     BankTransactionCategorize,
     BankTransactionExclude,
     BankTransactionExpenseCreate,
@@ -35,7 +41,7 @@ from schemas.banking import (
     StatementImportFormat,
 )
 from schemas.common import PageResponse
-from services import bank_import, bank_matching, bank_transactions, money_accounts, money_transfers
+from services import bank_import, bank_matching, bank_rules, bank_transactions, money_accounts, money_transfers
 from services.expense_service import ExpenseApprovals
 
 router = APIRouter(prefix="/banking", tags=["banking"])
@@ -154,8 +160,9 @@ async def run_statement_import(
     body: BankImportRun,
     session: DatabaseSession,
     org_id: OrgId,
+    user_id: UserId,
 ) -> BankImportResponse:
-    return await bank_import.run_import(session, org_id, import_id, skip_errors=body.skip_errors)
+    return await bank_import.run_import(session, org_id, import_id, skip_errors=body.skip_errors, user_id=user_id)
 
 
 # --------------------------------------------------------------------------- transactions
@@ -449,4 +456,65 @@ async def delete_transfer(
     user_id: UserId,
 ) -> Response:
     await money_transfers.delete_transfer(session, org_id, user_id, transfer_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- rules
+
+
+@router.get("/rules", response_model=BankRuleList, dependencies=[CAN_READ])
+async def list_rules(
+    session: DatabaseSession,
+    org_id: OrgId,
+    account_id: Optional[uuid.UUID] = None,
+    active_only: bool = False,
+) -> BankRuleList:
+    return BankRuleList(data=await bank_rules.list_rules(session, org_id, account_id=account_id, active_only=active_only))
+
+
+@router.post("/rules", response_model=BankRuleResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
+async def create_rule(
+    body: BankRuleCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> BankRuleResponse:
+    return await bank_rules.create_rule(session, org_id, body)
+
+
+@router.post("/rules/apply", response_model=BankRuleApplyResponse, dependencies=[CAN_WRITE])
+async def apply_rules(
+    body: BankRuleApplyRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> BankRuleApplyResponse:
+    return await bank_rules.apply_rules(session, org_id, account_id=body.account_id, user_id=user_id)
+
+
+@router.get("/rules/{rule_id}", response_model=BankRuleResponse, dependencies=[CAN_READ])
+async def get_rule(
+    rule_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> BankRuleResponse:
+    return await bank_rules.read_rule(session, org_id, rule_id)
+
+
+@router.patch("/rules/{rule_id}", response_model=BankRuleResponse, dependencies=[CAN_WRITE])
+async def update_rule(
+    rule_id: uuid.UUID,
+    body: BankRuleUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> BankRuleResponse:
+    return await bank_rules.update_rule(session, org_id, rule_id, body)
+
+
+@router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])
+async def delete_rule(
+    rule_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> Response:
+    await bank_rules.delete_rule(session, org_id, rule_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
