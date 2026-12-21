@@ -360,7 +360,10 @@ async def calculate_payroll_run(
         post_allowance_pay = sum((Decimal(line["amount"]) for line in post_lines), Decimal("0.0"))
 
         # PF follows the basic actually earned; professional tax and TDS are monthly amounts.
-        worker_deductions = struct.pf_deduction * prorate_ratio + struct.pt_deduction + struct.tds_tax
+        pf_amt = (struct.pf_deduction * prorate_ratio).quantize(Decimal("0.01"))
+        pt_amt = Decimal(struct.pt_deduction).quantize(Decimal("0.01"))
+        tds_amt = Decimal(struct.tds_tax).quantize(Decimal("0.01"))
+        worker_deductions = pf_amt + pt_amt + tds_amt
         gross_earned = basic_earned + allowances_earned + overtime_pay + reimbursements_pay + bonus_pay + post_allowance_pay
         net_payable = max(gross_earned - worker_deductions, Decimal("0.0"))
 
@@ -380,6 +383,9 @@ async def calculate_payroll_run(
             post_allowance_pay=post_allowance_pay.quantize(Decimal("0.01")),
             post_allowance_lines=post_lines or None,
             gross_earned=gross_earned.quantize(Decimal("0.01")),
+            pf_amount=pf_amt,
+            pt_amount=pt_amt,
+            tds_amount=tds_amt,
             total_deductions=worker_deductions.quantize(Decimal("0.01")),
             net_payable=net_payable.quantize(Decimal("0.01")),
             currency=struct.currency,
@@ -453,8 +459,12 @@ async def disburse_payroll_run(
             ReimbursementClaim.settled_in_payroll_run_id == run.id,
         )
     )
+    reimbursements_by_category: dict[str, Decimal] = {}
     for claim in claims.scalars().all():
         claim.status = "settled"
+        reimbursements_by_category[claim.category] = (
+            reimbursements_by_category.get(claim.category, Decimal("0.00")) + Decimal(claim.amount)
+        )
     paid_workers = [slip.worker_id for slip in run.payslips]
     if paid_workers:
         bonuses = await session.execute(
@@ -468,7 +478,12 @@ async def disburse_payroll_run(
         for bonus in bonuses.scalars().all():
             bonus.status = "paid"
 
-    # Queue Outbox event
+    total_pf = sum((Decimal(slip.pf_amount or 0) for slip in run.payslips), Decimal("0.00")).quantize(Decimal("0.01"))
+    total_pt = sum((Decimal(slip.pt_amount or 0) for slip in run.payslips), Decimal("0.00")).quantize(Decimal("0.01"))
+    total_tds = sum((Decimal(slip.tds_amount or 0) for slip in run.payslips), Decimal("0.00")).quantize(Decimal("0.01"))
+    total_bonus = sum((Decimal(slip.bonus_pay or 0) for slip in run.payslips), Decimal("0.00")).quantize(Decimal("0.01"))
+
+    # Queue Outbox event (relayed to Money /internal/payroll-postings)
     session.add(
         Outbox(
             organization_id=organization_id,
@@ -476,10 +491,21 @@ async def disburse_payroll_run(
             aggregate_id=run.id,
             event_type="PayrollDisbursed",
             payload={
+                "run_id": str(run.id),
+                "organization_id": str(organization_id),
                 "payroll_code": run.payroll_code,
                 "year": run.year,
                 "month": run.month,
-                "total_net": str(run.total_net),
+                "disbursed_date": date.today().isoformat(),
+                "total_gross": str(Decimal(run.total_gross or 0).quantize(Decimal("0.01"))),
+                "reimbursements_by_category": {
+                    cat: str(amt.quantize(Decimal("0.01"))) for cat, amt in sorted(reimbursements_by_category.items())
+                },
+                "total_bonus": str(total_bonus),
+                "total_pf": str(total_pf),
+                "total_pt": str(total_pt),
+                "total_tds": str(total_tds),
+                "total_net": str(Decimal(run.total_net or 0).quantize(Decimal("0.01"))),
                 "workers_count": run.total_workers,
             },
         )

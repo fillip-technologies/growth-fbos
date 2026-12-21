@@ -97,6 +97,9 @@ class Payslip(Base):
     post_allowance_pay = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
     post_allowance_lines = Column(JSON, nullable=True)  # [{title, post_type, days, amount}]
     gross_earned = Column(Numeric(14, 2), nullable=False)
+    pf_amount = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    pt_amount = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    tds_amount = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
     total_deductions = Column(Numeric(14, 2), nullable=False, default=0.0)
     net_payable = Column(Numeric(14, 2), nullable=False)
     currency = Column(String(3), nullable=False, default="INR")

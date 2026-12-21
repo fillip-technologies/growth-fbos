@@ -42,6 +42,8 @@ class FinanceSettings(Base):
     default_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     # The bank or cash ledger account money is paid from / received into unless a record names one.
     default_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # Dedicated bank account for payroll disbursements; falls back to default_money_account_id (step 4.11).
+    payroll_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # --- Billing (moved from the CRM's billing settings, Money plan phase 2). Services ask
     # `finance/policies.py`, never these columns directly.
     # An invoice for a contract that has a billing schedule must come from one of its lines,

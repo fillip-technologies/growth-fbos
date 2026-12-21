@@ -25,6 +25,7 @@ async def read(session: AsyncSession, organization_id: uuid.UUID) -> SettingsRes
         bill_approval_threshold=row.bill_approval_threshold,
         default_currency=row.default_currency,
         default_money_account_id=row.default_money_account_id,
+        payroll_money_account_id=row.payroll_money_account_id,
     )
 
 
@@ -41,6 +42,13 @@ async def bill_approval_threshold(session: AsyncSession, organization_id: uuid.U
 async def default_money_account_id(session: AsyncSession, organization_id: uuid.UUID) -> Optional[uuid.UUID]:
     row = await load(session, organization_id)
     return row.default_money_account_id if row else None
+
+
+async def payroll_money_account_id(session: AsyncSession, organization_id: uuid.UUID) -> Optional[uuid.UUID]:
+    row = await load(session, organization_id)
+    if row is None:
+        return None
+    return row.payroll_money_account_id or row.default_money_account_id
 
 
 async def default_currency(session: AsyncSession, organization_id: uuid.UUID) -> str:
@@ -67,6 +75,11 @@ async def update(
         if account_id is not None:
             await chart_of_accounts.money_account(session, organization_id, account_id, "default_money_account_id")
         row.default_money_account_id = account_id
+    if "payroll_money_account_id" in changes:
+        account_id = changes["payroll_money_account_id"]
+        if account_id is not None:
+            await chart_of_accounts.money_account(session, organization_id, account_id, "payroll_money_account_id")
+        row.payroll_money_account_id = account_id
     row.updated_by = user_id
     await session.commit()
     return await read(session, organization_id)

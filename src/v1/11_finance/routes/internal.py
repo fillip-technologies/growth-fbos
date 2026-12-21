@@ -8,9 +8,9 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from dependencies import CurrentActor, DatabaseSession, get_delivery_client, get_identity_client, verify_internal_caller
 from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedError
 import permissions
-from schemas.finance import ReportRowsResponse, SubjectAccessResponse
+from schemas.finance import LedgerEntryRef, ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
-from services import expense_service, investment_service, ledger_service, subject_cleanup
+from services import expense_service, investment_service, ledger_service, payroll_postings, subject_cleanup
 from services.delivery_client import DeliveryClient
 from services.invoice_service import InvoiceService
 from services.identity_client import IdentityClient
@@ -164,3 +164,32 @@ async def create_posting(body: PostingCreate, session: DatabaseSession, response
 )
 async def create_posting_reversal(body: PostingReversalCreate, session: DatabaseSession) -> JournalEntryResponse:
     return await ledger_service.reverse_from_service(session, body)
+
+
+@router.post(
+    "/payroll-postings",
+    response_model=list[LedgerEntryRef],
+    summary="Post a disbursed payroll run to the ledger (internal, P4-g/h)",
+)
+async def post_payroll_run(
+    body: payroll_postings.PayrollPostingRequest,
+    session: DatabaseSession,
+    response: Response,
+) -> list[LedgerEntryRef]:
+    entries, created = await payroll_postings.post_payroll_run(session, body)
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    return [LedgerEntryRef.model_validate(e) for e in entries]
+
+
+@router.get(
+    "/payroll-postings/{run_id}",
+    response_model=list[LedgerEntryRef],
+    summary="Read journal entries posted for a payroll run (internal)",
+)
+async def get_payroll_postings(
+    run_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: Optional[uuid.UUID] = Query(None),
+) -> list[LedgerEntryRef]:
+    entries = await payroll_postings.get_payroll_postings(session, run_id, organization_id=organization_id)
+    return [LedgerEntryRef.model_validate(e) for e in entries]

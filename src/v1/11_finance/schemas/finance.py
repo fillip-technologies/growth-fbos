@@ -190,6 +190,7 @@ class SettingsResponse(BaseModel):
     bill_approval_threshold: Optional[MoneyOut] = None
     default_currency: str
     default_money_account_id: Optional[uuid.UUID] = None
+    payroll_money_account_id: Optional[uuid.UUID] = None
 
 
 class SettingsUpdate(BaseModel):
@@ -200,6 +201,9 @@ class SettingsUpdate(BaseModel):
     default_currency: Optional[Currency] = None
     default_money_account_id: Optional[uuid.UUID] = Field(
         None, description="Bank or cash account money is paid from and received into unless a record names one; null for 'Bank accounts'"
+    )
+    payroll_money_account_id: Optional[uuid.UUID] = Field(
+        None, description="Bank account payroll disbursements are paid from; falls back to default_money_account_id"
     )
 
 
