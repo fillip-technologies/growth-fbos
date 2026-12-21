@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.insert_ignore import insert_ignore
 from exceptions import (
-    LedgerAccountCodeTakenError, LedgerAccountNotFoundError, SystemAccountChangeError, ValidationFailedError,
+    LedgerAccountCodeTakenError, LedgerAccountNotFoundError, MoneyAccountInUseError, SystemAccountChangeError,
+    ValidationFailedError,
 )
+from models.finance import FinanceSettings
 from models.ledger import DEBIT_NORMAL_TYPES, JournalEntry, JournalLine, LedgerAccount
 
 _TEMPLATE_NAMESPACE = uuid.UUID("7a4d2c1e-5b3f-4e8a-9c6d-11f1a2b3c0a1")
@@ -274,6 +276,12 @@ async def update_account(session: AsyncSession, organization_id: uuid.UUID, acco
             raise SystemAccountChangeError(locked[0])
         if changes.get("is_active") is False:
             raise SystemAccountChangeError("is_active")
+    if changes.get("is_active") is False and account.is_active:
+        default_id = await session.scalar(
+            select(FinanceSettings.default_money_account_id).where(FinanceSettings.organization_id == organization_id)
+        )
+        if default_id is not None and account.id == default_id:
+            raise MoneyAccountInUseError("This is the default account for payments; choose another default first")
     if "code" in changes and changes["code"] != account.code:
         taken = await session.scalar(
             select(LedgerAccount.id).where(LedgerAccount.organization_id == organization_id, LedgerAccount.code == changes["code"])

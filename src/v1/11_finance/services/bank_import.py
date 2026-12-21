@@ -7,7 +7,7 @@ Indian number formatting (e.g. `1,23,456.00`, `(1,234.00)`, trailing `Dr`/`Cr`, 
 Statement lines carry no journal entry of their own; nothing posts on import.
 """
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
 import re
@@ -22,6 +22,7 @@ from exceptions import (
     BankImportHasErrorsError,
     BankImportNotFoundError,
     BankImportStateError,
+    MoneyAccountInUseError,
     ValidationFailedError,
 )
 from finance.money import ZERO
@@ -233,7 +234,8 @@ def _parse_row(
     txn_date = parse_date_value(raw_date, date_format)
     if txn_date is None:
         problems.append({"severity": "error", "field": "date", "issue": f"invalid date '{raw_date or ''}' (expected {date_format})"})
-    elif txn_date > today:
+    # Allow server UTC date + 1 day so statements downloaded early IST (before 05:30) pass.
+    elif txn_date > today + timedelta(days=1):
         problems.append({"severity": "error", "field": "date", "issue": "date cannot be in the future"})
 
     value_date: Optional[date] = None
@@ -369,6 +371,18 @@ def _detect_balance_order(valid_rows: list[BankImportRow]) -> str:
     return "asc"
 
 
+def _statement_order(valid_rows: list[BankImportRow], has_balance: bool) -> str:
+    """Detect whether the statement is oldest-first ('asc') or newest-first ('desc')."""
+    if has_balance:
+        return _detect_balance_order(valid_rows)
+    if valid_rows:
+        first_d = valid_rows[0].parsed["txn_date"]
+        last_d = valid_rows[-1].parsed["txn_date"]
+        if first_d > last_d:
+            return "desc"
+    return "asc"
+
+
 def _row_has_severity(row: BankImportRow, severity: str) -> bool:
     return any(p.get("severity") == severity for p in (row.problems or []))
 
@@ -440,7 +454,9 @@ async def start_import(
     money_account_id: uuid.UUID,
     body: BankImportCreate,
 ) -> BankImportResponse:
-    account, _ = await money_accounts.get_money_account_pair(session, organization_id, money_account_id)
+    account, ledger = await money_accounts.get_money_account_pair(session, organization_id, money_account_id)
+    if not ledger.is_active:
+        raise MoneyAccountInUseError("This account is switched off; turn it back on before importing statements")
     clean_mapping, _ = validate_mapping(body.mapping)
 
     # Save mapping on the account for the next import.
@@ -477,10 +493,15 @@ async def _recompute_import(session: AsyncSession, job: BankImport) -> list[Bank
     occurrences: Counter[tuple[str, str, str, str]] = Counter()
     valid_rows: list[BankImportRow] = []
     candidate_fps: list[str] = []
+    # Keep computed state separately so unchanged rows are not marked dirty / UPDATEd.
+    computed_parsed: dict[uuid.UUID, dict] = {}
+    computed_problems: dict[uuid.UUID, list[dict]] = {}
+    computed_dup: dict[uuid.UUID, Optional[uuid.UUID]] = {}
 
     for row in all_rows:
         base_problems = _strip_recomputed_problems(list(row.problems or []))
-        row.duplicate_of_id = None
+        computed_problems[row.id] = base_problems
+        computed_dup[row.id] = None
         if row.parsed is not None and not any(p["severity"] == "error" for p in base_problems):
             parsed = dict(row.parsed)
             key_text = normalise_key_text(parsed.get("reference") or parsed["description"])
@@ -498,10 +519,9 @@ async def _recompute_import(session: AsyncSession, job: BankImport) -> list[Bank
             )
             parsed["fingerprint"] = fp
             parsed["occurrence"] = occ
-            row.parsed = parsed
+            computed_parsed[row.id] = parsed
             valid_rows.append(row)
             candidate_fps.append(fp)
-        row.problems = base_problems
 
     # Look up existing fingerprints on this account.
     existing_by_fp: dict[str, uuid.UUID] = {}
@@ -519,59 +539,63 @@ async def _recompute_import(session: AsyncSession, job: BankImport) -> list[Bank
             existing_by_fp[fp] = txn_id
 
     for row in valid_rows:
-        fp = row.parsed["fingerprint"]
+        fp = computed_parsed[row.id]["fingerprint"]
         if fp in existing_by_fp:
-            row.duplicate_of_id = existing_by_fp[fp]
-            row.problems = [
-                *row.problems,
-                {"severity": "duplicate", "field": "row", "issue": "already imported"},
-            ]
+            computed_dup[row.id] = existing_by_fp[fp]
+            computed_problems[row.id].append({"severity": "duplicate", "field": "row", "issue": "already imported"})
 
     # Running balance check (warning only).
     closing_balance: Optional[Decimal] = None
     if valid_rows and "balance" in (job.mapping or {}):
         order = _detect_balance_order(valid_rows)
         for prev_row, curr_row in zip(valid_rows, valid_rows[1:]):
-            prev_bal_str = prev_row.parsed.get("balance_after")
-            curr_bal_str = curr_row.parsed.get("balance_after")
+            prev_parsed = computed_parsed[prev_row.id]
+            curr_parsed = computed_parsed[curr_row.id]
+            prev_bal_str = prev_parsed.get("balance_after")
+            curr_bal_str = curr_parsed.get("balance_after")
             if prev_bal_str is None or curr_bal_str is None:
                 continue
             prev_bal = Decimal(prev_bal_str)
             curr_bal = Decimal(curr_bal_str)
             if order == "asc":
-                expected = prev_bal + _signed_delta(curr_row.parsed)
+                expected = prev_bal + _signed_delta(curr_parsed)
                 if expected != curr_bal:
-                    curr_row.problems = [
-                        *curr_row.problems,
-                        {
-                            "severity": "warning",
-                            "field": "balance",
-                            "issue": f"Running balance mismatch: expected {expected:.2f}, found {curr_bal:.2f}",
-                        },
-                    ]
+                    computed_problems[curr_row.id].append({
+                        "severity": "warning",
+                        "field": "balance",
+                        "issue": f"Running balance mismatch: expected {expected:.2f}, found {curr_bal:.2f}",
+                    })
             else:
-                expected_prev = curr_bal + _signed_delta(prev_row.parsed)
+                expected_prev = curr_bal + _signed_delta(prev_parsed)
                 if expected_prev != prev_bal:
-                    curr_row.problems = [
-                        *curr_row.problems,
-                        {
-                            "severity": "warning",
-                            "field": "balance",
-                            "issue": f"Running balance mismatch against previous row: expected {expected_prev:.2f}, found {prev_bal:.2f}",
-                        },
-                    ]
+                    computed_problems[curr_row.id].append({
+                        "severity": "warning",
+                        "field": "balance",
+                        "issue": f"Running balance mismatch against previous row: expected {expected_prev:.2f}, found {prev_bal:.2f}",
+                    })
         end_row = valid_rows[-1] if order == "asc" else valid_rows[0]
-        if end_row.parsed.get("balance_after") is not None:
-            closing_balance = Decimal(end_row.parsed["balance_after"])
+        end_bal_str = computed_parsed[end_row.id].get("balance_after")
+        if end_bal_str is not None:
+            closing_balance = Decimal(end_bal_str)
 
-    dates = [date.fromisoformat(row.parsed["txn_date"]) for row in valid_rows]
+    # Write back only rows whose computed state actually changed.
+    for row in all_rows:
+        if row.id in computed_parsed and row.parsed != computed_parsed[row.id]:
+            row.parsed = computed_parsed[row.id]
+        if row.duplicate_of_id != computed_dup[row.id]:
+            row.duplicate_of_id = computed_dup[row.id]
+        if row.problems != computed_problems[row.id]:
+            row.problems = computed_problems[row.id]
+
+    dates = [date.fromisoformat(computed_parsed[row.id]["txn_date"]) for row in valid_rows]
     job.rows_total = len(all_rows)
-    job.rows_error = sum(1 for row in all_rows if _row_has_severity(row, "error"))
-    job.rows_duplicate = sum(1 for row in all_rows if row.duplicate_of_id is not None)
+    job.rows_error = sum(1 for row in all_rows if any(p.get("severity") == "error" for p in computed_problems[row.id]))
+    job.rows_duplicate = sum(1 for row in all_rows if computed_dup[row.id] is not None)
     job.rows_new = sum(
-        1 for row in all_rows if not _row_has_severity(row, "error") and row.duplicate_of_id is None
+        1 for row in all_rows
+        if not any(p.get("severity") == "error" for p in computed_problems[row.id]) and computed_dup[row.id] is None
     )
-    job.rows_warning = sum(1 for row in all_rows if _row_has_severity(row, "warning"))
+    job.rows_warning = sum(1 for row in all_rows if any(p.get("severity") == "warning" for p in computed_problems[row.id]))
     job.first_date = min(dates) if dates else None
     job.last_date = max(dates) if dates else None
     job.closing_balance = closing_balance
@@ -644,10 +668,14 @@ async def check_rows(
             row.problems = problems
             row.duplicate_of_id = None
 
-    await session.flush()
-    recomputed = await _recompute_import(session, job)
-    by_no = {row.row_no: row for row in recomputed}
-    await session.commit()
+    try:
+        await session.flush()
+        recomputed = await _recompute_import(session, job)
+        by_no = {row.row_no: row for row in recomputed}
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise BankImportStateError("Another request is checking rows for this import; try again.") from exc
     return to_response(job), [row_response(by_no[item.row_no]) for item in batch]
 
 
@@ -717,10 +745,12 @@ async def run_import(
         ).scalars().all()
     )
 
-    to_insert = [
-        row for row in rows
-        if row.parsed is not None and not _row_has_severity(row, "error") and row.duplicate_of_id is None
-    ]
+    valid_rows = [row for row in rows if row.parsed is not None and not _row_has_severity(row, "error")]
+    order = _statement_order(valid_rows, has_balance="balance" in (job.mapping or {}))
+    ordered_valid = list(reversed(valid_rows)) if order == "desc" else valid_rows
+    seq_by_row_id = {row.id: seq for seq, row in enumerate(ordered_valid)}
+
+    to_insert = [row for row in ordered_valid if row.duplicate_of_id is None]
     for row in to_insert:
         parsed = row.parsed
         session.add(
@@ -737,6 +767,7 @@ async def run_import(
                 balance_after=Decimal(parsed["balance_after"]) if parsed.get("balance_after") is not None else None,
                 fingerprint=parsed["fingerprint"],
                 import_id=job.id,
+                statement_seq=seq_by_row_id[row.id],
                 status="unreviewed",
                 version=1,
             )

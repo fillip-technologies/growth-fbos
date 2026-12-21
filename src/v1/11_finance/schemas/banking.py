@@ -1,6 +1,7 @@
 """Request and response bodies for banking: money accounts and statement imports (Money plan phase 3)."""
 from datetime import date, datetime
 from decimal import Decimal
+import re
 from typing import Literal, Optional
 import uuid
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from schemas.common import MoneyOut
 
 MoneyAccountKind = Literal["bank", "cash", "card", "gateway"]
+_IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 
 
 # --------------------------------------------------------------------------- money accounts
@@ -25,6 +27,17 @@ def _clean_last4(value: Optional[str]) -> Optional[str]:
     return stripped
 
 
+def _clean_ifsc(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    stripped = value.strip().upper()
+    if not stripped:
+        return None
+    if not _IFSC_RE.match(stripped):
+        raise ValueError("IFSC must be 11 characters (e.g. HDFC0001234)")
+    return stripped
+
+
 class MoneyAccountCreate(BaseModel):
     kind: MoneyAccountKind
     name: str = Field(..., min_length=1, max_length=120)
@@ -37,6 +50,7 @@ class MoneyAccountCreate(BaseModel):
     notes: Optional[str] = Field(None, max_length=1000)
 
     _validate_last4 = field_validator("account_number_last4")(_clean_last4)
+    _validate_ifsc = field_validator("ifsc")(_clean_ifsc)
 
 
 class MoneyAccountUpdate(BaseModel):
@@ -45,12 +59,12 @@ class MoneyAccountUpdate(BaseModel):
     account_number_last4: Optional[str] = Field(None, max_length=10, description="Last 4 digits only")
     ifsc: Optional[str] = Field(None, max_length=20)
     holder_name: Optional[str] = Field(None, max_length=120)
-    statement_mapping: Optional[dict] = None
     opened_on: Optional[date] = None
     notes: Optional[str] = Field(None, max_length=1000)
     is_active: Optional[bool] = None
 
     _validate_last4 = field_validator("account_number_last4")(_clean_last4)
+    _validate_ifsc = field_validator("ifsc")(_clean_ifsc)
 
 
 class MoneyAccountResponse(BaseModel):

@@ -24,6 +24,7 @@ from exceptions import (
 )
 from finance.money import ZERO
 from models.banking import BankImport, BankTransaction, MoneyAccount, Reconciliation
+from models.finance import FinanceSettings
 from models.ledger import LedgerAccount
 from schemas.banking import MoneyAccountCreate, MoneyAccountResponse, MoneyAccountUpdate
 from services import chart_of_accounts as chart
@@ -102,55 +103,55 @@ async def _next_free_code(session: AsyncSession, organization_id: uuid.UUID, par
 async def _last_statement_info(
     session: AsyncSession, organization_id: uuid.UUID, account_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, tuple[Optional[date], Optional[Decimal]]]:
+    """Latest statement date and balance per account (one LIMIT 1 query per account)."""
     if not account_ids:
         return {}
     result: dict[uuid.UUID, tuple[Optional[date], Optional[Decimal]]] = {}
-    txn_rows = (
-        await session.execute(
-            select(
-                BankTransaction.money_account_id,
-                BankTransaction.txn_date,
-                BankTransaction.balance_after,
-            )
-            .where(
-                BankTransaction.organization_id == organization_id,
-                BankTransaction.money_account_id.in_(account_ids),
-            )
-            .order_by(BankTransaction.txn_date.desc(), BankTransaction.created_at.desc())
-        )
-    ).all()
-    for acct_id, txn_date, balance_after in txn_rows:
-        if acct_id not in result:
-            result[acct_id] = (txn_date, Decimal(str(balance_after)) if balance_after is not None else None)
-        elif result[acct_id][1] is None and balance_after is not None and result[acct_id][0] == txn_date:
-            result[acct_id] = (txn_date, Decimal(str(balance_after)))
-
-    missing_or_no_bal = [aid for aid in account_ids if aid not in result or result[aid][1] is None]
-    if missing_or_no_bal:
-        imp_rows = (
+    for acct_id in account_ids:
+        row = (
             await session.execute(
-                select(
-                    BankImport.money_account_id,
-                    BankImport.last_date,
-                    BankImport.closing_balance,
-                )
+                select(BankTransaction.txn_date, BankTransaction.balance_after)
+                .outerjoin(BankImport, BankImport.id == BankTransaction.import_id)
                 .where(
-                    BankImport.organization_id == organization_id,
-                    BankImport.money_account_id.in_(missing_or_no_bal),
-                    BankImport.status == "imported",
+                    BankTransaction.organization_id == organization_id,
+                    BankTransaction.money_account_id == acct_id,
                 )
-                .order_by(BankImport.last_date.desc(), BankImport.imported_at.desc())
+                .order_by(
+                    BankTransaction.txn_date.desc(),
+                    func.coalesce(BankImport.imported_at, BankTransaction.created_at).desc(),
+                    func.coalesce(BankTransaction.statement_seq, 0).desc(),
+                    BankTransaction.created_at.desc(),
+                )
+                .limit(1)
             )
-        ).all()
-        for acct_id, last_date, closing_balance in imp_rows:
-            prev_date, prev_bal = result.get(acct_id, (None, None))
-            if prev_date is None and last_date is not None:
-                result[acct_id] = (
-                    last_date,
-                    Decimal(str(closing_balance)) if closing_balance is not None else None,
+        ).first()
+        if row is not None:
+            txn_date, balance_after = row
+            result[acct_id] = (txn_date, Decimal(str(balance_after)) if balance_after is not None else None)
+
+        if acct_id not in result or result[acct_id][1] is None:
+            imp_row = (
+                await session.execute(
+                    select(BankImport.last_date, BankImport.closing_balance)
+                    .where(
+                        BankImport.organization_id == organization_id,
+                        BankImport.money_account_id == acct_id,
+                        BankImport.status == "imported",
+                    )
+                    .order_by(BankImport.last_date.desc(), BankImport.imported_at.desc())
+                    .limit(1)
                 )
-            elif prev_bal is None and closing_balance is not None:
-                result[acct_id] = (prev_date or last_date, Decimal(str(closing_balance)))
+            ).first()
+            if imp_row is not None:
+                last_date, closing_balance = imp_row
+                prev_date, prev_bal = result.get(acct_id, (None, None))
+                if prev_date is None and last_date is not None:
+                    result[acct_id] = (
+                        last_date,
+                        Decimal(str(closing_balance)) if closing_balance is not None else None,
+                    )
+                elif prev_bal is None and closing_balance is not None:
+                    result[acct_id] = (prev_date or last_date, Decimal(str(closing_balance)))
     return result
 
 
@@ -346,6 +347,11 @@ async def update_account(
     if changes.get("is_active") is False and ledger.is_active:
         if ledger.is_system:
             raise SystemAccountChangeError("is_active")
+        default_id = await session.scalar(
+            select(FinanceSettings.default_money_account_id).where(FinanceSettings.organization_id == organization_id)
+        )
+        if default_id is not None and ledger.id == default_id:
+            raise MoneyAccountInUseError("This is the default account for payments; choose another default first")
         totals = await chart.account_totals(session, organization_id)
         debit, credit = totals.get(ledger.id, (ZERO, ZERO))
         if chart.signed_balance(ledger.account_type, debit, credit) != ZERO:
@@ -364,14 +370,14 @@ async def update_account(
         ledger.name = changes["name"].strip()
     if "is_active" in changes:
         ledger.is_active = changes["is_active"]
-    for field in ("bank_name", "account_number_last4", "holder_name", "statement_mapping", "opened_on", "notes"):
+    for field in ("bank_name", "account_number_last4", "holder_name", "opened_on", "notes"):
         if field in changes:
             val = changes[field]
             if isinstance(val, str) and field in ("bank_name", "holder_name"):
                 val = val.strip() or None
             setattr(account, field, val)
     if "ifsc" in changes:
-        account.ifsc = changes["ifsc"].strip().upper() if changes["ifsc"] else None
+        account.ifsc = changes["ifsc"]
 
     account.version += 1
     await session.commit()

@@ -182,3 +182,45 @@ async def test_update_money_account_versioning_unreviewed_lock_and_tenant_isolat
             f"{BASE}/banking/accounts/{bank['id']}", headers={"If-Match": '"2"'}, json={"name": "Nope"}
         )
     ).status_code == 404
+
+
+async def test_default_account_cannot_be_switched_off_from_either_route(admin):
+    bank = (await admin.post(f"{BASE}/banking/accounts", json={"kind": "bank", "name": "Default HDFC"})).json()
+    res = await admin.patch(f"{BASE}/settings", json={"default_money_account_id": bank["ledger_account_id"]})
+    assert res.status_code == 200, res.text
+
+    # R1.3 via /banking/accounts/{id}
+    off_banking = await admin.patch(
+        f"{BASE}/banking/accounts/{bank['id']}",
+        headers={"If-Match": '"1"'},
+        json={"is_active": False},
+    )
+    assert off_banking.status_code == 409, off_banking.text
+    assert off_banking.json()["detail"]["code"] == "MONEY_ACCOUNT_IN_USE"
+
+    # R1.3 via /ledger-accounts/{id}
+    off_ledger = await admin.patch(
+        f"{BASE}/ledger-accounts/{bank['ledger_account_id']}",
+        json={"is_active": False},
+    )
+    assert off_ledger.status_code == 409, off_ledger.text
+    assert off_ledger.json()["detail"]["code"] == "MONEY_ACCOUNT_IN_USE"
+
+
+async def test_ifsc_validation_and_statement_mapping_not_editable_via_patch(admin):
+    bad_ifsc = await admin.post(
+        f"{BASE}/banking/accounts",
+        json={"kind": "bank", "name": "Bad IFSC", "ifsc": "NOTANIFSC"},
+    )
+    assert bad_ifsc.status_code == 422
+
+    bank = (await admin.post(f"{BASE}/banking/accounts", json={"kind": "bank", "name": "Good Bank"})).json()
+    # R1.6: PATCH does not accept/overwrite statement_mapping.
+    patched = await admin.patch(
+        f"{BASE}/banking/accounts/{bank['id']}",
+        headers={"If-Match": '"1"'},
+        json={"statement_mapping": {"garbage": "yes"}, "bank_name": "Updated"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["bank_name"] == "Updated"
+    assert patched.json()["statement_mapping"] is None

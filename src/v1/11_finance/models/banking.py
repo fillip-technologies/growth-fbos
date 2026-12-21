@@ -70,7 +70,7 @@ class BankImport(Base):
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     mapping: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     date_format: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
-    # checking | checked | imported | failed
+    # checking | checked | imported
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="checking", index=True)
     rows_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     rows_new: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -184,6 +184,8 @@ class BankTransaction(Base):
     balance_after: Mapped[Optional[Decimal]] = mapped_column(MONEY, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     import_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, ForeignKey("bank_imports.id"), nullable=True)
+    # Position of the line oldest-first within its import (handles newest-first statements).
+    statement_seq: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # unreviewed | categorized | matched | transfer | excluded
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="unreviewed")
     exclude_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)

@@ -252,7 +252,9 @@ async def test_occurrence_based_duplicates_on_reimport(admin, db_session):
 async def test_half_bad_file_refused_unless_skip_errors(admin, db_session, client_as):
     bank = await _make_bank(admin, "Kotak")
     mapping = {"date": "Date", "description": "Desc", "debit": "Dr", "credit": "Cr"}
+    # R1.2: UTC tomorrow is accepted (early IST downloads); +2 days is refused.
     tomorrow = (date.today() + timedelta(days=1)).strftime("%d-%m-%Y")
+    day_after = (date.today() + timedelta(days=2)).strftime("%d-%m-%Y")
     imp_id = (
         await admin.post(
             f"{BASE}/banking/accounts/{bank['id']}/imports",
@@ -260,11 +262,11 @@ async def test_half_bad_file_refused_unless_skip_errors(admin, db_session, clien
         )
     ).json()["id"]
     rows = [
-        {"row_no": 1, "values": {"date": "10-10-2026", "description": "Good line", "debit": "100.00", "credit": ""}},
+        {"row_no": 1, "values": {"date": tomorrow, "description": "Good IST line", "debit": "100.00", "credit": ""}},
         {"row_no": 2, "values": {"date": "10-10-2026", "description": "Both sides", "debit": "10.00", "credit": "20.00"}},
         {"row_no": 3, "values": {"date": "10-10-2026", "description": "Zero", "debit": "0", "credit": ""}},
         {"row_no": 4, "values": {"date": "bad-date", "description": "Bad date", "debit": "10.00", "credit": ""}},
-        {"row_no": 5, "values": {"date": tomorrow, "description": "Future", "debit": "10.00", "credit": ""}},
+        {"row_no": 5, "values": {"date": day_after, "description": "Future", "debit": "10.00", "credit": ""}},
     ]
     chk = (await admin.post(f"{BASE}/banking/imports/{imp_id}/rows", json={"rows": rows})).json()["bank_import"]
     assert chk["rows_new"] == 1 and chk["rows_error"] == 4
@@ -344,3 +346,103 @@ async def test_multi_batch_occurrences_and_reverse_chronological_balance(admin, 
         )
     ).scalars().all()
     assert len(set(fps)) == 3
+
+
+@pytest.mark.asyncio
+async def test_newest_first_last_statement_balance_on_account(admin):
+    """R1.1: lines 1,000 -> 1,100 -> 1,050 across two days, newest first, report 1,050.00."""
+    bank = await _make_bank(admin, "HDFC Newest First")
+    mapping = {"date": "Date", "description": "Desc", "debit": "Dr", "credit": "Cr", "balance": "Bal"}
+    imp_id = (
+        await admin.post(
+            f"{BASE}/banking/accounts/{bank['id']}/imports",
+            json={"file_name": "newest_first.csv", "mapping": mapping, "date_format": "YYYY-MM-DD"},
+        )
+    ).json()["id"]
+    chk = await admin.post(
+        f"{BASE}/banking/imports/{imp_id}/rows",
+        json={
+            "rows": [
+                {"row_no": 1, "values": {"date": "2026-10-02", "description": "Bank fee", "debit": "50.00", "credit": "", "balance": "1050.00"}},
+                {"row_no": 2, "values": {"date": "2026-10-02", "description": "Client receipt", "debit": "", "credit": "100.00", "balance": "1100.00"}},
+                {"row_no": 3, "values": {"date": "2026-10-01", "description": "Opening deposit", "debit": "", "credit": "1000.00", "balance": "1000.00"}},
+            ]
+        },
+    )
+    assert chk.status_code == 200, chk.text
+    summary = chk.json()["bank_import"]
+    assert summary["rows_warning"] == 0
+    assert summary["closing_balance"] == "1050.00"
+
+    run = await admin.post(f"{BASE}/banking/imports/{imp_id}/run", json={"skip_errors": False})
+    assert run.status_code == 200
+
+    acct = (await admin.get(f"{BASE}/banking/accounts/{bank['id']}")).json()
+    assert acct["last_statement_date"] == "2026-10-02"
+    assert acct["last_statement_balance"] == "1050.00"
+
+
+@pytest.mark.asyncio
+async def test_import_into_switched_off_account_refused(admin):
+    """R1.4: cannot start a statement import into a switched-off account."""
+    bank = await _make_bank(admin, "Old Bank")
+    off = await admin.patch(
+        f"{BASE}/banking/accounts/{bank['id']}", headers={"If-Match": '"1"'}, json={"is_active": False}
+    )
+    assert off.status_code == 200
+
+    res = await admin.post(
+        f"{BASE}/banking/accounts/{bank['id']}/imports",
+        json={"file_name": "stmt.csv", "mapping": {"date": "D", "description": "N", "amount": "A"}, "date_format": "YYYY-MM-DD"},
+    )
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"]["code"] == "MONEY_ACCOUNT_IN_USE"
+
+
+@pytest.mark.asyncio
+async def test_second_batch_does_not_rewrite_unchanged_rows(admin, test_engine):
+    """R1.5: checking batch 2 does not issue UPDATE on unchanged batch 1 rows."""
+    from sqlalchemy import event
+
+    bank = await _make_bank(admin, "Batch Bank")
+    mapping = {"date": "Date", "description": "Desc", "debit": "Dr", "credit": "Cr"}
+    imp_id = (
+        await admin.post(
+            f"{BASE}/banking/accounts/{bank['id']}/imports",
+            json={"file_name": "batches.csv", "mapping": mapping, "date_format": "YYYY-MM-DD"},
+        )
+    ).json()["id"]
+
+    b1 = await admin.post(
+        f"{BASE}/banking/imports/{imp_id}/rows",
+        json={
+            "rows": [
+                {"row_no": 1, "values": {"date": "2026-10-01", "description": "Alpha", "debit": "", "credit": "100.00"}},
+                {"row_no": 2, "values": {"date": "2026-10-02", "description": "Beta", "debit": "20.00", "credit": ""}},
+            ]
+        },
+    )
+    assert b1.status_code == 200
+    batch1_ids = {r["id"] for r in b1.json()["rows"]}
+
+    updated_ids: list[str] = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE BANK_IMPORT_ROWS"):
+            updated_ids.append(parameters[-1])
+
+    event.listen(test_engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        b2 = await admin.post(
+            f"{BASE}/banking/imports/{imp_id}/rows",
+            json={
+                "rows": [
+                    {"row_no": 3, "values": {"date": "2026-10-03", "description": "Gamma", "debit": "30.00", "credit": ""}},
+                ]
+            },
+        )
+    finally:
+        event.remove(test_engine.sync_engine, "before_cursor_execute", _capture)
+
+    assert b2.status_code == 200
+    assert not (set(updated_ids) & batch1_ids)

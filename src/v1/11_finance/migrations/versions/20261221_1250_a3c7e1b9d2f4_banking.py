@@ -151,6 +151,7 @@ def upgrade() -> None:
         sa.Column("balance_after", sa.Numeric(precision=14, scale=2), nullable=True),
         sa.Column("fingerprint", sa.String(length=64), nullable=False),
         sa.Column("import_id", database.types.UUIDType(length=36), nullable=True),
+        sa.Column("statement_seq", sa.Integer(), nullable=True),
         sa.Column("status", sa.String(length=20), nullable=False),
         sa.Column("exclude_reason", sa.String(length=500), nullable=True),
         sa.Column("rule_id", database.types.UUIDType(length=36), nullable=True),
