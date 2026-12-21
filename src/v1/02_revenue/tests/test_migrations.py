@@ -14,6 +14,7 @@ from database.base import Base
 import models  # noqa: F401
 
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
+DROP_CS_REV = "e0f1a2b3c4d5"
 DROP_REV = "d9e0f1a2b3c4"
 F4_REV = "f4a5b6c7d8e0"
 E3_REV = "e3f4a5b6c7d9"
@@ -78,13 +79,13 @@ def _invoice_id_fks(connection) -> list[dict]:
 
 def _seed_pre_drop(conn, config: Config, script: ScriptDirectory) -> None:
     conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-    conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
+    conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_CS_REV}')")
     _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
 
 
 def test_single_head():
     _, script = _alembic_config()
-    assert script.get_heads() == [DROP_REV]
+    assert script.get_heads() == [DROP_CS_REV]
 
 
 def test_models_match_metadata(tmp_path):
@@ -181,5 +182,35 @@ def test_tax_setup_row_requires_override_flag(tmp_path, monkeypatch):
         tables_after_up = set(inspect(conn).get_table_names())
         assert DROPPED_TABLES.isdisjoint(tables_after_up)
         assert KEPT_TABLES.issubset(tables_after_up)
+
+    engine.dispose()
+
+
+def test_drop_client_services_guard(tmp_path, monkeypatch):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_cs.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_CS_REV}')")
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(DROP_REV, rev), DROP_REV)
+        assert "client_services" in set(inspect(conn).get_table_names())
+
+        conn.exec_driver_sql(
+            "INSERT INTO client_services "
+            "(id, organization_id, client_id, provider_id, name, managed_by, auto_renew, currency, status, version, created_at) "
+            "VALUES ('00000000-0000-0000-0000-000000000099', '00000000-0000-0000-0000-000000000002', "
+            "'00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004', "
+            "'acme.com', 'us', 0, 'INR', 'active', 1, '2026-01-01T00:00:00')"
+        )
+        monkeypatch.delenv("REVENUE_CLIENT_SERVICES_COPIED", raising=False)
+        with pytest.raises(RuntimeError, match=r"Refusing to drop client_services.*REVENUE_CLIENT_SERVICES_COPIED=1"):
+            _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
+        assert "client_services" in set(inspect(conn).get_table_names())
+
+        monkeypatch.setenv("REVENUE_CLIENT_SERVICES_COPIED", "1")
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
+        assert "client_services" not in set(inspect(conn).get_table_names())
 
     engine.dispose()

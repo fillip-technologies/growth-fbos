@@ -15,7 +15,7 @@ from models.billing import BillingSchedule, BillingScheduleLine
 from models.campaign import AdCampaign, AdCampaignDaily, AdCampaignImport, AdCampaignImportRow
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
-from models.client_service import ClientServiceRecord, ServiceCategory, ServiceProvider
+from models.client_service import ServiceCategory, ServiceProvider
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
@@ -45,7 +45,6 @@ __all__ = [
     "ClientImportRow",
     "ServiceCategory",
     "ServiceProvider",
-    "ClientServiceRecord",
     "AdCampaign",
     "AdCampaignDaily",
     "AdCampaignImport",
