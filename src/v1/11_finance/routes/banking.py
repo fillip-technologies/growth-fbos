@@ -4,10 +4,11 @@ from decimal import Decimal
 from typing import Literal, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_control_client, require_permission
 import permissions
+from services.control_client import ControlClient
 from schemas.banking import (
     BankImportCheckResponse,
     BankImportCreate,
@@ -15,22 +16,35 @@ from schemas.banking import (
     BankImportRowResponse,
     BankImportRowsBatch,
     BankImportRun,
+    BankMatchSuggestionsResponse,
     BankTransactionCategorize,
     BankTransactionExclude,
+    BankTransactionExpenseCreate,
+    BankTransactionIncomeCreate,
+    BankTransactionMatchesUpdate,
+    BankTransactionPaymentCreate,
     BankTransactionResponse,
+    BankTransactionTransferCreate,
     MoneyAccountCreate,
     MoneyAccountDetailsList,
     MoneyAccountResponse,
     MoneyAccountUpdate,
+    MoneyTransferCreate,
+    MoneyTransferResponse,
+    MoneyTransferUpdate,
     StatementImportFormat,
 )
 from schemas.common import PageResponse
-from services import bank_import, bank_transactions, money_accounts
+from services import bank_import, bank_matching, bank_transactions, money_accounts, money_transfers
+from services.expense_service import ExpenseApprovals
 
 router = APIRouter(prefix="/banking", tags=["banking"])
 
 CAN_READ = Depends(require_permission(permissions.BANK_READ))
 CAN_WRITE = Depends(require_permission(permissions.BANK_WRITE))
+CAN_PAYMENT_WRITE = Depends(require_permission(permissions.PAYMENT_WRITE))
+CAN_EXPENSE_WRITE = Depends(require_permission(permissions.EXPENSE_WRITE))
+CAN_INVESTMENT_WRITE = Depends(require_permission(permissions.INVESTMENT_WRITE))
 
 
 # --------------------------------------------------------------------------- money accounts
@@ -225,3 +239,213 @@ async def reset_bank_transaction(
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> BankTransactionResponse:
     return await bank_transactions.reset_transaction(session, org_id, user_id, txn_id, if_match)
+
+
+# --------------------------------------------------------------------------- matching & records from a line
+
+
+@router.get(
+    "/transactions/{txn_id}/suggestions",
+    response_model=BankMatchSuggestionsResponse,
+    dependencies=[CAN_READ],
+)
+async def get_match_suggestions(
+    txn_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    q: Optional[str] = Query(None, max_length=100),
+) -> BankMatchSuggestionsResponse:
+    return BankMatchSuggestionsResponse(data=await bank_matching.suggestions_for_txn(session, org_id, txn_id, q=q))
+
+
+@router.put(
+    "/transactions/{txn_id}/matches",
+    response_model=BankTransactionResponse,
+    dependencies=[CAN_WRITE],
+)
+async def match_bank_transaction(
+    txn_id: uuid.UUID,
+    body: BankTransactionMatchesUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.match_transaction(session, org_id, user_id, txn_id, if_match, body.matches)
+
+
+@router.delete(
+    "/transactions/{txn_id}/matches",
+    response_model=BankTransactionResponse,
+    dependencies=[CAN_WRITE],
+)
+async def unmatch_bank_transaction(
+    txn_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.unmatch_transaction(session, org_id, txn_id, if_match)
+
+
+@router.post(
+    "/transactions/{txn_id}/payment",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE, CAN_PAYMENT_WRITE],
+)
+async def create_payment_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionPaymentCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.record_payment_from_txn(session, org_id, user_id, txn_id, if_match, body)
+
+
+@router.post(
+    "/transactions/{txn_id}/expense",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE, CAN_EXPENSE_WRITE],
+)
+async def create_expense_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionExpenseCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    control: ControlClient = Depends(get_control_client),
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.record_expense_from_txn(
+        session, ExpenseApprovals(control, actor), txn_id, if_match, body
+    )
+
+
+@router.post(
+    "/transactions/{txn_id}/income",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE, CAN_INVESTMENT_WRITE],
+)
+async def create_income_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionIncomeCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.record_income_from_txn(session, org_id, user_id, txn_id, if_match, body)
+
+
+@router.post(
+    "/transactions/{txn_id}/transfer",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def create_transfer_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionTransferCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    from services.versioning import check_version
+
+    txn = await bank_transactions.get_transaction(session, org_id, txn_id)
+    check_version(if_match, txn.version)
+    bank_transactions.ensure_not_reconciled(txn)
+    await money_transfers.create_and_match_from_txn(
+        session,
+        txn,
+        other_account_id=body.other_account_id,
+        user_id=user_id,
+        reference=body.reference,
+        memo=body.memo,
+    )
+    await session.commit()
+    return await bank_transactions.read_transaction(session, org_id, txn.id)
+
+
+# --------------------------------------------------------------------------- transfers
+
+
+@router.get("/transfers", response_model=PageResponse[MoneyTransferResponse], dependencies=[CAN_READ])
+async def list_transfers(
+    session: DatabaseSession,
+    org_id: OrgId,
+    account_id: Optional[uuid.UUID] = None,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    q: Optional[str] = Query(None, max_length=100),
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = None,
+    page: Optional[int] = Query(None, ge=1),
+) -> PageResponse[MoneyTransferResponse]:
+    rows, meta = await money_transfers.list_transfers(
+        session,
+        org_id,
+        account_id=account_id,
+        from_date=from_date,
+        to_date=to_date,
+        search=q,
+        limit=limit,
+        cursor=cursor,
+        page=page,
+    )
+    return PageResponse(data=rows, page=meta)
+
+
+@router.post(
+    "/transfers",
+    response_model=MoneyTransferResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE],
+)
+async def create_transfer(
+    body: MoneyTransferCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> MoneyTransferResponse:
+    transfer = await money_transfers.create_transfer(session, org_id, user_id, body)
+    return await money_transfers.read_transfer(session, org_id, transfer.id)
+
+
+@router.get("/transfers/{transfer_id}", response_model=MoneyTransferResponse, dependencies=[CAN_READ])
+async def get_transfer(
+    transfer_id: uuid.UUID, session: DatabaseSession, org_id: OrgId
+) -> MoneyTransferResponse:
+    return await money_transfers.read_transfer(session, org_id, transfer_id)
+
+
+@router.patch("/transfers/{transfer_id}", response_model=MoneyTransferResponse, dependencies=[CAN_WRITE])
+async def update_transfer(
+    transfer_id: uuid.UUID,
+    body: MoneyTransferUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> MoneyTransferResponse:
+    return await money_transfers.update_transfer(session, org_id, user_id, transfer_id, if_match, body)
+
+
+@router.delete(
+    "/transfers/{transfer_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[CAN_WRITE],
+)
+async def delete_transfer(
+    transfer_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+) -> Response:
+    await money_transfers.delete_transfer(session, org_id, user_id, transfer_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

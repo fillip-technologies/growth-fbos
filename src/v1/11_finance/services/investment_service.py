@@ -198,7 +198,7 @@ async def get_income(session: AsyncSession, organization_id: uuid.UUID, entry_id
 
 
 async def create_income(
-    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: IncomeCreate
+    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: IncomeCreate, *, commit: bool = True
 ) -> IncomeResponse:
     values = body.model_dump()
     values["currency"] = body.currency or await settings_service.default_currency(session, organization_id)
@@ -207,8 +207,9 @@ async def create_income(
     session.add(entry)
     await session.flush()
     await ledger_postings.sync_income(session, entry, created_by=user_id)
-    await session.commit()
-    await session.refresh(entry)
+    if commit:
+        await session.commit()
+        await session.refresh(entry)
     return await _income_out(session, entry)
 
 

@@ -156,7 +156,9 @@ async def read_expense(session: AsyncSession, organization_id: uuid.UUID, expens
     return await _response(session, expense, await categories.get_category(session, organization_id, expense.category_id))
 
 
-async def create_expense(session: AsyncSession, approvals: ExpenseApprovals, body: ExpenseCreate) -> ExpenseResponse:
+async def create_expense(
+    session: AsyncSession, approvals: ExpenseApprovals, body: ExpenseCreate, *, commit: bool = True
+) -> ExpenseResponse:
     organization_id = approvals.actor.organization_id
     category = await categories.usable_category(session, organization_id, body.category_id)
     values = body.model_dump(exclude={"project_id"})
@@ -174,8 +176,9 @@ async def create_expense(session: AsyncSession, approvals: ExpenseApprovals, bod
     session.add(expense)
     await session.flush()
     await ledger_postings.sync_expense(session, expense, category, created_by=approvals.actor.user_id)
-    await session.commit()
-    await session.refresh(expense)
+    if commit:
+        await session.commit()
+        await session.refresh(expense)
     return await _response(session, expense, category)
 
 

@@ -25,6 +25,7 @@ from models.banking import (
     BankTransactionSplit,
     MoneyAccount,
 )
+from models.finance import Expense
 from models.ledger import LedgerAccount
 from schemas.banking import (
     BankRuleRef,
@@ -112,8 +113,24 @@ async def build_responses(
         )
     ).scalars().all()
     matches_by_txn: dict[uuid.UUID, list[BankTransactionMatch]] = {tid: [] for tid in txn_ids}
+    expense_match_ids: set[uuid.UUID] = set()
     for m in match_rows:
         matches_by_txn[m.bank_transaction_id].append(m)
+        if m.record_type == "expense":
+            expense_match_ids.add(m.record_id)
+
+    waiting_expense_ids: set[uuid.UUID] = set()
+    if expense_match_ids:
+        waiting_expense_ids = set(
+            (
+                await session.execute(
+                    select(Expense.id).where(
+                        Expense.id.in_(expense_match_ids),
+                        Expense.approval_status == "pending_approval",
+                    )
+                )
+            ).scalars().all()
+        )
 
     rules_by_id: dict[uuid.UUID, BankRule] = {}
     if rule_ids:
@@ -123,6 +140,11 @@ async def build_responses(
             rules_by_id[rule.id] = rule
 
     entries_by_txn = await ledger_postings.standing_entries(session, organization_id, SOURCE_TYPE, txn_ids)
+    suggestions_counts: dict[uuid.UUID, int] = {}
+    if any(t.status == "unreviewed" for t in txns):
+        from services import bank_matching
+
+        suggestions_counts = await bank_matching.count_suggestions_map(session, organization_id, txns)
 
     responses: list[BankTransactionResponse] = []
     for t in txns:
@@ -179,12 +201,13 @@ async def build_responses(
                         record_type=m.record_type,
                         record_id=m.record_id,
                         amount=m.amount,
+                        waiting_for_approval=(m.record_type == "expense" and m.record_id in waiting_expense_ids),
                         created_by=m.created_by,
                         created_at=m.created_at,
                     )
                     for m in matches_by_txn[t.id]
                 ],
-                suggestions_count=0,
+                suggestions_count=suggestions_counts.get(t.id, 0),
                 ledger_entries=[LedgerEntryRef.model_validate(e) for e in entries_by_txn.get(t.id, [])],
             )
         )

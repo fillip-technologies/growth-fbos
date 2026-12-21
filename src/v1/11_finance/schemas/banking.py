@@ -7,8 +7,9 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from schemas.common import MoneyIn, MoneyOut
+from schemas.common import Money, MoneyIn, MoneyOut
 from schemas.finance import LedgerEntryRef
+from schemas.payment import PaymentAllocationInput
 
 MoneyAccountKind = Literal["bank", "cash", "card", "gateway"]
 _IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
@@ -232,6 +233,7 @@ class BankTransactionMatchResponse(BaseModel):
     record_type: str
     record_id: uuid.UUID
     amount: MoneyOut
+    waiting_for_approval: bool = False
     created_by: uuid.UUID
     created_at: datetime
 
@@ -266,4 +268,109 @@ class BankTransactionResponse(BaseModel):
     splits: list[BankTransactionSplitResponse] = Field(default_factory=list)
     matches: list[BankTransactionMatchResponse] = Field(default_factory=list)
     suggestions_count: int = 0
+    ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- matching & records from a line
+
+
+BankMatchRecordType = Literal["payment", "expense", "income", "investment", "transfer", "journal_entry"]
+
+
+class BankMatchCandidate(BaseModel):
+    record_type: BankMatchRecordType
+    record_id: uuid.UUID
+    label: str
+    record_date: date
+    amount: MoneyOut
+    remaining_amount: MoneyOut
+    reference: Optional[str] = None
+    current_account_id: Optional[uuid.UUID] = None
+    matches_other_account: bool = False
+    waiting_for_approval: bool = False
+    score: int
+    reason: str
+
+
+class BankMatchSuggestionsResponse(BaseModel):
+    data: list[BankMatchCandidate]
+
+
+class BankTransactionMatchInput(BaseModel):
+    record_type: BankMatchRecordType
+    record_id: uuid.UUID
+    amount: MoneyIn = Field(..., gt=0)
+
+
+class BankTransactionMatchesUpdate(BaseModel):
+    matches: list[BankTransactionMatchInput] = Field(..., min_length=1, max_length=100)
+
+
+class BankTransactionPaymentCreate(BaseModel):
+    client_id: uuid.UUID
+    method: Literal["bank_transfer", "upi", "cheque", "card", "gateway", "cash"] = "bank_transfer"
+    tds_amount: Optional[Money] = None
+    allocations: Optional[list[PaymentAllocationInput]] = None
+
+
+class BankTransactionExpenseCreate(BaseModel):
+    category_id: uuid.UUID
+    description: Optional[str] = Field(None, min_length=1, max_length=500)
+    vendor_name: Optional[str] = Field(None, max_length=200)
+    expense_date: Optional[date] = None
+    amount: MoneyIn = Field(..., gt=0)
+    tax_amount: MoneyIn = Field(Decimal("0"), ge=0)
+    work_unit_id: Optional[uuid.UUID] = None
+    org_unit_id: Optional[uuid.UUID] = None
+    notes: Optional[str] = Field(None, max_length=5000)
+
+
+class BankTransactionIncomeCreate(BaseModel):
+    investment_id: Optional[uuid.UUID] = None
+    income_type: Literal["interest", "returns", "capital_gain", "dividend", "rent", "other"]
+    amount: MoneyIn = Field(..., gt=0)
+    tax_deducted: MoneyIn = Field(Decimal("0"), ge=0)
+    description: Optional[str] = Field(None, max_length=500)
+
+
+class BankTransactionTransferCreate(BaseModel):
+    other_account_id: uuid.UUID
+    reference: Optional[str] = Field(None, max_length=120)
+    memo: Optional[str] = Field(None, max_length=500)
+
+
+# --------------------------------------------------------------------------- transfers
+
+
+class MoneyTransferCreate(BaseModel):
+    from_account_id: uuid.UUID
+    to_account_id: uuid.UUID
+    transfer_date: date
+    amount: MoneyIn = Field(..., gt=0)
+    reference: Optional[str] = Field(None, max_length=120)
+    memo: Optional[str] = Field(None, max_length=500)
+
+
+class MoneyTransferUpdate(BaseModel):
+    from_account_id: Optional[uuid.UUID] = None
+    to_account_id: Optional[uuid.UUID] = None
+    transfer_date: Optional[date] = None
+    amount: Optional[MoneyIn] = Field(None, gt=0)
+    reference: Optional[str] = Field(None, max_length=120)
+    memo: Optional[str] = Field(None, max_length=500)
+
+
+class MoneyTransferResponse(BaseModel):
+    id: uuid.UUID
+    from_account_id: uuid.UUID
+    from_account_name: Optional[str] = None
+    to_account_id: uuid.UUID
+    to_account_name: Optional[str] = None
+    transfer_date: date
+    amount: MoneyOut
+    reference: Optional[str] = None
+    memo: Optional[str] = None
+    created_by: uuid.UUID
+    version: int
+    created_at: datetime
     ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)
