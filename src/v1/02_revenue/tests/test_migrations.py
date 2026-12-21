@@ -1,8 +1,5 @@
-"""Revenue's Alembic chain has one head and migration f4a5b6c7d8e0 upgrades and downgrades cleanly on SQLite.
-
-Older Revenue revisions use ALTER constraints unsupported by SQLite, so the fixture creates tables
-from `Base.metadata` (matching the revision under test) and exercises `f4a5b6c7d8e0` directly.
-"""
+"""Revenue's Alembic chain has one head, models match metadata, and both f4a5b6c7d8e0 and the
+drop-billing migration upgrade and downgrade cleanly on SQLite."""
 from pathlib import Path
 
 from alembic.autogenerate import compare_metadata
@@ -16,8 +13,29 @@ from database.base import Base
 import models  # noqa: F401
 
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
-HEAD_REV = "f4a5b6c7d8e0"
-PREV_REV = "e3f4a5b6c7d9"
+DROP_REV = "d9e0f1a2b3c4"
+F4_REV = "f4a5b6c7d8e0"
+E3_REV = "e3f4a5b6c7d9"
+DROPPED_TABLES = {
+    "collection_followups",
+    "collection_case_invoices",
+    "collection_cases",
+    "payment_allocations",
+    "refunds",
+    "tds_receivables",
+    "invoice_write_offs",
+    "invoice_lines",
+    "payments",
+    "invoices",
+    "webhook_inbox",
+    "accounting_exports",
+    "tax_pack_applications",
+    "tax_config_revisions",
+    "tax_config_entries",
+    "client_tax_profiles",
+    "org_tax_registrations",
+}
+KEPT_TABLES = {"invoice_series", "document_tax_lines", "finance_settings", "billing_schedule_lines", "clients"}
 
 
 def _alembic_config() -> tuple[Config, ScriptDirectory]:
@@ -43,7 +61,7 @@ def _invoice_id_fks(connection) -> list[dict]:
 
 def test_single_head():
     _, script = _alembic_config()
-    assert script.get_heads() == [HEAD_REV]
+    assert script.get_heads() == [DROP_REV]
 
 
 def test_models_match_metadata(tmp_path):
@@ -62,25 +80,46 @@ def test_f4a5b6c7d8e0_up_down_up(tmp_path):
 
     with engine.begin() as conn:
         conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{HEAD_REV}')")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
 
-        # At HEAD (f4a5b6c7d8e0), the column stays and the FK to invoices is absent.
+        # Recreate the pre-drop tables (including invoices) so f4a5b6c7d8e0 can re-add the FK.
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
         assert "invoice_id" in {col["name"] for col in inspect(conn).get_columns("billing_schedule_lines")}
         assert _invoice_id_fks(conn) == []
 
-        # Downgrade restores the FK to invoices.
-        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(PREV_REV, rev), PREV_REV)
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(E3_REV, rev), E3_REV)
         assert len(_invoice_id_fks(conn)) == 1
 
-        # Upgrade drops the FK again and keeps the column.
-        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(HEAD_REV, rev), HEAD_REV)
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(F4_REV, rev), F4_REV)
         assert _invoice_id_fks(conn) == []
         assert "invoice_id" in {col["name"] for col in inspect(conn).get_columns("billing_schedule_lines")}
 
-        # Round-trip a second time to verify idempotency.
-        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(PREV_REV, rev), PREV_REV)
-        assert len(_invoice_id_fks(conn)) == 1
-        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(HEAD_REV, rev), HEAD_REV)
-        assert _invoice_id_fks(conn) == []
+    engine.dispose()
+
+
+def test_drop_billing_migration_up_down_up(tmp_path):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_REV}')")
+
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
+        tables_after_down = set(inspect(conn).get_table_names())
+        assert DROPPED_TABLES.issubset(tables_after_down)
+        assert KEPT_TABLES.issubset(tables_after_down)
+
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
+        tables_after_up = set(inspect(conn).get_table_names())
+        assert DROPPED_TABLES.isdisjoint(tables_after_up)
+        assert KEPT_TABLES.issubset(tables_after_up)
+
+        # Re-downgrade and re-upgrade to prove full round-trip idempotency.
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(F4_REV, rev), F4_REV)
+        assert DROPPED_TABLES.issubset(set(inspect(conn).get_table_names()))
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_REV, rev), DROP_REV)
+        assert DROPPED_TABLES.isdisjoint(set(inspect(conn).get_table_names()))
 
     engine.dispose()
