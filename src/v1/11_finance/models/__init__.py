@@ -33,6 +33,15 @@ from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, Journa
 from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
 from models.receivables import InvoiceWriteOff, TdsReceivable
+from models.recurring import (
+    RecurringBill,
+    RecurringBillLine,
+    RecurringBillRun,
+    Subscription,
+    SubscriptionCharge,
+    SubscriptionItem,
+    SubscriptionPeriod,
+)
 from models.statutory import StatutoryPayment
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
@@ -79,7 +88,14 @@ __all__ = [
     "PaymentAllocation",
     "Refund",
     "Reconciliation",
+    "RecurringBill",
+    "RecurringBillLine",
+    "RecurringBillRun",
     "StatutoryPayment",
+    "Subscription",
+    "SubscriptionCharge",
+    "SubscriptionItem",
+    "SubscriptionPeriod",
     "TaxConfigEntry",
     "TaxConfigRevision",
     "TaxPackApplication",

@@ -117,6 +117,7 @@ class InvoiceLine(Base):
     # The CRM's billing schedule line this line bills (no FK: schedules stay with the CRM).
     schedule_line_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     offering_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)  # cross-service
+    subscription_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     line_no: Mapped[int] = mapped_column(Integer, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     hsn_code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # HSN/SAC for GST
