@@ -274,7 +274,16 @@ class BankTransactionResponse(BaseModel):
 # --------------------------------------------------------------------------- matching & records from a line
 
 
-BankMatchRecordType = Literal["payment", "expense", "income", "investment", "transfer", "journal_entry"]
+BankMatchRecordType = Literal[
+    "payment",
+    "expense",
+    "income",
+    "investment",
+    "transfer",
+    "journal_entry",
+    "vendor_payment",
+    "statutory_payment",
+]
 
 
 class BankMatchCandidate(BaseModel):
@@ -337,6 +346,26 @@ class BankTransactionTransferCreate(BaseModel):
     other_account_id: uuid.UUID
     reference: Optional[str] = Field(None, max_length=120)
     memo: Optional[str] = Field(None, max_length=500)
+
+
+class BankTransactionVendorPaymentCreate(BaseModel):
+    vendor_id: uuid.UUID
+    mode: Literal["bank_transfer", "upi", "neft", "rtgs", "imps", "cheque", "cash", "card", "other"] = "bank_transfer"
+    reference: Optional[str] = Field(None, max_length=120)
+    notes: Optional[str] = None
+    allocations: list[dict] = Field(default_factory=list)
+
+
+class BankTransactionStatutoryPaymentCreate(BaseModel):
+    kind: Literal["tds", "pf", "esi", "pt"]
+    tds_section: Optional[str] = Field(None, max_length=30)
+    period_month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    challan_no: Optional[str] = Field(None, max_length=60)
+    bsr_code: Optional[str] = Field(None, max_length=20)
+    amount: MoneyIn = Field(..., gt=0)
+    interest: MoneyIn = Field(Decimal("0.00"), ge=0)
+    late_fee: MoneyIn = Field(Decimal("0.00"), ge=0)
+    notes: Optional[str] = None
 
 
 # --------------------------------------------------------------------------- transfers

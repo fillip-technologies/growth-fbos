@@ -235,7 +235,7 @@ class BankTransactionMatch(Base):
     bank_transaction_id: Mapped[uuid.UUID] = mapped_column(
         UUIDType, ForeignKey("bank_transactions.id", ondelete="CASCADE"), nullable=False
     )
-    # payment | expense | income | investment | transfer | journal_entry
+    # payment | expense | income | investment | transfer | journal_entry | vendor_payment | statutory_payment
     record_type: Mapped[str] = mapped_column(String(20), nullable=False)
     record_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)

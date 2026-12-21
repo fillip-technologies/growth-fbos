@@ -99,6 +99,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("delete", f"/banking/transactions/{SOME_ID}/matches", permissions.BANK_WRITE),
         ("post", "/banking/transactions/{SOME_ID}/payment".replace("{SOME_ID}", str(SOME_ID)), permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/expense", permissions.BANK_WRITE),
+        ("post", f"/banking/transactions/{SOME_ID}/vendor-payment", permissions.BANK_WRITE),
+        ("post", f"/banking/transactions/{SOME_ID}/statutory-payment", permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/income", permissions.BANK_WRITE),
         ("post", f"/banking/transactions/{SOME_ID}/transfer", permissions.BANK_WRITE),
         ("get", "/banking/transfers", permissions.BANK_READ),

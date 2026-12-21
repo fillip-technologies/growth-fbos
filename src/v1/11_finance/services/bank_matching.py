@@ -53,7 +53,16 @@ from services.versioning import check_version
 
 _DATE_WINDOW_DAYS = 7
 _MAX_SUGGESTIONS = 10
-_OWN_SOURCE_TYPES = frozenset({"payment", "expense", "income_entry", "investment", "money_transfer", "bank_transaction"})
+_OWN_SOURCE_TYPES = frozenset({
+    "payment",
+    "expense",
+    "income_entry",
+    "investment",
+    "money_transfer",
+    "bank_transaction",
+    "vendor_payment",
+    "statutory_payment",
+})
 
 
 # --------------------------------------------------------------------------- already-matched sums
@@ -410,6 +419,55 @@ async def suggestions_for_txn(
                 eff_acct,
             )
 
+        # Vendor payments (Money plan phase 4, step 4.13).
+        from models.bill import VendorPayment
+        from models.statutory import StatutoryPayment
+        from models.vendor import Vendor
+
+        vp_query = select(VendorPayment, Vendor.name).join(Vendor, Vendor.id == VendorPayment.vendor_id).where(
+            VendorPayment.organization_id == organization_id
+        )
+        if not search_q:
+            vp_query = vp_query.where(
+                VendorPayment.payment_date >= min_d,
+                VendorPayment.payment_date <= max_d,
+                VendorPayment.amount >= txn_amt,
+            )
+        for vp, vname in (await session.execute(vp_query)).all():
+            eff_acct = vp.paid_from_account_id or default_acct_id
+            consider(
+                "vendor_payment",
+                vp.id,
+                f"Vendor payment: {vname}",
+                vp.payment_date,
+                to_decimal(vp.amount),
+                [vp.reference],
+                [vname, vp.reference, vp.notes],
+                eff_acct,
+            )
+
+        # Statutory payments (TDS, PF, ESI, PT).
+        sp_query = select(StatutoryPayment).where(StatutoryPayment.organization_id == organization_id)
+        if not search_q:
+            sp_query = sp_query.where(
+                StatutoryPayment.payment_date >= min_d,
+                StatutoryPayment.payment_date <= max_d,
+                StatutoryPayment.total_paid >= txn_amt,
+            )
+        for sp in (await session.execute(sp_query)).scalars().all():
+            eff_acct = sp.paid_from_account_id or default_acct_id
+            label = f"{sp.kind.upper()} {sp.tds_section or ''} ({sp.period_month})".replace("  ", " ").strip()
+            consider(
+                "statutory_payment",
+                sp.id,
+                f"Statutory: {label}",
+                sp.payment_date,
+                to_decimal(sp.total_paid),
+                [sp.challan_no],
+                [label, sp.challan_no, sp.bsr_code, sp.notes],
+                eff_acct,
+            )
+
     # Standalone journal entries touching this account in the right direction.
     side_col = JournalLine.debit if txn.direction == "in" else JournalLine.credit
     je_query = (
@@ -584,6 +642,36 @@ async def _resolve_and_sync_record(
         full_amount = to_decimal(line_sum)
         if full_amount <= ZERO:
             raise ValidationFailedError("matches", "this journal entry has no line on this account in that direction")
+    elif rtype == "vendor_payment":
+        if txn.direction != "out":
+            raise ValidationFailedError("matches", "vendor payments can only match money-out lines")
+        from models.bill import VendorPayment
+        from services import payables_postings
+
+        vp = await session.get(VendorPayment, rid)
+        if vp is None or vp.organization_id != organization_id:
+            raise ValidationFailedError("matches", "vendor payment not found in this organization")
+        full_amount = to_decimal(vp.amount)
+        current_acct = await ledger_postings.money_account_id(session, organization_id, vp.paid_from_account_id)
+        if current_acct != target_ledger_id:
+            await _ensure_can_move_account(session, organization_id, rtype, rid, txn.id)
+            vp.paid_from_account_id = target_ledger_id
+            await payables_postings.sync_vendor_payment(session, vp, created_by=user_id)
+    elif rtype == "statutory_payment":
+        if txn.direction != "out":
+            raise ValidationFailedError("matches", "statutory payments can only match money-out lines")
+        from models.statutory import StatutoryPayment
+        from services import payables_postings
+
+        sp = await session.get(StatutoryPayment, rid)
+        if sp is None or sp.organization_id != organization_id:
+            raise ValidationFailedError("matches", "statutory payment not found in this organization")
+        full_amount = to_decimal(sp.total_paid)
+        current_acct = await ledger_postings.money_account_id(session, organization_id, sp.paid_from_account_id)
+        if current_acct != target_ledger_id:
+            await _ensure_can_move_account(session, organization_id, rtype, rid, txn.id)
+            sp.paid_from_account_id = target_ledger_id
+            await payables_postings.sync_statutory_payment(session, sp, created_by=user_id)
     else:
         raise ValidationFailedError("matches", f"unsupported record type '{rtype}'")
 
@@ -820,6 +908,98 @@ async def record_income_from_txn(
             bank_transaction_id=txn.id,
             record_type="income",
             record_id=income.id,
+            amount=to_decimal(txn.amount),
+            created_by=user_id,
+        )
+    )
+    txn.status = "matched"
+    txn.exclude_reason = None
+    txn.version += 1
+    await session.commit()
+    return await bank_transactions.read_transaction(session, organization_id, txn.id)
+
+
+async def record_vendor_payment_from_txn(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    txn_id: uuid.UUID,
+    if_match: Optional[str],
+    body,
+) -> BankTransactionResponse:
+    from schemas.vendor_payment import PaymentBillAllocationIn, VendorPaymentCreate
+    from services import vendor_payment_service
+
+    txn, money_acct = await _prepare_line_for_new_record(session, organization_id, user_id, txn_id, if_match, "out")
+    vp_body = VendorPaymentCreate(
+        vendor_id=body.vendor_id,
+        payment_date=txn.txn_date,
+        paid_from_account_id=money_acct.ledger_account_id,
+        amount=to_decimal(txn.amount),
+        currency="INR",
+        mode=body.mode,
+        reference=body.reference or txn.reference,
+        notes=body.notes,
+        allocations=[PaymentBillAllocationIn(**a) for a in body.allocations],
+    )
+    vp = await vendor_payment_service.create_vendor_payment(session, organization_id, user_id, vp_body)
+    session.add(
+        BankTransactionMatch(
+            id=uuid.uuid4(),
+            organization_id=organization_id,
+            bank_transaction_id=txn.id,
+            record_type="vendor_payment",
+            record_id=vp.id,
+            amount=to_decimal(txn.amount),
+            created_by=user_id,
+        )
+    )
+    txn.status = "matched"
+    txn.exclude_reason = None
+    txn.version += 1
+    await session.commit()
+    return await bank_transactions.read_transaction(session, organization_id, txn.id)
+
+
+async def record_statutory_payment_from_txn(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    txn_id: uuid.UUID,
+    if_match: Optional[str],
+    body,
+) -> BankTransactionResponse:
+    from schemas.statutory import StatutoryPaymentCreate
+    from services import statutory_service
+
+    txn, money_acct = await _prepare_line_for_new_record(session, organization_id, user_id, txn_id, if_match, "out")
+    total = to_decimal(body.amount) + to_decimal(body.interest) + to_decimal(body.late_fee)
+    if total != to_decimal(txn.amount):
+        raise ValidationFailedError(
+            "amount",
+            f"statutory total ({total:.2f}) must equal the line amount ({to_decimal(txn.amount):.2f})",
+        )
+    sp_body = StatutoryPaymentCreate(
+        kind=body.kind,
+        tds_section=body.tds_section,
+        period_month=body.period_month,
+        challan_no=body.challan_no or txn.reference,
+        bsr_code=body.bsr_code,
+        payment_date=txn.txn_date,
+        paid_from_account_id=money_acct.ledger_account_id,
+        amount=body.amount,
+        interest=body.interest,
+        late_fee=body.late_fee,
+        notes=body.notes,
+    )
+    sp = await statutory_service.create_statutory_payment(session, organization_id, user_id, sp_body)
+    session.add(
+        BankTransactionMatch(
+            id=uuid.uuid4(),
+            organization_id=organization_id,
+            bank_transaction_id=txn.id,
+            record_type="statutory_payment",
+            record_id=sp.id,
             amount=to_decimal(txn.amount),
             created_by=user_id,
         )

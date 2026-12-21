@@ -31,7 +31,9 @@ from schemas.banking import (
     BankTransactionMatchesUpdate,
     BankTransactionPaymentCreate,
     BankTransactionResponse,
+    BankTransactionStatutoryPaymentCreate,
     BankTransactionTransferCreate,
+    BankTransactionVendorPaymentCreate,
     MoneyAccountCreate,
     MoneyAccountDetailsList,
     MoneyAccountResponse,
@@ -337,6 +339,40 @@ async def create_expense_from_line(
     return await bank_matching.record_expense_from_txn(
         session, ExpenseApprovals(control, actor), txn_id, if_match, body
     )
+
+
+@router.post(
+    "/transactions/{txn_id}/vendor-payment",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE, Depends(require_permission(permissions.BILL_PAY))],
+)
+async def create_vendor_payment_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionVendorPaymentCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.record_vendor_payment_from_txn(session, org_id, user_id, txn_id, if_match, body)
+
+
+@router.post(
+    "/transactions/{txn_id}/statutory-payment",
+    response_model=BankTransactionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[CAN_WRITE, Depends(require_permission(permissions.STATUTORY_WRITE))],
+)
+async def create_statutory_payment_from_line(
+    txn_id: uuid.UUID,
+    body: BankTransactionStatutoryPaymentCreate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_matching.record_statutory_payment_from_txn(session, org_id, user_id, txn_id, if_match, body)
 
 
 @router.post(
