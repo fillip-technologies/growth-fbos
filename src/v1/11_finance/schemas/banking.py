@@ -7,7 +7,8 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from schemas.common import MoneyOut
+from schemas.common import MoneyIn, MoneyOut
+from schemas.finance import LedgerEntryRef
 
 MoneyAccountKind = Literal["bank", "cash", "card", "gateway"]
 _IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
@@ -182,3 +183,87 @@ class BankImportCheckResponse(BaseModel):
 
 class BankImportRun(BaseModel):
     skip_errors: bool = False
+
+
+# --------------------------------------------------------------------------- bank transactions
+
+
+BankTxnDirection = Literal["in", "out"]
+BankTxnStatus = Literal["unreviewed", "categorized", "matched", "transfer", "excluded"]
+BankPartyType = Literal["customer", "vendor", "employee"]
+
+
+class BankTransactionSplitInput(BaseModel):
+    ledger_account_id: uuid.UUID
+    amount: MoneyIn = Field(..., gt=0)
+    memo: Optional[str] = Field(None, max_length=500)
+    party_type: Optional[BankPartyType] = None
+    party_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
+    org_unit_id: Optional[uuid.UUID] = None
+    gstin: Optional[str] = Field(None, min_length=15, max_length=15)
+
+
+class BankTransactionCategorize(BaseModel):
+    splits: list[BankTransactionSplitInput] = Field(..., min_length=1, max_length=100)
+
+
+class BankTransactionExclude(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class BankTransactionSplitResponse(BaseModel):
+    id: uuid.UUID
+    line_no: int
+    ledger_account_id: uuid.UUID
+    ledger_account_code: Optional[str] = None
+    ledger_account_name: Optional[str] = None
+    amount: MoneyOut
+    memo: Optional[str] = None
+    party_type: Optional[str] = None
+    party_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
+    org_unit_id: Optional[uuid.UUID] = None
+    gstin: Optional[str] = None
+
+
+class BankTransactionMatchResponse(BaseModel):
+    id: uuid.UUID
+    record_type: str
+    record_id: uuid.UUID
+    amount: MoneyOut
+    created_by: uuid.UUID
+    created_at: datetime
+
+
+class BankRuleRef(BaseModel):
+    id: uuid.UUID
+    name: str
+    ledger_account_id: uuid.UUID
+
+
+class BankTransactionResponse(BaseModel):
+    id: uuid.UUID
+    money_account_id: uuid.UUID
+    money_account_name: Optional[str] = None
+    ledger_account_id: Optional[uuid.UUID] = None
+    txn_date: date
+    value_date: Optional[date] = None
+    direction: str
+    amount: MoneyOut
+    description: str
+    reference: Optional[str] = None
+    balance_after: Optional[MoneyOut] = None
+    import_id: Optional[uuid.UUID] = None
+    status: str
+    exclude_reason: Optional[str] = None
+    rule_id: Optional[uuid.UUID] = None
+    rule: Optional[BankRuleRef] = None
+    reconciliation_id: Optional[uuid.UUID] = None
+    reconciled: bool = False
+    version: int
+    created_at: datetime
+    splits: list[BankTransactionSplitResponse] = Field(default_factory=list)
+    matches: list[BankTransactionMatchResponse] = Field(default_factory=list)
+    suggestions_count: int = 0
+    ledger_entries: list[LedgerEntryRef] = Field(default_factory=list)

@@ -1,5 +1,7 @@
 """Banking routes: money accounts and statement imports (Money plan phase 3)."""
-from typing import Optional
+from datetime import date
+from decimal import Decimal
+from typing import Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, status
@@ -13,6 +15,9 @@ from schemas.banking import (
     BankImportRowResponse,
     BankImportRowsBatch,
     BankImportRun,
+    BankTransactionCategorize,
+    BankTransactionExclude,
+    BankTransactionResponse,
     MoneyAccountCreate,
     MoneyAccountDetailsList,
     MoneyAccountResponse,
@@ -20,7 +25,7 @@ from schemas.banking import (
     StatementImportFormat,
 )
 from schemas.common import PageResponse
-from services import bank_import, money_accounts
+from services import bank_import, bank_transactions, money_accounts
 
 router = APIRouter(prefix="/banking", tags=["banking"])
 
@@ -137,3 +142,86 @@ async def run_statement_import(
     org_id: OrgId,
 ) -> BankImportResponse:
     return await bank_import.run_import(session, org_id, import_id, skip_errors=body.skip_errors)
+
+
+# --------------------------------------------------------------------------- transactions
+
+
+@router.get(
+    "/transactions",
+    response_model=PageResponse[BankTransactionResponse],
+    dependencies=[CAN_READ],
+)
+async def list_bank_transactions(
+    session: DatabaseSession,
+    org_id: OrgId,
+    account_id: Optional[uuid.UUID] = None,
+    status_filter: Optional[Literal["unreviewed", "categorized", "matched", "transfer", "excluded"]] = Query(None, alias="status"),
+    direction: Optional[Literal["in", "out"]] = None,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    q: Optional[str] = Query(None, max_length=100),
+    min_amount: Optional[Decimal] = Query(None, ge=0),
+    max_amount: Optional[Decimal] = Query(None, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+    cursor: Optional[str] = None,
+    page: Optional[int] = Query(None, ge=1),
+) -> PageResponse[BankTransactionResponse]:
+    rows, meta = await bank_transactions.list_transactions(
+        session,
+        org_id,
+        account_id=account_id,
+        status=status_filter,
+        direction=direction,
+        from_date=from_date,
+        to_date=to_date,
+        search=q,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        limit=limit,
+        cursor=cursor,
+        page=page,
+    )
+    return PageResponse(data=rows, page=meta)
+
+
+@router.get("/transactions/{txn_id}", response_model=BankTransactionResponse, dependencies=[CAN_READ])
+async def get_bank_transaction(
+    txn_id: uuid.UUID, session: DatabaseSession, org_id: OrgId
+) -> BankTransactionResponse:
+    return await bank_transactions.read_transaction(session, org_id, txn_id)
+
+
+@router.put("/transactions/{txn_id}/categorize", response_model=BankTransactionResponse, dependencies=[CAN_WRITE])
+async def categorize_bank_transaction(
+    txn_id: uuid.UUID,
+    body: BankTransactionCategorize,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_transactions.categorize_transaction(session, org_id, user_id, txn_id, if_match, body)
+
+
+@router.post("/transactions/{txn_id}/exclude", response_model=BankTransactionResponse, dependencies=[CAN_WRITE])
+async def exclude_bank_transaction(
+    txn_id: uuid.UUID,
+    body: BankTransactionExclude,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_transactions.exclude_transaction(session, org_id, user_id, txn_id, if_match, body.reason)
+
+
+@router.post("/transactions/{txn_id}/reset", response_model=BankTransactionResponse, dependencies=[CAN_WRITE])
+async def reset_bank_transaction(
+    txn_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+) -> BankTransactionResponse:
+    return await bank_transactions.reset_transaction(session, org_id, user_id, txn_id, if_match)

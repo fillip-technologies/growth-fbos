@@ -235,6 +235,19 @@ class BankImportHasErrorsError(FinanceServiceError):
         )
 
 
+class BankTransactionNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("BANK_TRANSACTION_NOT_FOUND", "Statement line")
+
+
+class ReconciledLineError(ConflictError):
+    def __init__(self) -> None:
+        super().__init__(
+            "RECONCILED_LINE",
+            "This line is in a finished reconciliation; undo that reconciliation first",
+        )
+
+
 # --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
 
 
