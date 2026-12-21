@@ -39,6 +39,9 @@ class PaymentCreate(BaseModel):
     received_on: date
     amount: Money
     method: Literal["bank_transfer", "upi", "cheque", "card", "gateway", "cash"] = "bank_transfer"
+    gateway: Optional[str] = Field(None, max_length=50)
+    gateway_payment_id: Optional[str] = Field(None, max_length=255)
+    charges: Optional[Money] = None
     bank_reference: Optional[str] = None
     # Legacy: TDS for the whole payment, added to what it can allocate. Prefer per-allocation tds_amount.
     tds_amount: Optional[Money] = None
@@ -70,6 +73,7 @@ class PaymentResponse(BaseModel):
     received_in_account_id: Optional[uuid.UUID] = None
     # The entries it posted to the accounts (filled on a single payment's read).
     ledger_entries: List[LedgerEntryRef] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
     # Not part of the documented Payment schema, but exposed so the route
     # layer can set the ETag header that allocatePayment's If-Match requires.
     version: int = 1

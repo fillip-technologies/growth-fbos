@@ -24,6 +24,7 @@ from finance.tax.store import load_snapshot
 from models.customer import Client
 from models.client_tax_profile import ClientTaxProfile
 from models.invoice import Invoice
+from models.ledger import LedgerAccount
 from models.payment import Payment, PaymentAllocation
 from models.receivables import TdsReceivable
 from models.tax_registration import OrgTaxRegistration
@@ -83,6 +84,34 @@ def format_payment_response(
     )
 
 
+async def _single_active_gateway_account(session: AsyncSession, org_id: uuid.UUID) -> Optional[uuid.UUID]:
+    """P3-h: return the company's sole active custom gateway ledger account, else None."""
+    rows = (
+        await session.execute(
+            select(LedgerAccount.id).where(
+                LedgerAccount.organization_id == org_id,
+                LedgerAccount.account_type == "asset",
+                LedgerAccount.sub_type == "gateway",
+                LedgerAccount.is_system.is_(False),
+                LedgerAccount.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    return rows[0] if len(rows) == 1 else None
+
+
+async def _payment_warnings(session: AsyncSession, payment: Payment) -> list[str]:
+    """P3-g: warn when a gateway payment carries charges and lands in a gateway account."""
+    if payment.method != "gateway" or to_decimal(payment.charges) <= ZERO:
+        return []
+    if payment.received_in_account_id is None:
+        return []
+    acct = await session.get(LedgerAccount, payment.received_in_account_id)
+    if acct is not None and acct.sub_type == "gateway":
+        return ["charges_with_gateway_account"]
+    return []
+
+
 async def _with_entries(session: AsyncSession, payment: Payment, response: PaymentResponse) -> PaymentResponse:
     """The payment's "posted to accounts" links: its receipt and each allocation."""
     org = payment.organization_id
@@ -92,6 +121,7 @@ async def _with_entries(session: AsyncSession, payment: Payment, response: Payme
     )).scalars():
         entries += await sales_postings.entries_of(session, org, sales_postings.ALLOCATION, allocation_id)
     response.ledger_entries = [LedgerEntryRef.model_validate(entry) for entry in sorted(entries, key=lambda e: (e.entry_date, e.entry_no))]
+    response.warnings = await _payment_warnings(session, payment)
     return response
 
 
@@ -270,12 +300,16 @@ class PaymentService:
         payload: PaymentCreate,
     ) -> PaymentResponse:
         client = await customers.fresh(session, org_id, payload.client_id)
-        if payload.received_in_account_id is not None:
-            await chart_of_accounts.money_account(session, org_id, payload.received_in_account_id, "received_in_account_id")
+        received_in_id = payload.received_in_account_id
+        if received_in_id is not None:
+            await chart_of_accounts.money_account(session, org_id, received_in_id, "received_in_account_id")
+        elif payload.method == "gateway":
+            received_in_id = await _single_active_gateway_account(session, org_id)
 
         code = await _receipt_number(session, org_id, payload.received_on)
         legacy_tds = to_decimal(payload.tds_amount.amount) if payload.tds_amount else ZERO
         total_funds = to_decimal(payload.amount.amount) + legacy_tds
+        charges = to_decimal(payload.charges.amount) if payload.charges else ZERO
 
         payment = Payment(
             organization_id=org_id,
@@ -284,13 +318,16 @@ class PaymentService:
             amount=payload.amount.amount,
             currency=payload.amount.currency,
             method=payload.method,
+            gateway=payload.gateway,
+            gateway_payment_id=payload.gateway_payment_id,
             bank_reference=payload.bank_reference,
+            charges=charges,
             tds_amount=legacy_tds,
             unapplied_amount=total_funds,
             status="confirmed",
             recorded_by=user_id,
             received_at=datetime.combine(payload.received_on, datetime.min.time()),
-            received_in_account_id=payload.received_in_account_id,
+            received_in_account_id=received_in_id,
         )
         session.add(payment)
         await session.flush()
