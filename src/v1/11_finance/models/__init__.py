@@ -1,5 +1,16 @@
 from database.base import Base
 from models.accounting import AccountingExport
+from models.banking import (
+    BankImport,
+    BankImportRow,
+    BankRule,
+    BankTransaction,
+    BankTransactionMatch,
+    BankTransactionSplit,
+    MoneyAccount,
+    MoneyTransfer,
+    Reconciliation,
+)
 from models.client_tax_profile import ClientTaxProfile
 from models.collection import CollectionCase, CollectionCaseInvoice, CollectionFollowup
 from models.customer import Customer
@@ -17,6 +28,12 @@ from models.webhook import WebhookInbox
 __all__ = [
     "AccountingExport",
     "AccountingPeriod",
+    "BankImport",
+    "BankImportRow",
+    "BankRule",
+    "BankTransaction",
+    "BankTransactionMatch",
+    "BankTransactionSplit",
     "Base",
     "ClientTaxProfile",
     "CollectionCase",
@@ -37,10 +54,13 @@ __all__ = [
     "JournalEntry",
     "JournalLine",
     "LedgerAccount",
+    "MoneyAccount",
+    "MoneyTransfer",
     "OrgTaxRegistration",
     "Payment",
     "PaymentAllocation",
     "Refund",
+    "Reconciliation",
     "TaxConfigEntry",
     "TaxConfigRevision",
     "TaxPackApplication",
