@@ -43,6 +43,16 @@ class BillCounter(Base):
     last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class VendorCreditCounter(Base):
+    __tablename__ = "vendor_credit_counters"
+    __table_args__ = (UniqueConstraint("organization_id", "fiscal_year", name="uq_vendor_credit_counters_org_fy"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    fiscal_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
 class Bill(Base):
     __tablename__ = "bills"
     __table_args__ = (

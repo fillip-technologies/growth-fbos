@@ -137,16 +137,8 @@ async def _get_vendor_model(session: AsyncSession, org_id: uuid.UUID, vendor_id:
 
 
 async def _vendor_bill_count(session: AsyncSession, org_id: uuid.UUID, vendor_id: uuid.UUID) -> int:
-    # Step 4.5 adds Bill; checked dynamically only after the model exists in metadata.
-    from sqlalchemy import inspect
+    from models.bill import Bill
 
-    bind = session.get_bind()
-    if bind is None:
-        return 0
-    try:
-        from models.bill import Bill
-    except ImportError:
-        return 0
     return int(
         await session.scalar(
             select(func.count()).select_from(Bill).where(Bill.organization_id == org_id, Bill.vendor_id == vendor_id)
@@ -160,10 +152,8 @@ async def _vendor_balances(
 ) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
     if not vendor_ids:
         return {}
-    try:
-        from models.bill import Bill, VendorPayment, VendorPaymentAllocation
-    except ImportError:
-        return {}
+    from models.bill import Bill, VendorPayment
+
     owed_rows = (
         await session.execute(
             select(Bill.vendor_id, func.coalesce(func.sum(Bill.balance_due), 0))

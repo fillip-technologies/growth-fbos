@@ -613,14 +613,12 @@ async def _build_responses(session: AsyncSession, org_id: uuid.UUID, bills: list
         for row in tax_rows:
             tax_map[row.document_id].append(BillTaxLineResponse.model_validate(row))
 
-    # Attach standing journal entries if available (populated in step 4.7).
-    entries_map: dict[uuid.UUID, list[LedgerEntryRef]] = {}
-    try:
-        from services import payables_postings
-        raw_entries = await payables_postings.standing_entries(session, org_id, payables_postings.BILL, [b.id for b in bills])
-        entries_map = {bid: [LedgerEntryRef.model_validate(e) for e in es] for bid, es in raw_entries.items()}
-    except ImportError:
-        pass
+    # Attach standing journal entries.
+    from services import payables_postings
+    raw_entries = await payables_postings.standing_entries(session, org_id, payables_postings.BILL, [b.id for b in bills])
+    entries_map: dict[uuid.UUID, list[LedgerEntryRef]] = {
+        bid: [LedgerEntryRef.model_validate(e) for e in es] for bid, es in raw_entries.items()
+    }
 
     results: list[BillResponse] = []
     for bill in bills:
@@ -877,11 +875,8 @@ async def decide_bill(
 
 
 async def _sync_posting(session: AsyncSession, bill: Bill, *, created_by=None) -> None:
-    try:
-        from services import payables_postings
-        await payables_postings.sync_bill(session, bill, created_by=created_by)
-    except ImportError:
-        pass
+    from services import payables_postings
+    await payables_postings.sync_bill(session, bill, created_by=created_by)
 
 
 async def update_bill(

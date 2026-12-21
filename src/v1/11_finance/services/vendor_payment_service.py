@@ -1,13 +1,13 @@
 """Vendor payments, advance applications and vendor credits (Money plan step 4.8)."""
 from datetime import date
 from decimal import Decimal
-import re
 from typing import Optional
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database.insert_ignore import insert_ignore
 from exceptions import (
     BillNotFoundError,
     PayablesAllocationError,
@@ -21,6 +21,7 @@ from models.bill import (
     Bill,
     VendorCredit,
     VendorCreditApplication,
+    VendorCreditCounter,
     VendorCreditLine,
     VendorPayment,
     VendorPaymentAllocation,
@@ -52,9 +53,18 @@ async def _get_vendor(session: AsyncSession, org_id: uuid.UUID, vendor_id: uuid.
     return v
 
 
-async def _get_bill(session: AsyncSession, org_id: uuid.UUID, bill_id: uuid.UUID) -> Bill:
-    b = await session.get(Bill, bill_id)
-    if b is None or b.organization_id != org_id:
+async def _get_bill(
+    session: AsyncSession, org_id: uuid.UUID, bill_id: uuid.UUID, *, for_update: bool = False
+) -> Bill:
+    if for_update:
+        b = await session.scalar(
+            select(Bill).where(Bill.id == bill_id, Bill.organization_id == org_id).with_for_update()
+        )
+    else:
+        b = await session.get(Bill, bill_id)
+        if b is not None and b.organization_id != org_id:
+            b = None
+    if b is None:
         raise BillNotFoundError(str(bill_id))
     return b
 
@@ -154,7 +164,7 @@ async def create_vendor_payment(
     seen_bills: dict[uuid.UUID, Decimal] = {}
     bills_by_id: dict[uuid.UUID, Bill] = {}
     for a in payload.allocations:
-        bill = await _get_bill(session, org_id, a.bill_id)
+        bill = await _get_bill(session, org_id, a.bill_id, for_update=True)
         if bill.vendor_id != vendor.id:
             raise PayablesAllocationError("ALLOCATION_VENDOR_MISMATCH", "A payment can only settle bills of the same vendor")
         if bill.status not in ALLOCATABLE_STATUSES:
@@ -226,7 +236,7 @@ async def allocate_vendor_payment(
 
     bills_by_id: dict[uuid.UUID, Bill] = {}
     for a in payload.allocations:
-        bill = await _get_bill(session, org_id, a.bill_id)
+        bill = await _get_bill(session, org_id, a.bill_id, for_update=True)
         if bill.vendor_id != payment.vendor_id:
             raise PayablesAllocationError("ALLOCATION_VENDOR_MISMATCH", "Bill belongs to a different vendor")
         if bill.status not in ALLOCATABLE_STATUSES:
@@ -286,16 +296,19 @@ async def delete_vendor_payment(
 # --------------------------------------------------------------------------- vendor credits
 
 
-async def _next_credit_no(session: AsyncSession, org_id: uuid.UUID) -> str:
-    rows = (
-        await session.execute(select(VendorCredit.credit_no).where(VendorCredit.organization_id == org_id))
-    ).scalars().all()
-    best = 0
-    for cno in rows:
-        m = re.match(r"^VCN-(\d+)$", cno or "")
-        if m:
-            best = max(best, int(m.group(1)))
-    return f"VCN-{best + 1:05d}"
+async def _next_credit_no(session: AsyncSession, org_id: uuid.UUID, credit_date: date) -> str:
+    fiscal_year = (await periods.fiscal_year_for(org_id, credit_date)).label
+    await session.execute(
+        insert_ignore(VendorCreditCounter),
+        [{"id": uuid.uuid4(), "organization_id": org_id, "fiscal_year": fiscal_year, "last_number": 0}],
+    )
+    counter = await session.scalar(
+        select(VendorCreditCounter)
+        .where(VendorCreditCounter.organization_id == org_id, VendorCreditCounter.fiscal_year == fiscal_year)
+        .with_for_update()
+    )
+    counter.last_number += 1
+    return f"VCN/{fiscal_year}/{counter.last_number:05d}"
 
 
 async def _build_credit_responses(session: AsyncSession, org_id: uuid.UUID, credits: list[VendorCredit]) -> list[VendorCreditResponse]:
@@ -373,7 +386,7 @@ async def create_vendor_credit(
         id=uuid.uuid4(),
         organization_id=org_id,
         vendor_id=vendor.id,
-        credit_no=await _next_credit_no(session, org_id),
+        credit_no=await _next_credit_no(session, org_id, payload.credit_date),
         vendor_note_no=payload.vendor_note_no,
         credit_date=payload.credit_date,
         currency=payload.currency,
@@ -418,7 +431,7 @@ async def apply_vendor_credit(
     credit = await session.get(VendorCredit, credit_id)
     if credit is None or credit.organization_id != org_id:
         raise VendorCreditNotFoundError(str(credit_id))
-    bill = await _get_bill(session, org_id, payload.bill_id)
+    bill = await _get_bill(session, org_id, payload.bill_id, for_update=True)
     if bill.vendor_id != credit.vendor_id:
         raise PayablesAllocationError("ALLOCATION_VENDOR_MISMATCH", "Credit belongs to a different vendor")
     if bill.status not in ALLOCATABLE_STATUSES:

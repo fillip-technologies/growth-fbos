@@ -130,7 +130,7 @@ TDS_SECTION_META: dict[str, tuple[str, str]] = {
     "192": ("192", "TDS payable: Salary (192)"),
     "PROFESSIONAL_FEES": ("194J", "TDS payable: Professional fees (194J)"),
     "194J": ("194J", "TDS payable: Professional fees (194J)"),
-    "194J(B)": ("194JB", "TDS payable: Professional fees (194J(b))"),
+    "194J(B)": ("194J", "TDS payable: Professional fees (194J)"),
     "TECHNICAL_FEES": ("194JA", "TDS payable: Technical fees (194J(a))"),
     "194J(A)": ("194JA", "TDS payable: Technical fees (194J(a))"),
     "CONTRACTOR": ("194C", "TDS payable: Contractors (194C)"),

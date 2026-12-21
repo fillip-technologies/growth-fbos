@@ -39,11 +39,12 @@ async def test_tds_section_sub_accounts_under_tds_payable(db_session):
     parent = await chart.system_account(db_session, TEST_ORG_ID, "tds_payable")
     prof = await chart.tds_section_account(db_session, TEST_ORG_ID, "PROFESSIONAL_FEES")
     prof2 = await chart.tds_section_account(db_session, TEST_ORG_ID, "194J")
+    prof3 = await chart.tds_section_account(db_session, TEST_ORG_ID, "194J(b)")
     sal = await chart.tds_section_account(db_session, TEST_ORG_ID, "salary")
     sal2 = await chart.tds_section_account(db_session, TEST_ORG_ID, "192")
     await db_session.commit()
 
-    assert prof.id == prof2.id
+    assert prof.id == prof2.id == prof3.id
     assert prof.parent_id == parent.id
     assert prof.tds_section == "194J"
     assert prof.code == "2110-194J"

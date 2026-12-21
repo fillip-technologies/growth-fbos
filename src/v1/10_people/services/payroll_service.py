@@ -2,7 +2,7 @@
 
 import calendar
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 
@@ -29,6 +29,7 @@ from schemas.payroll import (
     SalaryStructureCreate,
 )
 from services.codes import next_claim_code, next_payroll_code
+from services import local_time
 from services.posts import allowance_lines_for_month
 
 
@@ -498,6 +499,8 @@ async def disburse_payroll_run(
     session: AsyncSession,
     organization_id: uuid.UUID,
     run_id: uuid.UUID,
+    *,
+    identity=None,
 ) -> PayrollRun:
     run = await get_payroll_run(session, organization_id, run_id)
     if run.status != "calculated":
@@ -505,6 +508,13 @@ async def disburse_payroll_run(
     run.status = "disbursed"
     for slip in run.payslips:
         slip.status = "paid"
+
+    zone = (
+        await local_time.organization_zone(identity, organization_id)
+        if identity is not None
+        else local_time.zone_named(None)
+    )
+    disbursed_date = datetime.now(timezone.utc).astimezone(zone).date()
 
     # What the run paid out is settled now, not when it was calculated.
     claims = await session.execute(
@@ -550,7 +560,7 @@ async def disburse_payroll_run(
                 "payroll_code": run.payroll_code,
                 "year": run.year,
                 "month": run.month,
-                "disbursed_date": date.today().isoformat(),
+                "disbursed_date": disbursed_date.isoformat(),
                 "total_gross": str(Decimal(run.total_gross or 0).quantize(Decimal("0.01"))),
                 "reimbursements_by_category": {
                     cat: str(amt.quantize(Decimal("0.01"))) for cat, amt in sorted(reimbursements_by_category.items())
