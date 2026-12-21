@@ -147,8 +147,8 @@ async def test_interstate_rcm_and_tds_off(admin):
     assert b["tds_enabled"] is False
     assert b["tds_amount"] == "0.00"
     assert b["net_payable"] == "20000.00"
-    # ITC defaults to False when vendor has no GSTIN
-    assert b["lines"][0]["itc_claimable"] is False
+    # ITC defaults to True on reverse-charge lines even when vendor has no GSTIN (R4.2)
+    assert b["lines"][0]["itc_claimable"] is True
 
 
 async def test_bill_aging_and_org_isolation(admin, client_as):

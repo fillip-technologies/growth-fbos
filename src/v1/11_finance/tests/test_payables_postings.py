@@ -175,3 +175,47 @@ async def test_bill_closed_month_refused(admin):
     })
     assert res.status_code == 409
     assert res.json()["detail"]["code"] == "PERIOD_CLOSED"
+
+
+async def test_bill_legal_rcm_category_with_switch_off_posts_balanced(admin):
+    await _setup_org_tax(admin)
+    accts = await _accounts_by_key(admin)
+    vendor = (await admin.post(f"{BASE}/vendors", json={
+        "name": "Advocate Chambers",
+        "gstin": None,
+        "state_code": "29",
+    })).json()
+
+    created = await admin.post(f"{BASE}/bills", json={
+        "vendor_id": vendor["id"],
+        "bill_date": "2026-11-14",
+        "reverse_charge": False,
+        "submit": True,
+        "lines": [{
+            "line_kind": "expense",
+            "ledger_account_id": accts["expense_professional_fees"]["id"],
+            "description": "Legal opinion",
+            "quantity": 1,
+            "unit_price": "10000.00",
+            "tax_category_code": "LEGAL_RCM",
+            # itc_claimable omitted: must default to True for RCM even without vendor GSTIN
+        }],
+    })
+    assert created.status_code == 201, created.text
+    bill = created.json()
+    assert bill["reverse_charge"] is True
+    assert bill["lines"][0]["itc_claimable"] is True
+    assert Decimal(bill["grand_total"]) == Decimal("10000.00")
+    assert Decimal(bill["rcm_tax_total"]) == Decimal("1800.00")
+    assert len(bill["ledger_entries"]) == 1
+
+    lines = await _entry_lines(admin, bill["ledger_entries"][0]["id"])
+    dr, cr = await _balanced(lines)
+    assert dr == Decimal("11800.00")
+    by_code = {(l.get("account_code") or l.get("account", {}).get("code")): (Decimal(l["debit"]), Decimal(l["credit"])) for l in lines}
+    assert by_code["5150"] == (Decimal("10000.00"), Decimal("0.00"))
+    assert by_code["1200"] == (Decimal("900.00"), Decimal("0.00"))
+    assert by_code["1201"] == (Decimal("900.00"), Decimal("0.00"))
+    assert by_code["2104"] == (Decimal("0.00"), Decimal("900.00"))
+    assert by_code["2105"] == (Decimal("0.00"), Decimal("900.00"))
+    assert by_code["2000"] == (Decimal("0.00"), Decimal("10000.00"))

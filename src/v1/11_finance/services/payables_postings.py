@@ -21,6 +21,7 @@ from models.bill import (
     VendorPayment,
     VendorPaymentAllocation,
 )
+from models.document_tax import DocumentTaxLine
 from models.finance import ExpenseCategory
 from models.ledger import JournalEntry
 from services import chart_of_accounts as chart
@@ -80,6 +81,14 @@ async def sync_bill(session: AsyncSession, bill: Bill, *, created_by: Optional[u
         bill_lines = (
             await session.execute(select(BillLine).where(BillLine.bill_id == bill.id).order_by(BillLine.line_no))
         ).scalars().all()
+        tax_lines = (
+            await session.execute(
+                select(DocumentTaxLine).where(
+                    DocumentTaxLine.document_type == "bill",
+                    DocumentTaxLine.document_id == bill.id,
+                )
+            )
+        ).scalars().all()
 
         journal_lines: list[LineSpec] = []
         claim_cgst = claim_sgst = claim_igst = ZERO
@@ -105,10 +114,24 @@ async def sync_bill(session: AsyncSession, bill: Bill, *, created_by: Optional[u
             if cost > ZERO:
                 journal_lines.append(LineSpec(acct_id, debit=cost, memo=bl.description, dimensions=dims))
 
-            if bill.reverse_charge:
-                rcm_cgst += cgst
-                rcm_sgst += sgst
-                rcm_igst += igst
+        # Derive reverse-charge payable lines from tax-line behaviour so category-driven RCM and mixed bills balance (R4.2).
+        if tax_lines:
+            for tl in tax_lines:
+                if tl.behaviour != "reverse_charge":
+                    continue
+                amt = to_decimal(tl.tax_amount)
+                box = (tl.return_box or tl.component_code or "").lower()
+                if "cgst" in box:
+                    rcm_cgst += amt
+                elif "sgst" in box or "utgst" in box:
+                    rcm_sgst += amt
+                elif "igst" in box:
+                    rcm_igst += amt
+        elif bill.reverse_charge:
+            for bl in bill_lines:
+                rcm_cgst += to_decimal(bl.cgst_amount)
+                rcm_sgst += to_decimal(bl.sgst_amount)
+                rcm_igst += to_decimal(bl.igst_amount)
 
         for amt, key in (
             (claim_cgst, "gst_input_cgst"),
@@ -118,14 +141,13 @@ async def sync_bill(session: AsyncSession, bill: Bill, *, created_by: Optional[u
             if amt > ZERO:
                 journal_lines.append(LineSpec(await _key(session, org, key), debit=amt))
 
-        if bill.reverse_charge:
-            for amt, key in (
-                (rcm_cgst, "gst_rcm_payable_cgst"),
-                (rcm_sgst, "gst_rcm_payable_sgst"),
-                (rcm_igst, "gst_rcm_payable_igst"),
-            ):
-                if amt > ZERO:
-                    journal_lines.append(LineSpec(await _key(session, org, key), credit=amt))
+        for amt, key in (
+            (rcm_cgst, "gst_rcm_payable_cgst"),
+            (rcm_sgst, "gst_rcm_payable_sgst"),
+            (rcm_igst, "gst_rcm_payable_igst"),
+        ):
+            if amt > ZERO:
+                journal_lines.append(LineSpec(await _key(session, org, key), credit=amt))
 
         net_payable = to_decimal(bill.net_payable)
         if net_payable > ZERO:

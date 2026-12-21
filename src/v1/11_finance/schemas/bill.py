@@ -154,6 +154,7 @@ class BillPreviewLine(BaseModel):
 class BillPreviewResponse(BaseModel):
     due_date: date
     place_of_supply: Optional[str] = None
+    reverse_charge: bool = False
     msme_warning: bool = False
     subtotal: MoneyOut
     discount_total: MoneyOut

@@ -98,6 +98,7 @@ class ComputedLine:
 class ComputedBill:
     due_date: date
     place_of_supply: Optional[str]
+    reverse_charge: bool
     msme_warning: bool
     subtotal: Decimal
     discount_total: Decimal
@@ -305,6 +306,7 @@ async def compute_bill(
     tds_amount = ZERO
 
     use_engine = snapshot is not None and any_tax_category
+    effective_rcm = bool(reverse_charge)
     if use_engine:
         # Engine: vendor is SUPPLIER, company is CUSTOMER (GST); vendor withholding is placed on customer for TDS math.
         withholding = None
@@ -359,15 +361,17 @@ async def compute_bill(
             raise ValidationFailedError("tax_category_code", exc.message) from exc
 
         for idx, (line_in, res_line) in enumerate(zip(lines, result.lines), start=1):
-            itc = line_in.itc_claimable if line_in.itc_claimable is not None else vendor_has_gstin
             cgst, sgst, igst, charged, rcm = _split_gst(res_line.taxes)
+            is_rcm_line = bool(reverse_charge or rcm > ZERO)
+            # On reverse-charge lines the buyer self-assesses and claims GST even from an unregistered vendor (R4.2).
+            itc = line_in.itc_claimable if line_in.itc_claimable is not None else (vendor_has_gstin or is_rcm_line)
             cgst_total += cgst
             sgst_total += sgst
             igst_total += igst
             charged_tax_total += charged
             rcm_tax_total += rcm
-            line_tax_amt = rcm if reverse_charge else charged
-            line_tot = res_line.taxable_value + (ZERO if reverse_charge else charged)
+            line_tax_amt = charged + rcm
+            line_tot = res_line.taxable_value + charged
             computed_lines.append(ComputedLine(
                 spec=line_in,
                 line_no=idx,
@@ -390,6 +394,7 @@ async def compute_bill(
                     base_amount=tl.base,
                     tax_amount=tl.amount,
                 ))
+        effective_rcm = bool(reverse_charge or getattr(result, "reverse_charge", False) or rcm_tax_total > ZERO)
         if result.withholding:
             w = result.withholding[0]
             tds_rate = w.percent
@@ -420,13 +425,14 @@ async def compute_bill(
                 tds_rate = rate
                 tds_amount = round_money(taxable_total * rate / Decimal("100"), currency)
 
-    tax_total = rcm_tax_total if reverse_charge else charged_tax_total
-    grand_total = round_money(taxable_total + (ZERO if reverse_charge else charged_tax_total), currency)
+    tax_total = charged_tax_total + rcm_tax_total
+    grand_total = round_money(taxable_total + charged_tax_total, currency)
     net_payable = max(ZERO, grand_total - tds_amount)
 
     return ComputedBill(
         due_date=due_date,
         place_of_supply=eff_pos,
+        reverse_charge=effective_rcm,
         msme_warning=msme_warning,
         subtotal=subtotal,
         discount_total=discount_total,
@@ -464,6 +470,7 @@ async def preview_bill(session: AsyncSession, org_id: uuid.UUID, payload: BillPr
     return BillPreviewResponse(
         due_date=computed.due_date,
         place_of_supply=computed.place_of_supply,
+        reverse_charge=computed.reverse_charge,
         msme_warning=computed.msme_warning,
         subtotal=computed.subtotal,
         discount_total=computed.discount_total,
@@ -500,6 +507,7 @@ async def preview_bill(session: AsyncSession, org_id: uuid.UUID, payload: BillPr
 def _apply_computed(bill: Bill, computed: ComputedBill) -> None:
     bill.due_date = computed.due_date
     bill.place_of_supply = computed.place_of_supply
+    bill.reverse_charge = computed.reverse_charge
     bill.msme_warning = computed.msme_warning
     bill.subtotal = computed.subtotal
     bill.discount_total = computed.discount_total
