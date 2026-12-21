@@ -50,6 +50,8 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
                     description="GST paid on expenses before it is split by head (CGST/SGST/IGST)"),
     TemplateAccount("tds_receivable", "1210", "TDS receivable", "asset", "tax",
                     description="Tax deducted at source by customers and banks, claimable against income tax"),
+    TemplateAccount("gst_tds_receivable", "1211", "GST TDS receivable", "asset", "tax",
+                    description="GST deducted at source by government customers, claimable in the GST cash ledger"),
     TemplateAccount("employee_advances", "1300", "Employee advances", "asset", "advance"),
     TemplateAccount("vendor_advances", "1310", "Advances to vendors", "asset", "advance"),
     TemplateAccount("prepaid_expenses", "1320", "Prepaid expenses", "asset", "prepaid"),
@@ -65,6 +67,9 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("gst_output_cgst", "2100", "GST output: CGST", "liability", "tax"),
     TemplateAccount("gst_output_sgst", "2101", "GST output: SGST/UTGST", "liability", "tax"),
     TemplateAccount("gst_output_igst", "2102", "GST output: IGST", "liability", "tax"),
+    TemplateAccount("gst_output_cess", "2103", "GST output: compensation cess", "liability", "tax"),
+    TemplateAccount("tax_output_other", "2109", "Other taxes collected", "liability", "tax",
+                    description="Taxes charged on invoices that are not CGST, SGST, IGST or cess"),
     TemplateAccount("tds_payable", "2110", "TDS payable", "liability", "tax",
                     description="Tax we deducted from vendor and salary payments, due to the government"),
     TemplateAccount("salary_payable", "2200", "Salaries payable", "liability", "payable"),
@@ -105,6 +110,8 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("depreciation", "5300", "Depreciation", "expense", "expense"),
     TemplateAccount("bad_debts", "5400", "Bad debts written off", "expense", "expense"),
     TemplateAccount("expense_other", "5900", "Other expenses", "expense", "expense"),
+    TemplateAccount("round_off", "5910", "Rounding off", "expense", "expense",
+                    description="Invoice totals rounded to the rupee (rounding up is a negative balance)"),
 )
 
 TEMPLATE_BY_KEY = {account.key: account for account in TEMPLATE}

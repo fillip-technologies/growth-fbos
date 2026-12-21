@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database.session import get_db
-from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from exceptions import AuthenticationRequiredError, IdempotencyKeyRequiredError, PermissionDeniedError
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import Actor, IdentityClient
@@ -41,6 +41,14 @@ async def get_actor(
 
 
 CurrentActor = Annotated[Actor, Depends(get_actor)]
+
+
+
+def require_idempotency_key(idempotency_key: Optional[str]) -> str:
+    """Money-moving and document-issuing calls (payments, notes, issuing) must carry an Idempotency-Key."""
+    if not idempotency_key:
+        raise IdempotencyKeyRequiredError()
+    return idempotency_key
 
 
 def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:

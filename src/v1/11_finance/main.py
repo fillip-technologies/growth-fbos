@@ -1,17 +1,20 @@
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 import httpx
 
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from config import settings
 from database.session import dispose_engine
+from finance.errors import FinanceError
 from router import router
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
-from services import org_fiscal
+from services import org_fiscal, revenue_client
+from services.revenue_client import RevenueClient
 
 
 @asynccontextmanager
@@ -23,18 +26,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.control_service_url, timeout=settings.control_timeout_seconds
     ) as control_http, httpx.AsyncClient(
         base_url=settings.delivery_service_url, timeout=settings.delivery_timeout_seconds
-    ) as delivery_http:
+    ) as delivery_http, httpx.AsyncClient(
+        base_url=settings.revenue_service_url, timeout=settings.revenue_timeout_seconds
+    ) as revenue_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
         org_fiscal.start(app.state.identity_client)
+        revenue_client.start(RevenueClient(revenue_http, settings.internal_service_token))
         yield
+        revenue_client.stop()
         org_fiscal.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Finance Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+
+
+@app.exception_handler(FinanceError)
+async def finance_error_handler(request: Request, error: FinanceError) -> JSONResponse:
+    """Tax and billing errors in the same body as every other error."""
+    return JSONResponse(status_code=error.status_code, content={"detail": error.body()})
 
 
 @app.get("/health", tags=["health"])

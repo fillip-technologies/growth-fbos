@@ -1,4 +1,4 @@
-"""Every route is guarded by a `finance.*` permission, and each code is in identity's catalog."""
+"""Every route is guarded by a permission (`finance.*`, or billing's `revenue.*` codes: P2-d), and each code is in identity's catalog."""
 from pathlib import Path
 import re
 import uuid
@@ -12,7 +12,8 @@ from tests.conftest import BASE
 
 pytestmark = pytest.mark.asyncio
 
-OPEN_PATHS = {"/health"}
+# The Razorpay webhook is checked by its signature (services/webhook_service.py), not a sign-in.
+OPEN_PATHS = {"/health", "/v1/webhooks/razorpay", "/api/finance/v1/webhooks/razorpay"}
 SOME_ID = uuid.uuid4()
 
 
@@ -77,6 +78,19 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("patch", f"/accounting-periods/{SOME_ID}", permissions.PERIOD_CLOSE),
         ("get", "/opening-balances", permissions.LEDGER_READ),
         ("put", "/opening-balances", permissions.LEDGER_MANAGE),
+        # Billing (moved from the CRM with its revenue.* codes).
+        ("get", "/invoices", permissions.INVOICE_READ),
+        ("post", "/invoices", permissions.INVOICE_WRITE),
+        ("post", f"/invoices/{SOME_ID}/write-offs", permissions.INVOICE_WRITE_OFF),
+        ("get", "/payments", permissions.PAYMENT_READ),
+        ("post", "/payments", permissions.PAYMENT_WRITE),
+        ("get", "/collection-cases", permissions.COLLECTION_READ),
+        ("get", "/tax-registrations", permissions.TAX_READ),
+        ("post", "/tax-registrations", permissions.TAX_MANAGE),
+        ("get", "/billing-settings", permissions.TAX_READ),
+        ("patch", "/billing-settings", permissions.TAX_MANAGE),
+        ("get", "/tds-receivables", permissions.TDS_RECEIVABLE_READ),
+        ("get", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_READ),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
@@ -96,5 +110,5 @@ async def test_reading_expenses_does_not_allow_recording_them(client_as):
 
 async def test_every_code_is_in_identitys_catalog():
     catalog = (Path(__file__).resolve().parents[2] / "01_identity" / "services" / "permission_catalog.py").read_text()
-    listed = set(re.findall(r'"(finance\.[a-z_]+\.[a-z_]+)"', catalog))
+    listed = set(re.findall(r'"((?:finance|revenue)\.[a-z_]+\.[a-z_]+)"', catalog))
     assert permissions.ALL <= listed

@@ -54,6 +54,18 @@ class Settings(BaseSettings):
     delivery_service_url: str = "http://localhost:8003"
     delivery_timeout_seconds: float = 5.0
 
+    # Billing reads customers, contracts, offerings and the letterhead from the CRM (revenue's internal routes).
+    revenue_service_url: str = "http://revenue:8000"
+    revenue_timeout_seconds: float = 5.0
+
+    # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
+    # first time it uses billing. Later pack versions are reviewed and applied by its admins.
+    default_tax_packs: str = "core,in_gst,in_itd"
+
+    @property
+    def default_tax_pack_codes(self) -> list[str]:
+        return [code.strip() for code in self.default_tax_packs.split(",") if code.strip()]
+
 
 @lru_cache
 def get_settings() -> Settings:

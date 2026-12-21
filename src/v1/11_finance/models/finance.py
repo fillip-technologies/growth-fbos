@@ -15,7 +15,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -40,6 +40,25 @@ class FinanceSettings(Base):
     default_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     # The bank or cash ledger account money is paid from / received into unless a record names one.
     default_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # --- Billing (moved from the CRM's billing settings, Money plan phase 2). Services ask
+    # `finance/policies.py`, never these columns directly.
+    # An invoice for a contract that has a billing schedule must come from one of its lines,
+    # so nothing is billed twice. Invoices without a contract are never affected.
+    invoice_requires_schedule: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    # A credit note after the legal limit (a `deadline` entry): block = refused; warn_with_reason
+    # = allowed when the request gives a reason, which is kept on the credit note.
+    credit_note_deadline_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="block", server_default="block")
+    # Collections chase what is genuinely owed: the balance less the TDS the customer is
+    # expected to withhold. Off: the full balance.
+    collections_on_net: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    # Days from issue to due date when an invoice doesn't give one.
+    default_payment_terms_days: Mapped[int] = mapped_column(Integer, nullable=False, default=15, server_default="15")
+    # Category for lines that name none; overrides the regime's default.
+    default_tax_category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # What the organization is when customers withhold TDS from it (company, firm, individual…):
+    # some sections deduct at different rates by deductee. None: the sections' default rate.
+    deductee_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
 

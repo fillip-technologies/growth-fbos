@@ -1,4 +1,5 @@
 """Finance errors: each answers `{"detail": {code, message, status[, details][, meta]}}`."""
+import uuid
 from typing import Any, Optional
 
 from fastapi import HTTPException, status
@@ -199,3 +200,241 @@ class SourceAlreadyPostedError(ConflictError):
 class EntryNotReversibleError(ConflictError):
     def __init__(self, message: str) -> None:
         super().__init__("ENTRY_NOT_REVERSIBLE", message)
+
+
+# --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
+
+
+class ClientNotFoundError(FinanceServiceError):
+    """404: Customer (`clients` table) not found or outside the caller's scope."""
+
+    def __init__(self, client_id: Optional[str] = None) -> None:
+        message = f"Customer '{client_id}' not found" if client_id else "Customer not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "CLIENT_NOT_FOUND", message)
+
+
+class InvalidDateRangeError(FinanceServiceError):
+    """422: An end date falls before its start date."""
+
+    def __init__(self, message: str = "end_date must be on or after start_date") -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_DATE_RANGE", message)
+
+
+class OfferingNotFoundError(FinanceServiceError):
+    """404: Service offering not found."""
+
+    def __init__(self, offering_id: Optional[str] = None) -> None:
+        message = f"Service offering '{offering_id}' not found" if offering_id else "Service offering not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "OFFERING_NOT_FOUND", message)
+
+
+class ClientAddressRequiredError(FinanceServiceError):
+    """422: The customer has no billing address yet, and the document needs one (tax, the customer's copy)."""
+
+    def __init__(self, client_id: uuid.UUID, client_name: str, action: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CLIENT_ADDRESS_REQUIRED",
+            f"Add {client_name}'s billing address before {action}.",
+            meta={"client_id": str(client_id)},
+        )
+
+
+class InvalidStateTransitionError(FinanceServiceError):
+    """409: The state machine does not allow this action from the current status."""
+
+    def __init__(self, current_status: str, action: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "INVALID_STATE_TRANSITION",
+            f"The state machine does not allow action '{action}' from current status '{current_status}'.",
+        )
+
+
+class PreconditionRequiredError(FinanceServiceError):
+    """428: If-Match header is required for updates."""
+
+    def __init__(self, message: str = "If-Match header is required for updates") -> None:
+        super().__init__(status.HTTP_428_PRECONDITION_REQUIRED, "PRECONDITION_REQUIRED", message)
+
+
+class VersionConflictError(FinanceServiceError):
+    """412: If-Match ETag is stale."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__(
+            status.HTTP_412_PRECONDITION_FAILED,
+            "VERSION_CONFLICT",
+            f"The resource was modified by another request. Current version is {current_version}.",
+            meta={"current_version": current_version},
+        )
+
+
+class ContractNotFoundError(FinanceServiceError):
+    """404: Contract not found."""
+
+    def __init__(self, contract_id: Optional[str] = None) -> None:
+        message = f"Contract '{contract_id}' not found" if contract_id else "Contract not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "CONTRACT_NOT_FOUND", message)
+
+
+class InvoiceNotFoundError(FinanceServiceError):
+    """404: Invoice or credit note not found."""
+
+    def __init__(self, invoice_id: Optional[str] = None) -> None:
+        message = f"Invoice '{invoice_id}' not found" if invoice_id else "Invoice not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "INVOICE_NOT_FOUND", message)
+
+
+class NotAProformaError(FinanceServiceError):
+    """409: Sending, cancelling or converting is for proforma invoices only."""
+
+    def __init__(self, doc_type: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "NOT_A_PROFORMA", f"Only a proforma invoice can do this, not a {doc_type.replace('_', ' ')}.",
+        )
+
+
+class ProformaNotIssuableError(FinanceServiceError):
+    """409: A proforma is not a tax document; it becomes one by being converted."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_NOT_ISSUABLE",
+            "A proforma invoice isn't issued: convert it into a tax invoice and issue that.",
+        )
+
+
+class ProformaAlreadyConvertedError(FinanceServiceError):
+    """409: The proforma was converted already; the tax invoice it became is named."""
+
+    def __init__(self, invoice_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_ALREADY_CONVERTED",
+            "This proforma invoice was already converted into a tax invoice.",
+            meta={"converted_to_id": str(invoice_id)},
+        )
+
+
+class ProformaNotConvertibleError(FinanceServiceError):
+    """409: A cancelled proforma isn't converted."""
+
+    def __init__(self, current_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "PROFORMA_NOT_CONVERTIBLE", f"A {current_status} proforma invoice can't be converted.",
+        )
+
+
+class PaymentNotFoundError(FinanceServiceError):
+    """404: Payment not found."""
+
+    def __init__(self, payment_id: Optional[str] = None) -> None:
+        message = f"Payment '{payment_id}' not found" if payment_id else "Payment not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "PAYMENT_NOT_FOUND", message)
+
+
+class CollectionCaseNotFoundError(FinanceServiceError):
+    """404: Collection case not found."""
+
+    def __init__(self, case_id: Optional[str] = None) -> None:
+        message = f"Collection case '{case_id}' not found" if case_id else "Collection case not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "COLLECTION_CASE_NOT_FOUND", message)
+
+
+class InvoiceAlreadyIssuedError(FinanceServiceError):
+    """409: Invoice is already issued and immutable."""
+
+    def __init__(self, invoice_no: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "INVOICE_ALREADY_ISSUED",
+            f"Invoice '{invoice_no}' is already issued and immutable.",
+        )
+
+
+class InvoicePdfNotAvailableError(FinanceServiceError):
+    """501: Invoice PDF generation and storage is not implemented yet."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_501_NOT_IMPLEMENTED,
+            "INVOICE_PDF_NOT_AVAILABLE",
+            "Invoice PDF generation is not available yet.",
+        )
+
+
+class InvoiceNotIssuedError(FinanceServiceError):
+    """409: Action requires the invoice to be issued."""
+
+    def __init__(self, status_val: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "INVOICE_NOT_ISSUED",
+            f"Action requires invoice to be issued. Current status: '{status_val}'.",
+        )
+
+
+class InvoiceOverallocatedError(FinanceServiceError):
+    """422 ALLOCATION_EXCEEDS_BALANCE: an allocation is larger than the invoice's balance due."""
+
+    def __init__(self, balance_due: float, allocated: float) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ALLOCATION_EXCEEDS_BALANCE",
+            f"Allocation amount {allocated} exceeds invoice balance due of {balance_due}.",
+        )
+
+
+class AllocationClientMismatchError(FinanceServiceError):
+    """422: A payment can only settle invoices of the customer who paid."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ALLOCATION_CLIENT_MISMATCH",
+            "A payment can only be allocated to invoices of the customer who made it.",
+        )
+
+
+class AllocationExceedsPaymentError(FinanceServiceError):
+    """422 ALLOCATION_EXCEEDS_PAYMENT: sum of allocations > amount + TDS."""
+
+    def __init__(self, available: float, allocated: float) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "ALLOCATION_EXCEEDS_PAYMENT",
+            f"Allocation amount {allocated} exceeds the payment's unallocated balance of {available}.",
+        )
+
+
+class IdempotencyKeyRequiredError(FinanceServiceError):
+    """400: Idempotency-Key header is required for this request."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_400_BAD_REQUEST,
+            "IDEMPOTENCY_KEY_REQUIRED",
+            "The Idempotency-Key header is required for this request",
+        )
+
+
+class InvalidWebhookSignatureError(FinanceServiceError):
+    """401: Razorpay webhook signature verification failed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_401_UNAUTHORIZED,
+            "INVALID_SIGNATURE",
+            "Razorpay webhook signature verification failed",
+        )
+
+
+class CrmUnavailableError(FinanceServiceError):
+    """503: customer, contract or offering records (kept by the CRM) could not be reached; nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "CRM_UNAVAILABLE",
+            "Customer and contract records could not be reached right now, so nothing was changed. Try again shortly.",
+        )

@@ -1,4 +1,5 @@
-"""`GET /summaries/finance`: expenses, other income and investments for the CEO Command Center."""
+"""`GET /summaries/finance`: expenses, other income and investments for the CEO Command Center; and
+`GET /invoices/summary`, `GET /payments/summary` for the billing overview."""
 from datetime import date
 import uuid
 
@@ -8,7 +9,9 @@ from dependencies import DatabaseSession, OrgId, require_permission, verify_inte
 from exceptions import ValidationFailedError
 import permissions
 from schemas.business_summary import FinanceBusinessSummary
+from schemas.summary import InvoiceSummary, PaymentSummary
 from services.business_summary import finance_summary
+from services.summary_service import SummaryService
 
 router = APIRouter(tags=["summaries"])
 
@@ -55,3 +58,19 @@ async def get_finance_summary_internal(
     CEO Command Center snapshots)."""
     check_period(from_date, to_date)
     return await finance_summary(session, organization_id, from_date, to_date)
+
+
+# --- Invoices and payments in numbers (moved from the CRM, Money plan phase 2) ---
+MONTHS = Query(6, ge=1, le=24, description="How many calendar months the month series cover, this one included")
+
+
+@router.get("/invoices/summary", response_model=InvoiceSummary, dependencies=[Depends(require_permission(permissions.INVOICE_READ))])
+async def invoice_summary(session: DatabaseSession, org_id: OrgId, months: int = MONTHS) -> InvoiceSummary:
+    """Invoices per status, money outstanding and overdue, its age, invoicing per month, largest balances."""
+    return await SummaryService.invoices(session, org_id, months)
+
+
+@router.get("/payments/summary", response_model=PaymentSummary, dependencies=[Depends(require_permission(permissions.PAYMENT_READ))])
+async def payment_summary(session: DatabaseSession, org_id: OrgId, months: int = MONTHS) -> PaymentSummary:
+    """Money collected per month and payments per method."""
+    return await SummaryService.payments(session, org_id, months)

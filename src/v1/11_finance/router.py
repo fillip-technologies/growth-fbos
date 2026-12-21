@@ -1,13 +1,23 @@
 from fastapi import APIRouter
 
+from routes.billing_settings import router as billing_settings_router
 from routes.categories import router as categories_router
+from routes.client_tax_profiles import router as client_tax_profiles_router
+from routes.collections import router as collections_router
 from routes.expenses import router as expenses_router
 from routes.income import router as income_router
 from routes.internal import router as internal_router
+from routes.internal_billing import router as internal_billing_router
 from routes.investments import router as investments_router
+from routes.invoices import router as invoices_router
 from routes.ledger import router as ledger_router
+from routes.payments import router as payments_router
+from routes.receivables import router as receivables_router
 from routes.settings import router as settings_router
 from routes.summaries import router as summaries_router
+from routes.tax import router as tax_router
+from routes.tax_registrations import router as tax_registrations_router
+from routes.webhooks import router as webhooks_router
 
 core_router = APIRouter()
 core_router.include_router(categories_router)
@@ -17,7 +27,18 @@ core_router.include_router(income_router)
 core_router.include_router(settings_router)
 core_router.include_router(summaries_router)
 core_router.include_router(ledger_router)
+# Billing (moved from the CRM, Money plan phase 2).
+core_router.include_router(invoices_router)
+core_router.include_router(payments_router)
+core_router.include_router(collections_router)
+core_router.include_router(receivables_router)
+core_router.include_router(tax_router)
+core_router.include_router(tax_registrations_router)
+core_router.include_router(billing_settings_router)
+core_router.include_router(client_tax_profiles_router)
+core_router.include_router(webhooks_router)
 core_router.include_router(internal_router)
+core_router.include_router(internal_billing_router)
 
 # Mounted at both /v1 and the documented /api/finance/v1, like every other service.
 router = APIRouter()

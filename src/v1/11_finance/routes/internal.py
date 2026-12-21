@@ -12,6 +12,7 @@ from schemas.finance import ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
 from services import expense_service, investment_service, ledger_service, subject_cleanup
 from services.delivery_client import DeliveryClient
+from services.invoice_service import InvoiceService
 from services.identity_client import IdentityClient
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -61,7 +62,11 @@ async def get_subject_access(
 @router.get(
     "/report-rows/{source}",
     response_model=ReportRowsResponse,
-    summary="Expense report rows matching the caller's list visibility (internal, RB-4d)",
+    summary="Expense or sales report rows matching the caller's list visibility (internal, RB-4d / RB-4a)",
+    description=(
+        "`expenses`: from_date, to_date, category, department, project, status. `sales` (invoices, moved from "
+        "the CRM): issue_from, issue_to, status, customer, client_id."
+    ),
 )
 async def list_report_rows(
     source: str,
@@ -74,14 +79,24 @@ async def list_report_rows(
     department: Optional[str] = Query(None),
     project: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    issue_from: Optional[date] = Query(None),
+    issue_to: Optional[date] = Query(None),
+    customer: Optional[str] = Query(None),
+    client_id: Optional[uuid.UUID] = Query(None),
     after: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=1000),
     identity: IdentityClient = Depends(get_identity_client),
     delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
 ) -> ReportRowsResponse:
-    if source != "expenses":
+    if source not in ("expenses", "sales"):
         raise NotFoundError("NOT_FOUND", f"Report source '{source}'")
     actor = await identity.resolve_user_grants(user_id, organization_id)
+    if source == "sales":
+        rows, next_after = await InvoiceService.list_sales_report_rows(
+            session, organization_id, actor, delivery=delivery, issue_from=issue_from, issue_to=issue_to,
+            status=status, customer=customer, client_id=client_id, after=after, limit=limit,
+        )
+        return ReportRowsResponse(rows=rows, next_after=next_after)
     rows, next_after = await expense_service.list_expense_report_rows(
         session,
         organization_id,

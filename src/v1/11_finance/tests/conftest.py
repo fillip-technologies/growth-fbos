@@ -153,3 +153,150 @@ async def client_as(db_session: AsyncSession, control: FakeControl) -> AsyncGene
 async def admin(client_as: ClientAs) -> httpx.AsyncClient:
     """Someone holding every finance permission (not a superuser, so the self-approval rule applies)."""
     return client_as(*permissions.ALL)
+
+
+# --------------------------------------------------------------------------- billing (Money plan phase 2)
+
+def valid_gstin(state_code: str, pan: str = "AABCF9876L") -> str:
+    """A GSTIN with a correct check character, for a state."""
+    from finance.tax.registrations import gstin_check_character
+
+    first_fourteen = f"{state_code}{pan}1Z"
+    return first_fourteen + gstin_check_character(first_fourteen)
+
+
+# The test organization is registered for GST in Karnataka (state code 29).
+TEST_SUPPLIER_GSTIN = valid_gstin("29")
+ADDRESS = {
+    "line1": "MG Road", "city": "Bengaluru", "state": "Karnataka", "state_code": "29",
+    "postal_code": "560001", "country": "IN",
+}
+
+
+class FakeCrm:
+    """
+    Stands in for the CRM (services/revenue_client.RevenueClient): the customers, contracts and
+    offerings billing reads from it. `down` makes it unreachable.
+    """
+
+    def __init__(self) -> None:
+        self.customers: dict[uuid.UUID, dict] = {}
+        self.contracts: dict[uuid.UUID, dict] = {}
+        self.offering_rows: dict[uuid.UUID, dict] = {}
+        self.letterhead: dict | None = None
+        self.down = False
+
+    def _check(self) -> None:
+        from exceptions import CrmUnavailableError
+
+        if self.down:
+            raise CrmUnavailableError()
+
+    def add_customer(
+        self, name: str = "Acme", *, org_id: uuid.UUID = TEST_ORG_ID, address: dict | None = ADDRESS, **fields
+    ) -> str:
+        import json
+
+        customer_id = uuid.uuid4()
+        self.customers[customer_id] = {
+            "organization_id": str(org_id), "id": str(customer_id), "code": f"CL-{len(self.customers) + 1:04d}",
+            "name": name, "legal_name": f"{name} Pvt Ltd", "client_type": "company", "country": "IN",
+            "state_code": (address or {}).get("state_code"), "status": "active",
+            "owner_user_id": str(TEST_USER_ID), "billing_address": json.dumps(address) if address else None, "version": 1, **fields,
+        }
+        return str(customer_id)
+
+    def add_contract(self, customer_id: str, *, org_id: uuid.UUID = TEST_ORG_ID, has_schedule: bool = False, **fields) -> str:
+        contract_id = uuid.uuid4()
+        self.contracts[contract_id] = {
+            "organization_id": org_id, "client_id": uuid.UUID(customer_id), "has_schedule": has_schedule,
+            "customer_po_number": None, "customer_po_date": None, **fields,
+        }
+        return str(contract_id)
+
+    def add_offering(self, *, org_id: uuid.UUID = TEST_ORG_ID, tax_category_code=None, gst_code=None, sac_code=None) -> str:
+        offering_id = uuid.uuid4()
+        self.offering_rows[offering_id] = {
+            "organization_id": org_id, "tax_category_code": tax_category_code, "gst_code": gst_code, "sac_code": sac_code,
+        }
+        return str(offering_id)
+
+    async def customer(self, organization_id, client_id):
+        self._check()
+        body = self.customers.get(client_id)
+        return dict(body) if body and body["organization_id"] == str(organization_id) else None
+
+    async def contract(self, organization_id, contract_id):
+        from services.revenue_client import ContractFacts
+
+        self._check()
+        row = self.contracts.get(contract_id)
+        if row is None or row["organization_id"] != organization_id:
+            return None
+        return ContractFacts(
+            id=contract_id, client_id=row["client_id"], customer_po_number=row["customer_po_number"],
+            customer_po_date=row["customer_po_date"], has_schedule=row["has_schedule"],
+        )
+
+    async def offerings(self, organization_id, ids):
+        from services.revenue_client import OfferingFacts
+
+        self._check()
+        return {
+            item: OfferingFacts(id=item, tax_category_code=row["tax_category_code"], gst_code=row["gst_code"], sac_code=row["sac_code"])
+            for item in ids
+            if (row := self.offering_rows.get(item)) is not None and row["organization_id"] == organization_id
+        }
+
+    async def contracts_matching(self, organization_id, term):
+        return []
+
+    async def letterhead_images(self, organization_id):
+        return self.letterhead
+
+
+@pytest.fixture
+def crm():
+    from services import revenue_client
+
+    fake = FakeCrm()
+    revenue_client.start(fake)  # type: ignore[arg-type]
+    yield fake
+    revenue_client.stop()
+
+
+@pytest_asyncio.fixture(scope="function")
+async def async_client(db_session: AsyncSession, control: FakeControl, crm: FakeCrm) -> AsyncGenerator[httpx.AsyncClient, None]:
+    """A superuser of the test organization (or of the one named by X-Organization-Id), registered for GST."""
+    from typing import Optional
+
+    from fastapi import Header
+
+    from models.tax_registration import OrgTaxRegistration
+
+    db_session.add(OrgTaxRegistration(
+        organization_id=TEST_ORG_ID, regime_code="IN-GST", registration_no=TEST_SUPPLIER_GSTIN,
+        legal_name="Fillip Test Pvt Ltd", jurisdiction_code="29", is_default=True,
+    ))
+    await db_session.commit()
+
+    async def override_get_db():
+        yield db_session
+
+    async def override_get_actor(
+        x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+        x_test_user_id: Optional[uuid.UUID] = Header(None, alias="X-Test-User-Id"),
+    ) -> Actor:
+        return Actor(
+            user_id=x_test_user_id or TEST_USER_ID, organization_id=x_organization_id or TEST_ORG_ID,
+            user_type="client_admin", name="Test Admin", permissions=frozenset(), is_superuser=True,
+        )
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_actor] = override_get_actor
+    app.dependency_overrides[get_control_client] = lambda: control
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"Authorization": "Bearer test"},
+    ) as client:
+        yield client
+    app.dependency_overrides.clear()

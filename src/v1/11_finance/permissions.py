@@ -31,6 +31,43 @@ JOURNAL_WRITE = "finance.journal.write"
 # Close an accounting month (nothing dated in it can then change) and open it again with a reason.
 PERIOD_CLOSE = "finance.period.close"
 
+# --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
+# roles on live already hold them, and users never see code names.
+INVOICE_READ = "revenue.invoice.read"
+# Draft and issue invoices, proforma, credit and debit notes.
+INVOICE_WRITE = "revenue.invoice.write"
+# Writing off what a customer will not pay (no tax effect, unlike a credit note).
+INVOICE_WRITE_OFF = "revenue.invoice.write_off"
+PAYMENT_READ = "revenue.payment.read"
+PAYMENT_WRITE = "revenue.payment.write"
+COLLECTION_READ = "revenue.collection.read"
+COLLECTION_WRITE = "revenue.collection.write"
+# Tax setup: registrations, rates, rules, packs, numbering, billing settings and tax reports.
+TAX_READ = "revenue.tax.read"
+TAX_MANAGE = "revenue.tax.manage"
+# TDS customers withheld: tracking it until it shows in Form 26AS and is claimed.
+TDS_RECEIVABLE_READ = "revenue.tds_receivable.read"
+TDS_RECEIVABLE_WRITE = "revenue.tds_receivable.write"
+# A customer's tax profile is part of the customer record.
+CLIENT_READ = "revenue.client.read"
+CLIENT_WRITE = "revenue.client.write"
+
+BILLING = frozenset([
+    INVOICE_READ,
+    INVOICE_WRITE,
+    INVOICE_WRITE_OFF,
+    PAYMENT_READ,
+    PAYMENT_WRITE,
+    COLLECTION_READ,
+    COLLECTION_WRITE,
+    TAX_READ,
+    TAX_MANAGE,
+    TDS_RECEIVABLE_READ,
+    TDS_RECEIVABLE_WRITE,
+    CLIENT_READ,
+    CLIENT_WRITE,
+])
+
 ALL = frozenset([
     EXPENSE_READ,
     EXPENSE_WRITE,
@@ -43,4 +80,4 @@ ALL = frozenset([
     LEDGER_MANAGE,
     JOURNAL_WRITE,
     PERIOD_CLOSE,
-])
+]) | BILLING

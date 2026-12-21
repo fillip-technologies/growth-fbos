@@ -14,7 +14,9 @@ import uuid
 
 from config import settings
 from exceptions import AuthServiceUnavailableError
+from finance import policies
 from finance.fiscal import from_day_month
+from finance.tax.config_schema import RegimeData
 from services.identity_client import IdentityClient
 
 logger = logging.getLogger("finance.org_fiscal")
@@ -43,8 +45,8 @@ def clear_cache() -> None:
     _cached_at = 0.0
 
 
-async def fiscal_year_start(organization_id: uuid.UUID) -> str:
-    """The organization's fiscal year start as MM-DD."""
+async def company_fiscal_year_start(organization_id: uuid.UUID) -> Optional[str]:
+    """The organization's own fiscal year start (MM-DD) as identity has it; None when it has none."""
     global _cached_at
     stale = time.monotonic() - _cached_at > settings.fiscal_year_cache_seconds
     if _identity is not None and (stale or organization_id not in _cache):
@@ -57,8 +59,17 @@ async def fiscal_year_start(organization_id: uuid.UUID) -> str:
             _cache.update({org: converted for org, raw in starts.items() if (converted := from_day_month(raw))})
             _cached_at = time.monotonic()
     found = _cache.get(organization_id)
-    if found is None:
-        if _identity is not None:
-            logger.warning("Organization %s has no fiscal year start from identity: using 1 April", organization_id)
-        return DEFAULT_FISCAL_YEAR_START
+    if found is None and _identity is not None:
+        logger.warning("Organization %s has no fiscal year start from identity", organization_id)
     return found
+
+
+async def fiscal_year_start(organization_id: uuid.UUID) -> str:
+    """The organization's fiscal year start as MM-DD (the books' year); 1 April when identity has none."""
+    return await company_fiscal_year_start(organization_id) or DEFAULT_FISCAL_YEAR_START
+
+
+async def document_fiscal_year_start(organization_id: uuid.UUID, regime: Optional[RegimeData]) -> str:
+    """The fiscal year start (MM-DD) billing documents are numbered and dated by: the company's own,
+    else the tax regime's, else the calendar year (as the CRM did before billing moved here)."""
+    return policies.fiscal_year_start(await company_fiscal_year_start(organization_id), regime)
