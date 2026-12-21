@@ -137,7 +137,7 @@ async def test_customer_record_counts_block_the_crm_delete(async_client: httpx.A
     customer_id = customer(crm)
     url = f"{INTERNAL}/customers/{customer_id}/record-counts"
     assert (await async_client.get(url, params={"organization_id": str(TEST_ORG_ID)})).json() == {
-        "invoices": 0, "payments": 0, "collection_cases": 0, "tds_receivables": 0,
+        "invoices": 0, "payments": 0, "collection_cases": 0, "tds_receivables": 0, "subscriptions": 0,
     }
     await draft(async_client, customer_id)
     assert (await async_client.get(url, params={"organization_id": str(TEST_ORG_ID)})).json()["invoices"] == 1

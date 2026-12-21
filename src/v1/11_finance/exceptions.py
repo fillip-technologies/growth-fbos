@@ -520,6 +520,51 @@ class VendorNotFoundError(NotFoundError):
         super().__init__("VENDOR_NOT_FOUND", msg)
 
 
+# --------------------------------------------------------------------------- recurring engine (Money plan phase 5)
+
+
+class SubscriptionNotFoundError(NotFoundError):
+    def __init__(self, subscription_id: Optional[str] = None) -> None:
+        msg = f"Subscription '{subscription_id}' not found" if subscription_id else "Subscription not found"
+        super().__init__("SUBSCRIPTION_NOT_FOUND", msg)
+
+
+class SubscriptionReadOnlyError(FinanceServiceError):
+    def __init__(self, message: str = "This subscription comes from a contract; change it on the contract.") -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "SUBSCRIPTION_READ_ONLY", message)
+
+
+class SubscriptionStateError(FinanceServiceError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, code, message)
+
+
+class ChargeNotFoundError(NotFoundError):
+    def __init__(self, charge_id: Optional[str] = None) -> None:
+        msg = f"Charge '{charge_id}' not found" if charge_id else "Charge not found"
+        super().__init__("CHARGE_NOT_FOUND", msg)
+
+
+class ChargeAlreadyBilledError(FinanceServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CHARGE_ALREADY_BILLED",
+            "This charge has already been billed on an invoice and cannot be removed.",
+        )
+
+
+class RecurringBillNotFoundError(NotFoundError):
+    def __init__(self, recurring_bill_id: Optional[str] = None) -> None:
+        msg = f"Recurring bill '{recurring_bill_id}' not found" if recurring_bill_id else "Recurring bill not found"
+        super().__init__("RECURRING_BILL_NOT_FOUND", msg)
+
+
+class RecurringBillStateError(FinanceServiceError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, code, message)
+
+
 class VendorCodeTakenError(ConflictError):
     def __init__(self, code: str) -> None:
         super().__init__("VENDOR_CODE_TAKEN", f"A vendor with code '{code}' already exists")

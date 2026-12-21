@@ -395,3 +395,37 @@ async def test_existing_organizations_get_the_accountant_preset_once_when_the_le
         select(Role.id).where(Role.organization_id == TEST_ORG_ID, Role.code == "accountant")
     )).scalars().all()
     assert left == []
+
+
+@pytest.mark.asyncio
+async def test_subscription_codes_granted_from_client_service_and_accountant(async_client, db_session):
+    first_admin = await make_user(db_session, "first-admin-subs@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    await db_session.commit()
+
+    sub_codes = {"finance.subscription.read", "finance.subscription.write"}
+    custom = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="ops_services", name="Ops Services", is_system=False, version=1)
+    db_session.add(custom)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=custom.id, permission_code="revenue.client_service.read"))
+    db_session.add(RolePermission(role_id=custom.id, permission_code="revenue.client_service.write"))
+
+    # Simulate before finance.subscription.* entered the catalog.
+    await db_session.execute(delete(UserPermission).where(UserPermission.permission_code.in_(sub_codes)))
+    await db_session.execute(delete(RolePermission).where(RolePermission.permission_code.in_(sub_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(sub_codes)))
+    await db_session.commit()
+
+    added = await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    assert sub_codes <= set(added)
+    assert sub_codes <= await _role_codes(db_session, custom.id)
+    accountant_codes = await _role_codes(db_session, (await preset(db_session, "accountant")).id)
+    assert "finance.subscription.read" in accountant_codes
+    assert "finance.subscription.write" not in accountant_codes
+    member_codes = await _role_codes(db_session, (await preset(db_session, "member")).id)
+    # Existing member role holds revenue.client_service.read, so GRANTED_WITH preserves its read access.
+    assert "finance.subscription.read" in member_codes
+    assert "finance.subscription.write" not in member_codes
+    # New member presets exclude it (it is in SENSITIVE_READ_CODES).
+    assert "finance.subscription.read" not in permission_catalog.member_permission_codes(["finance.subscription.read"])

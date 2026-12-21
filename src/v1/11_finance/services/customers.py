@@ -22,6 +22,7 @@ from models.customer import Customer
 from models.invoice import Invoice
 from models.payment import Payment
 from models.receivables import TdsReceivable
+from models.recurring import Subscription
 from services import revenue_client
 from services.tax_service import parse_address
 
@@ -86,11 +87,17 @@ async def record_counts(session: AsyncSession, organization_id: uuid.UUID, custo
             select(func.count()).select_from(model).where(model.organization_id == organization_id, model.client_id == customer_id)
         ) or 0)
 
+    subscriptions_count = int(await session.scalar(
+        select(func.count()).select_from(Subscription).where(
+            Subscription.organization_id == organization_id, Subscription.customer_id == customer_id
+        )
+    ) or 0)
     return {
         "invoices": await count(Invoice),
         "payments": await count(Payment),
         "collection_cases": await count(CollectionCase),
         "tds_receivables": await count(TdsReceivable),
+        "subscriptions": subscriptions_count,
     }
 
 

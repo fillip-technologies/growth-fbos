@@ -17,6 +17,7 @@ from routes.payments import router as payments_router
 from routes.receivables import router as receivables_router
 from routes.settings import router as settings_router
 from routes.statutory_payments import router as statutory_payments_router
+from routes.subscriptions import router as subscriptions_router
 from routes.summaries import router as summaries_router
 from routes.tax import router as tax_router
 from routes.tax_registrations import router as tax_registrations_router
@@ -37,6 +38,7 @@ core_router.include_router(vendors_router)
 core_router.include_router(bills_router)
 core_router.include_router(vendor_payments_router)
 core_router.include_router(statutory_payments_router)
+core_router.include_router(subscriptions_router)
 # Billing (moved from the CRM, Money plan phase 2).
 core_router.include_router(invoices_router)
 core_router.include_router(payments_router)

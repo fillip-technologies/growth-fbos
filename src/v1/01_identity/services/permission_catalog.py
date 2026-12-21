@@ -312,6 +312,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.bill.approve", "finance", "Approve or reject vendor bills above the approval threshold that someone else recorded"),
     ("finance.bill.pay", "finance", "Record bill payments, vendor advances and vendor credits"),
     ("finance.statutory.write", "finance", "Record and delete statutory tax and payroll payments (TDS, PF, ESI, PT)"),
+    # Finance: recurring engine (Money plan phase 5).
+    ("finance.subscription.read", "finance", "View subscriptions, renewals, MRR and recurring schedules"),
+    ("finance.subscription.write", "finance", "Add, edit, pause, cancel, renew and add charges to subscriptions"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -434,6 +437,8 @@ SENSITIVE_READ_CODES = {
     # Finance: payables.
     "finance.vendor.read",
     "finance.bill.read",
+    # Finance: recurring engine.
+    "finance.subscription.read",
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
@@ -480,6 +485,8 @@ GRANTED_WITH = {
     "finance.bill.approve": "finance.expense.approve",
     "finance.bill.pay": "finance.ledger.manage",
     "finance.statutory.write": "finance.ledger.manage",
+    "finance.subscription.read": "revenue.client_service.read",
+    "finance.subscription.write": "revenue.client_service.write",
 }
 
 
@@ -554,9 +561,35 @@ async def ensure_permission_catalog(session: AsyncSession) -> list[str]:
 
     await _top_up_member_presets(session, member_permission_codes(added))
     await _top_up_granted_with(session, added)
+    if "finance.subscription.read" in added:
+        await _top_up_accountant_presets(session, ["finance.subscription.read"])
     if ACCOUNTANT_ARRIVES_WITH in added:
         await _add_accountant_presets(session, catalog_codes)
     return added
+
+
+async def _top_up_accountant_presets(session: AsyncSession, codes: list[str]) -> None:
+    """Grant newly added finance read codes to existing `accountant` roles that lack them."""
+    if not codes:
+        return
+    roles = (
+        await session.execute(select(Role.id).where(Role.code == ACCOUNTANT_ROLE_CODE))
+    ).scalars().all()
+    for role_id in roles:
+        existing = set(
+            (
+                await session.execute(
+                    select(RolePermission.permission_code).where(
+                        RolePermission.role_id == role_id,
+                        RolePermission.permission_code.in_(codes),
+                    )
+                )
+            ).scalars().all()
+        )
+        for code in codes:
+            if code not in existing:
+                session.add(RolePermission(role_id=role_id, permission_code=code))
+    await session.flush()
 
 
 async def _add_accountant_presets(session: AsyncSession, catalog_codes: set[str]) -> None:

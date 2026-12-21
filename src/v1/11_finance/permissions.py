@@ -45,6 +45,10 @@ BILL_APPROVE = "finance.bill.approve"
 BILL_PAY = "finance.bill.pay"
 STATUTORY_WRITE = "finance.statutory.write"
 
+# Recurring engine (Money plan phase 5): subscriptions, renewals, MRR and margin.
+SUBSCRIPTION_READ = "finance.subscription.read"
+SUBSCRIPTION_WRITE = "finance.subscription.write"
+
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
 INVOICE_READ = "revenue.invoice.read"
@@ -104,4 +108,6 @@ ALL = frozenset([
     BILL_APPROVE,
     BILL_PAY,
     STATUTORY_WRITE,
+    SUBSCRIPTION_READ,
+    SUBSCRIPTION_WRITE,
 ]) | BILLING

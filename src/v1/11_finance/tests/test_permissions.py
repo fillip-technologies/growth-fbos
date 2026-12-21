@@ -162,6 +162,17 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/statutory-payments", permissions.STATUTORY_WRITE),
         ("get", f"/statutory-payments/{SOME_ID}", permissions.LEDGER_READ),
         ("delete", f"/statutory-payments/{SOME_ID}", permissions.STATUTORY_WRITE),
+        # Subscriptions (Money plan phase 5).
+        ("get", "/subscriptions", permissions.SUBSCRIPTION_READ),
+        ("post", "/subscriptions", permissions.SUBSCRIPTION_WRITE),
+        ("get", f"/subscriptions/{SOME_ID}", permissions.SUBSCRIPTION_READ),
+        ("patch", f"/subscriptions/{SOME_ID}", permissions.SUBSCRIPTION_WRITE),
+        ("post", f"/subscriptions/{SOME_ID}/pause", permissions.SUBSCRIPTION_WRITE),
+        ("post", f"/subscriptions/{SOME_ID}/resume", permissions.SUBSCRIPTION_WRITE),
+        ("post", f"/subscriptions/{SOME_ID}/cancel", permissions.SUBSCRIPTION_WRITE),
+        ("post", f"/subscriptions/{SOME_ID}/renew", permissions.SUBSCRIPTION_WRITE),
+        ("post", f"/subscriptions/{SOME_ID}/charges", permissions.SUBSCRIPTION_WRITE),
+        ("delete", f"/subscriptions/{SOME_ID}/charges/{SOME_ID}", permissions.SUBSCRIPTION_WRITE),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):
