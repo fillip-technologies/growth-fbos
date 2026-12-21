@@ -18,9 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database.session import async_session_factory
 from models.client import Client
-from models.client_service import ClientServiceRecord, ServiceProvider
 from models.contract import Contract
-from models.finance_settings import BillingSettings
 from models.outbox import Outbox
 from services import contract_term_sync, customer_sync
 
@@ -33,10 +31,6 @@ BATCH_SIZE = 50
 BACKOFF_BASE_SECONDS = 30
 MAX_BACKOFF_SECONDS = 1800
 CONTRACT_RENEWAL_WINDOW_DAYS = 30
-# Default for finance_settings.subscription_renewal_task_days (an organization without a row uses it).
-SUBSCRIPTION_RENEWAL_TASK_DAYS = 15
-# The company setting can be at most 90 days (schemas/tax.py), so nothing further out is ever due.
-SUBSCRIPTION_RENEWAL_MAX_DAYS = 90
 # Renewals move by the day: looking for them once an hour is enough (the relay itself runs every few seconds).
 RENEWAL_SCAN_EVERY = timedelta(hours=1)
 
@@ -189,88 +183,6 @@ async def enqueue_due_contract_renewals(
     return queued
 
 
-def subscription_renewal_link_key(record_id: uuid.UUID, renewal_date: date) -> str:
-    """The linked-task key of one client subscription's renewal on one date."""
-    return f"revenue.client_service:{record_id}:renewal:{renewal_date.isoformat()}"
-
-
-async def enqueue_due_subscription_renewals(
-    session: AsyncSession,
-    *,
-    organization_id: Optional[uuid.UUID] = None,
-    today: Optional[date] = None,
-) -> int:
-    """Queue a renewal task for each active client subscription renewing within its company's
-    `subscription_renewal_task_days` (default 15; 0 = off). Each renewal date is queued once."""
-    today = today or date.today()
-    query = (
-        select(
-            ClientServiceRecord,
-            Client.name,
-            Client.owner_user_id,
-            ServiceProvider.name,
-            BillingSettings.subscription_renewal_task_days,
-        )
-        .join(Client, Client.id == ClientServiceRecord.client_id)
-        .join(ServiceProvider, ServiceProvider.id == ClientServiceRecord.provider_id)
-        .outerjoin(BillingSettings, BillingSettings.organization_id == ClientServiceRecord.organization_id)
-        .where(
-            ClientServiceRecord.status == "active",
-            ClientServiceRecord.renewal_date.is_not(None),
-            ClientServiceRecord.renewal_date >= today,
-            ClientServiceRecord.renewal_date <= today + timedelta(days=SUBSCRIPTION_RENEWAL_MAX_DAYS),
-        )
-    )
-    if organization_id is not None:
-        query = query.where(ClientServiceRecord.organization_id == organization_id)
-
-    # The company's window is applied per row here, after the widest possible window in SQL.
-    rows = []
-    for record, client_name, client_owner_id, provider_name, setting in (await session.execute(query)).all():
-        days = SUBSCRIPTION_RENEWAL_TASK_DAYS if setting is None else setting
-        if days > 0 and record.renewal_date <= today + timedelta(days=days):
-            rows.append((record, client_name, client_owner_id, provider_name))
-    if not rows:
-        return 0
-
-    existing_payloads = (
-        await session.execute(
-            select(Outbox.payload).where(
-                Outbox.event_type == UPSERT_EVENT,
-                Outbox.aggregate_type == "client_service",
-                Outbox.aggregate_id.in_([record.id for record, *_ in rows]),
-            )
-        )
-    ).scalars().all()
-    existing_keys = {p.get("link_key") for p in existing_payloads if isinstance(p, dict) and p.get("link_key")}
-    queued = 0
-    for record, client_name, client_owner_id, provider_name in rows:
-        key = subscription_renewal_link_key(record.id, record.renewal_date)
-        if key in existing_keys:
-            continue
-        due_day = max(today, record.renewal_date - timedelta(days=7))
-        due_at = datetime.combine(due_day, time(17, 0), tzinfo=timezone.utc)
-        how = "It renews automatically." if record.auto_renew else "It has to be renewed by hand."
-        queue_linked_task(
-            session,
-            record.organization_id,
-            aggregate_type="client_service",
-            aggregate_id=record.id,
-            link_key=key,
-            event_key="revenue.client_service.renewal",
-            title=f"Renew {record.name} for {client_name}",
-            subject_type="revenue.client_service",
-            subject_id=record.id,
-            task_type_code="task",
-            assignee_user_id=client_owner_id,
-            assignee_rule={"type": "record_owner"},
-            due_at=due_at,
-            description=f"{provider_name} · renews on {record.renewal_date.isoformat()}. {how}",
-        )
-        queued += 1
-    return queued
-
-
 FINANCE_CUSTOMERS_PATH = "/api/finance/v1/internal/customers"
 FINANCE_CONTRACT_TERMS_PATH = "/api/finance/v1/internal/subscriptions/contract-terms"
 
@@ -386,7 +298,6 @@ async def run_forever(
             if last_renewal_scan is None or now - last_renewal_scan >= RENEWAL_SCAN_EVERY:
                 async with async_session_factory() as session:
                     queued = await enqueue_due_contract_renewals(session)
-                    queued += await enqueue_due_subscription_renewals(session)
                     if queued > 0:
                         await session.commit()
                 last_renewal_scan = now

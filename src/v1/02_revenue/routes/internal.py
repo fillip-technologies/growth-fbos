@@ -15,7 +15,7 @@ from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResp
 from schemas.subject_access import SubjectAccessResponse
 from schemas.client_service import InternalServiceProviderUpsert, ServiceProviderResponse
 from services import amc_usage, notifications, subject_cleanup
-from services.client_service_service import ClientServiceService
+from services.service_providers import ServiceProviderService as ClientServiceService
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
 from services.subject_access_service import check_subject_access
@@ -298,14 +298,6 @@ async def get_record_owner(
         ).first()
         if row is not None:
             owner_id = row[0] or row[1]
-    elif kind == "client_service":
-        from models.client_service import ClientServiceRecord
-
-        owner_id = await session.scalar(
-            select(Client.owner_user_id)
-            .join(ClientServiceRecord, ClientServiceRecord.client_id == Client.id)
-            .where(ClientServiceRecord.id == subject_id, ClientServiceRecord.organization_id == organization_id)
-        )
     elif kind == "contract":
         row = (
             await session.execute(

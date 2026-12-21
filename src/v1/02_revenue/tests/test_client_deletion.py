@@ -20,7 +20,7 @@ from models.billing import BillingSchedule
 from models.campaign import AdCampaign
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
-from models.client_service import ClientServiceRecord, ServiceProvider
+from models.client_service import ServiceProvider
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
@@ -73,12 +73,9 @@ async def _seed_rich_client_graph(db: AsyncSession, org_id: uuid.UUID = TEST_ORG
     await db.flush()
 
     contact = ClientContact(client_id=client.id, name="Jane Doe", email="jane@acme.com", is_primary=True)
-    cs = ClientServiceRecord(
-        organization_id=org_id, client_id=client.id, provider_id=provider.id, name="acme.com DNS", created_at=now
-    )
     imp = ClientImport(organization_id=org_id, file_name="clients.csv", total_rows=1, started_by=TEST_USER_ID)
     lead = Lead(organization_id=org_id, client_id=client.id, name="Acme Lead", owner_user_id=TEST_USER_ID)
-    db.add_all([contact, cs, imp, lead])
+    db.add_all([contact, imp, lead])
     await db.flush()
 
     imp_row = ClientImportRow(
@@ -260,7 +257,7 @@ async def _seed_rich_client_graph(db: AsyncSession, org_id: uuid.UUID = TEST_ORG
         name="Brand Campaign",
         platform="meta",
         client_id=client.id,
-        client_service_id=cs.id,
+        client_service_id=None,
     )
     act_c = Activity(
         organization_id=org_id,
@@ -381,7 +378,6 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
                 assert deletes["amc_declines"] == 1
                 assert deletes["renewals"] == 1
                 assert deletes["contacts"] == 1
-                assert deletes["client_services"] == 1
                 assert unlinks == {"tenders": 1, "campaigns": 1}
 
                 del_res = await client.delete(f"{BASE}/clients/{cid}")
@@ -394,7 +390,7 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
             # Shared deal still referenced by bystander opportunity is preserved!
             assert (await fk_session.get(Deal, seeded["deal_shared_id"])) is not None
 
-            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Amc, AmcDecline, Opportunity, ClientContact, ClientServiceRecord):
+            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Amc, AmcDecline, Opportunity, ClientContact):
                 if cls is Client:
                     continue
                 if hasattr(cls, "client_id"):

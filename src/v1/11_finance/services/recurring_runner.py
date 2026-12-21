@@ -296,14 +296,34 @@ async def run_once(today: Optional[date] = None) -> dict[str, int]:
     return counts
 
 
-async def run_forever(interval_seconds: int) -> None:
+async def run_forever(
+    interval_seconds: int,
+    *,
+    comm_http=None,
+    internal_token: str = "",
+) -> None:
+    from services.subscription_reminders import remind_due_subscriptions
+
     while True:
         await run_once()
+        try:
+            await remind_due_subscriptions(
+                AsyncSessionLocal, comm_http=comm_http, internal_token=internal_token
+            )
+        except SQLAlchemyError as exc:
+            logger.warning("Renewal reminder sweep failed: %s", exc)
         await asyncio.sleep(max(10, interval_seconds))
 
 
-def start_recurring_loop(interval_seconds: int) -> asyncio.Task:
-    task = asyncio.create_task(run_forever(interval_seconds))
+def start_recurring_loop(
+    interval_seconds: int,
+    *,
+    comm_http=None,
+    internal_token: str = "",
+) -> asyncio.Task:
+    task = asyncio.create_task(
+        run_forever(interval_seconds, comm_http=comm_http, internal_token=internal_token)
+    )
 
     def _log_crash(done: asyncio.Task) -> None:
         if not done.cancelled() and done.exception():

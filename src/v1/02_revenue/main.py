@@ -23,7 +23,6 @@ from services.subject_cleanup_client import SubjectCleanupClient
 from services.outbox_tasks import start_task_outbox_loop
 from services.amc_renewals import start_loop as start_amc_renewal_loop
 from services.recurring_billing import start_loop as start_recurring_billing
-from services.service_renewal_reminders import start_reminder_loop
 from services.website_lead_import import start_import_loop
 from services.website_leads_client import website_leads_client
 from utils.timing import ServerTimingMiddleware
@@ -86,13 +85,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings.website_leads_organization_id,
                 settings.website_leads_import_interval_seconds,
             )
-        reminder_task = None
-        if settings.service_renewal_reminders_enabled:
-            reminder_task = start_reminder_loop(
-                notification_client,
-                settings.service_renewal_reminder_days,
-                settings.service_renewal_reminder_interval_seconds,
-            )
         recurring_billing_task = None
         if settings.recurring_billing_interval_seconds > 0:
             recurring_billing_task = start_recurring_billing(settings.recurring_billing_interval_seconds, app.state.delivery_client)
@@ -108,7 +100,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.amc_renewal_interval_seconds > 0:
             amc_renewal_task = start_amc_renewal_loop(settings.amc_renewal_interval_seconds)
         yield
-        for task in (import_task, reminder_task, task_outbox_task, recurring_billing_task, amc_renewal_task):
+        for task in (import_task, task_outbox_task, recurring_billing_task, amc_renewal_task):
             if task is None:
                 continue
             task.cancel()

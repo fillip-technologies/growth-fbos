@@ -25,9 +25,11 @@ logger = logging.getLogger("finance.outbox")
 
 VENDOR_ASSETS_UPSERT = "assets.vendor.upsert.v1"
 VENDOR_REVENUE_UPSERT = "revenue.service_provider.upsert.v1"
+DELIVERY_LINKED_TASK_UPSERT = "delivery.linked_task.upsert.v1"
 
 ASSETS_VENDORS_PATH = "/api/assets/v1/internal/vendors"
 REVENUE_PROVIDERS_PATH = "/api/revenue/v1/internal/service-providers"
+DELIVERY_LINKED_TASKS_PATH = "/api/delivery/v1/internal/linked-tasks"
 
 BATCH_SIZE = 50
 BACKOFF_BASE_SECONDS = 30
@@ -70,6 +72,8 @@ def _route_for(event_type: str, targets: dict[str, Optional[httpx.AsyncClient]])
         return targets.get("assets"), ASSETS_VENDORS_PATH
     if event_type == VENDOR_REVENUE_UPSERT:
         return targets.get("revenue"), REVENUE_PROVIDERS_PATH
+    if event_type == DELIVERY_LINKED_TASK_UPSERT:
+        return targets.get("delivery"), DELIVERY_LINKED_TASKS_PATH
     return None, None
 
 

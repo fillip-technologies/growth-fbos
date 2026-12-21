@@ -23,7 +23,6 @@ from models.billing import BillingSchedule
 from models.campaign import AdCampaign
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
-from models.client_service import ClientServiceRecord
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
@@ -70,6 +69,7 @@ BILLING_BLOCKERS = (
      "payment", "payments"),
     ("HAS_COLLECTIONS", "collection_cases", "This customer has {count} collections {noun}.", "case", "cases"),
     ("HAS_RECEIVABLES", "tds_receivables", "This customer has {count} TDS {noun} kept for tax records.", "receivable", "receivables"),
+    ("HAS_SUBSCRIPTIONS", "subscriptions", "This customer has {count} {noun}. Manage or remove them before deleting the customer.", "subscription", "subscriptions"),
 )
 
 
@@ -199,18 +199,7 @@ async def collect_client_scope(
     )
     quotation_ids = tuple((await session.execute(select(Quotation.id).where(quote_cond))).scalars().all())
 
-    cs_ids = tuple(
-        (
-            await session.execute(
-                select(ClientServiceRecord.id).where(
-                    ClientServiceRecord.organization_id == org_id,
-                    ClientServiceRecord.client_id == client_id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
+    cs_ids: tuple[uuid.UUID, ...] = ()
 
     amc_cond = (
         or_(Amc.client_id == client_id, Amc.amc_contract_id.in_(contract_ids))
@@ -303,7 +292,6 @@ async def local_client_impact_rows(
             session, select(func.count()).select_from(ClientContact).where(ClientContact.client_id == scope.client_id)
         ),
     )
-    _add_del("client_services", "Client services", len(scope.client_service_ids))
     _add_del("account_plans", "Account plans", len(scope.account_plan_ids))
     if scope.account_plan_ids:
         _add_del(
@@ -483,7 +471,6 @@ async def delete_client_locally(
         await session.execute(delete(AccountReview).where(AccountReview.account_plan_id.in_(scope.account_plan_ids)))
         await session.execute(delete(AccountPlan).where(AccountPlan.id.in_(scope.account_plan_ids)))
     await session.execute(delete(ClientContact).where(ClientContact.client_id == cid))
-    await session.execute(delete(ClientServiceRecord).where(ClientServiceRecord.client_id == cid))
     await session.execute(delete(Client).where(Client.organization_id == org_id, Client.id == cid))
 
 

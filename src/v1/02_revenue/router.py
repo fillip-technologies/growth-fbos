@@ -5,7 +5,7 @@ from routes.account_plans import router as account_plans_router
 from routes.amc_plans import router as amc_plans_router
 from routes.amc_settings import router as amc_settings_router
 from routes.amcs import router as amcs_router
-from routes.client_services import router as client_services_router
+from routes.service_providers import router as service_providers_router
 from routes.billing_schedules import router as billing_schedules_router
 from routes.retainers import router as retainers_router
 from routes.clients import router as clients_router
@@ -38,7 +38,7 @@ core_router.include_router(clients_router)
 core_router.include_router(account_plans_router)
 core_router.include_router(market_segments_router)
 core_router.include_router(client_imports_router)
-core_router.include_router(client_services_router)
+core_router.include_router(service_providers_router)
 core_router.include_router(offerings_router)
 core_router.include_router(leads_router)
 core_router.include_router(lead_imports_router)

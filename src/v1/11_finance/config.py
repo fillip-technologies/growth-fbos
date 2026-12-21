@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # Vendor copies are pushed to Assets and Revenue via the transactional outbox.
     assets_service_url: str = "http://assets:8000"
     assets_timeout_seconds: float = 5.0
+    # Optional in-app renewal notifications (step 5.6).
+    communication_service_url: str = ""
+    communication_timeout_seconds: float = 5.0
     outbox_worker_enabled: bool = True
     outbox_interval_seconds: float = 5.0
 

@@ -45,18 +45,35 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 {
                     "assets": assets_http if settings.assets_service_url else None,
                     "revenue": revenue_http if settings.revenue_service_url else None,
+                    "delivery": delivery_http if settings.delivery_service_url else None,
                 },
                 settings.internal_service_token,
                 settings.outbox_interval_seconds,
             )
         recurring_task = None
         if settings.recurring_interval_seconds:
-            recurring_task = start_recurring_loop(settings.recurring_interval_seconds)
+            comm_http = (
+                httpx.AsyncClient(
+                    base_url=settings.communication_service_url,
+                    timeout=settings.communication_timeout_seconds,
+                )
+                if settings.communication_service_url
+                else None
+            )
+            recurring_task = start_recurring_loop(
+                settings.recurring_interval_seconds,
+                comm_http=comm_http,
+                internal_token=settings.internal_service_token,
+            )
+        else:
+            comm_http = None
         yield
         if recurring_task is not None:
             recurring_task.cancel()
             with suppress(asyncio.CancelledError):
                 await recurring_task
+        if comm_http is not None:
+            await comm_http.aclose()
         if outbox_task is not None:
             outbox_task.cancel()
             with suppress(asyncio.CancelledError):
