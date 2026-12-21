@@ -215,6 +215,25 @@ class MoneyAccountInUseError(ConflictError):
         super().__init__("MONEY_ACCOUNT_IN_USE", message)
 
 
+class BankImportNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("BANK_IMPORT_NOT_FOUND", "Statement import")
+
+
+class BankImportStateError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("BANK_IMPORT_STATE", message)
+
+
+class BankImportHasErrorsError(FinanceServiceError):
+    def __init__(self, error_count: int) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "BANK_IMPORT_HAS_ERRORS",
+            f"This statement import has {error_count} row error(s); fix them or choose to skip errors.",
+            meta={"rows_error": error_count},
+        )
+
 
 # --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
 

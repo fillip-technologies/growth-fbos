@@ -82,3 +82,89 @@ class MoneyAccountResponse(BaseModel):
 class MoneyAccountDetailsList(BaseModel):
     data: list[MoneyAccountResponse]
 
+
+# --------------------------------------------------------------------------- statement imports
+
+
+ImportFieldKey = Literal[
+    "date", "description", "reference", "debit", "credit", "amount", "dr_cr", "balance", "value_date"
+]
+DateFormatKey = Literal["DD/MM/YYYY", "DD-MM-YYYY", "DD-Mon-YYYY", "DD/MM/YY", "YYYY-MM-DD"]
+
+
+class ImportFieldFormat(BaseModel):
+    key: ImportFieldKey
+    label: str
+    required: bool
+    description: str
+
+
+class StatementImportFormat(BaseModel):
+    fields: list[ImportFieldFormat]
+    date_formats: list[DateFormatKey]
+    amount_styles: list[str]
+    max_batch_rows: int
+
+
+class BankImportCreate(BaseModel):
+    file_name: str = Field(..., min_length=1, max_length=255)
+    mapping: dict[str, Optional[str]]
+    date_format: DateFormatKey
+
+
+class BankImportRowInput(BaseModel):
+    row_no: int = Field(..., ge=1)
+    values: dict[str, Optional[str]]
+
+
+class BankImportRowsBatch(BaseModel):
+    rows: list[BankImportRowInput] = Field(..., min_length=1, max_length=500)
+
+
+class ImportProblem(BaseModel):
+    severity: Literal["error", "warning", "duplicate"]
+    field: str
+    issue: str
+
+
+class BankImportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    money_account_id: uuid.UUID
+    file_name: str
+    mapping: Optional[dict]
+    date_format: Optional[str]
+    status: str
+    rows_total: int
+    rows_new: int
+    rows_duplicate: int
+    rows_error: int
+    rows_warning: int
+    first_date: Optional[date]
+    last_date: Optional[date]
+    closing_balance: Optional[MoneyOut]
+    started_by: uuid.UUID
+    created_at: datetime
+    imported_at: Optional[datetime]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BankImportRowResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    row_no: int
+    values: dict
+    parsed: Optional[dict]
+    problems: list[ImportProblem]
+    duplicate_of_id: Optional[uuid.UUID]
+
+
+class BankImportCheckResponse(BaseModel):
+    bank_import: BankImportResponse
+    rows: list[BankImportRowResponse]
+
+
+class BankImportRun(BaseModel):
+    skip_errors: bool = False
