@@ -258,6 +258,8 @@ class MoneyTransfer(Base):
     amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     reference: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     memo: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Statement line that created this transfer (null when made on the Transfers screen).
+    source_bank_transaction_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

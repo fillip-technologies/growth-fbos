@@ -16,7 +16,7 @@ import uuid
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import BankTransactionNotFoundError, ReconciledLineError, ValidationFailedError
+from exceptions import BankTransactionNotFoundError, LineAlreadyMatchedError, ReconciledLineError, ValidationFailedError
 from finance.money import ZERO, to_decimal
 from models.banking import (
     BankRule,
@@ -24,6 +24,7 @@ from models.banking import (
     BankTransactionMatch,
     BankTransactionSplit,
     MoneyAccount,
+    MoneyTransfer,
 )
 from models.finance import Expense
 from models.ledger import LedgerAccount
@@ -65,8 +66,17 @@ def ensure_not_reconciled(txn: BankTransaction) -> None:
         raise ReconciledLineError()
 
 
+def ensure_not_matched(txn: BankTransaction) -> None:
+    if txn.status in ("matched", "transfer"):
+        raise LineAlreadyMatchedError("Unmatch this line first")
+
+
 async def build_responses(
-    session: AsyncSession, organization_id: uuid.UUID, txns: list[BankTransaction]
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    txns: list[BankTransaction],
+    *,
+    include_suggestions_count: bool = False,
 ) -> list[BankTransactionResponse]:
     if not txns:
         return []
@@ -141,7 +151,7 @@ async def build_responses(
 
     entries_by_txn = await ledger_postings.standing_entries(session, organization_id, SOURCE_TYPE, txn_ids)
     suggestions_counts: dict[uuid.UUID, int] = {}
-    if any(t.status == "unreviewed" for t in txns):
+    if include_suggestions_count and any(t.status == "unreviewed" for t in txns):
         from services import bank_matching
 
         suggestions_counts = await bank_matching.count_suggestions_map(session, organization_id, txns)
@@ -218,7 +228,7 @@ async def read_transaction(
     session: AsyncSession, organization_id: uuid.UUID, txn_id: uuid.UUID
 ) -> BankTransactionResponse:
     txn = await get_transaction(session, organization_id, txn_id)
-    return (await build_responses(session, organization_id, [txn]))[0]
+    return (await build_responses(session, organization_id, [txn], include_suggestions_count=True))[0]
 
 
 async def list_transactions(
@@ -319,14 +329,14 @@ async def apply_categorization(
     *,
     user_id: uuid.UUID,
 ) -> None:
-    """Validate splits, replace stored splits/matches, and post via `sync_source` (does not commit)."""
+    """Validate splits, replace stored splits, and post via `sync_source` (does not commit)."""
+    ensure_not_matched(txn)
     await _validate_splits(session, txn.organization_id, txn, body)
     money_acct = await session.get(MoneyAccount, txn.money_account_id)
     if money_acct is None:
         raise BankTransactionNotFoundError()
 
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
     await session.flush()
 
     lines: list[LineSpec] = []
@@ -402,12 +412,12 @@ async def exclude_transaction(
     txn = await get_transaction(session, organization_id, txn_id)
     check_version(if_match, txn.version)
     ensure_not_reconciled(txn)
+    ensure_not_matched(txn)
     clean_reason = reason.strip()
     if not clean_reason:
         raise ValidationFailedError("reason", "reason is required")
 
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
     await sync_source(session, _source(organization_id, txn.id), {}, created_by=user_id)
 
     txn.status = "excluded"
@@ -415,6 +425,40 @@ async def exclude_transaction(
     txn.version += 1
     await session.commit()
     return await read_transaction(session, organization_id, txn.id)
+
+
+async def release_line_matches(
+    session: AsyncSession, organization_id: uuid.UUID, txn: BankTransaction, *, user_id: Optional[uuid.UUID] = None
+) -> None:
+    """Delete matches on a line; if it created a transfer with no other match, delete & reverse it."""
+    match_rows = (
+        await session.execute(
+            select(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id)
+        )
+    ).scalars().all()
+    transfer_ids = [m.record_id for m in match_rows if m.record_type == "transfer"]
+    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
+    await session.flush()
+
+    for tid in transfer_ids:
+        transfer = await session.get(MoneyTransfer, tid)
+        if transfer is None or transfer.organization_id != organization_id:
+            continue
+        if transfer.source_bank_transaction_id != txn.id:
+            continue
+        other_match = await session.scalar(
+            select(BankTransactionMatch.id).where(
+                BankTransactionMatch.organization_id == organization_id,
+                BankTransactionMatch.record_type == "transfer",
+                BankTransactionMatch.record_id == tid,
+                BankTransactionMatch.bank_transaction_id != txn.id,
+            ).limit(1)
+        )
+        if other_match is None:
+            await sync_source(
+                session, Source(organization_id, ledger_postings.SERVICE, "money_transfer", tid), {}, created_by=user_id
+            )
+            await session.delete(transfer)
 
 
 async def reset_transaction(
@@ -429,7 +473,7 @@ async def reset_transaction(
     ensure_not_reconciled(txn)
 
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
+    await release_line_matches(session, organization_id, txn, user_id=user_id)
     await sync_source(session, _source(organization_id, txn.id), {}, created_by=user_id)
 
     txn.status = "unreviewed"

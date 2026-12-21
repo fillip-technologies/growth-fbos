@@ -230,6 +230,7 @@ def upgrade() -> None:
         sa.Column("amount", sa.Numeric(precision=14, scale=2), nullable=False),
         sa.Column("reference", sa.String(length=120), nullable=True),
         sa.Column("memo", sa.String(length=500), nullable=True),
+        sa.Column("source_bank_transaction_id", database.types.UUIDType(length=36), nullable=True),
         sa.Column("created_by", database.types.UUIDType(length=36), nullable=False),
         sa.Column("version", sa.Integer(), server_default="1", nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),

@@ -283,9 +283,10 @@ async def unmatch_bank_transaction(
     txn_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
+    user_id: UserId,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> BankTransactionResponse:
-    return await bank_matching.unmatch_transaction(session, org_id, txn_id, if_match)
+    return await bank_matching.unmatch_transaction(session, org_id, user_id, txn_id, if_match)
 
 
 @router.post(

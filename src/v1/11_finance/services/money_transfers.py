@@ -14,7 +14,7 @@ import uuid
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import MoneyTransferNotFoundError, ReconciledLineError, ValidationFailedError
+from exceptions import LineAlreadyMatchedError, MoneyTransferNotFoundError, ReconciledLineError, ValidationFailedError
 from finance.money import to_decimal
 from models.banking import BankTransaction, BankTransactionMatch, BankTransactionSplit, MoneyAccount, MoneyTransfer
 from models.ledger import LedgerAccount
@@ -188,6 +188,7 @@ async def create_transfer(
     user_id: uuid.UUID,
     body: MoneyTransferCreate,
     *,
+    source_bank_transaction_id: Optional[uuid.UUID] = None,
     commit: bool = True,
 ) -> MoneyTransfer:
     await _validate_transfer_accounts(session, organization_id, body.from_account_id, body.to_account_id)
@@ -200,6 +201,7 @@ async def create_transfer(
         amount=to_decimal(body.amount),
         reference=body.reference.strip() if body.reference else None,
         memo=body.memo.strip() if body.memo else None,
+        source_bank_transaction_id=source_bank_transaction_id,
         created_by=user_id,
         version=1,
     )
@@ -222,9 +224,16 @@ async def update_transfer(
 ) -> MoneyTransferResponse:
     transfer = await get_transfer(session, organization_id, transfer_id)
     check_version(if_match, transfer.version)
-    await _ensure_no_reconciled_match(session, organization_id, transfer.id)
+    matched_txns = await _ensure_no_reconciled_match(session, organization_id, transfer.id)
 
     changes = body.model_dump(exclude_unset=True)
+    if matched_txns:
+        locked = [
+            field for field in ("from_account_id", "to_account_id", "transfer_date", "amount")
+            if field in changes and changes[field] != getattr(transfer, field)
+        ]
+        if locked:
+            raise LineAlreadyMatchedError("Unmatch its statement lines first")
     for field in ("from_account_id", "to_account_id", "transfer_date", "amount"):
         if field in changes and changes[field] is None:
             raise ValidationFailedError(field, "cannot be empty")
@@ -272,6 +281,8 @@ async def create_and_match_from_txn(
     reference: Optional[str] = None,
     memo: Optional[str] = None,
 ) -> MoneyTransfer:
+    if txn.status in ("matched", "transfer"):
+        raise LineAlreadyMatchedError("Unmatch this line first")
     money_acct = await session.get(MoneyAccount, txn.money_account_id)
     if money_acct is None:
         raise ValidationFailedError("other_account_id", "source money account not found")
@@ -292,10 +303,10 @@ async def create_and_match_from_txn(
             reference=reference or txn.reference,
             memo=memo or txn.description,
         ),
+        source_bank_transaction_id=txn.id,
         commit=False,
     )
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
     await sync_source(
         session, Source(txn.organization_id, ledger_postings.SERVICE, "bank_transaction", txn.id), {}, created_by=user_id
     )

@@ -248,6 +248,11 @@ class ReconciledLineError(ConflictError):
         )
 
 
+class LineAlreadyMatchedError(ConflictError):
+    def __init__(self, message: str = "Unmatch this line first") -> None:
+        super().__init__("LINE_ALREADY_MATCHED", message)
+
+
 class MoneyTransferNotFoundError(NotFoundError):
     def __init__(self) -> None:
         super().__init__("MONEY_TRANSFER_NOT_FOUND", "Transfer")

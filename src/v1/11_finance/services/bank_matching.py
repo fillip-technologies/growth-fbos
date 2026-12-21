@@ -6,7 +6,7 @@ Matching writes NO new journal entry. When a payment, expense, income entry or i
 posted to a different money account, P3-a moves that record to this statement's account and
 re-syncs its existing entry (reversal + new entry) in the same transaction.
 """
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Optional
 import uuid
@@ -25,7 +25,7 @@ from models.banking import (
 )
 from models.customer import Customer
 from models.finance import Expense, IncomeEntry, Investment
-from models.ledger import JournalEntry, JournalLine
+from models.ledger import JournalEntry, JournalLine, LedgerAccount
 from models.payment import Payment
 from schemas.banking import (
     BankMatchCandidate,
@@ -248,17 +248,25 @@ async def suggestions_for_txn(
         )
 
     default_acct_id = await ledger_postings.money_account_id(session, organization_id)
+    txn_amt = to_decimal(txn.amount)
+    min_d = txn.txn_date - timedelta(days=_DATE_WINDOW_DAYS)
+    max_d = txn.txn_date + timedelta(days=_DATE_WINDOW_DAYS)
+    min_dt = datetime.combine(min_d, time.min)
+    max_dt_excl = datetime.combine(max_d + timedelta(days=1), time.min)
 
     # Transfers touching this account (always check first).
     transfer_col = MoneyTransfer.to_account_id if txn.direction == "in" else MoneyTransfer.from_account_id
-    transfers = (
-        await session.execute(
-            select(MoneyTransfer).where(
-                MoneyTransfer.organization_id == organization_id,
-                transfer_col == target_ledger_id,
-            )
+    tr_query = select(MoneyTransfer).where(
+        MoneyTransfer.organization_id == organization_id,
+        transfer_col == target_ledger_id,
+    )
+    if not search_q:
+        tr_query = tr_query.where(
+            MoneyTransfer.transfer_date >= min_d,
+            MoneyTransfer.transfer_date <= max_d,
+            MoneyTransfer.amount >= txn_amt,
         )
-    ).scalars().all()
+    transfers = (await session.execute(tr_query)).scalars().all()
     for tr in transfers:
         consider(
             "transfer",
@@ -272,17 +280,22 @@ async def suggestions_for_txn(
         )
 
     if txn.direction == "in":
-        # Confirmed payments (this account or default/empty — or any account for P3-a when searching).
-        pay_rows = (
-            await session.execute(
-                select(Payment, Customer)
-                .outerjoin(Customer, Customer.id == Payment.client_id)
-                .where(
-                    Payment.organization_id == organization_id,
-                    Payment.status.in_(("confirmed", "partially_refunded")),
-                )
+        # Confirmed payments (SQL-filtered by date window and minimum amount unless searching).
+        pay_query = (
+            select(Payment, Customer)
+            .outerjoin(Customer, Customer.id == Payment.client_id)
+            .where(
+                Payment.organization_id == organization_id,
+                Payment.status.in_(("confirmed", "partially_refunded")),
             )
-        ).all()
+        )
+        if not search_q:
+            pay_query = pay_query.where(
+                Payment.received_at >= min_dt,
+                Payment.received_at < max_dt_excl,
+                (Payment.amount - Payment.charges) >= txn_amt,
+            )
+        pay_rows = (await session.execute(pay_query)).all()
         for pay, cust in pay_rows:
             net = to_decimal(pay.amount) - to_decimal(pay.charges)
             eff_acct = pay.received_in_account_id or default_acct_id
@@ -300,9 +313,14 @@ async def suggestions_for_txn(
             )
 
         # Other income entries.
-        incomes = (
-            await session.execute(select(IncomeEntry).where(IncomeEntry.organization_id == organization_id))
-        ).scalars().all()
+        inc_query = select(IncomeEntry).where(IncomeEntry.organization_id == organization_id)
+        if not search_q:
+            inc_query = inc_query.where(
+                IncomeEntry.received_on >= min_d,
+                IncomeEntry.received_on <= max_d,
+                (IncomeEntry.amount - IncomeEntry.tax_deducted) >= txn_amt,
+            )
+        incomes = (await session.execute(inc_query)).scalars().all()
         for inc in incomes:
             net = to_decimal(inc.amount) - to_decimal(inc.tax_deducted)
             eff_acct = inc.received_in_account_id or default_acct_id
@@ -318,14 +336,15 @@ async def suggestions_for_txn(
             )
 
         # Matured / closed investments (principal returned).
-        invs = (
-            await session.execute(
-                select(Investment).where(
-                    Investment.organization_id == organization_id,
-                    Investment.status.in_(("matured", "closed")),
-                )
-            )
-        ).scalars().all()
+        inv_query = select(Investment).where(
+            Investment.organization_id == organization_id,
+            Investment.status.in_(("matured", "closed")),
+        )
+        if not search_q:
+            inv_date = func.coalesce(Investment.maturity_date, Investment.current_value_on, Investment.start_date)
+            inv_amt = func.coalesce(Investment.current_value, Investment.principal)
+            inv_query = inv_query.where(inv_date >= min_d, inv_date <= max_d, inv_amt >= txn_amt)
+        invs = (await session.execute(inv_query)).scalars().all()
         for inv in invs:
             realised = to_decimal(inv.current_value) if inv.current_value is not None else to_decimal(inv.principal)
             eff_acct = inv.paid_from_account_id or default_acct_id
@@ -341,15 +360,19 @@ async def suggestions_for_txn(
             )
     else:
         # Paid expenses (includes pending_approval so user sees "waiting for approval").
-        expenses = (
-            await session.execute(
-                select(Expense).where(
-                    Expense.organization_id == organization_id,
-                    Expense.payment_status == "paid",
-                    Expense.approval_status != "rejected",
-                )
+        exp_query = select(Expense).where(
+            Expense.organization_id == organization_id,
+            Expense.payment_status == "paid",
+            Expense.approval_status != "rejected",
+        )
+        if not search_q:
+            exp_date = func.coalesce(Expense.paid_on, Expense.expense_date)
+            exp_query = exp_query.where(
+                exp_date >= min_d,
+                exp_date <= max_d,
+                (Expense.amount + Expense.tax_amount) >= txn_amt,
             )
-        ).scalars().all()
+        expenses = (await session.execute(exp_query)).scalars().all()
         for exp in expenses:
             total = to_decimal(exp.amount) + to_decimal(exp.tax_amount)
             eff_acct = exp.paid_from_account_id or default_acct_id
@@ -366,9 +389,14 @@ async def suggestions_for_txn(
             )
 
         # Active/bought investments (cash outflow).
-        invs = (
-            await session.execute(select(Investment).where(Investment.organization_id == organization_id))
-        ).scalars().all()
+        inv_query = select(Investment).where(Investment.organization_id == organization_id)
+        if not search_q:
+            inv_query = inv_query.where(
+                Investment.start_date >= min_d,
+                Investment.start_date <= max_d,
+                Investment.principal >= txn_amt,
+            )
+        invs = (await session.execute(inv_query)).scalars().all()
         for inv in invs:
             eff_acct = inv.paid_from_account_id or default_acct_id
             consider(
@@ -384,20 +412,25 @@ async def suggestions_for_txn(
 
     # Standalone journal entries touching this account in the right direction.
     side_col = JournalLine.debit if txn.direction == "in" else JournalLine.credit
-    je_rows = (
-        await session.execute(
-            select(JournalEntry, side_col)
-            .join(JournalLine, JournalLine.entry_id == JournalEntry.id)
-            .where(
-                JournalEntry.organization_id == organization_id,
-                JournalEntry.status == POSTED,
-                JournalEntry.reversal_of_id.is_(None),
-                JournalEntry.source_type.notin_(_OWN_SOURCE_TYPES),
-                JournalLine.account_id == target_ledger_id,
-                side_col > ZERO,
-            )
+    je_query = (
+        select(JournalEntry, side_col)
+        .join(JournalLine, JournalLine.entry_id == JournalEntry.id)
+        .where(
+            JournalEntry.organization_id == organization_id,
+            JournalEntry.status == POSTED,
+            JournalEntry.reversal_of_id.is_(None),
+            JournalEntry.source_type.notin_(_OWN_SOURCE_TYPES),
+            JournalLine.account_id == target_ledger_id,
+            side_col > ZERO,
         )
-    ).all()
+    )
+    if not search_q:
+        je_query = je_query.where(
+            JournalEntry.entry_date >= min_d,
+            JournalEntry.entry_date <= max_d,
+            side_col >= txn_amt,
+        )
+    je_rows = (await session.execute(je_query)).all()
     for entry, line_amt in je_rows:
         consider(
             "journal_entry",
@@ -429,6 +462,29 @@ async def count_suggestions_map(
 # --------------------------------------------------------------------------- match & P3-a re-sync
 
 
+async def _ensure_can_move_account(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    record_type: str,
+    record_id: uuid.UUID,
+    exclude_txn_id: uuid.UUID,
+) -> None:
+    """R3.2: refuse P3-a account move when the record is already matched on another statement line."""
+    other = await session.scalar(
+        select(BankTransactionMatch.id).where(
+            BankTransactionMatch.organization_id == organization_id,
+            BankTransactionMatch.record_type == record_type,
+            BankTransactionMatch.record_id == record_id,
+            BankTransactionMatch.bank_transaction_id != exclude_txn_id,
+        ).limit(1)
+    )
+    if other is not None:
+        raise ValidationFailedError(
+            "matches",
+            "This record is already matched to another statement line; unmatch that line before moving it",
+        )
+
+
 async def _resolve_and_sync_record(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -456,6 +512,7 @@ async def _resolve_and_sync_record(
         full_amount = to_decimal(payment.amount) - to_decimal(payment.charges)
         current_acct = await ledger_postings.money_account_id(session, organization_id, payment.received_in_account_id)
         if current_acct != target_ledger_id:
+            await _ensure_can_move_account(session, organization_id, rtype, rid, txn.id)
             payment.received_in_account_id = target_ledger_id
             await sales_postings.sync_payment(session, payment, created_by=user_id)
     elif rtype == "expense":
@@ -469,6 +526,7 @@ async def _resolve_and_sync_record(
         full_amount = to_decimal(expense.amount) + to_decimal(expense.tax_amount)
         current_acct = await ledger_postings.money_account_id(session, organization_id, expense.paid_from_account_id)
         if current_acct != target_ledger_id:
+            await _ensure_can_move_account(session, organization_id, rtype, rid, txn.id)
             expense.paid_from_account_id = target_ledger_id
             category = await categories.get_category(session, organization_id, expense.category_id)
             await ledger_postings.sync_expense(session, expense, category, created_by=user_id)
@@ -484,6 +542,7 @@ async def _resolve_and_sync_record(
             session, organization_id, income.received_in_account_id, investment.paid_from_account_id if investment else None
         )
         if current_acct != target_ledger_id:
+            await _ensure_can_move_account(session, organization_id, rtype, rid, txn.id)
             income.received_in_account_id = target_ledger_id
             await ledger_postings.sync_income(session, income, created_by=user_id)
     elif rtype == "investment":
@@ -498,8 +557,11 @@ async def _resolve_and_sync_record(
             full_amount = to_decimal(inv.current_value) if inv.current_value is not None else to_decimal(inv.principal)
         current_acct = await ledger_postings.money_account_id(session, organization_id, inv.paid_from_account_id)
         if current_acct != target_ledger_id:
-            inv.paid_from_account_id = target_ledger_id
-            await ledger_postings.sync_investment(session, inv, created_by=user_id)
+            la = await session.get(LedgerAccount, current_acct)
+            acct_name = la.name if la is not None else "another account"
+            raise ValidationFailedError(
+                "matches", f"This investment was paid from {acct_name}; change it on the investment"
+            )
     elif rtype == "transfer":
         tr = await session.get(MoneyTransfer, rid)
         if tr is None or tr.organization_id != organization_id:
@@ -545,6 +607,7 @@ async def match_transaction(
     txn = await bank_transactions.get_transaction(session, organization_id, txn_id)
     check_version(if_match, txn.version)
     bank_transactions.ensure_not_reconciled(txn)
+    bank_transactions.ensure_not_matched(txn)
 
     total = sum((to_decimal(m.amount) for m in matches), ZERO)
     if total != to_decimal(txn.amount):
@@ -565,7 +628,6 @@ async def match_transaction(
 
     # Remove any prior categorization/splits (and reverse its entry) so nothing counts twice.
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
     await sync_source(session, bank_transactions._source(organization_id, txn.id), {}, created_by=user_id)
     await session.flush()
 
@@ -595,6 +657,7 @@ async def match_transaction(
 async def unmatch_transaction(
     session: AsyncSession,
     organization_id: uuid.UUID,
+    user_id: uuid.UUID,
     txn_id: uuid.UUID,
     if_match: Optional[str],
 ) -> BankTransactionResponse:
@@ -602,7 +665,7 @@ async def unmatch_transaction(
     check_version(if_match, txn.version)
     bank_transactions.ensure_not_reconciled(txn)
 
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
+    await bank_transactions.release_line_matches(session, organization_id, txn, user_id=user_id)
     txn.status = "unreviewed"
     txn.version += 1
     await session.commit()
@@ -623,6 +686,7 @@ async def _prepare_line_for_new_record(
     txn = await bank_transactions.get_transaction(session, organization_id, txn_id)
     check_version(if_match, txn.version)
     bank_transactions.ensure_not_reconciled(txn)
+    bank_transactions.ensure_not_matched(txn)
     if txn.direction != expected_direction:
         label = "money-in" if expected_direction == "in" else "money-out"
         raise ValidationFailedError("direction", f"only a {label} line can create this record")
@@ -630,7 +694,6 @@ async def _prepare_line_for_new_record(
     if money_acct is None:
         raise ValidationFailedError("money_account_id", "money account not found")
     await session.execute(delete(BankTransactionSplit).where(BankTransactionSplit.bank_transaction_id == txn.id))
-    await session.execute(delete(BankTransactionMatch).where(BankTransactionMatch.bank_transaction_id == txn.id))
     await sync_source(session, bank_transactions._source(organization_id, txn.id), {}, created_by=user_id)
     return txn, money_acct
 

@@ -94,7 +94,10 @@ async def test_match_same_account_p3a_resync_two_payments_overmatch_and_unmatch(
     sugs = (await admin.get(f"{BASE}/banking/transactions/{by_ref['UTR-SAME']['id']}/suggestions")).json()["data"]
     assert sugs and sugs[0]["record_id"] == p_same["id"]
     assert "reference matches" in sugs[0]["reason"]
-    assert by_ref["UTR-SAME"]["suggestions_count"] >= 1
+    # R3.4: list skips per-row suggestion queries; detail returns real suggestions_count.
+    assert by_ref["UTR-SAME"]["suggestions_count"] == 0
+    detail_same = (await admin.get(f"{BASE}/banking/transactions/{by_ref['UTR-SAME']['id']}")).json()
+    assert detail_same["suggestions_count"] >= 1
 
     # Match same account -> journal entry count unchanged!
     je_before = await db_session.scalar(select(func.count(JournalEntry.id)))
@@ -293,3 +296,220 @@ async def test_transfer_both_sides_card_bill_and_reconciled_lock(admin, db_sessi
         )
     ).status_code == 409
     assert (await admin.delete(f"{BASE}/banking/transfers/{transfer_id}")).status_code == 409
+
+
+async def test_r3_1_matched_or_transfer_line_refuses_overwrite_and_unmatch_transfer_lifecycle(admin, crm):
+    bank = await _make_account(admin, "bank", "HDFC ATM")
+    cash = await _make_account(admin, "cash", "Petty Cash")
+    accts = {a["system_key"]: a for a in (await admin.get(f"{BASE}/ledger-accounts")).json()["data"] if a["system_key"]}
+    cats = (await admin.get(f"{BASE}/expense-categories")).json()
+    cust = crm.add_customer("Gamma Pvt")
+
+    bank_lines = await _import_lines(
+        admin,
+        bank["id"],
+        [
+            {"D": "2026-10-15", "N": "ATM WITHDRAWAL", "R": "ATM-1", "Dr": "500.00", "Cr": ""},
+            {"D": "2026-10-16", "N": "GAMMA RECEIPT", "R": "IN-1", "Dr": "", "Cr": "800.00"},
+        ],
+    )
+    cash_lines = await _import_lines(
+        admin,
+        cash["id"],
+        [{"D": "2026-10-15", "N": "CASH DEPOSIT", "R": "ATM-1", "Dr": "", "Cr": "500.00"}],
+    )
+
+    # Make ATM withdrawal a transfer bank -> petty cash.
+    tr_line = (
+        await admin.post(
+            f"{BASE}/banking/transactions/{bank_lines['ATM-1']['id']}/transfer",
+            headers={"If-Match": '"1"'},
+            json={"other_account_id": cash["ledger_account_id"]},
+        )
+    ).json()
+    tr_id = tr_line["matches"][0]["record_id"]
+    tr_v = f'"{tr_line["version"]}"'
+
+    # R3.1: every overwrite route on transfer line refuses with 409 LINE_ALREADY_MATCHED.
+    for call in (
+        admin.put(
+            f"{BASE}/banking/transactions/{tr_line['id']}/categorize",
+            headers={"If-Match": tr_v},
+            json={"splits": [{"ledger_account_id": accts["expense_other"]["id"], "amount": "500.00"}]},
+        ),
+        admin.post(
+            f"{BASE}/banking/transactions/{tr_line['id']}/exclude",
+            headers={"If-Match": tr_v},
+            json={"reason": "dup"},
+        ),
+        admin.put(
+            f"{BASE}/banking/transactions/{tr_line['id']}/matches",
+            headers={"If-Match": tr_v},
+            json={"matches": [{"record_type": "transfer", "record_id": tr_id, "amount": "500.00"}]},
+        ),
+        admin.post(
+            f"{BASE}/banking/transactions/{tr_line['id']}/expense",
+            headers={"If-Match": tr_v},
+            json={"category_id": cats[0]["id"], "amount": "500.00"},
+        ),
+        admin.post(
+            f"{BASE}/banking/transactions/{tr_line['id']}/transfer",
+            headers={"If-Match": tr_v},
+            json={"other_account_id": cash["ledger_account_id"]},
+        ),
+    ):
+        r = await call
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "LINE_ALREADY_MATCHED"
+
+    # Balances unaffected (bank -500, cash +500).
+    assert (await admin.get(f"{BASE}/banking/accounts/{bank['id']}")).json()["books_balance"] == "-500.00"
+    assert (await admin.get(f"{BASE}/banking/accounts/{cash['id']}")).json()["books_balance"] == "500.00"
+
+    # R3.3: matched transfer allows reference/memo edits, refuses amount/date/account changes.
+    ok_edit = await admin.patch(
+        f"{BASE}/banking/transfers/{tr_id}",
+        headers={"If-Match": '"1"'},
+        json={"reference": "ATM-UPD", "memo": "Updated memo"},
+    )
+    assert ok_edit.status_code == 200, ok_edit.text
+    for bad_body in (
+        {"amount": "600.00"},
+        {"transfer_date": "2026-10-18"},
+        {"from_account_id": cash["ledger_account_id"]},
+    ):
+        bad_edit = await admin.patch(
+            f"{BASE}/banking/transfers/{tr_id}", headers={"If-Match": '"2"'}, json=bad_body
+        )
+        assert bad_edit.status_code == 409, bad_edit.text
+        assert bad_edit.json()["detail"]["code"] == "LINE_ALREADY_MATCHED"
+
+    # Match the cash side too; unmatching bank side must KEEP the transfer because cash side still matches.
+    m_cash = await admin.put(
+        f"{BASE}/banking/transactions/{cash_lines['ATM-1']['id']}/matches",
+        headers={"If-Match": '"1"'},
+        json={"matches": [{"record_type": "transfer", "record_id": tr_id, "amount": "500.00"}]},
+    )
+    assert m_cash.status_code == 200
+    unm_bank = await admin.delete(
+        f"{BASE}/banking/transactions/{tr_line['id']}/matches",
+        headers={"If-Match": tr_v},
+    )
+    assert unm_bank.status_code == 200
+    assert (await admin.get(f"{BASE}/banking/transfers/{tr_id}")).status_code == 200
+
+    # Re-match bank side, then unmatch cash side, then unmatch bank side (creator, no other match) -> deleted & reversed!
+    m_bank_again = await admin.put(
+        f"{BASE}/banking/transactions/{tr_line['id']}/matches",
+        headers={"If-Match": f'"{unm_bank.json()["version"]}"'},
+        json={"matches": [{"record_type": "transfer", "record_id": tr_id, "amount": "500.00"}]},
+    )
+    assert m_bank_again.status_code == 200
+    assert (
+        await admin.delete(
+            f"{BASE}/banking/transactions/{cash_lines['ATM-1']['id']}/matches",
+            headers={"If-Match": f'"{m_cash.json()["version"]}"'},
+        )
+    ).status_code == 200
+    assert (
+        await admin.delete(
+            f"{BASE}/banking/transactions/{tr_line['id']}/matches",
+            headers={"If-Match": f'"{m_bank_again.json()["version"]}"'},
+        )
+    ).status_code == 200
+    assert (await admin.get(f"{BASE}/banking/transfers/{tr_id}")).status_code == 404
+    assert (await admin.get(f"{BASE}/banking/accounts/{bank['id']}")).json()["books_balance"] == "0.00"
+    assert (await admin.get(f"{BASE}/banking/accounts/{cash['id']}")).json()["books_balance"] == "0.00"
+
+    # Also test matched money-in line refuses payment/income/categorize/exclude.
+    in_line = (
+        await admin.post(
+            f"{BASE}/banking/transactions/{bank_lines['IN-1']['id']}/payment",
+            headers={"If-Match": '"1"'},
+            json={"client_id": cust, "method": "bank_transfer"},
+        )
+    ).json()
+    in_v = f'"{in_line["version"]}"'
+    for call in (
+        admin.post(
+            f"{BASE}/banking/transactions/{in_line['id']}/payment",
+            headers={"If-Match": in_v},
+            json={"client_id": cust, "method": "bank_transfer"},
+        ),
+        admin.post(
+            f"{BASE}/banking/transactions/{in_line['id']}/income",
+            headers={"If-Match": in_v},
+            json={"income_type": "interest", "amount": "800.00"},
+        ),
+        admin.post(
+            f"{BASE}/banking/transactions/{in_line['id']}/exclude",
+            headers={"If-Match": in_v},
+            json={"reason": "dup"},
+        ),
+    ):
+        r = await call
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "LINE_ALREADY_MATCHED"
+
+
+async def test_r3_2_no_p3a_move_for_investment_or_already_matched_record(admin, crm):
+    bank_a = await _make_account(admin, "bank", "Bank A")
+    bank_b = await _make_account(admin, "bank", "Bank B")
+    cust = crm.add_customer("Delta Co")
+
+    # FD bought from Bank A in May, matured in October.
+    inv = (
+        await admin.post(
+            f"{BASE}/investments",
+            json={
+                "name": "FD-01",
+                "investment_type": "fixed_deposit",
+                "principal": "10000.00",
+                "start_date": "2026-05-01",
+                "maturity_date": "2026-10-20",
+                "paid_from_account_id": bank_a["ledger_account_id"],
+            },
+        )
+    ).json()
+    matured = await admin.patch(
+        f"{BASE}/investments/{inv['id']}", json={"status": "matured", "current_value": "10500.00"}
+    )
+    assert matured.status_code == 200
+
+    # Payment of 1,000 received on Bank A, partially matched (400) to Bank A line.
+    pay = await _record_payment(admin, cust, 1000, "2026-10-20", account_id=bank_a["ledger_account_id"], ref="SPLIT-P")
+    a_lines = await _import_lines(
+        admin, bank_a["id"], [{"D": "2026-10-20", "N": "PARTIAL", "R": "SPLIT-P", "Dr": "", "Cr": "400.00"}]
+    )
+    b_lines = await _import_lines(
+        admin,
+        bank_b["id"],
+        [
+            {"D": "2026-10-20", "N": "FD MATURITY", "R": "FD-MAT", "Dr": "", "Cr": "10500.00"},
+            {"D": "2026-10-20", "N": "REMAINDER", "R": "SPLIT-P2", "Dr": "", "Cr": "600.00"},
+        ],
+    )
+
+    # Matching investment maturity on Bank B must be refused (no P3-a move).
+    inv_match = await admin.put(
+        f"{BASE}/banking/transactions/{b_lines['FD-MAT']['id']}/matches",
+        headers={"If-Match": '"1"'},
+        json={"matches": [{"record_type": "investment", "record_id": inv["id"], "amount": "10500.00"}]},
+    )
+    assert inv_match.status_code == 422, inv_match.text
+    assert "Bank A" in inv_match.text
+
+    # Match 400 on Bank A, then try to match remaining 600 on Bank B -> refused (already matched on Bank A).
+    m1 = await admin.put(
+        f"{BASE}/banking/transactions/{a_lines['SPLIT-P']['id']}/matches",
+        headers={"If-Match": '"1"'},
+        json={"matches": [{"record_type": "payment", "record_id": pay["id"], "amount": "400.00"}]},
+    )
+    assert m1.status_code == 200, m1.text
+    m2 = await admin.put(
+        f"{BASE}/banking/transactions/{b_lines['SPLIT-P2']['id']}/matches",
+        headers={"If-Match": '"1"'},
+        json={"matches": [{"record_type": "payment", "record_id": pay["id"], "amount": "600.00"}]},
+    )
+    assert m2.status_code == 422, m2.text
+    assert "already matched" in m2.text
