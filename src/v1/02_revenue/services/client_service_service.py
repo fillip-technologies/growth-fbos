@@ -388,19 +388,6 @@ class ClientServiceService:
         categories = await _category_refs(session, {provider.category_id})
         return _format_provider(provider, categories)
 
-    @staticmethod
-    async def delete_provider(session: AsyncSession, org_id: uuid.UUID, provider_id: uuid.UUID) -> None:
-        provider = await session.get(ServiceProvider, provider_id)
-        if not provider or provider.organization_id != org_id:
-            return  # already gone: DELETE is idempotent
-        in_use = await session.execute(
-            select(ClientServiceRecord.id).where(ClientServiceRecord.provider_id == provider.id).limit(1)
-        )
-        if in_use.first():
-            raise ProviderInUseError()
-        await session.delete(provider)
-        await session.flush()
-
     # --- Client services -------------------------------------------------
 
     @staticmethod

@@ -134,15 +134,13 @@ async def test_client_service_lifecycle(async_client: httpx.AsyncClient):
     assert upd.json()["status"] == "expired"
     assert upd.json()["cost"] is None
 
-    # A provider in use cannot be deleted
-    in_use = await async_client.delete(f"{BASE}/service-providers/{provider_id}")
-    assert in_use.status_code == 409
+    # Public DELETE is removed (Money owns vendors; copies are read-only here)
+    assert (await async_client.delete(f"{BASE}/service-providers/{provider_id}")).status_code == 405
 
     deleted = await async_client.delete(f"{BASE}/client-services/{record_id}")
     assert deleted.status_code == 204
     assert (await async_client.delete(f"{BASE}/client-services/{record_id}")).status_code == 204
     assert (await async_client.get(f"{BASE}/client-services/{record_id}")).status_code == 404
-    assert (await async_client.delete(f"{BASE}/service-providers/{provider_id}")).status_code == 204
 
 
 async def test_client_service_validation(async_client: httpx.AsyncClient):

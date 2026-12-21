@@ -86,14 +86,6 @@ async def get_service_provider(
     return provider
 
 
-@router.delete("/service-providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])
-async def delete_service_provider(provider_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> Response:
-    """Delete a provider that no client service uses."""
-    await ClientServiceService.delete_provider(session=session, org_id=org_id, provider_id=provider_id)
-    await session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
 # --- Client services -------------------------------------------------------
 
 
