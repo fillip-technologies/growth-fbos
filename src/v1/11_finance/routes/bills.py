@@ -69,6 +69,7 @@ async def list_bills(
     session: DatabaseSession,
     org_id: OrgId,
     vendor_id: Optional[uuid.UUID] = Query(None),
+    asset_id: Optional[uuid.UUID] = Query(None),
     status_: Optional[str] = Query(None, alias="status"),
     q: Optional[str] = Query(None),
     due_before: Optional[date] = Query(None),
@@ -77,7 +78,7 @@ async def list_bills(
     page: Optional[int] = Query(None, ge=1),
 ) -> PageResponse[BillResponse]:
     return await service.list_bills(
-        session, org_id, vendor_id=vendor_id, status=status_, q=q, due_before=due_before,
+        session, org_id, vendor_id=vendor_id, asset_id=asset_id, status=status_, q=q, due_before=due_before,
         limit=limit, cursor=cursor, page=page,
     )
 

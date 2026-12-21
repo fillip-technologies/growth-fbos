@@ -632,6 +632,7 @@ async def list_bills(
     org_id: uuid.UUID,
     *,
     vendor_id: Optional[uuid.UUID] = None,
+    asset_id: Optional[uuid.UUID] = None,
     status: Optional[str] = None,
     q: Optional[str] = None,
     due_before: Optional[date] = None,
@@ -642,6 +643,8 @@ async def list_bills(
     query = select(Bill).where(Bill.organization_id == org_id)
     if vendor_id is not None:
         query = query.where(Bill.vendor_id == vendor_id)
+    if asset_id is not None:
+        query = query.where(Bill.id.in_(select(BillLine.bill_id).where(BillLine.asset_id == asset_id)))
     if status:
         statuses = [s.strip() for s in status.split(",") if s.strip()]
         query = query.where(Bill.status.in_(statuses))

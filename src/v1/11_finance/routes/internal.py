@@ -193,3 +193,42 @@ async def get_payroll_postings(
 ) -> list[LedgerEntryRef]:
     entries = await payroll_postings.get_payroll_postings(session, run_id, organization_id=organization_id)
     return [LedgerEntryRef.model_validate(e) for e in entries]
+
+
+@router.get(
+    "/assets/{asset_id}/bills",
+    summary="List non-void bills that include a given asset (internal, P4-j)",
+)
+async def get_asset_bills(
+    asset_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: Optional[uuid.UUID] = Query(None),
+) -> list[dict]:
+    from sqlalchemy import select
+    from models.bill import Bill, BillLine
+    from models.vendor import Vendor
+
+    query = (
+        select(Bill.id, Bill.bill_no, Bill.bill_date, Bill.status, Bill.currency, BillLine.taxable_amount, BillLine.tax_amount, BillLine.description, Vendor.name)
+        .join(BillLine, BillLine.bill_id == Bill.id)
+        .join(Vendor, Vendor.id == Bill.vendor_id)
+        .where(BillLine.asset_id == asset_id, Bill.status != "void")
+        .order_by(Bill.bill_date.desc())
+    )
+    if organization_id is not None:
+        query = query.where(Bill.organization_id == organization_id)
+    rows = (await session.execute(query)).all()
+    return [
+        {
+            "bill_id": str(r.id),
+            "bill_no": r.bill_no,
+            "bill_date": r.bill_date.isoformat(),
+            "status": r.status,
+            "currency": r.currency,
+            "vendor_name": r.name,
+            "description": r.description,
+            "taxable_amount": f"{r.taxable_amount:.2f}",
+            "tax_amount": f"{r.tax_amount:.2f}",
+        }
+        for r in rows
+    ]
