@@ -93,7 +93,10 @@ class Expense(Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     category_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("expense_categories.id"), nullable=False, index=True)
     description: Mapped[str] = mapped_column(String(500), nullable=False)
+    vendor_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     vendor_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    # intra | inter | none; NULL for older rows (keeps posting to gst_input_unclassified, P4-k).
+    gst_split: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     expense_date: Mapped[date] = mapped_column(Date, nullable=False)
     amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False)  # before tax
     tax_amount: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))

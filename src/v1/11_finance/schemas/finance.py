@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validat
 from schemas.common import Currency, MoneyIn, MoneyOut
 
 PaymentStatus = Literal["unpaid", "paid"]
+GstSplit = Literal["intra", "inter", "none"]
 ApprovalStatus = Literal["pending_approval", "approved", "rejected"]
 InvestmentType = Literal["fixed_deposit", "mutual_fund", "equity", "bond", "property", "other"]
 InvestmentStatus = Literal["active", "matured", "closed"]
@@ -69,7 +70,9 @@ class CategoryRef(BaseModel):
 class ExpenseCreate(BaseModel):
     category_id: uuid.UUID
     description: str = Field(..., min_length=1, max_length=500)
+    vendor_id: Optional[uuid.UUID] = None
     vendor_name: Optional[str] = Field(None, max_length=200)
+    gst_split: Optional[GstSplit] = None
     expense_date: date
     amount: MoneyIn = Field(..., gt=0, description="Before tax")
     tax_amount: MoneyIn = Field(Decimal("0"), ge=0)
@@ -99,7 +102,9 @@ class ExpenseUpdate(BaseModel):
 
     category_id: Optional[uuid.UUID] = None
     description: Optional[str] = Field(None, min_length=1, max_length=500)
+    vendor_id: Optional[uuid.UUID] = None
     vendor_name: Optional[str] = Field(None, max_length=200)
+    gst_split: Optional[GstSplit] = None
     expense_date: Optional[date] = None
     amount: Optional[MoneyIn] = Field(None, gt=0)
     tax_amount: Optional[MoneyIn] = Field(None, ge=0)
@@ -145,7 +150,9 @@ class ExpenseResponse(BaseModel):
     id: uuid.UUID
     category: CategoryRef
     description: str
+    vendor_id: Optional[uuid.UUID] = None
     vendor_name: Optional[str]
+    gst_split: Optional[str] = None
     expense_date: date
     amount: MoneyOut
     tax_amount: MoneyOut

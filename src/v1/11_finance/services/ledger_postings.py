@@ -18,6 +18,7 @@ Each function makes the record's standing entries match the record as it is now:
 the old entry and posts a new one; deleting reverses them all. Nothing here commits.
 """
 from datetime import date
+from decimal import Decimal, ROUND_DOWN
 from typing import Optional
 import uuid
 
@@ -85,17 +86,36 @@ async def sync_expense(
         paid_from = await money_account_id(session, org, expense.paid_from_account_id)
         paid_same_day = expense.payment_status == "paid" and (expense.paid_on or expense.expense_date) == expense.expense_date
         credit_account = paid_from if paid_same_day else await _key(session, org, "expenses_payable")
+        credit_dims = dict(dims)
+        if expense.vendor_id is not None and not paid_same_day:
+            credit_dims["party_type"] = "vendor"
+            credit_dims["party_id"] = expense.vendor_id
         memo = f"Expense: {expense.description}"[:500]
-        lines = [LineSpec(await category_account_id(session, category), debit=amount, memo=expense.description, dimensions=dims)]
-        if tax > ZERO:
-            lines.append(LineSpec(await _key(session, org, "gst_input_unclassified"), debit=tax, dimensions=dims))
-        lines.append(LineSpec(credit_account, credit=total, dimensions=dims))
+        cat_acct = await category_account_id(session, category)
+        lines: list[LineSpec] = []
+        if tax > ZERO and expense.gst_split == "none":
+            # Non-claimable GST folded into the expense line.
+            lines.append(LineSpec(cat_acct, debit=amount + tax, memo=expense.description, dimensions=dims))
+        else:
+            lines.append(LineSpec(cat_acct, debit=amount, memo=expense.description, dimensions=dims))
+            if tax > ZERO:
+                if expense.gst_split == "intra":
+                    cgst = (tax / Decimal("2")).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+                    sgst = tax - cgst
+                    lines.append(LineSpec(await _key(session, org, "gst_input_cgst"), debit=cgst, dimensions=dims))
+                    lines.append(LineSpec(await _key(session, org, "gst_input_sgst"), debit=sgst, dimensions=dims))
+                elif expense.gst_split == "inter":
+                    lines.append(LineSpec(await _key(session, org, "gst_input_igst"), debit=tax, dimensions=dims))
+                else:
+                    # Older rows without a split keep gst_input_unclassified (P4-k).
+                    lines.append(LineSpec(await _key(session, org, "gst_input_unclassified"), debit=tax, dimensions=dims))
+        lines.append(LineSpec(credit_account, credit=total, dimensions=credit_dims))
         desired["recorded"] = Desired(expense.expense_date, lines, memo)
         if expense.payment_status == "paid" and not paid_same_day:
             payable = await _key(session, org, "expenses_payable")
             desired["paid"] = Desired(
                 expense.paid_on,
-                [LineSpec(payable, debit=total, dimensions=dims), LineSpec(paid_from, credit=total, dimensions=dims)],
+                [LineSpec(payable, debit=total, dimensions=credit_dims), LineSpec(paid_from, credit=total, dimensions=dims)],
                 f"Paid: {expense.description}"[:500],
             )
     await sync_source(session, source_of(org, EXPENSE, expense.id), desired, created_by=created_by)
