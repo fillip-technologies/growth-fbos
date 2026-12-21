@@ -11,7 +11,7 @@ from schemas.common import MoneyIn, MoneyOut
 AccountType = Literal["asset", "liability", "equity", "income", "expense"]
 PartyType = Literal["customer", "vendor", "employee"]
 SubType = Literal[
-    "bank", "cash", "card", "receivable", "payable", "tax", "advance", "prepaid", "investment", "fixed_asset",
+    "bank", "cash", "card", "gateway", "receivable", "payable", "tax", "advance", "prepaid", "investment", "fixed_asset",
     "contra_asset", "deferred_income", "loan", "capital", "retained_earnings", "opening_balance", "income", "expense",
 ]
 
@@ -79,7 +79,7 @@ class AccountList(BaseModel):
 
 
 class MoneyAccountList(BaseModel):
-    """The bank, cash and card accounts money can be paid from or received into."""
+    """The bank, cash, card and gateway accounts money can be paid from or received into."""
 
     data: list[AccountRef]
     default_account_id: uuid.UUID

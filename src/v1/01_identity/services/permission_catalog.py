@@ -300,6 +300,10 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),
     ("finance.journal.write", "finance", "Make and reverse manual journal entries (an accountant's corrections)"),
     ("finance.period.close", "finance", "Close an accounting month so nothing dated in it can change, and open it again with a reason"),
+    # Finance: banking and reconciliation (Money plan phase 3).
+    ("finance.bank.read", "finance", "View bank, cash, card and payment gateway accounts, statement lines, rules and reconciliations"),
+    ("finance.bank.write", "finance", "Import statements, categorize or match lines, record transfers and manage banking rules"),
+    ("finance.bank.reconcile", "finance", "Start, finish and undo bank reconciliations"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -416,8 +420,9 @@ SENSITIVE_READ_CODES = {
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",
-    # Finance: the company's books.
+    # Finance: the company's books and banking.
     "finance.ledger.read",
+    "finance.bank.read",
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
@@ -454,6 +459,9 @@ GRANTED_WITH = {
     "delivery.knowledge.manage": "delivery.support.write",
     "management.committee.manage": "management.meeting.manage",
     "revenue.key_account.manage": "revenue.lead.assign",
+    "finance.bank.read": "finance.ledger.read",
+    "finance.bank.write": "finance.ledger.manage",
+    "finance.bank.reconcile": "finance.period.close",
 }
 
 

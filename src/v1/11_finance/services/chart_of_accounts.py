@@ -42,6 +42,8 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("cash", "1000", "Cash in hand", "asset", "cash", description="Office cash and petty cash"),
     TemplateAccount("bank", "1010", "Bank accounts", "asset", "bank",
                     description="The company's bank account; add one account under it per bank account"),
+    TemplateAccount("gateway", "1020", "Payment gateway balance", "asset", "gateway",
+                    description="Money collected online and not yet paid out to the bank (Razorpay)"),
     TemplateAccount("receivables", "1100", "Trade receivables", "asset", "receivable", description="What customers owe"),
     TemplateAccount("gst_input_cgst", "1200", "GST input credit: CGST", "asset", "tax"),
     TemplateAccount("gst_input_sgst", "1201", "GST input credit: SGST/UTGST", "asset", "tax"),
@@ -64,6 +66,7 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("payables", "2000", "Trade payables", "liability", "payable", description="What we owe vendors"),
     TemplateAccount("expenses_payable", "2010", "Expenses payable", "liability", "payable",
                     description="Approved expenses not yet paid"),
+    TemplateAccount("credit_cards", "2050", "Credit cards", "liability", "card"),
     TemplateAccount("gst_output_cgst", "2100", "GST output: CGST", "liability", "tax"),
     TemplateAccount("gst_output_sgst", "2101", "GST output: SGST/UTGST", "liability", "tax"),
     TemplateAccount("gst_output_igst", "2102", "GST output: IGST", "liability", "tax"),
@@ -116,7 +119,7 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
 
 TEMPLATE_BY_KEY = {account.key: account for account in TEMPLATE}
 # Sub-types of the accounts money is paid from and received into.
-MONEY_SUB_TYPES = ("bank", "cash", "card")
+MONEY_SUB_TYPES = ("bank", "cash", "card", "gateway")
 
 
 def template_id(organization_id: uuid.UUID, key: str) -> uuid.UUID:
@@ -170,13 +173,13 @@ async def get_account(session: AsyncSession, organization_id: uuid.UUID, account
 
 
 async def money_account(session: AsyncSession, organization_id: uuid.UUID, account_id: uuid.UUID, field: str) -> LedgerAccount:
-    """A bank, cash or card account of this organization that is switched on (for "paid from")."""
+    """A bank, cash, card or gateway account of this organization that is switched on (for "paid from")."""
     await ensure_chart(session, organization_id)
     account = await session.get(LedgerAccount, account_id)
     if account is None or account.organization_id != organization_id:
         raise ValidationFailedError(field, "no such account in this organization")
     if account.sub_type not in MONEY_SUB_TYPES or account.account_type not in ("asset", "liability"):
-        raise ValidationFailedError(field, "must be a bank, cash or card account")
+        raise ValidationFailedError(field, "must be a bank, cash, card or gateway account")
     if not account.is_active:
         raise ValidationFailedError(field, "this account is switched off")
     return account

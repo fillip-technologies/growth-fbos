@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from routes.banking import router as banking_router
 from routes.billing_settings import router as billing_settings_router
 from routes.categories import router as categories_router
 from routes.client_tax_profiles import router as client_tax_profiles_router
@@ -27,6 +28,7 @@ core_router.include_router(income_router)
 core_router.include_router(settings_router)
 core_router.include_router(summaries_router)
 core_router.include_router(ledger_router)
+core_router.include_router(banking_router)
 # Billing (moved from the CRM, Money plan phase 2).
 core_router.include_router(invoices_router)
 core_router.include_router(payments_router)

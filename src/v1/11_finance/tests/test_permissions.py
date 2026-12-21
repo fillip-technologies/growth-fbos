@@ -78,6 +78,11 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("patch", f"/accounting-periods/{SOME_ID}", permissions.PERIOD_CLOSE),
         ("get", "/opening-balances", permissions.LEDGER_READ),
         ("put", "/opening-balances", permissions.LEDGER_MANAGE),
+        # Banking (Money plan phase 3).
+        ("get", "/banking/accounts", permissions.BANK_READ),
+        ("post", "/banking/accounts", permissions.BANK_WRITE),
+        ("get", f"/banking/accounts/{SOME_ID}", permissions.BANK_READ),
+        ("patch", f"/banking/accounts/{SOME_ID}", permissions.BANK_WRITE),
         # Billing (moved from the CRM with its revenue.* codes).
         ("get", "/invoices", permissions.INVOICE_READ),
         ("post", "/invoices", permissions.INVOICE_WRITE),

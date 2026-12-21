@@ -31,6 +31,11 @@ JOURNAL_WRITE = "finance.journal.write"
 # Close an accounting month (nothing dated in it can then change) and open it again with a reason.
 PERIOD_CLOSE = "finance.period.close"
 
+# Banking (Money plan phase 3): money accounts, statement imports, transactions, transfers, rules and reconciliation.
+BANK_READ = "finance.bank.read"
+BANK_WRITE = "finance.bank.write"
+BANK_RECONCILE = "finance.bank.reconcile"
+
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
 INVOICE_READ = "revenue.invoice.read"
@@ -80,4 +85,7 @@ ALL = frozenset([
     LEDGER_MANAGE,
     JOURNAL_WRITE,
     PERIOD_CLOSE,
+    BANK_READ,
+    BANK_WRITE,
+    BANK_RECONCILE,
 ]) | BILLING

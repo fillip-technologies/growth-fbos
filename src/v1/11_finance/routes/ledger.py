@@ -43,7 +43,7 @@ async def list_ledger_accounts(
 
 @router.get(
     "/money-accounts", response_model=MoneyAccountList, dependencies=[CAN_PICK_MONEY_ACCOUNT],
-    summary="Bank, cash and card accounts to pay from or receive into",
+    summary="Bank, cash, card and gateway accounts to pay from or receive into",
 )
 async def list_money_accounts(session: DatabaseSession, org_id: OrgId) -> MoneyAccountList:
     accounts, default = await ledger_service.money_accounts(session, org_id)

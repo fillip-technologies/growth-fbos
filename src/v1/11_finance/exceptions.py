@@ -202,6 +202,20 @@ class EntryNotReversibleError(ConflictError):
         super().__init__("ENTRY_NOT_REVERSIBLE", message)
 
 
+# --------------------------------------------------------------------------- banking (Money plan phase 3)
+
+
+class MoneyAccountNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("MONEY_ACCOUNT_NOT_FOUND", "Money account")
+
+
+class MoneyAccountInUseError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("MONEY_ACCOUNT_IN_USE", message)
+
+
+
 # --- Billing (moved from the CRM with invoices, payments and tax, Money plan phase 2) ---
 
 
