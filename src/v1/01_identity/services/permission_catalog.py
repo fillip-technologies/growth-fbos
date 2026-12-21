@@ -311,6 +311,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.bill.write", "finance", "Create, edit, submit and void vendor bills"),
     ("finance.bill.approve", "finance", "Approve or reject vendor bills above the approval threshold that someone else recorded"),
     ("finance.bill.pay", "finance", "Record bill payments, vendor advances and vendor credits"),
+    ("finance.statutory.write", "finance", "Record and delete statutory tax and payroll payments (TDS, PF, ESI, PT)"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (

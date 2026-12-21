@@ -275,6 +275,51 @@ async def sync_vendor_credit(
     await sync_source(session, source_of(org, VENDOR_CREDIT, credit.id), desired, created_by=created_by)
 
 
+_STATUTORY_KEYS = {
+    "pf": "pf_payable",
+    "esi": "esi_payable",
+    "pt": "pt_payable",
+}
+
+
+async def sync_statutory_payment(
+    session: AsyncSession,
+    payment,
+    *,
+    remove: bool = False,
+    created_by: Optional[uuid.UUID] = None,
+) -> None:
+    """Dr TDS (section sub-account) / PF / ESI / PT payable; Dr Taxes & fees (interest, late fee) / Cr bank."""
+    org = payment.organization_id
+    desired: dict[str, Desired] = {}
+    if not remove:
+        paid_from = payment.paid_from_account_id
+        if paid_from is None:
+            from services import settings_service
+            paid_from = await settings_service.default_money_account_id(session, org) or await _key(session, org, "bank")
+        if payment.kind == "tds":
+            payable_id = (await chart.tds_section_account(session, org, payment.tds_section or "OTHER")).id
+            label = f"TDS {payment.tds_section}"
+        else:
+            payable_id = await _key(session, org, _STATUTORY_KEYS[payment.kind])
+            label = payment.kind.upper()
+
+        amt = to_decimal(payment.amount)
+        interest_fee = to_decimal(payment.interest) + to_decimal(payment.late_fee)
+        total = amt + interest_fee
+        lines = [LineSpec(payable_id, debit=amt, memo=f"{label} payment ({payment.period_month})")]
+        if interest_fee > ZERO:
+            lines.append(LineSpec(
+                await _key(session, org, "expense_taxes_and_fees"),
+                debit=interest_fee,
+                memo=f"{label} interest/late fee ({payment.period_month})",
+            ))
+        lines.append(LineSpec(paid_from, credit=total, memo=f"Challan {payment.challan_no or ''}".strip()))
+        desired["paid"] = Desired(payment.payment_date, lines, f"Statutory payment: {label} {payment.period_month}")
+
+    await sync_source(session, source_of(org, STATUTORY_PAYMENT, payment.id), desired, created_by=created_by)
+
+
 async def standing_entries(
     session: AsyncSession,
     organization_id: uuid.UUID,

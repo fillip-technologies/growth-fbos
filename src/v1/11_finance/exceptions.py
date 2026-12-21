@@ -587,3 +587,8 @@ class VendorCreditNotFoundError(NotFoundError):
 class PayablesAllocationError(FinanceServiceError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(422, code, message)
+
+
+class StatutoryPaymentNotFoundError(NotFoundError):
+    def __init__(self, payment_id: Optional[str] = None) -> None:
+        super().__init__("STATUTORY_PAYMENT_NOT_FOUND", f"Statutory payment '{payment_id}' not found" if payment_id else "Statutory payment not found")
