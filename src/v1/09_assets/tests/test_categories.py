@@ -100,9 +100,16 @@ async def test_vendor_and_vendor_accounts(async_client: httpx.AsyncClient):
 
     # Idempotent upsert updates in place
     vendor_data["name"] = "Apple India Pvt Ltd"
+    vendor_data["version"] = 2
     updated = await ok(await async_client.post(f"{BASE}/internal/vendors", json=vendor_data), 200)
     assert updated["id"] == vendor_id
     assert updated["name"] == "Apple India Pvt Ltd"
+
+    # Older version arriving late must NOT overwrite newer copy (R4.3)
+    stale_data = {**vendor_data, "name": "Stale Apple v1", "version": 1}
+    after_stale = await ok(await async_client.post(f"{BASE}/internal/vendors", json=stale_data), 200)
+    assert after_stale["id"] == vendor_id
+    assert after_stale["name"] == "Apple India Pvt Ltd"
 
     # Public POST/PATCH are removed (Money owns vendors)
     assert (await async_client.post(f"{BASE}/vendors", json={"name": "Nope"})).status_code == 405

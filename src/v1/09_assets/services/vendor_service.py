@@ -125,14 +125,17 @@ async def upsert_vendor(session: AsyncSession, data: InternalVendorUpsert) -> Ve
             vendor_type=data.vendor_type,
             gstin=data.gstin,
             status=data.status,
+            version=data.version or 1,
         )
         session.add(vendor)
-    else:
+    elif data.version is None or data.version >= vendor.version:
         vendor.code = data.code
         vendor.name = data.name
         vendor.vendor_type = data.vendor_type
         vendor.gstin = data.gstin
         vendor.status = data.status
+        if data.version is not None:
+            vendor.version = data.version
     await session.flush()
     return VendorResponse.model_validate(vendor)
 

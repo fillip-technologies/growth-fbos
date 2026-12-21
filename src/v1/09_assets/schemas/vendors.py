@@ -26,6 +26,7 @@ class InternalVendorUpsert(BaseModel):
     vendor_type: str = Field("supplier", max_length=50)
     gstin: Optional[str] = Field(None, max_length=50)
     status: str = Field("active", max_length=50)
+    version: Optional[int] = Field(None, ge=1)
 
 
 class VendorResponse(BaseModel):

@@ -108,6 +108,19 @@ async def relay_pending(
 ) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
     async with session_factory() as session:
+        # Track pending rows per (aggregate_type, aggregate_id, event_type) in order so a deferred
+        # older event blocks newer versions for the same target from overtaking it (R4.3).
+        all_pending = (
+            await session.execute(
+                select(Outbox.aggregate_type, Outbox.aggregate_id, Outbox.event_type, Outbox.created_at, Outbox.id)
+                .where(Outbox.published_at.is_(None))
+                .order_by(Outbox.created_at.asc(), Outbox.id.asc())
+            )
+        ).all()
+        pending_by_key: dict[tuple, list[uuid.UUID]] = {}
+        for agg_type, agg_id, evt_type, _created_at, rid in all_pending:
+            pending_by_key.setdefault((agg_type, agg_id, evt_type), []).append(rid)
+
         rows = list(
             (
                 await session.execute(
@@ -124,7 +137,12 @@ async def relay_pending(
         session.expunge_all()
 
     counts = {"sent": 0, "deferred": 0, "parked": 0}
+    blocked_keys: set[tuple] = set()
     for row in rows:
+        key = (row.aggregate_type, row.aggregate_id, row.event_type)
+        queue = pending_by_key.get(key) or []
+        if key in blocked_keys or not queue or queue[0] != row.id:
+            continue
         outcome = await _deliver_row(targets, internal_token, row)
         attempts = row.attempts + 1
         async with session_factory() as session:
@@ -134,13 +152,16 @@ async def relay_pending(
                     .where(Outbox.id == row.id)
                     .values(published_at=now, attempts=attempts, last_error=None, next_attempt_at=None)
                 )
+                queue.pop(0)
             elif outcome.status == "parked":
                 await session.execute(
                     update(Outbox)
                     .where(Outbox.id == row.id)
                     .values(published_at=now, attempts=attempts, last_error=outcome.error, next_attempt_at=None)
                 )
+                queue.pop(0)
             else:
+                blocked_keys.add(key)
                 await session.execute(
                     update(Outbox)
                     .where(Outbox.id == row.id)

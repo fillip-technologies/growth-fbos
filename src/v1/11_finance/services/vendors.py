@@ -42,6 +42,7 @@ def vendor_assets_payload(vendor: Vendor) -> dict:
         "vendor_type": vendor.vendor_type,
         "gstin": vendor.gstin,
         "status": vendor.status,
+        "version": vendor.version,
     }
 
 

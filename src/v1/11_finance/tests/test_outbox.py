@@ -167,3 +167,50 @@ async def test_relay_logs_and_parks_permanent_4xx(test_engine, caplog):
         assert r.attempts == 1
         assert "HTTP 422" in (r.last_error or "")
         assert r.next_attempt_at is None
+
+
+@pytest.mark.asyncio
+async def test_relay_blocks_newer_event_while_older_is_deferred(test_engine):
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    vid = uuid.uuid4()
+    delivered_versions: list[int] = []
+    mode = {"fail_first": True}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(req.content.decode())
+        if mode["fail_first"] and body["version"] == 1:
+            return httpx.Response(503, text="down")
+        delivered_versions.append(body["version"])
+        return httpx.Response(200, json={"ok": True})
+
+    t0 = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    async with factory() as session:
+        r1 = queue_event(
+            session, TEST_ORG_ID, event_type=VENDOR_ASSETS_UPSERT,
+            aggregate_type="vendor", aggregate_id=vid, payload={"id": str(vid), "version": 1},
+        )
+        r1.created_at = t0
+        r2 = queue_event(
+            session, TEST_ORG_ID, event_type=VENDOR_ASSETS_UPSERT,
+            aggregate_type="vendor", aggregate_id=vid, payload={"id": str(vid), "version": 2},
+        )
+        r2.created_at = t0 + timedelta(seconds=1)
+        await session.commit()
+
+    async with _mock_client(handler) as assets_http:
+        # v1 fails -> v2 MUST be held back in the same sweep
+        c1 = await relay_pending(factory, {"assets": assets_http}, "tok", now=t0 + timedelta(seconds=2))
+        assert c1 == {"sent": 0, "deferred": 1, "parked": 0}
+        assert delivered_versions == []
+
+        # Next sweep before v1's retry time: v2 is STILL blocked by deferred v1
+        c2 = await relay_pending(factory, {"assets": assets_http}, "tok", now=t0 + timedelta(seconds=10))
+        assert c2 == {"sent": 0, "deferred": 0, "parked": 0}
+        assert delivered_versions == []
+
+        # Target recovers -> v1 then v2 delivered in order
+        mode["fail_first"] = False
+        c3 = await relay_pending(factory, {"assets": assets_http}, "tok", now=t0 + timedelta(seconds=60))
+        assert c3 == {"sent": 2, "deferred": 0, "parked": 0}
+        assert delivered_versions == [1, 2]
