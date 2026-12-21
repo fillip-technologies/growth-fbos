@@ -200,6 +200,7 @@ class TaxRegistrationResponse(BaseModel):
 
 BillingMode = Literal["staged", "full_upfront", "manual"]
 DeadlineMode = Literal["block", "warn_with_reason"]
+SubscriptionInvoiceMode = Literal["draft", "issue"]
 
 
 class BillingSettingsResponse(BaseModel):
@@ -216,6 +217,8 @@ class BillingSettingsResponse(BaseModel):
     fiscal_year_start: Optional[str] = None
     default_tax_category: Optional[str] = None
     deductee_type: Optional[str] = None
+    subscription_invoice_mode: SubscriptionInvoiceMode = "draft"
+    subscription_reminder_days: int = 30
     version: int
 
 
@@ -226,6 +229,8 @@ class BillingSettingsUpdate(BaseModel):
     default_payment_terms_days: Optional[int] = Field(None, ge=0, le=365)
     default_tax_category: Optional[str] = Field(None, max_length=100)
     deductee_type: Optional[str] = Field(None, max_length=40)
+    subscription_invoice_mode: Optional[SubscriptionInvoiceMode] = None
+    subscription_reminder_days: Optional[int] = Field(None, ge=0, le=365)
 
 
 # ------------------------------------------------------------------ customer tax profile
