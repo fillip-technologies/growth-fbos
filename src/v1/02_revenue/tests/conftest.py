@@ -27,6 +27,7 @@ from finance.tax.registrations import gstin_check_character, jurisdiction_from_r
 from finance.tax.snapshot import ConfigSnapshot
 from main import app
 from models import Base
+from models.tax_registration import OrgTaxRegistration
 from schemas.deletion import ImpactRow, InternalSubjectImpact
 from services import finance_client
 from services.delivery_client import CallTasks, Completion, TaskRef
@@ -943,6 +944,11 @@ async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
         expire_on_commit=False,
     )
     async with session_factory() as session:
+        session.add(OrgTaxRegistration(
+            organization_id=TEST_ORG_ID, regime_code="IN-GST", registration_no=TEST_SUPPLIER_GSTIN,
+            legal_name="Fillip Test Pvt Ltd", jurisdiction_code="29", is_default=True,
+        ))
+        await session.commit()
         yield session
 
 
