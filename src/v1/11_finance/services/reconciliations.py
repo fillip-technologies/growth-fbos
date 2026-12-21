@@ -80,7 +80,7 @@ async def _latest_finished(
 
 
 async def _record_entry_dates(
-    session: AsyncSession, match_rows: list[BankTransactionMatch]
+    session: AsyncSession, organization_id: uuid.UUID, match_rows: list[BankTransactionMatch]
 ) -> dict[tuple[str, uuid.UUID], Optional[date]]:
     """Lookup the posting date of records matched to leftover bank lines."""
     by_type: dict[str, set[uuid.UUID]] = defaultdict(set)
@@ -105,10 +105,33 @@ async def _record_entry_dates(
         ).all():
             dates[("income", rid)] = rec_on
     if by_type["investment"]:
-        for rid, start_date in (
-            await session.execute(select(Investment.id, Investment.start_date).where(Investment.id.in_(by_type["investment"])))
+        inv_ids = by_type["investment"]
+        closed_dates: dict[uuid.UUID, date] = {}
+        for src_id, src_event, entry_date in (
+            await session.execute(
+                select(JournalEntry.source_id, JournalEntry.source_event, JournalEntry.entry_date).where(
+                    JournalEntry.organization_id == organization_id,
+                    JournalEntry.source_type == "investment",
+                    JournalEntry.source_id.in_(inv_ids),
+                    JournalEntry.status == POSTED,
+                    JournalEntry.reversal_of_id.is_(None),
+                )
+            )
         ).all():
-            dates[("investment", rid)] = start_date
+            if src_id is not None and src_event.split("#")[0] == "closed":
+                closed_dates[src_id] = entry_date
+        for rid, start_date, maturity_date, current_value_on in (
+            await session.execute(
+                select(
+                    Investment.id,
+                    Investment.start_date,
+                    Investment.maturity_date,
+                    Investment.current_value_on,
+                ).where(Investment.id.in_(inv_ids))
+            )
+        ).all():
+            dates[("investment", rid, "out")] = start_date
+            dates[("investment", rid, "in")] = closed_dates.get(rid) or maturity_date or current_value_on or start_date
     if by_type["journal_entry"]:
         for rid, entry_date in (
             await session.execute(select(JournalEntry.id, JournalEntry.entry_date).where(JournalEntry.id.in_(by_type["journal_entry"])))
@@ -329,7 +352,7 @@ async def _compute_snapshot(
     if leftover_matches:
         from models.banking import MoneyTransfer
 
-        record_dates = await _record_entry_dates(session, [m for m, _, _ in leftover_matches])
+        record_dates = await _record_entry_dates(session, organization_id, [m for m, _, _ in leftover_matches])
         transfer_ids = {m.record_id for m, _, _ in leftover_matches if m.record_type == "transfer"}
         if transfer_ids:
             for tid, tr_date in (
@@ -337,6 +360,11 @@ async def _compute_snapshot(
             ).all():
                 record_dates[("transfer", tid)] = tr_date
         for m, t, amt in leftover_matches:
+            rec_date = (
+                record_dates.get(("investment", m.record_id, t.direction))
+                if m.record_type == "investment"
+                else record_dates.get((m.record_type, m.record_id))
+            )
             bank_only.append(
                 ReconciliationBankOnlyItem(
                     bank_transaction_id=t.id,
@@ -349,7 +377,7 @@ async def _compute_snapshot(
                     reason="in_books_after_statement_date",
                     record_type=m.record_type,
                     record_id=m.record_id,
-                    record_date=record_dates.get((m.record_type, m.record_id)),
+                    record_date=rec_date,
                 )
             )
 

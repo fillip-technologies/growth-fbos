@@ -489,3 +489,62 @@ async def test_r5_1_payment_dated_after_statement_line_reconciles_as_timing_item
     assert rec_oct["books_only"] == []
     assert rec_oct["difference"] == "0.00"
     assert rec_oct["can_finish"] is True
+
+
+async def test_investment_maturity_timing_item_shows_maturity_date(admin):
+    bank = await _make_account(admin, "bank", "HDFC FD Maturity")
+
+    inv = (
+        await admin.post(
+            f"{BASE}/investments",
+            json={
+                "name": "FD May-Oct",
+                "investment_type": "fixed_deposit",
+                "principal": "10000.00",
+                "start_date": "2026-05-01",
+                "maturity_date": "2026-10-02",
+                "paid_from_account_id": bank["ledger_account_id"],
+            },
+        )
+    ).json()
+    matured = await admin.patch(
+        f"{BASE}/investments/{inv['id']}",
+        json={"status": "matured", "current_value": "10500.00"},
+    )
+    assert matured.status_code == 200, matured.text
+
+    lines = await _import_lines(
+        admin,
+        bank["id"],
+        [
+            {"date": "2026-05-01", "description": "FD BUY", "reference": "FD-BUY", "debit": "10000.00", "credit": "", "balance": "-10000.00"},
+            {"date": "2026-09-30", "description": "FD MATURED EARLY", "reference": "FD-MAT", "debit": "", "credit": "10500.00", "balance": "500.00"},
+        ],
+    )
+    assert (
+        await admin.put(
+            f"{BASE}/banking/transactions/{lines['FD-BUY']['id']}/matches",
+            headers={"If-Match": '"1"'},
+            json={"matches": [{"record_type": "investment", "record_id": inv["id"], "amount": "10000.00"}]},
+        )
+    ).status_code == 200
+    assert (
+        await admin.put(
+            f"{BASE}/banking/transactions/{lines['FD-MAT']['id']}/matches",
+            headers={"If-Match": '"1"'},
+            json={"matches": [{"record_type": "investment", "record_id": inv["id"], "amount": "10500.00"}]},
+        )
+    ).status_code == 200
+
+    rec_sep = (
+        await admin.post(
+            f"{BASE}/banking/accounts/{bank['id']}/reconciliations",
+            json={"statement_date": "2026-09-30", "statement_balance": "500.00"},
+        )
+    ).json()
+    assert rec_sep["books_balance"] == "-10000.00"
+    assert len(rec_sep["bank_only"]) == 1
+    assert rec_sep["bank_only"][0]["reason"] == "in_books_after_statement_date"
+    assert rec_sep["bank_only"][0]["record_type"] == "investment"
+    assert rec_sep["bank_only"][0]["record_date"] == "2026-10-02"
+    assert rec_sep["difference"] == "0.00"
