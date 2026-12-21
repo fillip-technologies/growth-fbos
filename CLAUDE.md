@@ -140,12 +140,16 @@ src/v1/
 
 Money boundaries: Finance (Money) owns invoices, payments, receivables, collections, the tax
 engine and packs, the double-entry ledger, banking (money accounts for bank/cash/card/gateway,
-statement imports, transactions, matching, rules, transfers, and reconciliation), operating
-expenses, investments and other income.
+statement imports, transactions, matching, rules, transfers, and reconciliation), payables
+(the one vendor list with outbox copies to Assets and Revenue, bills with GST/RCM/TDS/approval,
+bill payments, vendor advances, vendor credits, statutory payments), payroll posting rules
+(People sends disbursed runs to `/internal/payroll-postings`), operating expenses (optional
+vendor and GST split), investments and other income.
 Revenue keeps the CRM (leads, opportunities, proposals, quotations and their tax lines, contracts,
 AMCs, letterhead) and billing schedules (the contract's plan), calling Finance for tax calculation
-and invoice drafts. Hardware purchases stay in inventory (Fixly), salaries in people, project costs
-in delivery, asset costs in assets.
+and invoice drafts, and keeps a read-only copy of vendors in `service_providers`. Hardware
+purchases stay in inventory (Fixly), payroll calculation and payslips in people, project costs in
+delivery, the asset register (and a read-only copy of vendors) in assets.
 
 - `.agents/` — Core architecture, Python, and REST guidelines
 - `ref/fbos-api-reference (1).html` — source-of-truth API spec; service/module boundaries, base
