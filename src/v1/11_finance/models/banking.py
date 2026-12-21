@@ -149,6 +149,7 @@ class Reconciliation(Base):
     statement_balance: Mapped[Decimal] = mapped_column(MONEY, nullable=False)
     books_balance: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
     uncleared_total: Mapped[Decimal] = mapped_column(MONEY, nullable=False, default=Decimal("0"))
+    bank_only: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     books_only: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     # in_progress | finished | undone
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="in_progress")

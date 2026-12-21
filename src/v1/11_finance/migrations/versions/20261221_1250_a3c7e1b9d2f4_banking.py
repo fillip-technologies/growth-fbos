@@ -118,6 +118,7 @@ def upgrade() -> None:
         sa.Column("statement_balance", sa.Numeric(precision=14, scale=2), nullable=False),
         sa.Column("books_balance", sa.Numeric(precision=14, scale=2), nullable=False),
         sa.Column("uncleared_total", sa.Numeric(precision=14, scale=2), nullable=False),
+        sa.Column("bank_only", sa.JSON(), nullable=True),
         sa.Column("books_only", sa.JSON(), nullable=True),
         sa.Column("status", sa.String(length=20), nullable=False),
         sa.Column("finished_by", database.types.UUIDType(length=36), nullable=True),

@@ -495,6 +495,9 @@ class ReconciliationBankOnlyItem(BaseModel):
     reference: Optional[str] = None
     status: str
     reason: str
+    record_type: Optional[str] = None
+    record_id: Optional[uuid.UUID] = None
+    record_date: Optional[date] = None
 
 
 class ReconciliationBooksOnlyItem(BaseModel):

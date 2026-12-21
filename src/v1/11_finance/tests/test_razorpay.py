@@ -194,3 +194,60 @@ async def test_gateway_charges_warning_and_multiple_gateway_accounts_fallback(ad
     assert p2.status_code == 201, p2.text
     assert p2.json()["received_in_account_id"] is None
     assert p2.json()["warnings"] == []
+
+
+async def test_r5_2_template_gateway_fallback_and_r5_3_charges_validation(admin, crm):
+    cust = crm.add_customer("Template GW Co")
+
+    # R5.2: no custom gateway accounts -> routes to template 1020 (Payment gateway balance).
+    p_tpl = await admin.post(
+        f"{BASE}/payments",
+        headers={"Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "client_id": cust,
+            "received_on": "2026-10-08",
+            "amount": {"amount": 800, "currency": "INR"},
+            "method": "gateway",
+        },
+    )
+    assert p_tpl.status_code == 201, p_tpl.text
+    accts = {a["code"]: a for a in (await admin.get(f"{BASE}/ledger-accounts")).json()["data"]}
+    assert p_tpl.json()["received_in_account_id"] == accts["1020"]["id"]
+
+    # Adding one custom gateway account prefers it over template 1020.
+    rzp = await _make_account(admin, "gateway", "Razorpay Live")
+    p_one = await admin.post(
+        f"{BASE}/payments",
+        headers={"Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "client_id": cust,
+            "received_on": "2026-10-09",
+            "amount": {"amount": 800, "currency": "INR"},
+            "method": "gateway",
+        },
+    )
+    assert p_one.status_code == 201, p_one.text
+    assert p_one.json()["received_in_account_id"] == rzp["ledger_account_id"]
+
+    # R5.3: negative charges, charges >= amount, and currency mismatch return 422 on field `charges`.
+    for bad_charges in (
+        {"amount": -5, "currency": "INR"},
+        {"amount": 1000, "currency": "INR"},
+        {"amount": 1500, "currency": "INR"},
+        {"amount": 10, "currency": "USD"},
+    ):
+        bad = await admin.post(
+            f"{BASE}/payments",
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+            json={
+                "client_id": cust,
+                "received_on": "2026-10-10",
+                "amount": {"amount": 1000, "currency": "INR"},
+                "method": "gateway",
+                "charges": bad_charges,
+            },
+        )
+        assert bad.status_code == 422, f"expected 422 for {bad_charges}: {bad.text}"
+        detail = bad.json()["detail"]
+        assert detail["code"] == "VALIDATION_ERROR"
+        assert detail["details"][0]["field"] == "charges"

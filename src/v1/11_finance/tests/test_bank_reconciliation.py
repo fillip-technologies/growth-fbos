@@ -420,3 +420,72 @@ async def test_reconciliation_difference_and_credit_card_liability(admin, client
     # Finish as reconciler (needs only BANK_RECONCILE).
     reconciler = client_as(permissions.BANK_RECONCILE)
     assert (await reconciler.post(f"{BASE}/banking/reconciliations/{rec['id']}/finish")).status_code == 200
+
+
+async def test_r5_1_payment_dated_after_statement_line_reconciles_as_timing_item(admin, crm):
+    """R5.1: payment recorded Oct 2 matched to Sep 30 bank line finishes Sep 30 with diff=0 and clears in Oct."""
+    bank = await _make_account(admin, "bank", "HDFC Timing")
+    cust = crm.add_customer("Timing Corp")
+
+    pay = (
+        await admin.post(
+            f"{BASE}/payments",
+            headers={"Idempotency-Key": str(uuid.uuid4())},
+            json={
+                "client_id": cust,
+                "received_on": "2026-10-02",
+                "amount": {"amount": 1000, "currency": "INR"},
+                "method": "bank_transfer",
+                "received_in_account_id": bank["ledger_account_id"],
+                "bank_reference": "TIMING-1",
+            },
+        )
+    ).json()
+
+    sep_lines = await _import_lines(
+        admin,
+        bank["id"],
+        [{"date": "2026-09-30", "description": "TIMING CORP", "reference": "TIMING-1", "debit": "", "credit": "1000.00", "balance": "1000.00"}],
+    )
+    m = await admin.put(
+        f"{BASE}/banking/transactions/{sep_lines['TIMING-1']['id']}/matches",
+        headers={"If-Match": '"1"'},
+        json={"matches": [{"record_type": "payment", "record_id": pay["id"], "amount": "1000.00"}]},
+    )
+    assert m.status_code == 200, m.text
+
+    # Reconcile at Sep 30: books=0, bank_only has timing item (+1000), adjusted=1000, diff=0.
+    rec_sep = (
+        await admin.post(
+            f"{BASE}/banking/accounts/{bank['id']}/reconciliations",
+            json={"statement_date": "2026-09-30", "statement_balance": "1000.00"},
+        )
+    ).json()
+    assert rec_sep["books_balance"] == "0.00"
+    assert rec_sep["books_only"] == []
+    assert len(rec_sep["bank_only"]) == 1
+    assert rec_sep["bank_only"][0]["reason"] == "in_books_after_statement_date"
+    assert rec_sep["bank_only"][0]["record_type"] == "payment"
+    assert rec_sep["bank_only"][0]["record_id"] == pay["id"]
+    assert rec_sep["bank_only"][0]["record_date"] == "2026-10-02"
+    assert rec_sep["adjusted_books_balance"] == "1000.00"
+    assert rec_sep["difference"] == "0.00"
+    assert rec_sep["can_finish"] is True
+
+    fin_sep = await admin.post(f"{BASE}/banking/reconciliations/{rec_sep['id']}/finish")
+    assert fin_sep.status_code == 200, fin_sep.text
+    assert len(fin_sep.json()["bank_only"]) == 1
+    assert fin_sep.json()["difference"] == "0.00"
+
+    # Reconcile at Oct 31: timing item has cleared into the books -> zero items, diff=0.
+    rec_oct = (
+        await admin.post(
+            f"{BASE}/banking/accounts/{bank['id']}/reconciliations",
+            json={"statement_date": "2026-10-31", "statement_balance": "1000.00"},
+        )
+    ).json()
+    assert rec_oct["books_balance"] == "1000.00"
+    assert rec_oct["bank_only"] == []
+    assert rec_oct["books_only"] == []
+    assert rec_oct["difference"] == "0.00"
+    assert rec_oct["can_finish"] is True

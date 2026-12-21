@@ -31,8 +31,9 @@ from models.banking import (
     MoneyAccount,
     Reconciliation,
 )
-from models.finance import Expense, utcnow
+from models.finance import Expense, IncomeEntry, Investment, utcnow
 from models.ledger import JournalEntry, JournalLine, LedgerAccount
+from models.payment import Payment
 from schemas.banking import (
     ReconciliationBankOnlyItem,
     ReconciliationBooksOnlyItem,
@@ -76,6 +77,56 @@ async def _latest_finished(
         .order_by(Reconciliation.statement_date.desc(), Reconciliation.finished_at.desc())
         .limit(1)
     )
+
+
+async def _record_entry_dates(
+    session: AsyncSession, match_rows: list[BankTransactionMatch]
+) -> dict[tuple[str, uuid.UUID], Optional[date]]:
+    """Lookup the posting date of records matched to leftover bank lines."""
+    by_type: dict[str, set[uuid.UUID]] = defaultdict(set)
+    for m in match_rows:
+        by_type[m.record_type].add(m.record_id)
+    dates: dict[tuple[str, uuid.UUID], Optional[date]] = {}
+    if by_type["payment"]:
+        for rid, received_at in (
+            await session.execute(select(Payment.id, Payment.received_at).where(Payment.id.in_(by_type["payment"])))
+        ).all():
+            dates[("payment", rid)] = received_at.date() if received_at else None
+    if by_type["expense"]:
+        for rid, paid_on, exp_date in (
+            await session.execute(
+                select(Expense.id, Expense.paid_on, Expense.expense_date).where(Expense.id.in_(by_type["expense"]))
+            )
+        ).all():
+            dates[("expense", rid)] = paid_on or exp_date
+    if by_type["income"]:
+        for rid, rec_on in (
+            await session.execute(select(IncomeEntry.id, IncomeEntry.received_on).where(IncomeEntry.id.in_(by_type["income"])))
+        ).all():
+            dates[("income", rid)] = rec_on
+    if by_type["investment"]:
+        for rid, start_date in (
+            await session.execute(select(Investment.id, Investment.start_date).where(Investment.id.in_(by_type["investment"])))
+        ).all():
+            dates[("investment", rid)] = start_date
+    if by_type["journal_entry"]:
+        for rid, entry_date in (
+            await session.execute(select(JournalEntry.id, JournalEntry.entry_date).where(JournalEntry.id.in_(by_type["journal_entry"])))
+        ).all():
+            dates[("journal_entry", rid)] = entry_date
+    return dates
+
+
+def _bank_only_after_net(account_type: str, items: list[ReconciliationBankOnlyItem]) -> Decimal:
+    net = ZERO
+    for item in items:
+        if item.reason != "in_books_after_statement_date":
+            continue
+        amt = to_decimal(item.amount)
+        debit = amt if item.direction == "in" else ZERO
+        credit = amt if item.direction == "out" else ZERO
+        net += chart.signed_balance(account_type, debit, credit)
+    return net
 
 
 async def _compute_snapshot(
@@ -252,7 +303,58 @@ async def _compute_snapshot(
                 )
             )
 
-    adjusted_books = books_balance - books_only_net
+    # R5.1: matched bank lines <= statement_date whose book entry is posted after statement_date.
+    leftover_matches: list[tuple[BankTransactionMatch, BankTransaction, Decimal]] = []
+    for m in match_rows:
+        if m.record_type == "expense" and m.record_id in waiting_expense_ids:
+            continue
+        t = txn_by_id[m.bank_transaction_id]
+        amt = to_decimal(m.amount)
+        if m.record_type == "journal_entry":
+            key = (m.record_id, t.direction)
+            avail = explained_by_entry.get(key, ZERO)
+            if avail > ZERO:
+                used = min(amt, avail)
+                explained_by_entry[key] -= used
+                leftover_matches.append((m, t, used))
+        elif m.record_type in _MATCH_TO_SOURCE_TYPE:
+            src_type = _MATCH_TO_SOURCE_TYPE[m.record_type]
+            key = (src_type, m.record_id, t.direction)
+            avail = explained_by_source.get(key, ZERO)
+            if avail > ZERO:
+                used = min(amt, avail)
+                explained_by_source[key] -= used
+                leftover_matches.append((m, t, used))
+
+    if leftover_matches:
+        from models.banking import MoneyTransfer
+
+        record_dates = await _record_entry_dates(session, [m for m, _, _ in leftover_matches])
+        transfer_ids = {m.record_id for m, _, _ in leftover_matches if m.record_type == "transfer"}
+        if transfer_ids:
+            for tid, tr_date in (
+                await session.execute(select(MoneyTransfer.id, MoneyTransfer.transfer_date).where(MoneyTransfer.id.in_(transfer_ids)))
+            ).all():
+                record_dates[("transfer", tid)] = tr_date
+        for m, t, amt in leftover_matches:
+            bank_only.append(
+                ReconciliationBankOnlyItem(
+                    bank_transaction_id=t.id,
+                    txn_date=t.txn_date,
+                    direction=t.direction,
+                    amount=amt,
+                    description=t.description,
+                    reference=t.reference,
+                    status=t.status,
+                    reason="in_books_after_statement_date",
+                    record_type=m.record_type,
+                    record_id=m.record_id,
+                    record_date=record_dates.get((m.record_type, m.record_id)),
+                )
+            )
+
+    bank_after_net = _bank_only_after_net(ledger.account_type, bank_only)
+    adjusted_books = books_balance - books_only_net + bank_after_net
     difference = to_decimal(statement_balance) - adjusted_books
     return books_balance, books_only_net, adjusted_books, difference, bank_only, books_only, unreviewed_count
 
@@ -318,12 +420,16 @@ async def read_reconciliation(
             is_latest_finished=False,
         )
 
+    saved_bank_only = [
+        ReconciliationBankOnlyItem.model_validate(item) for item in (recon.bank_only or [])
+    ]
     saved_books_only = [
         ReconciliationBooksOnlyItem.model_validate(item) for item in (recon.books_only or [])
     ]
     books_bal = to_decimal(recon.books_balance)
     uncleared = to_decimal(recon.uncleared_total)
-    adjusted = books_bal - uncleared
+    bank_after_net = _bank_only_after_net(ledger.account_type, saved_bank_only)
+    adjusted = books_bal - uncleared + bank_after_net
     diff = to_decimal(recon.statement_balance) - adjusted
     is_latest = False
     if recon.status == "finished":
@@ -331,7 +437,7 @@ async def read_reconciliation(
         is_latest = latest is not None and latest.id == recon.id
     return ReconciliationResponse(
         **_summary_from_row(recon, ledger.name).model_dump(),
-        bank_only=[],
+        bank_only=saved_bank_only,
         books_only=saved_books_only,
         adjusted_books_balance=adjusted,
         difference=diff,
@@ -391,7 +497,7 @@ async def finish_reconciliation(
         raise ReconciliationStateError("Only a reconciliation in progress can be finished")
 
     account, ledger = await money_accounts.get_money_account_pair(session, organization_id, recon.money_account_id)
-    books_bal, books_only_net, adjusted_books, diff, _, books_only, unreviewed_count = (
+    books_bal, books_only_net, adjusted_books, diff, bank_only, books_only, unreviewed_count = (
         await _compute_snapshot(
             session, organization_id, account, ledger, recon.statement_date, to_decimal(recon.statement_balance)
         )
@@ -418,6 +524,7 @@ async def finish_reconciliation(
 
     recon.books_balance = books_bal
     recon.uncleared_total = books_only_net
+    recon.bank_only = [item.model_dump(mode="json") for item in bank_only]
     recon.books_only = [item.model_dump(mode="json") for item in books_only]
     recon.status = "finished"
     recon.finished_by = user_id

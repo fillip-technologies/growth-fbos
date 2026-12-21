@@ -14,6 +14,7 @@ from exceptions import (
     InvoiceOverallocatedError,
     PaymentNotFoundError,
     PreconditionRequiredError,
+    ValidationFailedError,
     VersionConflictError,
 )
 from finance.fiscal import fiscal_year_of
@@ -85,19 +86,25 @@ def format_payment_response(
 
 
 async def _single_active_gateway_account(session: AsyncSession, org_id: uuid.UUID) -> Optional[uuid.UUID]:
-    """P3-h: return the company's sole active custom gateway ledger account, else None."""
+    """P3-h / R5.2: sole active custom gateway account, else template 1020 (if active), else None."""
+    await chart_of_accounts.ensure_chart(session, org_id)
     rows = (
         await session.execute(
-            select(LedgerAccount.id).where(
+            select(LedgerAccount.id, LedgerAccount.is_system).where(
                 LedgerAccount.organization_id == org_id,
                 LedgerAccount.account_type == "asset",
                 LedgerAccount.sub_type == "gateway",
-                LedgerAccount.is_system.is_(False),
                 LedgerAccount.is_active.is_(True),
             )
         )
-    ).scalars().all()
-    return rows[0] if len(rows) == 1 else None
+    ).all()
+    custom = [acct_id for acct_id, is_system in rows if not is_system]
+    system = [acct_id for acct_id, is_system in rows if is_system]
+    if len(custom) == 1:
+        return custom[0]
+    if len(custom) == 0 and system:
+        return system[0]
+    return None
 
 
 async def _payment_warnings(session: AsyncSession, payment: Payment) -> list[str]:
@@ -308,8 +315,17 @@ class PaymentService:
 
         code = await _receipt_number(session, org_id, payload.received_on)
         legacy_tds = to_decimal(payload.tds_amount.amount) if payload.tds_amount else ZERO
-        total_funds = to_decimal(payload.amount.amount) + legacy_tds
-        charges = to_decimal(payload.charges.amount) if payload.charges else ZERO
+        amount = to_decimal(payload.amount.amount)
+        total_funds = amount + legacy_tds
+        charges = ZERO
+        if payload.charges is not None:
+            if payload.charges.currency != payload.amount.currency:
+                raise ValidationFailedError("charges", "must be in the same currency as the payment amount")
+            charges = to_decimal(payload.charges.amount)
+            if charges < ZERO:
+                raise ValidationFailedError("charges", "cannot be negative")
+            if charges >= amount:
+                raise ValidationFailedError("charges", "must be less than the payment amount")
 
         payment = Payment(
             organization_id=org_id,
