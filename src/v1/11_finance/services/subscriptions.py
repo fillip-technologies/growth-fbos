@@ -27,8 +27,10 @@ from finance.money import ZERO, round_money, to_decimal
 from finance.recurring import (
     add_months,
     apply_uplift,
+    bill_date_for_period,
     is_recurring_period,
     monthly_value,
+    period_bounds,
     period_length_months,
 )
 from models.customer import Customer
@@ -420,7 +422,8 @@ async def create_subscription(
 
     next_bill = payload.next_bill_date
     if payload.billing == "invoice" and next_bill is None and payload.start_date is not None:
-        next_bill = payload.start_date
+        p_start, p_end = period_bounds(payload.start_date, payload.period, anchor_day=payload.start_date.day)
+        next_bill = bill_date_for_period(p_start, p_end, payload.bill_timing)
 
     sub = Subscription(
         id=uuid.uuid4(),

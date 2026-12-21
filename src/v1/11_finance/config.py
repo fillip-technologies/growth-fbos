@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Optional
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -63,6 +64,10 @@ class Settings(BaseSettings):
     assets_timeout_seconds: float = 5.0
     outbox_worker_enabled: bool = True
     outbox_interval_seconds: float = 5.0
+
+    # Recurring billing and renewal reminder loop (Money plan phase 5, step 5.4).
+    # Off unless set (dev and live share databases).
+    recurring_interval_seconds: Optional[int] = None
 
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.

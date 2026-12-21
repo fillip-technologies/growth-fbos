@@ -16,6 +16,7 @@ from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 from services import org_fiscal, revenue_client
 from services.outbox_worker import start_outbox_loop
+from services.recurring_runner import start_recurring_loop
 from services.revenue_client import RevenueClient
 
 
@@ -48,7 +49,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 settings.internal_service_token,
                 settings.outbox_interval_seconds,
             )
+        recurring_task = None
+        if settings.recurring_interval_seconds:
+            recurring_task = start_recurring_loop(settings.recurring_interval_seconds)
         yield
+        if recurring_task is not None:
+            recurring_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await recurring_task
         if outbox_task is not None:
             outbox_task.cancel()
             with suppress(asyncio.CancelledError):

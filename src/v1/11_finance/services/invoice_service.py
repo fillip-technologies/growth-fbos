@@ -104,6 +104,7 @@ class DraftLine:
     description: str
     offering_id: Optional[uuid.UUID]
     spec: DocumentLineSpec
+    subscription_id: Optional[uuid.UUID] = None
 
 
 # ---------------------------------------------------------------- building lines
@@ -198,7 +199,8 @@ def _write_lines(invoice_id: uuid.UUID, result: TaxResult, drafted: list[DraftLi
     for line, draft in zip(result.lines, drafted):
         split = legacy_split(line.taxes)
         rows.append(InvoiceLine(
-            invoice_id=invoice_id, offering_id=draft.offering_id, line_no=line.line_no, description=draft.description,
+            invoice_id=invoice_id, offering_id=draft.offering_id, subscription_id=draft.subscription_id,
+            line_no=line.line_no, description=draft.description,
             hsn_code=line.classification_code, quantity=draft.spec.quantity, unit_price=draft.spec.unit_price,
             discount=line.discount, taxable_value=line.taxable_value, cgst_amount=split["cgst"],
             sgst_amount=split["sgst"], igst_amount=split["igst"], line_total=line.line_total,

@@ -62,6 +62,13 @@ class FinanceSettings(Base):
     # What the organization is when customers withhold TDS from it (company, firm, individual…):
     # some sections deduct at different rates by deductee. None: the sections' default rate.
     deductee_type: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    # Recurring engine (Money plan phase 5, P5-c / step 5.10): draft | issue
+    subscription_invoice_mode: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="draft", server_default="draft"
+    )
+    subscription_reminder_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
