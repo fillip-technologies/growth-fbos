@@ -473,6 +473,13 @@ GRANTED_WITH = {
     "finance.bank.read": "finance.ledger.read",
     "finance.bank.write": "finance.ledger.manage",
     "finance.bank.reconcile": "finance.period.close",
+    "finance.vendor.read": "finance.ledger.read",
+    "finance.vendor.write": "finance.ledger.manage",
+    "finance.bill.read": "finance.ledger.read",
+    "finance.bill.write": "finance.ledger.manage",
+    "finance.bill.approve": "finance.expense.approve",
+    "finance.bill.pay": "finance.ledger.manage",
+    "finance.statutory.write": "finance.ledger.manage",
 }
 
 
