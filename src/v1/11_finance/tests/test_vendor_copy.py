@@ -4,7 +4,9 @@ import uuid
 from sqlalchemy import Column, Integer, MetaData, String, Table, Text, create_engine, select
 
 from database.types import UUIDType
+from models.outbox import Outbox
 from models.vendor import Vendor
+from services.outbox_worker import VENDOR_ASSETS_UPSERT, VENDOR_REVENUE_UPSERT
 from services.vendor_copy import copy_vendors
 
 
@@ -14,6 +16,7 @@ def _make_engines():
     revenue = create_engine("sqlite:///:memory:")
 
     Vendor.__table__.create(target)
+    Outbox.__table__.create(target)
 
     ameta = MetaData()
     Table(
@@ -76,6 +79,7 @@ def test_copy_vendors_report_apply_and_clashes():
     assert dry.copied == 0
     with target.connect() as conn:
         assert conn.execute(select(Vendor)).all() == []
+        assert conn.execute(select(Outbox)).all() == []
 
     # Apply writes the 2 non-clashing rows with the exact same ids and leaves clashes out
     applied = copy_vendors(target, assets_engine=assets, revenue_engine=revenue, apply=True)
@@ -83,11 +87,21 @@ def test_copy_vendors_report_apply_and_clashes():
     assert len(applied.clashes) == 2
     with target.connect() as conn:
         rows = {str(r.id): r for r in conn.execute(select(Vendor)).all()}
+        outbox = conn.execute(select(Outbox)).all()
     assert set(rows) == {str(id_asset), str(id_rev)}
     assert rows[str(id_asset)].state_code == "29"
     assert rows[str(id_asset)].pan == "AAACD1234A"
     assert rows[str(id_rev)].code == "VND-0002"
     assert rows[str(id_rev)].email == "hi@hostinger.test"
+    # Both copied vendors queue both Assets and Revenue upsert events (R4.7)
+    assert len(outbox) == 4
+    by_agg = {(str(o.aggregate_id), o.event_type) for o in outbox}
+    assert by_agg == {
+        (str(id_asset), VENDOR_ASSETS_UPSERT),
+        (str(id_asset), VENDOR_REVENUE_UPSERT),
+        (str(id_rev), VENDOR_ASSETS_UPSERT),
+        (str(id_rev), VENDOR_REVENUE_UPSERT),
+    }
 
     # Second run sees the copied rows as "same"
     again = copy_vendors(target, assets_engine=assets, revenue_engine=revenue, apply=True)

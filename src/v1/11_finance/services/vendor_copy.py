@@ -14,7 +14,9 @@ import uuid
 
 from sqlalchemy import Engine, MetaData, Table, select
 
+from models.outbox import Outbox
 from models.vendor import Vendor
+from services.outbox_worker import VENDOR_ASSETS_UPSERT, VENDOR_REVENUE_UPSERT
 
 
 @dataclass(frozen=True)
@@ -196,8 +198,51 @@ def copy_vendors(
             report.items.append(VendorCopyItem(source_name, sid, oid, name, "new", code=code))
 
     if apply and to_insert:
+        outbox_rows: list[dict] = []
+        for row in to_insert:
+            # Queue both copies in the same transaction so an Assets vendor reaches Revenue and vice versa (R4.7).
+            outbox_rows.append({
+                "id": uuid.uuid4(),
+                "organization_id": row["organization_id"],
+                "event_type": VENDOR_ASSETS_UPSERT,
+                "aggregate_type": "vendor",
+                "aggregate_id": row["id"],
+                "payload": {
+                    "id": str(row["id"]),
+                    "organization_id": str(row["organization_id"]),
+                    "code": row["code"],
+                    "name": row["name"],
+                    "vendor_type": row["vendor_type"],
+                    "gstin": row["gstin"],
+                    "status": row["status"],
+                    "version": row["version"],
+                },
+                "attempts": 0,
+                "created_at": now,
+            })
+            outbox_rows.append({
+                "id": uuid.uuid4(),
+                "organization_id": row["organization_id"],
+                "event_type": VENDOR_REVENUE_UPSERT,
+                "aggregate_type": "vendor",
+                "aggregate_id": row["id"],
+                "payload": {
+                    "id": str(row["id"]),
+                    "organization_id": str(row["organization_id"]),
+                    "name": row["name"],
+                    "contact_name": row["contact_name"],
+                    "phone": row["phone"],
+                    "email": row["email"],
+                    "website": row["website"],
+                    "notes": row["notes"],
+                    "version": row["version"],
+                },
+                "attempts": 0,
+                "created_at": now,
+            })
         with target_engine.begin() as conn:
             conn.execute(Vendor.__table__.insert(), to_insert)
+            conn.execute(Outbox.__table__.insert(), outbox_rows)
         report.copied = len(to_insert)
 
     return report
