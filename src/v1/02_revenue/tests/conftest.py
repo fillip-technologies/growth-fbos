@@ -20,9 +20,9 @@ from dependencies import get_actor, get_control_client, get_delivery_client, get
 from exceptions import DeleteIncompleteError, FinanceServiceUnavailableError
 from finance.errors import TaxConfigError
 from finance.money import ZERO, as_float, to_decimal
-from finance.packs import load_packs
-from finance.tax.context import CustomerParty, LineInput, SupplierParty, TaxContext
-from finance.tax.engine import calculate
+from tests.fakes.packs import load_packs
+from tests.fakes.tax.context import CustomerParty, LineInput, SupplierParty, TaxContext
+from tests.fakes.tax.engine import calculate
 from finance.tax.registrations import gstin_check_character, jurisdiction_from_registration
 from finance.tax.snapshot import ConfigSnapshot
 from main import app

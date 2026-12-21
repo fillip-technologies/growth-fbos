@@ -13,7 +13,7 @@ from typing import Any, Optional
 from finance.errors import TaxConfigError, rule_not_found
 from finance.money import HUNDRED, ZERO, round_money, round_to_increment
 from finance.tax.config_schema import CategoryData, ComponentData, RegimeData, RuleData, RuleOutput
-from finance.tax.context import LineInput, TaxContext
+from tests.fakes.tax.context import LineInput, TaxContext
 from finance.tax.result import CHARGED_BEHAVIOURS, ComponentTotal, LineResult, TaxLine, TaxResult, Withholding
 from finance.tax.snapshot import ConfigSnapshot
 
