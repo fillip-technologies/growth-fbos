@@ -212,6 +212,27 @@ async def test_never_billed_subscription_starts_from_next_bill_date_not_start_da
         assert sub.next_bill_date == date(2027, 2, 15)
 
 
+async def test_never_billed_arrears_subscription_bills_period_ending_before_next_bill_date(test_engine, crm):
+    """P5R.1 arrears: started 2024-01-15 with arrears next_bill_date 2027-01-15 bills Dec 2026–Jan 2027, not 2024."""
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    cid = await _setup_org(factory)
+    sid = await _make_sub(
+        factory, cid, source="client_service", name="Copied arrears hosting",
+        start_date=date(2024, 1, 15), next_bill_date=date(2027, 1, 15),
+        billed_through=None, bill_timing="arrears",
+    )
+
+    counts = await run_subscription_billing(factory, date(2027, 1, 15))
+    assert counts["invoiced"] == 1
+    async with factory() as session:
+        inv = (await session.execute(select(Invoice))).scalar_one()
+        assert inv.service_period_start == date(2026, 12, 15)
+        assert inv.service_period_end == date(2027, 1, 14)
+        sub = await session.get(Subscription, sid)
+        assert sub.billed_through == date(2027, 1, 14)
+        assert sub.next_bill_date == date(2027, 2, 15)
+
+
 async def test_non_claim_integrity_error_is_marked_failed_not_skipped(test_engine, crm, monkeypatch, caplog):
     """P5R.4: IntegrityError outside the period-claim insert must log and mark the period failed."""
     from sqlalchemy.exc import IntegrityError
