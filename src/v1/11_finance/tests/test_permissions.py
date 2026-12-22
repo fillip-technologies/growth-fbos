@@ -153,6 +153,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
         ("put", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
         ("post", "/billing-settings/razorpay/test", permissions.GATEWAY_MANAGE),
+        ("get", "/billing-settings/razorpay/events", permissions.GATEWAY_MANAGE),
+        ("post", f"/billing-settings/razorpay/events/{SOME_ID}/retry", permissions.GATEWAY_MANAGE),
         ("get", "/tds-receivables", permissions.TDS_RECEIVABLE_READ),
         ("get", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_READ),
         # Vendors (Money plan phase 4).

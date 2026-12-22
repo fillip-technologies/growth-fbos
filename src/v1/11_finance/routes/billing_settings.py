@@ -1,8 +1,9 @@
 """The money side of how the organization bills (columns of finance_settings): one resource per organization."""
 
 from typing import Annotated, Optional
+import uuid
 
-from fastapi import APIRouter, Depends, Header, Response
+from fastapi import APIRouter, Depends, Header, Query, Response
 
 from dependencies import DatabaseSession, OrgId, UserId, get_razorpay_client, require_permission
 import permissions
@@ -10,9 +11,11 @@ from schemas.gateway import (
     RazorpaySettingsResponse,
     RazorpaySettingsUpdate,
     RazorpayTestResponse,
+    WebhookEventListResponse,
+    WebhookEventResponse,
 )
 from schemas.tax import BillingSettingsResponse, BillingSettingsUpdate
-from services import gateway_settings
+from services import gateway_settings, webhook_worker
 from services.razorpay_client import RazorpayClient
 from services.tax_config_service import TaxConfigService
 
@@ -75,5 +78,28 @@ async def test_razorpay_connection(
 ) -> RazorpayTestResponse:
     """Verify the saved Razorpay Key ID and Key Secret against Razorpay's API."""
     result = await gateway_settings.test_razorpay_connection(session, org_id, user_id, client)
+    await session.commit()
+    return result
+
+
+@router.get("/razorpay/events", response_model=WebhookEventListResponse, dependencies=[CAN_MANAGE_GATEWAY])
+async def list_razorpay_events(
+    session: DatabaseSession,
+    org_id: OrgId,
+    status: Optional[str] = Query(None, description="Filter: pending, processed, ignored, failed"),
+    limit: int = Query(50, ge=1, le=100),
+) -> WebhookEventListResponse:
+    """List this company's Razorpay webhook events newest first, with the count of failed events."""
+    return await webhook_worker.list_events(session, org_id, status=status, limit=limit)
+
+
+@router.post("/razorpay/events/{event_id}/retry", response_model=WebhookEventResponse, dependencies=[CAN_MANAGE_GATEWAY])
+async def retry_razorpay_event(
+    event_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> WebhookEventResponse:
+    """Move a failed Razorpay webhook event back to pending for the worker to process again."""
+    result = await webhook_worker.retry_event(session, org_id, event_id)
     await session.commit()
     return result

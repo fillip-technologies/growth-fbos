@@ -1,6 +1,7 @@
 """Schemas for per-company payment gateway settings (Money plan phase 7, step 7.1)."""
 from datetime import datetime
 from typing import Optional
+import uuid
 
 from pydantic import BaseModel, Field
 
@@ -31,3 +32,24 @@ class RazorpayTestResponse(BaseModel):
     status: str
     message: str
     tested_at: datetime
+
+
+class WebhookEventResponse(BaseModel):
+    id: uuid.UUID
+    provider_event_id: str
+    event_type: Optional[str] = None
+    status: str
+    amount: Optional[str] = None
+    currency: Optional[str] = None
+    payment_id: Optional[str] = None
+    invoice_no: Optional[str] = None
+    attempts: int = 0
+    last_error: Optional[str] = None
+    next_attempt_at: Optional[datetime] = None
+    received_at: datetime
+    processed_at: Optional[datetime] = None
+
+
+class WebhookEventListResponse(BaseModel):
+    data: list[WebhookEventResponse]
+    failed_count: int
