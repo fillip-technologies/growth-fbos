@@ -399,7 +399,8 @@ async def statement_pdf(
     currency: Optional[str] = None,
 ) -> tuple[bytes, str]:
     from finance import policies
-    from services import upi
+    from finance.receivables import settlement
+    from services import collection_service, upi
 
     statement = await build_statement(session, org_id, customer_id, from_date, to_date, currency)
     client = await customers.get(session, org_id, customer_id)
@@ -407,13 +408,32 @@ async def statement_pdf(
     revenue = revenue_client.current()
     images = pdf_render.LetterheadImages.from_json(await revenue.letterhead_images(org_id)) if revenue else None
     billing = await policies.load_settings(session, org_id)
-    upi_qr = upi.make_upi_qr(
-        billing.upi_id,
-        billing.upi_payee_name or (org.name if org else None),
-        statement.closing_balance,
-        statement.currency,
-        note=f"Statement {statement.to_date.isoformat()}",
-    )
+    upi_qr = None
+    if billing.upi_id and statement.currency.upper() == "INR" and statement.closing_balance > ZERO:
+        open_invoices = list(
+            (
+                await session.execute(
+                    select(Invoice).where(
+                        Invoice.organization_id == org_id,
+                        Invoice.client_id == customer_id,
+                        Invoice.doc_type.in_(("tax_invoice", "debit_note")),
+                        Invoice.status.in_(settlement.OPEN_STATUSES),
+                        Invoice.balance_due > ZERO,
+                        Invoice.issue_date <= statement.to_date,
+                        func.upper(Invoice.currency) == "INR",
+                    )
+                )
+            ).scalars().all()
+        )
+        net_open = await collection_service.amount_to_chase(session, open_invoices, billing.collections_on_net)
+        payable = max(net_open - statement.unapplied_credits, ZERO)
+        upi_qr = upi.make_upi_qr(
+            billing.upi_id,
+            billing.upi_payee_name or (org.name if org else None),
+            payable,
+            statement.currency,
+            note=f"Statement {statement.to_date.isoformat()}",
+        )
     html = pdf_render.statement_html(org, pdf_render.customer(client), statement, images=images, upi_qr=upi_qr)
     safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", client.name).strip("-") or "customer"
     filename = f"statement-{safe_name}-{statement.from_date.isoformat()}-{statement.to_date.isoformat()}.pdf"

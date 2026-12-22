@@ -818,7 +818,7 @@ class InvoiceService:
     @staticmethod
     async def get_invoice_pdf(session: AsyncSession, invoice_id: uuid.UUID, org_id: uuid.UUID) -> tuple[bytes, str]:
         """Render a tax invoice, credit note, or debit note as a PDF on the company's letterhead."""
-        from services import pdf_render, upi
+        from services import collection_service, pdf_render, upi
 
         invoice = await _invoice_in_org(session, org_id, invoice_id)
         response = await InvoiceService.get_invoice(session, invoice.id, org_id)
@@ -836,14 +836,14 @@ class InvoiceService:
             and invoice.status not in ("draft", "pending_approval", "cancelled", "written_off", "paid")
         ):
             billing = await policies.load_settings(session, org_id)
+            payable = await collection_service.amount_to_chase(session, [invoice], billing.collections_on_net)
             from_party = pdf_render._party_from_snapshot(response.supplier_snapshot, org)
             upi_qr = upi.make_upi_qr(
                 billing.upi_id,
                 billing.upi_payee_name or (from_party.name if from_party else None),
-                to_decimal(invoice.balance_due),
+                payable,
                 invoice.currency,
                 note=f"Invoice {invoice.invoice_no}" if invoice.invoice_no else None,
-                reference=invoice.invoice_no,
             )
         html = pdf_render.invoice_html(
             org,

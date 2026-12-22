@@ -59,11 +59,13 @@ def format_collection_case(
     )
 
 
-async def _amount_to_chase(session: AsyncSession, invoices: list[Invoice], net_of_tds: bool) -> Decimal:
+async def amount_to_chase(session: AsyncSession, invoices: list[Invoice], net_of_tds: bool) -> Decimal:
     """
     What the customer genuinely still owes in cash. Net of TDS: the balance less the TDS they are
     expected to withhold and haven't yet (they keep it by law, so chasing it only annoys them).
     """
+    if not invoices:
+        return ZERO
     owed = sum((to_decimal(invoice.balance_due) for invoice in invoices), ZERO)
     if not net_of_tds:
         return owed
@@ -222,7 +224,7 @@ class CollectionService:
             if not tracked:
                 continue
             tracked_invoices = (await session.execute(select(Invoice).where(Invoice.id.in_(tracked)))).scalars().all()
-            case.total_overdue = await _amount_to_chase(session, list(tracked_invoices), settings.collections_on_net)
+            case.total_overdue = await amount_to_chase(session, list(tracked_invoices), settings.collections_on_net)
             if case.total_overdue == 0:
                 case.status = "resolved"
                 resolved += 1

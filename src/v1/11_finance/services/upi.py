@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 import re
 from typing import Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from finance.money import ZERO, round_money
 
@@ -37,9 +37,8 @@ def build_upi_uri(
     currency: str,
     *,
     note: Optional[str] = None,
-    reference: Optional[str] = None,
 ) -> Optional[str]:
-    """Build an NPCI `upi://pay` URI for a positive INR amount; return None otherwise."""
+    """Build a plain NPCI `upi://pay` URI for a positive INR amount; return None otherwise."""
     pa = (upi_id or "").strip()
     if not pa:
         return None
@@ -51,20 +50,18 @@ def build_upi_uri(
     if rounded <= ZERO:
         return None
 
-    params: dict[str, str] = {"pa": pa}
+    # Keep `@` literal in the UPI ID (`pa=fillip@okicici`); use `%20` for spaces elsewhere.
+    parts = [f"pa={quote(pa, safe='@')}"]
     pn = (payee_name or "").strip()
     if pn:
-        params["pn"] = pn[:80]
-    params["am"] = f"{rounded:.2f}"
-    params["cu"] = "INR"
+        parts.append(f"pn={quote(pn[:80], safe='')}")
+    parts.append(f"am={rounded:.2f}")
+    parts.append("cu=INR")
     tn = (note or "").strip()
     if tn:
-        params["tn"] = tn[:50]
-    tr = (reference or "").strip()
-    if tr:
-        params["tr"] = tr[:35]
+        parts.append(f"tn={quote(tn[:50], safe='')}")
 
-    return f"upi://pay?{urlencode(params, quote_via=quote)}"
+    return f"upi://pay?{'&'.join(parts)}"
 
 
 def make_upi_qr(
@@ -74,13 +71,12 @@ def make_upi_qr(
     currency: str,
     *,
     note: Optional[str] = None,
-    reference: Optional[str] = None,
     scale: int = 3,
 ) -> Optional[UpiQr]:
-    """Build a scannable SVG data-URI QR for a positive INR balance due."""
+    """Build a scannable SVG data-URI QR for a positive INR amount payable."""
     import segno
 
-    uri = build_upi_uri(upi_id, payee_name, amount, currency, note=note, reference=reference)
+    uri = build_upi_uri(upi_id, payee_name, amount, currency, note=note)
     if uri is None or not upi_id or amount is None:
         return None
     qr_svg = segno.make(uri, error="M").svg_data_uri(scale=scale, border=2)
