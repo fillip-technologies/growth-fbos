@@ -23,7 +23,6 @@ from exceptions import (
     InvoiceAlreadyIssuedError,
     InvoiceNotFoundError,
     InvoiceNotIssuedError,
-    InvoicePdfNotAvailableError,
     OfferingNotFoundError,
     PermissionDeniedError,
     PreconditionRequiredError,
@@ -50,7 +49,6 @@ from schemas.common import CUSTOMER_PO_FIELDS, Money, PageMeta, PageResponse, de
 from schemas.invoice import (
     CreditNoteCreate,
     DebitNoteCreate,
-    DownloadUrl,
     InvoiceDraftCreate,
     InvoiceIssue,
     InvoiceLineInput,
@@ -818,10 +816,30 @@ class InvoiceService:
         return await InvoiceService.get_invoice(session, invoice.id, org_id)
 
     @staticmethod
-    async def get_invoice_pdf(session: AsyncSession, invoice_id: uuid.UUID, org_id: uuid.UUID) -> DownloadUrl:
-        await _invoice_in_org(session, org_id, invoice_id)
-        # PDFs are not generated or stored yet; never hand out a link to a file that does not exist.
-        raise InvoicePdfNotAvailableError()
+    async def get_invoice_pdf(session: AsyncSession, invoice_id: uuid.UUID, org_id: uuid.UUID) -> tuple[bytes, str]:
+        """Render a tax invoice, credit note, or debit note as a PDF on the company's letterhead."""
+        from services import pdf_render
+
+        invoice = await _invoice_in_org(session, org_id, invoice_id)
+        response = await InvoiceService.get_invoice(session, invoice.id, org_id)
+        client = await customers.get(session, org_id, invoice.client_id)
+        org = await pdf_render.letterhead(session, org_id, invoice.tax_registration_id)
+        images = await pdf_render.fetch_letterhead_images(org_id)
+        original_invoice_no: Optional[str] = None
+        if invoice.original_invoice_id:
+            original = await session.get(Invoice, invoice.original_invoice_id)
+            if original is not None and original.organization_id == org_id:
+                original_invoice_no = original.invoice_no
+        html = pdf_render.invoice_html(
+            org,
+            pdf_render.customer(client),
+            response,
+            images=images,
+            original_invoice_no=original_invoice_no,
+        )
+        labels = {"tax_invoice": "Tax invoice", "credit_note": "Credit note", "debit_note": "Debit note"}
+        filename = pdf_render.safe_pdf_filename(labels.get(invoice.doc_type, "Tax invoice"), invoice.invoice_no)
+        return await pdf_render.to_pdf(html), filename
 
 
 # ---------------------------------------------------------------- shared steps

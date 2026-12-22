@@ -10,7 +10,6 @@ from schemas.common import PageResponse
 from schemas.invoice import (
     CreditNoteCreate,
     DebitNoteCreate,
-    DownloadUrl,
     InvoiceDraftCreate,
     InvoiceIssue,
     InvoiceResponse,
@@ -244,8 +243,8 @@ async def write_off_balance(
     dependencies=[CAN_READ],
     responses={
         200: {
-            "content": {"application/pdf": {}, "application/json": {"schema": DownloadUrl.model_json_schema()}},
-            "description": "A proforma invoice as a PDF (marked Draft until sent); for other invoices, a download link",
+            "content": {"application/pdf": {}},
+            "description": "The document as a PDF on the organization's letterhead (proforma, tax invoice, credit note, or debit note)",
         },
     },
 )
@@ -253,17 +252,18 @@ async def get_invoice_pdf(
     invoice_id: uuid.UUID,
     session: DatabaseSession,
     org_id: OrgId,
-) -> DownloadUrl | Response:
-    """A proforma invoice's PDF, titled "Proforma invoice"; for other invoices, a secure download link."""
+) -> Response:
+    """Download a proforma, tax invoice, credit note, or debit note as a PDF."""
     invoice = await InvoiceService.get_invoice(session, invoice_id, org_id)
     if invoice.doc_type == "proforma":
         content, name = await proforma_service.pdf(session, org_id, invoice_id)
-        return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
-    return await InvoiceService.get_invoice_pdf(
-        session=session,
-        invoice_id=invoice_id,
-        org_id=org_id,
-    )
+    else:
+        content, name = await InvoiceService.get_invoice_pdf(
+            session=session,
+            invoice_id=invoice_id,
+            org_id=org_id,
+        )
+    return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
 
 
 # --- Proforma invoices (services/proforma_service.py) -------------------------------

@@ -71,10 +71,12 @@ async def test_invoice_lifecycle_and_credit_note(async_client: httpx.AsyncClient
     assert issued_inv["client_snapshot"]["legal_name"] == "Infosys BPM Limited"
     assert issued_inv["client_snapshot"]["gstin"] == "29AAACI4321A1Z8"
 
-    # 3. Get Invoice PDF link
+    # 3. Get Invoice PDF
     pdf_res = await async_client.get(f"/api/finance/v1/invoices/{invoice_id}/pdf")
-    assert pdf_res.status_code == 501
-    assert pdf_res.json()["detail"]["code"] == "INVOICE_PDF_NOT_AVAILABLE"
+    assert pdf_res.status_code == 200, pdf_res.text
+    assert pdf_res.headers["content-type"] == "application/pdf"
+    assert pdf_res.content.startswith(b"%PDF")
+    assert f"Tax invoice INV-{FY}-000001.pdf" in pdf_res.headers["content-disposition"]
 
     # 4. Issue Credit Note (full reversal)
     cn_res = await async_client.post(
