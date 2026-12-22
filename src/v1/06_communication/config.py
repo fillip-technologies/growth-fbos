@@ -53,17 +53,15 @@ class Settings(BaseSettings):
     mail_from_name: str = "FBOS"
 
     # Changes to the notification settings go in the audit trail through insight's
-    # /internal/audit-events. Off until switched on.
-    audit_enabled: bool = False
+    # /internal/audit-events. On unless AUDIT_ENABLED=false.
+    audit_enabled: bool = True
     audit_timeout_seconds: float = 3.0
-    insight_service_url: str = "http://localhost:8008"
+    insight_service_url: str = "http://insight:8000"
 
     # The channel worker sends pending deliveries (email, SMS, WhatsApp, webhook) every this many
     # seconds. 0 = off. Every environment shares one database, so only the live server turns it
     # on: a worker on each developer's machine would send everyone's messages several times over.
     channel_worker_interval_seconds: int = 0
-    # A phone number without a country code is taken to be in this country (91 = India).
-    default_phone_country_code: str = "91"
 
     # Fernet key (urlsafe base64, 32 bytes) for encrypting stored SMTP account passwords.
     field_encryption_key: str = ""

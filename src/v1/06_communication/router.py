@@ -5,6 +5,7 @@ from routes.inbox import router as inbox_router
 from routes.internal import router as internal_router
 from routes.mail import router as mail_router
 from routes.notification_channels import router as notification_channels_router
+from routes.notification_defaults import router as notification_defaults_router
 from routes.notification_deliveries import router as notification_deliveries_router
 from routes.notification_mine import router as notification_mine_router
 from routes.notification_settings import router as notification_settings_router
@@ -20,6 +21,7 @@ core_router.include_router(mail_router)
 core_router.include_router(notification_mine_router)
 core_router.include_router(notification_settings_router)
 core_router.include_router(notification_channels_router)
+core_router.include_router(notification_defaults_router)
 core_router.include_router(notification_templates_router)
 core_router.include_router(notification_deliveries_router)
 core_router.include_router(preferences_router)

@@ -250,3 +250,10 @@ async def test_masking():
     assert masking.mask_address("+919800000001") == "+91********01"
     assert masking.mask_in_text("rejected asha@example.com now", "asha@example.com") == "rejected a***@e***.com now"
     assert masking.mask_in_text(None, "x") is None
+
+
+async def test_local_numbers_follow_the_countrys_length():
+    assert normalize_phone("0501234567", "971") == "+971501234567"
+    assert normalize_phone("81234567", "65") == "+6581234567"
+    assert normalize_phone("812345", "65") is None
+    assert normalize_phone("612345678", "33") == "+33612345678"  # a country not listed: 6 to 12 digits

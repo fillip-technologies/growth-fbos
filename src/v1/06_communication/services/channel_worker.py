@@ -24,7 +24,7 @@ delivery's outbox worker (services/outbox_worker.py there):
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Protocol
 
@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import services.crypto as crypto
 import services.mail_service as mail_service
+import services.notification_defaults as notification_defaults
 import services.notification_settings as notification_settings
 import services.template_renderer as renderer
 from channels import registry
@@ -56,6 +57,8 @@ logger = logging.getLogger("communication.channel_worker")
 
 PENDING, SENDING, SENT, FAILED, SKIPPED = "pending", "sending", "sent", "failed", "skipped"
 IN_APP = "in_app"
+# Channels that address people by phone number (their numbers take the organization's country code).
+PHONE_CHANNELS = frozenset({"sms", "whatsapp"})
 BATCH_SIZE = 50
 MAX_ATTEMPTS = 8
 FIRST_RETRY = timedelta(seconds=30)
@@ -226,7 +229,10 @@ async def _read_context(session_factory: async_sessionmaker[AsyncSession], jobs:
                 )
             ).scalars().first()
             if row is not None:
-                ctx.configs[(org_id, channel)] = _config_from_row(row)
+                config = _config_from_row(row)
+                if channel in PHONE_CHANNELS:
+                    config = replace(config, phone_country_code=await notification_defaults.phone_country_code(session, org_id))
+                ctx.configs[(org_id, channel)] = config
 
         for org_id in {j.organization_id for j in jobs}:
             org_jobs = [j for j in jobs if j.organization_id == org_id]

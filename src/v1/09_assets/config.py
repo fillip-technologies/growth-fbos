@@ -58,8 +58,9 @@ class Settings(BaseSettings):
     vault_reveal_limit: int = 30
     vault_reveal_window_minutes: int = 10
 
-    # In-app notifications go to the communication service's /internal/notifications.
-    notifications_enabled: bool = False
+    # Notifications go to the communication service's /internal/notifications; its settings decide
+    # who gets what. On unless NOTIFICATIONS_ENABLED=false.
+    notifications_enabled: bool = True
     notification_timeout_seconds: float = 3.0
 
     # Vault mutations and reveals go in the audit trail through insight's /internal/audit-events.

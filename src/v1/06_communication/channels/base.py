@@ -56,6 +56,8 @@ class ChannelConfig:
     sender_identity: str = ""
     credentials: Mapping[str, str] = field(default_factory=dict)
     channel_id: Optional[uuid.UUID] = None
+    # Phone channels: the country a number without a country code is in (the organization's default).
+    phone_country_code: Optional[str] = None
     # Whatever a built-in channel needs besides (email: the organization's SMTP account).
     extra: Any = None
 

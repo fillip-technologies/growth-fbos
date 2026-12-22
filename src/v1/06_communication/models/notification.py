@@ -186,6 +186,20 @@ class Suppression(Base):
     )
 
 
+class NotificationDefaults(Base):
+    """
+    An organization's own notification defaults, set on the Channels page instead of in the server's env:
+    the country code a phone number without one is taken to be in.
+    """
+
+    __tablename__ = "notification_defaults"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True)
+    phone_country_code: Mapped[str] = mapped_column(String(4), nullable=False, default="91")
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class NotificationChannel(Base):
     """
     Configured delivery provider gateway (SendGrid, Twilio, Firebase FCM, Slack).
