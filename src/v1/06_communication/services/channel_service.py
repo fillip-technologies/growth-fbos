@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import services.crypto as crypto
 import services.mail_service as mail_service
 import services.notification_defaults as notification_defaults
+import services.template_renderer as renderer
+import services.template_service as template_service
 import services.webhook_service as webhook_service
 from channels import registry
 from channels.base import ChannelConfig, ChannelSender, OutboundDelivery, Rendered
@@ -179,6 +181,29 @@ async def update_channel(
     return row, changes
 
 
+TEST_TITLE = "FBOS test message"
+TEST_TEXT = "This is a test message from FBOS."
+
+
+async def _test_message(session: AsyncSession, org_id: uuid.UUID, channel_type: str) -> Rendered:
+    """The test's words. SMS and WhatsApp go through the channel's default template when it has one, as
+    every event without its own message would (Indian SMS can't be sent without a registered template)."""
+    plain = Rendered(subject=TEST_TITLE, text=TEST_TEXT)
+    if channel_type not in template_service.TEMPLATE_CHANNELS:
+        return plain
+    template = await template_service.find_template(session, org_id, template_service.DEFAULT_CODE, channel_type)
+    if template is None:
+        return plain
+    values = {"title": TEST_TITLE, "body": TEST_TEXT, "customer_name": "Test customer"}
+    text = renderer.render(template.body, values)
+    if not template.provider_template_id:
+        return Rendered(subject=TEST_TITLE, text=text)
+    return Rendered(
+        subject=TEST_TITLE, text=text, provider_template_id=template.provider_template_id,
+        template_values=tuple(renderer.one_line(renderer.render(v, values)) for v in (template_service.values_of(template) or ["{{title}}"])),
+    )
+
+
 async def send_test(session: AsyncSession, org_id: uuid.UUID, channel_id: uuid.UUID, data: ChannelTest) -> ChannelTestResult:
     """Sends one test message through the channel as set up, so an admin sees it works before relying on it."""
     row = await get_channel(session, org_id, channel_id)
@@ -186,6 +211,7 @@ async def send_test(session: AsyncSession, org_id: uuid.UUID, channel_id: uuid.U
     config: ChannelConfig = replace(
         _config_from_row(row), phone_country_code=await notification_defaults.phone_country_code(session, org_id)
     )
+    rendered = await _test_message(session, org_id, cls.channel_type)
     await session.rollback()  # the read is done: no transaction stays open across the network call
     sender = cls(config)
     address = data.address or (config.sender_identity if cls.channel_type == "webhook" else "")
@@ -197,5 +223,5 @@ async def send_test(session: AsyncSession, org_id: uuid.UUID, channel_id: uuid.U
         address=usable, recipient_type="user", event_type="communication.channel.test", title="FBOS test message",
         body="This is a test message from FBOS.",
     )
-    result = await sender.send(delivery, Rendered(subject="FBOS test message", text="This is a test message from FBOS."))
+    result = await sender.send(delivery, rendered)
     return ChannelTestResult(ok=result.ok, error=result.error, provider_message_id=result.provider_message_id)

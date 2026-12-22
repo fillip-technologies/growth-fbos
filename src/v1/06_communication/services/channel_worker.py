@@ -36,6 +36,7 @@ import services.crypto as crypto
 import services.mail_service as mail_service
 import services.notification_defaults as notification_defaults
 import services.notification_settings as notification_settings
+import services.template_service as template_service
 import services.template_renderer as renderer
 from channels import registry
 from channels.base import ChannelConfig, ChannelSender, OutboundDelivery, Recipient, Rendered, SendResult
@@ -237,7 +238,7 @@ async def _read_context(session_factory: async_sessionmaker[AsyncSession], jobs:
         for org_id in {j.organization_id for j in jobs}:
             org_jobs = [j for j in jobs if j.organization_id == org_id]
             channels = {j.channel_type for j in org_jobs}
-            events = {j.event_type for j in org_jobs}
+            events = {j.event_type for j in org_jobs} | {template_service.DEFAULT_CODE}
             rows = (
                 await session.execute(
                     select(NotificationTemplate)
@@ -269,9 +270,22 @@ def _config_from_row(row: NotificationChannel) -> ChannelConfig:
 
 
 def render_for(job: Job, channel: str, ctx: Context) -> Rendered:
-    """The template for this event and channel, or else the event's own title and body."""
+    """
+    The template for this event and channel, or else (SMS, WhatsApp) the channel's default template, or
+    else the event's own title and body. A template registered with the provider brings its ID and the
+    values for its variables, each on one line.
+    """
     values = renderer.event_values(job.data, title=job.title, body=job.body, customer=job.customer)
     template = ctx.templates.get((job.organization_id, job.event_type, channel))
+    if template is None and channel in template_service.TEMPLATE_CHANNELS:
+        template = ctx.templates.get((job.organization_id, template_service.DEFAULT_CODE, channel))
+    provider_template_id: Optional[str] = None
+    template_values: tuple[str, ...] = ()
+    if template is not None and template.provider_template_id:
+        provider_template_id = template.provider_template_id
+        template_values = tuple(
+            renderer.one_line(renderer.render(v, values)) for v in (template_service.values_of(template) or ["{{title}}"])
+        )
     if template is not None:
         subject = renderer.render_subject(template.subject, values) if template.subject else renderer.one_line(job.title)
         text = renderer.render(template.body, values)
@@ -281,7 +295,9 @@ def render_for(job: Job, channel: str, ctx: Context) -> Rendered:
         if channel in ("sms", "whatsapp") and job.body:
             text = f"{job.title}\n{job.body}"
     html = mail_service.text_to_html(text) if channel == "email" else None
-    return Rendered(subject=subject, text=text, html=html)
+    return Rendered(
+        subject=subject, text=text, html=html, provider_template_id=provider_template_id, template_values=template_values
+    )
 
 
 def _recipient(job: Job, staff: dict[uuid.UUID, Recipient]) -> Optional[Recipient]:
