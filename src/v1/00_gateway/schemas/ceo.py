@@ -285,6 +285,11 @@ class FinanceSection(Section):
     other_income: Optional[Amount] = None  # interest, dividends, rent... (not sales)
     income_by_type: list[Bucket] = []
     investments: Optional[InvestmentsCard] = None
+    # Money plan phase 6, step 6.4 (additive, from Finance summary).
+    cash_balance: Optional[float] = None
+    payables_outstanding: Optional[float] = None
+    payables_overdue: Optional[float] = None
+    net_profit: Optional[Amount] = None
 
 
 class AssetCostsSection(Section):

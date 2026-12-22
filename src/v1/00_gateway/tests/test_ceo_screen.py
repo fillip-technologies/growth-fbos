@@ -476,3 +476,40 @@ def test_when_money_is_down_billing_cards_are_unavailable_not_zero():
     codes = {row["metric_code"] for row in snapshot_rows}
     assert {"ceo.revenue", "ceo.receivables", "ceo.overdue"}.isdisjoint(codes)
     assert {"ceo.pipeline", "ceo.clients"}.issubset(codes)
+
+
+def test_finance_section_sums_cash_payables_and_net_profit():
+    fin_a = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 100, "expenses_previous": 50, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 20, "income_previous": 10, "income_by_type": [], "investments": {},
+        "cash_balance": "5000.00", "payables_outstanding": "1200.00", "payables_overdue": "300.00",
+        "net_profit": "2500.00", "net_profit_previous": "1500.00",
+    })
+    fin_b = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 200, "expenses_previous": 100, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 0, "income_previous": 0, "income_by_type": [], "investments": {},
+        "cash_balance": "3000.00", "payables_outstanding": "800.00", "payables_overdue": "100.00",
+        "net_profit": "-500.00", "net_profit_previous": "500.00",
+    })
+    fin = screen({A.id: company(finance=fin_a), B.id: company(finance=fin_b)}).finance
+    assert fin.cash_balance == 8000.0
+    assert fin.payables_outstanding == 2000.0
+    assert fin.payables_overdue == 400.0
+    assert fin.net_profit.amount == 2000.0
+    assert fin.net_profit.previous == 2000.0
+
+    # Older Money service without the new fields stays None (not zero).
+    older = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 10, "expenses_previous": 0, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 0, "income_previous": 0, "income_by_type": [], "investments": {},
+    })
+    older_fin = screen({A.id: company(finance=older)}, organizations=(A,)).finance
+    assert older_fin.cash_balance is None
+    assert older_fin.payables_outstanding is None
+    assert older_fin.net_profit is None

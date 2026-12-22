@@ -148,3 +148,34 @@ async def test_period_is_validated(admin):
     assert backwards.status_code == 422
     too_long = await admin.get(f"{BASE}/summaries/finance", params={"from": "2020-01-01", "to": "2026-10-01"})
     assert too_long.status_code == 422
+
+
+async def test_summary_includes_cash_payables_and_net_profit(admin):
+    chart = {a["system_key"] or a["code"]: a for a in (await admin.get(f"{BASE}/ledger-accounts")).json()["data"]}
+    await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-10-05", "memo": "Sale",
+        "lines": [
+            {"account_id": chart["bank"]["id"], "debit": "12000.00"},
+            {"account_id": chart["service_income"]["id"], "credit": "12000.00"},
+        ],
+    })
+    await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-10-08", "memo": "Expense",
+        "lines": [
+            {"account_id": chart["expense_rent"]["id"], "debit": "2000.00"},
+            {"account_id": chart["bank"]["id"], "credit": "2000.00"},
+        ],
+    })
+    await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-09-10", "memo": "Previous sale",
+        "lines": [
+            {"account_id": chart["bank"]["id"], "debit": "4000.00"},
+            {"account_id": chart["service_income"]["id"], "credit": "4000.00"},
+        ],
+    })
+    body = (await admin.get(f"{BASE}/summaries/finance", params=OCTOBER)).json()
+    assert body["cash_balance"] == "14000.00"
+    assert body["payables_outstanding"] == "0.00"
+    assert body["payables_overdue"] == "0.00"
+    assert body["net_profit"] == "10000.00"
+    assert body["net_profit_previous"] == "4000.00"

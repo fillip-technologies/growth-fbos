@@ -547,6 +547,8 @@ def _finance_section(sources: list[CompanySources]) -> FinanceSection:
             entry = categories.setdefault(bucket["key"], [bucket.get("name") or bucket["key"], 0.0])
             entry[1] += money(bucket["amount"])
     investments = [row.get("investments") or {} for row in rows]
+    net_profit = _optional_sum(rows, "net_profit")
+    net_profit_previous = _optional_sum(rows, "net_profit_previous")
     return FinanceSection(
         **section_state(results),
         operating_expenses=_amount(rows, ("expenses",), ("expenses_previous",)),
@@ -566,6 +568,10 @@ def _finance_section(sources: list[CompanySources]) -> FinanceSection:
             by_type=merge_buckets((i.get("by_type") for i in investments), "key", "principal"),
             maturing_soon=int(_sum(investments, "maturing_soon")),
         ),
+        cash_balance=_optional_sum(rows, "cash_balance"),
+        payables_outstanding=_optional_sum(rows, "payables_outstanding"),
+        payables_overdue=_optional_sum(rows, "payables_overdue"),
+        net_profit=Amount(amount=net_profit, previous=net_profit_previous) if net_profit is not None else None,
     )
 
 

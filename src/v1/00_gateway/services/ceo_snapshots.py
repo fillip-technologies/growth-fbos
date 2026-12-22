@@ -92,7 +92,15 @@ ASSETS = SnapshotSource(
 )
 FINANCE = SnapshotSource(
     "finance", "finance_service_url", "/api/finance/v1/internal/summaries/finance",
-    flows={"ceo.operating_expenses": ("expenses",), "ceo.other_income": ("income",)},
+    flows={
+        "ceo.operating_expenses": ("expenses",),
+        "ceo.other_income": ("income",),
+        "ceo.net_profit": ("net_profit",),
+    },
+    stocks={
+        "ceo.cash": ("cash_balance",),
+        "ceo.payables": ("payables_outstanding",),
+    },
 )
 # Fixly serves one organization (INVENTORY_ORGANIZATION_ID); it is read for that company only.
 INVENTORY = SnapshotSource(
