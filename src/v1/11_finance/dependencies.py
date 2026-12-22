@@ -26,8 +26,8 @@ def get_delivery_client(request: Request) -> Optional[DeliveryClient]:
     return getattr(request.app.state, "delivery_client", None)
 
 
-def get_razorpay_client(request: Request) -> RazorpayClient:
-    return request.app.state.razorpay_client
+def get_razorpay_client(request: Request) -> Optional[RazorpayClient]:
+    return getattr(request.app.state, "razorpay_client", None)
 
 
 async def get_actor(

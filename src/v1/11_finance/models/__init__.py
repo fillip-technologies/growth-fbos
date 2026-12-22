@@ -33,6 +33,7 @@ from models.invoice_series import InvoiceSeries
 from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, JournalLine, LedgerAccount
 from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
+from models.payment_link import PaymentLink
 from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.recurring import (
     RecurringBill,
@@ -88,6 +89,7 @@ __all__ = [
     "Payment",
     "PaymentAllocation",
     "PaymentGatewaySettings",
+    "PaymentLink",
     "Refund",
     "Reconciliation",
     "RecurringBill",

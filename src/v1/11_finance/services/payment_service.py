@@ -142,6 +142,7 @@ async def _apply_allocation(
     payment: Payment,
     allocation_input: PaymentAllocationInput,
     allocated_at: datetime,
+    razorpay_client=None,
 ) -> tuple[PaymentAllocation, Optional[str]]:
     """
     Settle an invoice with cash from the payment plus what the customer withheld for it.
@@ -178,6 +179,15 @@ async def _apply_allocation(
     payment.unapplied_amount = to_decimal(payment.unapplied_amount) - cash
     if tds > ZERO:
         await _record_tds_receivable(session, org_id, payment, inv, allocation, tds, section_code, allocated_at.date())
+    from services import payment_links
+
+    await payment_links.cancel_for_balance_change(
+        session,
+        org_id,
+        inv.id,
+        razorpay_client,
+        reason="paid" if to_decimal(inv.balance_due) <= ZERO else "balance_changed",
+    )
     await sales_postings.sync_allocation(session, payment, allocation, created_by=payment.recorded_by)
     return allocation, inv.invoice_no
 
@@ -305,6 +315,7 @@ class PaymentService:
         org_id: uuid.UUID,
         user_id: uuid.UUID,
         payload: PaymentCreate,
+        razorpay_client=None,
     ) -> PaymentResponse:
         client = await customers.fresh(session, org_id, payload.client_id)
         received_in_id = payload.received_in_account_id
@@ -355,7 +366,7 @@ class PaymentService:
             for alloc_in in payload.allocations:
                 # Allocations recorded with the payment default to its received date.
                 allocated_at = datetime.combine(alloc_in.allocated_on or payload.received_on, datetime.min.time())
-                persisted_allocations.append(await _apply_allocation(session, org_id, payment, alloc_in, allocated_at))
+                persisted_allocations.append(await _apply_allocation(session, org_id, payment, alloc_in, allocated_at, razorpay_client=razorpay_client))
 
         await session.flush()
         return await _with_entries(session, payment, format_payment_response(payment, client, persisted_allocations))
@@ -367,6 +378,7 @@ class PaymentService:
         org_id: uuid.UUID,
         payload: AllocationBatch,
         if_match: Optional[str] = None,
+        razorpay_client=None,
     ) -> PaymentResponse:
         payment = await session.get(Payment, payment_id)
         if not payment or payment.organization_id != org_id:
@@ -394,7 +406,7 @@ class PaymentService:
                 if alloc_in.allocated_on
                 else datetime.now(timezone.utc).replace(tzinfo=None)
             )
-            existing_allocs.append(await _apply_allocation(session, org_id, payment, alloc_in, allocated_at))
+            existing_allocs.append(await _apply_allocation(session, org_id, payment, alloc_in, allocated_at, razorpay_client=razorpay_client))
 
         payment.version += 1
         await session.flush()

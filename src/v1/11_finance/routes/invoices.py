@@ -1,10 +1,10 @@
 import uuid
 from datetime import date
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_idempotency_key, require_permission
+from dependencies import DatabaseSession, OrgId, UserId, get_razorpay_client, require_idempotency_key, require_permission
 import permissions
 from schemas.common import PageResponse
 from schemas.invoice import (
@@ -16,14 +16,17 @@ from schemas.invoice import (
     InvoiceUpdate,
     WriteOffCreate,
 )
-from services import proforma_service
+from schemas.payment_link import PaymentLinkResponse
+from services import payment_links, proforma_service
 from services.invoice_service import InvoiceService
+from services.razorpay_client import RazorpayClient
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
 CAN_READ = Depends(require_permission(permissions.INVOICE_READ))
 CAN_WRITE = Depends(require_permission(permissions.INVOICE_WRITE))
 CAN_WRITE_OFF = Depends(require_permission(permissions.INVOICE_WRITE_OFF))
+RzpClient = Annotated[Optional[RazorpayClient], Depends(get_razorpay_client)]
 
 
 @router.get(
@@ -170,6 +173,7 @@ async def issue_credit_note(
     org_id: OrgId,
     user_id: UserId,
     response: Response,
+    rzp_client: RzpClient,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
     """Issue a credit note against an issued invoice with gapless numbering."""
@@ -181,6 +185,7 @@ async def issue_credit_note(
         org_id=org_id,
         user_id=user_id,
         payload=payload,
+        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{credit_note.version}"'
@@ -224,6 +229,7 @@ async def write_off_balance(
     org_id: OrgId,
     user_id: UserId,
     response: Response,
+    rzp_client: RzpClient,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
@@ -231,7 +237,13 @@ async def write_off_balance(
     require_idempotency_key(idempotency_key)
 
     invoice = await InvoiceService.write_off(
-        session=session, invoice_id=invoice_id, org_id=org_id, user_id=user_id, payload=payload, if_match=if_match
+        session=session,
+        invoice_id=invoice_id,
+        org_id=org_id,
+        user_id=user_id,
+        payload=payload,
+        if_match=if_match,
+        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'
@@ -264,6 +276,55 @@ async def get_invoice_pdf(
             org_id=org_id,
         )
     return Response(content=content, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{name}"'})
+
+
+# --- Payment links (services/payment_links.py) ----------------------------------------
+
+
+@router.get("/{invoice_id}/payment-link", response_model=Optional[PaymentLinkResponse], dependencies=[CAN_READ])
+async def get_payment_link(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> Optional[PaymentLinkResponse]:
+    """The active Razorpay payment link for this invoice, or null if none is active."""
+    return await payment_links.get_active_link(session, org_id, invoice_id)
+
+
+@router.post("/{invoice_id}/payment-link", response_model=PaymentLinkResponse, dependencies=[CAN_WRITE])
+async def create_payment_link(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    rzp_client: RzpClient,
+) -> PaymentLinkResponse:
+    """Create a Razorpay payment link for this open invoice (reuses it if the payable amount matches,
+    cancels and remakes it if the balance changed)."""
+    if rzp_client is None:
+        from exceptions import GatewayRequestError
+
+        raise GatewayRequestError("Payment gateway client is not initialized.")
+    link = await payment_links.create_or_replace_link(session, org_id, user_id, invoice_id, rzp_client)
+    await session.commit()
+    return link
+
+
+@router.delete("/{invoice_id}/payment-link", response_model=PaymentLinkResponse, dependencies=[CAN_WRITE])
+async def cancel_payment_link(
+    invoice_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    rzp_client: RzpClient,
+) -> PaymentLinkResponse:
+    """Cancel the active Razorpay payment link for this invoice."""
+    if rzp_client is None:
+        from exceptions import GatewayRequestError
+
+        raise GatewayRequestError("Payment gateway client is not initialized.")
+    link = await payment_links.cancel_active_link(session, org_id, invoice_id, rzp_client)
+    await session.commit()
+    return link
 
 
 # --- Proforma invoices (services/proforma_service.py) -------------------------------

@@ -522,6 +522,33 @@ class EncryptionUnavailableError(FinanceServiceError):
         )
 
 
+class GatewayNotConfiguredError(ConflictError):
+    """409: Razorpay is not enabled or missing credentials for this company."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "GATEWAY_NOT_CONFIGURED",
+            "Connect and enable Razorpay in Settings before creating payment links.",
+        )
+
+
+class GatewayRequestError(FinanceServiceError):
+    """502: Razorpay rejected or could not complete the request."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_502_BAD_GATEWAY, "GATEWAY_ERROR", message)
+
+
+class PaymentLinkNotFoundError(NotFoundError):
+    def __init__(self) -> None:
+        super().__init__("PAYMENT_LINK_NOT_FOUND", "Active payment link")
+
+
+class PaymentLinkNotAllowedError(ConflictError):
+    def __init__(self, message: str) -> None:
+        super().__init__("PAYMENT_LINK_NOT_ALLOWED", message)
+
+
 class CrmUnavailableError(FinanceServiceError):
     """503: customer, contract or offering records (kept by the CRM) could not be reached; nothing was changed."""
 
