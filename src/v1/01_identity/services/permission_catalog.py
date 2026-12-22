@@ -294,7 +294,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.investment.read", "finance", "View company investments (FDs, funds, equity, property) and income from them"),
     ("finance.investment.write", "finance", "Record and update investments and income such as interest, dividends and rent"),
     ("finance.setup.manage", "finance", "Manage expense categories and the expense approval threshold"),
-    ("finance.summary.read", "finance", "View company-wide expenses, other income and investments (CEO Command Center)"),
+    ("finance.summary.read", "finance", "View company-wide expenses, other income, investments, cash, payables and profit (CEO Command Center)"),
     # Finance: the company's books (Money plan phase 1).
     ("finance.ledger.read", "finance", "View the chart of accounts, journal entries, account balances, the trial balance and opening balances"),
     ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),

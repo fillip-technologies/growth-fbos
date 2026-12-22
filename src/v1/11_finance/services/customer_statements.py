@@ -364,6 +364,8 @@ async def build_statement(
         ))
 
     aging = await _aging_as_of(session, org_id, invoices, chosen_cur, to_date)
+    aging_total = round_money(sum((b.amount for b in aging), ZERO), chosen_cur)
+    unapplied_credits = round_money(aging_total - balance, chosen_cur)
 
     return CustomerStatement(
         customer=StatementCustomerRef(
@@ -383,6 +385,8 @@ async def build_statement(
         closing_balance=balance,
         lines=lines,
         aging=aging,
+        aging_total=aging_total,
+        unapplied_credits=unapplied_credits,
     )
 
 

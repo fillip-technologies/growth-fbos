@@ -56,3 +56,6 @@ class CustomerStatement(BaseModel):
     closing_balance: MoneyOut
     lines: list[StatementLine] = Field(default_factory=list)
     aging: list[StatementAgingBucket] = Field(default_factory=list)
+    aging_total: MoneyOut
+    # Difference between open-invoice ageing and closing balance (advance payments / unapplied credits).
+    unapplied_credits: MoneyOut

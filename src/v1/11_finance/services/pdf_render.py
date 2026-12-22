@@ -303,6 +303,11 @@ def statement_html(
     )
     ageing_headers = "".join(f'<th class="num">{escape(b.label)}</th>' for b in statement.aging)
     ageing_cells = "".join(f'<td class="num">{_money(float(b.amount), currency)}</td>' for b in statement.aging)
+    reconcile_rows = (
+        f'<tr><td>Open invoices (ageing total)</td><td class="num">{_money(float(statement.aging_total), currency)}</td></tr>'
+        f'<tr><td>Unapplied credits</td><td class="num">{_money(-float(statement.unapplied_credits), currency) if statement.unapplied_credits else _money(0.0, currency)}</td></tr>'
+        f'<tr class="total"><td>Closing balance</td><td class="num">{_money(float(statement.closing_balance), currency)}</td></tr>'
+    )
     body = (
         _head(org, "STATEMENT OF ACCOUNT", period_label, statement.to_date, show_org=not (images and images.header))
         + f'<div class="parties">{_party("From", org)}{_party("To", to)}</div>'
@@ -312,6 +317,7 @@ def statement_html(
         f'<tbody>{"".join(rows)}</tbody></table>'
         + '<h2>Ageing as of ' + f'{statement.to_date:%d %b %Y}' + '</h2>'
         + f'<table><thead><tr>{ageing_headers}</tr></thead><tbody><tr>{ageing_cells}</tr></tbody></table>'
+        + f'<table><tbody>{reconcile_rows}</tbody></table>'
         + '<p class="note">Proformas, drafts and cancelled invoices are excluded. Amounts in other currencies are not converted.</p>'
     )
     return _page(f"Statement of account - {to.name}", body, draft=False, images=images)

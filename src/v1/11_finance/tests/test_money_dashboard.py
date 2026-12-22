@@ -214,3 +214,43 @@ async def test_dashboard_aggregates_tiles_and_isolates_tenants(admin, client_as,
     assert b["mrr"]["mrr"] == "2500.00"
     assert b["mrr"]["arr"] == "30000.00"
     assert b["mrr"]["active_count"] == 1
+
+
+async def test_money_in_out_nets_own_account_transfers_and_excludes_reversals(admin):
+    c = await _chart_map(admin)
+    # Transfer between Bank and Cash in June: must add 0 to both money_in and money_out.
+    r_xfer = await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-06-02", "memo": "Bank to cash transfer",
+        "lines": [
+            {"account_id": c["cash"]["id"], "debit": "5000.00"},
+            {"account_id": c["bank"]["id"], "credit": "5000.00"},
+        ],
+    })
+    assert r_xfer.status_code == 201, r_xfer.text
+
+    # Reversed sale in June: original + reversal must both be excluded (0 in, 0 out).
+    r_err = await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-06-04", "memo": "Mistaken receipt",
+        "lines": [
+            {"account_id": c["bank"]["id"], "debit": "9000.00"},
+            {"account_id": c["service_income"]["id"], "credit": "9000.00"},
+        ],
+    })
+    assert r_err.status_code == 201, r_err.text
+    r_rev = await admin.post(f"{BASE}/journal-entries/{r_err.json()['id']}/reversals", json={"memo": "Undo"})
+    assert r_rev.status_code == 201, r_rev.text
+
+    # Real sale in June: 3000 in, 0 out.
+    r_ok = await admin.post(f"{BASE}/journal-entries", json={
+        "entry_date": "2026-06-10", "memo": "Real receipt",
+        "lines": [
+            {"account_id": c["bank"]["id"], "debit": "3000.00"},
+            {"account_id": c["service_income"]["id"], "credit": "3000.00"},
+        ],
+    })
+    assert r_ok.status_code == 201, r_ok.text
+
+    res = await admin.get(f"{BASE}/dashboard?as_of=2026-06-15")
+    assert res.status_code == 200, res.text
+    june = res.json()["money_in_out"]["months"][-1]
+    assert june == {"month": "2026-06", "money_in": "3000.00", "money_out": "0.00", "net": "3000.00"}

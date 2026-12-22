@@ -50,8 +50,8 @@ async def finance_summary(
     for day, amount, _tax, _unpaid in by_day:
         months[day.strftime("%Y-%m")] += amount
     currency, mixed = await _main_currency(session, org_id)
-    cash = await money_dashboard._cash_tile(session, org_id, to_date, currency)
-    payables = await money_dashboard._payables_tile(session, org_id, to_date, currency)
+    cash = await money_dashboard.cash_tile(session, org_id, to_date, currency)
+    payables = await money_dashboard.payables_tile(session, org_id, to_date, currency)
     pnl = await financial_statements.profit_and_loss(
         session, org_id, from_date, to_date, compare="previous_period"
     )

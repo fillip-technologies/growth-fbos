@@ -42,7 +42,7 @@ def _to_dec(value, currency: str) -> Decimal:
     return round_money(Decimal(str(value or 0)), currency)
 
 
-async def _cash_tile(
+async def cash_tile(
     session: AsyncSession, org_id: uuid.UUID, as_of: date, currency: str
 ) -> CashTile:
     accounts = await chart.list_accounts(session, org_id, active_only=True)
@@ -75,9 +75,15 @@ async def _money_in_out_tile(
     first_month = keys[0]
     start_date = date(int(first_month[:4]), int(first_month[5:]), 1)
 
+    # Filter out reversed entries and their reversals, then net bank/cash lines per entry so
+    # transfers between the company's own accounts contribute nothing to money in or out.
     rows = (
         await session.execute(
-            select(JournalEntry.entry_date, JournalLine.debit, JournalLine.credit)
+            select(
+                JournalEntry.id,
+                JournalEntry.entry_date,
+                func.coalesce(func.sum(JournalLine.debit - JournalLine.credit), 0),
+            )
             .join(JournalLine, JournalLine.entry_id == JournalEntry.id)
             .join(LedgerAccount, LedgerAccount.id == JournalLine.account_id)
             .where(
@@ -85,20 +91,26 @@ async def _money_in_out_tile(
                 LedgerAccount.organization_id == org_id,
                 LedgerAccount.sub_type.in_(CASH_FLOW_SUB_TYPES),
                 LedgerAccount.account_type == "asset",
-                JournalEntry.status.in_(("posted", "reversed")),
+                JournalEntry.status == "posted",
+                JournalEntry.reversal_of_id.is_(None),
                 JournalEntry.entry_date >= start_date,
                 JournalEntry.entry_date <= as_of,
                 func.upper(JournalLine.currency) == currency.upper(),
             )
+            .group_by(JournalEntry.id, JournalEntry.entry_date)
         )
     ).all()
 
     buckets: dict[str, list[Decimal]] = {k: [ZERO, ZERO] for k in keys}
-    for entry_date, debit, credit in rows:
+    for _entry_id, entry_date, raw_net in rows:
         key = entry_date.strftime("%Y-%m")
-        if key in buckets:
-            buckets[key][0] += Decimal(str(debit or 0))
-            buckets[key][1] += Decimal(str(credit or 0))
+        if key not in buckets:
+            continue
+        net = Decimal(str(raw_net or 0))
+        if net > ZERO:
+            buckets[key][0] += net
+        elif net < ZERO:
+            buckets[key][1] += -net
 
     months = []
     for k in keys:
@@ -144,7 +156,7 @@ async def _receivables_tile(
     )
 
 
-async def _payables_tile(
+async def payables_tile(
     session: AsyncSession, org_id: uuid.UUID, as_of: date, currency: str
 ) -> PayablesTile:
     buckets = await bill_service.bill_aging(session, org_id, as_of=as_of, currency=currency)
@@ -235,12 +247,12 @@ async def build_dashboard(
     money_in_out = None
     to_review = None
     if actor.has(permissions.BANK_READ):
-        cash = await _cash_tile(session, org_id, as_of, currency)
+        cash = await cash_tile(session, org_id, as_of, currency)
         money_in_out = await _money_in_out_tile(session, org_id, as_of, currency)
         to_review = await _to_review_count(session, org_id)
 
     receivables = await _receivables_tile(session, org_id, as_of) if actor.has(permissions.INVOICE_READ) else None
-    payables = await _payables_tile(session, org_id, as_of, currency) if actor.has(permissions.BILL_READ) else None
+    payables = await payables_tile(session, org_id, as_of, currency) if actor.has(permissions.BILL_READ) else None
     profit = await _profit_tile(session, org_id, as_of, currency) if actor.has(permissions.LEDGER_READ) else None
     mrr = await _mrr_tile(session, org_id, as_of) if actor.has(permissions.SUBSCRIPTION_READ) else None
 

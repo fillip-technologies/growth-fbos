@@ -18,7 +18,7 @@ INVESTMENT_WRITE = "finance.investment.write"
 # Expense categories and the approval threshold.
 SETUP_MANAGE = "finance.setup.manage"
 
-# The business summary (CEO Command Center): expenses, other income and investments, totals only.
+# The business summary (CEO Command Center): expenses, other income, investments, cash, payables and profit.
 SUMMARY_READ = "finance.summary.read"
 
 # The ledger (Money plan phase 1): chart of accounts, journal entries, the general ledger, the trial

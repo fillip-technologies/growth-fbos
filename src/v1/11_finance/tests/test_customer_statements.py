@@ -147,3 +147,39 @@ async def test_other_orgs_customer_is_404_and_permission_enforced(admin, client_
     no_inv = client_as(permissions.EXPENSE_READ)
     assert (await no_inv.get(f"{BASE}/customers/{other_cust.id}/statement")).status_code == 403
     assert (await no_inv.get(f"{BASE}/customers/{other_cust.id}/statement.pdf")).status_code == 403
+
+
+async def test_statement_ageing_reconciles_with_advance_payment(admin, db_session):
+    cust = Customer(
+        id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="C-ADV", name="Advance Corp", status="active",
+    )
+    db_session.add(cust)
+    db_session.add(Invoice(
+        id=uuid.uuid4(), organization_id=TEST_ORG_ID, doc_type="tax_invoice", invoice_no="INV-ADV",
+        client_id=cust.id, issue_date=date(2026, 4, 5), due_date=date(2026, 4, 30),
+        supplier_gstin="27AABCU9603R1ZM", place_of_supply="27", currency="INR",
+        grand_total=6000, balance_due=6000, status="issued",
+    ))
+    db_session.add(Payment(
+        id=uuid.uuid4(), organization_id=TEST_ORG_ID, client_id=cust.id, receipt_no="RCP-ADV",
+        amount=10000, currency="INR", method="bank_transfer", status="confirmed",
+        recorded_by=TEST_USER_ID, received_at=datetime(2026, 4, 10, 12, 0, 0),
+    ))
+    await db_session.commit()
+
+    res = await admin.get(f"{BASE}/customers/{cust.id}/statement?from=2026-04-01&to=2026-04-30&currency=INR")
+    assert res.status_code == 200, res.text
+    stmt = res.json()
+    assert stmt["aging_total"] == "6000.00"
+    assert stmt["unapplied_credits"] == "10000.00"
+    assert stmt["closing_balance"] == "-4000.00"
+    assert Decimal(stmt["aging_total"]) - Decimal(stmt["unapplied_credits"]) == Decimal(stmt["closing_balance"])
+
+    # PDF also renders cleanly with the reconciliation rows.
+    from services import customer_statements, pdf_render
+    parsed = await customer_statements.build_statement(
+        db_session, TEST_ORG_ID, cust.id, date(2026, 4, 1), date(2026, 4, 30), "INR"
+    )
+    html = pdf_render.statement_html(None, pdf_render.customer(cust), parsed)
+    assert "Unapplied credits" in html
+    assert "Open invoices (ageing total)" in html
