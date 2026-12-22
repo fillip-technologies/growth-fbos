@@ -27,6 +27,8 @@ def _audit(org_id, actor, event_type: str, channel_type: str, action: str, old, 
         changes=[
             ("subject", old.subject if old else None, new.subject if new else None),
             ("body", old.body if old else None, new.body if new else None),
+            ("provider_template_id", old.provider_template_id if old else None, new.provider_template_id if new else None),
+            ("values", old.values if old else None, new.values if new else None),
         ],
     )
 

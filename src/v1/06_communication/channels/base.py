@@ -28,6 +28,10 @@ class Rendered:
     subject: str
     text: str
     html: Optional[str] = None
+    # A template registered with the provider (an Indian DLT template, an MSG91 flow, a WhatsApp template)
+    # and the values that fill its variables, in order. Empty when the message is free text.
+    provider_template_id: Optional[str] = None
+    template_values: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
