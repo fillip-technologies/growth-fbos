@@ -1,4 +1,4 @@
-"""Razorpay Payment Links for open invoices (Money plan phase 7, step 7.4)."""
+"""Razorpay Payment Links for open invoices (Money plan phase 7, steps 7.4 & 7.4R)."""
 from decimal import Decimal
 import json
 import uuid
@@ -7,15 +7,17 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from config import settings
 from dependencies import get_razorpay_client
 from main import app
 from models.invoice import Invoice
+from models.outbox import Outbox
 from models.payment_link import PaymentLink
-from services import crypto
+from services import crypto, outbox_worker, payment_links
 from services.razorpay_client import RazorpayClient
-from tests.conftest import BASE, OTHER_ORG_ID, FakeCrm
+from tests.conftest import BASE, OTHER_ORG_ID, TEST_ORG_ID, FakeCrm
 from tests.test_finance_flow import customer, draft, issue, key, pay
 
 pytestmark = pytest.mark.asyncio
@@ -59,7 +61,7 @@ def fake_rzp():
     http = httpx.AsyncClient(base_url="https://api.razorpay.com", transport=httpx.MockTransport(handler))
     client = RazorpayClient(http)
     app.dependency_overrides[get_razorpay_client] = lambda: client
-    yield calls, state
+    yield calls, state, client
     app.dependency_overrides.pop(get_razorpay_client, None)
 
 
@@ -71,26 +73,34 @@ async def _enable_rzp(client: httpx.AsyncClient):
     assert res.status_code == 200, res.text
 
 
+async def _cancel_outbox_rows(db_session):
+    return list(
+        (
+            await db_session.execute(
+                select(Outbox)
+                .where(Outbox.event_type == outbox_worker.RAZORPAY_PAYMENT_LINK_CANCEL)
+                .order_by(Outbox.created_at.asc())
+            )
+        ).scalars().all()
+    )
+
+
 async def test_payment_link_lifecycle_reuse_tds_and_cross_org(async_client, db_session, crm: FakeCrm, enc_key, fake_rzp):
-    calls, _ = fake_rzp
+    calls, _, _ = fake_rzp
     cust_id = customer(crm, name="Link Co")
     d = await draft(async_client, cust_id)
 
-    # Draft invoice cannot have a payment link.
     refused_draft = await async_client.post(f"{BASE}/invoices/{d['id']}/payment-link")
     assert refused_draft.status_code == 409
     assert refused_draft.json()["detail"]["code"] == "PAYMENT_LINK_NOT_ALLOWED"
 
-    # Issued invoice without Razorpay configured -> 409 GATEWAY_NOT_CONFIGURED.
     issued = await issue(async_client, d)
     unconfigured = await async_client.post(f"{BASE}/invoices/{issued['id']}/payment-link")
     assert unconfigured.status_code == 409
     assert unconfigured.json()["detail"]["code"] == "GATEWAY_NOT_CONFIGURED"
 
-    # GET before creation returns null.
     assert (await async_client.get(f"{BASE}/invoices/{issued['id']}/payment-link")).json() is None
 
-    # Enable Razorpay and set ₹100.00 expected TDS on ₹1,180.00 invoice -> link for ₹1,080.00 (108000 paise).
     await _enable_rzp(async_client)
     inv_row = await db_session.get(Invoice, uuid.UUID(issued["id"]))
     inv_row.expected_withholding = Decimal("100.00")
@@ -113,92 +123,152 @@ async def test_payment_link_lifecycle_reuse_tds_and_cross_org(async_client, db_s
     assert body["notify"] == {"sms": False, "email": False}
     assert body["notes"]["invoice_id"] == issued["id"]
 
-    # Calling POST again while balance is unchanged reuses the same active link.
+    # P7R.9: second call reuses the first active link (no second create call).
     reused = await async_client.post(f"{BASE}/invoices/{issued['id']}/payment-link")
     assert reused.status_code == 200
     assert reused.json()["provider_link_id"] == "plink_1"
     assert len(calls) == 1
 
-    # GET returns the active link.
     got = await async_client.get(f"{BASE}/invoices/{issued['id']}/payment-link")
     assert got.status_code == 200 and got.json()["id"] == link["id"]
 
-    # Other org gets 404 on GET/POST/DELETE.
     other_headers = {"X-Organization-Id": str(OTHER_ORG_ID)}
     assert (await async_client.get(f"{BASE}/invoices/{issued['id']}/payment-link", headers=other_headers)).status_code == 404
     assert (await async_client.post(f"{BASE}/invoices/{issued['id']}/payment-link", headers=other_headers)).status_code == 404
     assert (await async_client.delete(f"{BASE}/invoices/{issued['id']}/payment-link", headers=other_headers)).status_code == 404
 
 
-async def test_manual_cancel_and_gateway_failure_keeps_link_active(async_client, crm: FakeCrm, enc_key, fake_rzp):
-    _, state = fake_rzp
+async def test_manual_cancel_failure_keeps_active_and_400_marks_not_cancellable(async_client, crm: FakeCrm, enc_key, fake_rzp):
+    _, state, _ = fake_rzp
     await _enable_rzp(async_client)
-    issued = await issue(async_client, await draft(async_client, customer(crm, name="Cancel Co")))
-    await async_client.post(f"{BASE}/invoices/{issued['id']}/payment-link")
+    inv1 = await issue(async_client, await draft(async_client, customer(crm, name="Cancel Co")))
+    await async_client.post(f"{BASE}/invoices/{inv1['id']}/payment-link")
 
     # Gateway failure on manual cancel -> 502 and link stays active.
     state["fail_cancel"] = httpx.ReadTimeout("timeout")
-    failed = await async_client.delete(f"{BASE}/invoices/{issued['id']}/payment-link")
+    failed = await async_client.delete(f"{BASE}/invoices/{inv1['id']}/payment-link")
     assert failed.status_code == 502
-    assert (await async_client.get(f"{BASE}/invoices/{issued['id']}/payment-link")).json()["status"] == "active"
+    assert (await async_client.get(f"{BASE}/invoices/{inv1['id']}/payment-link")).json()["status"] == "active"
 
-    # Successful manual cancel -> cancelled.
+    # Successful manual cancel -> cancelled with manual_cancel reason.
     state["fail_cancel"] = None
-    cancelled = await async_client.delete(f"{BASE}/invoices/{issued['id']}/payment-link")
+    cancelled = await async_client.delete(f"{BASE}/invoices/{inv1['id']}/payment-link")
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "cancelled"
     assert cancelled.json()["cancel_reason"] == "manual_cancel"
-    assert (await async_client.get(f"{BASE}/invoices/{issued['id']}/payment-link")).json() is None
+    assert (await async_client.get(f"{BASE}/invoices/{inv1['id']}/payment-link")).json() is None
+    assert (await async_client.delete(f"{BASE}/invoices/{inv1['id']}/payment-link")).status_code == 404
 
-    # Cancelling again when none active -> 404.
-    assert (await async_client.delete(f"{BASE}/invoices/{issued['id']}/payment-link")).status_code == 404
+    # P7R.10: Razorpay refuses cancel (400) -> marked "not cancellable at gateway".
+    inv2 = await issue(async_client, await draft(async_client, customer(crm, name="Already Paid Co")))
+    await async_client.post(f"{BASE}/invoices/{inv2['id']}/payment-link")
+    state["cancel_status"] = 400
+    refused = await async_client.delete(f"{BASE}/invoices/{inv2['id']}/payment-link")
+    assert refused.status_code == 200
+    assert refused.json()["cancel_reason"] == payment_links.NOT_CANCELLABLE_REASON
 
 
-async def test_auto_cancel_on_partial_payment_full_payment_credit_note_and_write_off(
-    async_client, db_session, crm: FakeCrm, enc_key, fake_rzp
+async def test_auto_cancel_queues_outbox_never_calls_razorpay_in_transaction_and_retries(
+    async_client, test_engine, db_session, crm: FakeCrm, enc_key, fake_rzp
 ):
-    calls, state = fake_rzp
+    """P7R.8 & P7R.10: accounting saves queue outbox cancels without calling Razorpay; relay handles
+    retries on transient errors and marks 400 refused cancels as 'not cancellable at gateway'."""
+    calls, state, rzp_client = fake_rzp
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
     await _enable_rzp(async_client)
-    cust_id = customer(crm, name="AutoCancel Co")
+    cust_id = customer(crm, name="Outbox Co")
 
-    # 1. Partial payment cancels link; remake creates new link for remaining balance.
+    # 1. Partial payment cancels locally and queues outbox — zero cancel calls yet!
     inv1 = await issue(async_client, await draft(async_client, cust_id))
     assert (await async_client.post(f"{BASE}/invoices/{inv1['id']}/payment-link")).json()["amount"] == "1180.00"
+    calls.clear()
     await pay(async_client, cust_id, 400.0, inv1["id"])
     assert (await async_client.get(f"{BASE}/invoices/{inv1['id']}/payment-link")).json() is None
-    assert any(path == "/v1/payment_links/plink_1/cancel" for _, path, _ in calls)
-    remade = (await async_client.post(f"{BASE}/invoices/{inv1['id']}/payment-link")).json()
-    assert remade["provider_link_id"] == "plink_2"
-    assert remade["amount"] == "780.00"
+    assert calls == []
+    outbox_rows = await _cancel_outbox_rows(db_session)
+    assert len(outbox_rows) == 1
+    assert outbox_rows[0].payload["provider_link_id"] == "plink_1"
+    assert outbox_rows[0].published_at is None
 
-    # 2. Full payment cancels link even if Razorpay is unreachable.
+    # Relay retries when Razorpay is down (deferred), then succeeds on retry.
     state["fail_cancel"] = httpx.ConnectError("down")
-    await pay(async_client, cust_id, 780.0, inv1["id"])
-    state["fail_cancel"] = None
-    assert (await async_client.get(f"{BASE}/invoices/{inv1['id']}/payment-link")).json() is None
-    plink2 = (await db_session.execute(select(PaymentLink).where(PaymentLink.provider_link_id == "plink_2"))).scalars().first()
-    assert plink2.status == "cancelled" and plink2.cancel_reason == "paid"
+    counts1 = await outbox_worker.relay_pending(factory, {}, "", razorpay_client=rzp_client)
+    assert counts1 == {"sent": 0, "deferred": 1, "parked": 0}
+    await db_session.refresh(outbox_rows[0])
+    assert outbox_rows[0].published_at is None and outbox_rows[0].attempts == 1
 
-    # 3. Credit note auto-cancels active link.
+    state["fail_cancel"] = None
+    counts2 = await outbox_worker.relay_pending(
+        factory, {}, "", now=outbox_rows[0].next_attempt_at, razorpay_client=rzp_client
+    )
+    assert counts2 == {"sent": 1, "deferred": 0, "parked": 0}
+    assert any(path == "/v1/payment_links/plink_1/cancel" for _, path, _ in calls)
+
+    # 2. Credit note with Razorpay down commits immediately and leaves one outbox row.
     inv2 = await issue(async_client, await draft(async_client, cust_id))
     await async_client.post(f"{BASE}/invoices/{inv2['id']}/payment-link")
+    calls.clear()
+    state["fail_cancel"] = httpx.ConnectError("down")
     cn = await async_client.post(
         f"{BASE}/invoices/{inv2['id']}/credit-notes",
         json={"reason": "cancellation", "note": "cancel"},
         headers=key(),
     )
     assert cn.status_code == 201, cn.text
+    assert calls == []
     assert (await async_client.get(f"{BASE}/invoices/{inv2['id']}/payment-link")).json() is None
-    assert any(path == "/v1/payment_links/plink_3/cancel" for _, path, _ in calls)
+    db_session.expire_all()
+    pending = [r for r in await _cancel_outbox_rows(db_session) if r.published_at is None]
+    assert len(pending) == 1 and pending[0].payload["provider_link_id"] == "plink_2"
 
-    # 4. Write-off auto-cancels active link.
+    # P7R.10: relay gets 400 from Razorpay -> marks outbox sent (final) and link reason updated.
+    state["fail_cancel"] = None
+    state["cancel_status"] = 400
+    counts3 = await outbox_worker.relay_pending(factory, {}, "", razorpay_client=rzp_client)
+    assert counts3 == {"sent": 1, "deferred": 0, "parked": 0}
+    state["cancel_status"] = 200
+    db_session.expire_all()
+    plink2 = (await db_session.execute(select(PaymentLink).where(PaymentLink.provider_link_id == "plink_2"))).scalars().first()
+    assert plink2.status == "cancelled"
+    assert plink2.cancel_reason == payment_links.NOT_CANCELLABLE_REASON
+
+    # 3. Write-off also queues outbox without calling Razorpay inline.
     inv3 = await issue(async_client, await draft(async_client, cust_id))
     await async_client.post(f"{BASE}/invoices/{inv3['id']}/payment-link")
+    calls.clear()
     wo = await async_client.post(
         f"{BASE}/invoices/{inv3['id']}/write-offs",
         headers={**key(), "If-Match": f'"{inv3["version"]}"'},
         json={"amount": {"amount": 100.0, "currency": "INR"}, "reason": "Small rounding difference"},
     )
     assert wo.status_code == 201, wo.text
-    assert (await async_client.get(f"{BASE}/invoices/{inv3['id']}/payment-link")).json() is None
-    assert any(path == "/v1/payment_links/plink_4/cancel" for _, path, _ in calls)
+    assert calls == []
+    db_session.expire_all()
+    pending_after_wo = [r for r in await _cancel_outbox_rows(db_session) if r.published_at is None]
+    assert len(pending_after_wo) == 1 and pending_after_wo[0].payload["provider_link_id"] == "plink_3"
+
+
+async def test_rolled_back_cancel_leaves_link_active_and_no_outbox_or_remote_call(
+    async_client, test_engine, crm: FakeCrm, enc_key, fake_rzp
+):
+    """P7R.8: rolling back a transaction undoes both link cancel and outbox row; Razorpay never called."""
+    calls, _, _ = fake_rzp
+    await _enable_rzp(async_client)
+    inv = await issue(async_client, await draft(async_client, customer(crm, name="Rollback Co")))
+    created = (await async_client.post(f"{BASE}/invoices/{inv['id']}/payment-link")).json()
+    calls.clear()
+
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as tx:
+        count = await payment_links.cancel_for_balance_change(tx, TEST_ORG_ID, uuid.UUID(inv["id"]), reason="test_rb")
+        assert count == 1
+        await tx.rollback()
+
+    assert calls == []
+    async with factory() as check:
+        row = await check.get(PaymentLink, uuid.UUID(created["id"]))
+        assert row.status == "active" and row.cancelled_at is None
+        outbox_rows = (
+            await check.execute(select(Outbox).where(Outbox.event_type == outbox_worker.RAZORPAY_PAYMENT_LINK_CANCEL))
+        ).scalars().all()
+        assert outbox_rows == []

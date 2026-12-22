@@ -737,7 +737,6 @@ class InvoiceService:
         org_id: uuid.UUID,
         user_id: uuid.UUID,
         payload: CreditNoteCreate,
-        razorpay_client=None,
     ) -> InvoiceResponse:
         original = await _invoice_in_org(session, org_id, invoice_id)
         if original.doc_type != "tax_invoice" or original.status not in CREDITABLE_STATUSES:
@@ -770,7 +769,6 @@ class InvoiceService:
             session,
             org_id,
             original.id,
-            razorpay_client,
             reason="invoice_settled" if to_decimal(original.balance_due) <= ZERO else "credit_note",
         )
         await sales_postings.sync_invoice(session, note, created_by=user_id)
@@ -805,7 +803,6 @@ class InvoiceService:
         user_id: uuid.UUID,
         payload: WriteOffCreate,
         if_match: Optional[str],
-        razorpay_client=None,
     ) -> InvoiceResponse:
         invoice = await _invoice_in_org(session, org_id, invoice_id)
         _check_version(if_match, invoice.version)
@@ -829,7 +826,6 @@ class InvoiceService:
             session,
             org_id,
             invoice.id,
-            razorpay_client,
             reason="invoice_settled" if to_decimal(invoice.balance_due) <= ZERO else "write_off",
         )
         await sales_postings.sync_write_off(session, invoice, write_off, created_by=user_id)

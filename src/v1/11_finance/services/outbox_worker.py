@@ -26,6 +26,7 @@ logger = logging.getLogger("finance.outbox")
 VENDOR_ASSETS_UPSERT = "assets.vendor.upsert.v1"
 VENDOR_REVENUE_UPSERT = "revenue.service_provider.upsert.v1"
 DELIVERY_LINKED_TASK_UPSERT = "delivery.linked_task.upsert.v1"
+RAZORPAY_PAYMENT_LINK_CANCEL = "razorpay.payment_link.cancel.v1"
 
 ASSETS_VENDORS_PATH = "/api/assets/v1/internal/vendors"
 REVENUE_PROVIDERS_PATH = "/api/revenue/v1/internal/service-providers"
@@ -103,12 +104,58 @@ async def _deliver_row(
     return DeliveryOutcome("parked", err)
 
 
+async def _deliver_payment_link_cancel(
+    session_factory: async_sessionmaker[AsyncSession],
+    razorpay_client,
+    row: Outbox,
+) -> DeliveryOutcome:
+    """Cancel a superseded/settled Razorpay payment link outside the accounting transaction."""
+    from exceptions import EncryptionUnavailableError, GatewayRequestError
+    from models.payment_link import PaymentLink
+    from services import crypto, gateway_settings
+
+    if razorpay_client is None:
+        return DeliveryOutcome("deferred", "Razorpay client not configured")
+
+    payload = row.payload or {}
+    provider_link_id = payload.get("provider_link_id")
+    if not provider_link_id:
+        return DeliveryOutcome("parked", "Missing provider_link_id in outbox payload")
+
+    async with session_factory() as session:
+        conn = await gateway_settings.get_by_org(session, row.organization_id)
+        if conn is None or not conn.key_id or not conn.key_secret_encrypted:
+            return DeliveryOutcome("parked", "Razorpay credentials not configured")
+        try:
+            key_id = conn.key_id
+            key_secret = crypto.decrypt(conn.key_secret_encrypted)
+        except EncryptionUnavailableError:
+            return DeliveryOutcome("deferred", "FIELD_ENCRYPTION_KEY unavailable")
+
+    try:
+        cancelled = await razorpay_client.cancel_payment_link(key_id, key_secret, str(provider_link_id))
+    except GatewayRequestError as exc:
+        return DeliveryOutcome("deferred", str(exc.detail)[:500])
+
+    if not cancelled:
+        # P7R.10: Razorpay refused the cancel (400) — the customer may have already paid.
+        link_id_raw = payload.get("payment_link_id")
+        if link_id_raw:
+            async with session_factory() as session:
+                link = await session.get(PaymentLink, uuid.UUID(str(link_id_raw)))
+                if link is not None and link.organization_id == row.organization_id:
+                    link.cancel_reason = "not cancellable at gateway"
+                    await session.commit()
+    return DeliveryOutcome("sent")
+
+
 async def relay_pending(
     session_factory: async_sessionmaker[AsyncSession],
     targets: dict[str, Optional[httpx.AsyncClient]],
     internal_token: str,
     *,
     now: Optional[datetime] = None,
+    razorpay_client=None,
 ) -> dict[str, int]:
     now = now or datetime.now(timezone.utc)
     async with session_factory() as session:
@@ -147,7 +194,10 @@ async def relay_pending(
         queue = pending_by_key.get(key) or []
         if key in blocked_keys or not queue or queue[0] != row.id:
             continue
-        outcome = await _deliver_row(targets, internal_token, row)
+        if row.event_type == RAZORPAY_PAYMENT_LINK_CANCEL:
+            outcome = await _deliver_payment_link_cancel(session_factory, razorpay_client, row)
+        else:
+            outcome = await _deliver_row(targets, internal_token, row)
         attempts = row.attempts + 1
         async with session_factory() as session:
             if outcome.status == "sent":
@@ -180,10 +230,11 @@ async def run_forever(
     targets: dict[str, Optional[httpx.AsyncClient]],
     internal_token: str,
     interval_seconds: float = 5.0,
+    razorpay_client=None,
 ) -> None:
     while True:
         try:
-            await relay_pending(AsyncSessionLocal, targets, internal_token)
+            await relay_pending(AsyncSessionLocal, targets, internal_token, razorpay_client=razorpay_client)
         except (SQLAlchemyError, httpx.HTTPError) as exc:
             logger.warning("Finance outbox relay sweep error: %s", exc)
         await asyncio.sleep(max(1.0, interval_seconds))
@@ -193,8 +244,9 @@ def start_outbox_loop(
     targets: dict[str, Optional[httpx.AsyncClient]],
     internal_token: str,
     interval_seconds: float,
+    razorpay_client=None,
 ) -> asyncio.Task:
-    task = asyncio.create_task(run_forever(targets, internal_token, interval_seconds))
+    task = asyncio.create_task(run_forever(targets, internal_token, interval_seconds, razorpay_client=razorpay_client))
 
     def _log_crash(done: asyncio.Task) -> None:
         if not done.cancelled() and done.exception():

@@ -1,10 +1,10 @@
 import uuid
 from datetime import date
-from typing import Annotated, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, get_razorpay_client, require_idempotency_key, require_permission
+from dependencies import DatabaseSession, OrgId, UserId, require_idempotency_key, require_permission
 import permissions
 from schemas.common import PageResponse
 from schemas.payment import (
@@ -13,13 +13,11 @@ from schemas.payment import (
     PaymentResponse,
 )
 from services.payment_service import PaymentService
-from services.razorpay_client import RazorpayClient
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
 CAN_READ = Depends(require_permission(permissions.PAYMENT_READ))
 CAN_WRITE = Depends(require_permission(permissions.PAYMENT_WRITE))
-RzpClient = Annotated[Optional[RazorpayClient], Depends(get_razorpay_client)]
 
 
 @router.get(
@@ -65,7 +63,6 @@ async def record_payment(
     org_id: OrgId,
     user_id: UserId,
     response: Response,
-    rzp_client: RzpClient,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> PaymentResponse:
     """Record a received payment and optionally allocate funds immediately."""
@@ -76,7 +73,6 @@ async def record_payment(
         org_id=org_id,
         user_id=user_id,
         payload=payload,
-        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{payment.version}"'
@@ -94,7 +90,6 @@ async def allocate_payment(
     session: DatabaseSession,
     org_id: OrgId,
     response: Response,
-    rzp_client: RzpClient,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> PaymentResponse:
@@ -107,7 +102,6 @@ async def allocate_payment(
         org_id=org_id,
         payload=payload,
         if_match=if_match,
-        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{payment.version}"'

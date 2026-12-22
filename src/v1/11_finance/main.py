@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 },
                 settings.internal_service_token,
                 settings.outbox_interval_seconds,
+                razorpay_client=app.state.razorpay_client,
             )
         recurring_task = None
         if settings.recurring_interval_seconds:

@@ -173,7 +173,6 @@ async def issue_credit_note(
     org_id: OrgId,
     user_id: UserId,
     response: Response,
-    rzp_client: RzpClient,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
     """Issue a credit note against an issued invoice with gapless numbering."""
@@ -185,7 +184,6 @@ async def issue_credit_note(
         org_id=org_id,
         user_id=user_id,
         payload=payload,
-        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{credit_note.version}"'
@@ -229,7 +227,6 @@ async def write_off_balance(
     org_id: OrgId,
     user_id: UserId,
     response: Response,
-    rzp_client: RzpClient,
     if_match: Optional[str] = Header(None, alias="If-Match"),
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
 ) -> InvoiceResponse:
@@ -243,7 +240,6 @@ async def write_off_balance(
         user_id=user_id,
         payload=payload,
         if_match=if_match,
-        razorpay_client=rzp_client,
     )
     await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'

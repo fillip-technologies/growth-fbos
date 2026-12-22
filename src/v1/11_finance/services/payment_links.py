@@ -1,7 +1,6 @@
 """Razorpay Payment Links for open invoices (Money plan phase 7, step 7.4)."""
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-import logging
 import secrets
 from typing import Optional
 import uuid
@@ -10,9 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
-    EncryptionUnavailableError,
     GatewayNotConfiguredError,
-    GatewayRequestError,
     InvoiceNotFoundError,
     PaymentLinkNotAllowedError,
     PaymentLinkNotFoundError,
@@ -23,12 +20,11 @@ from finance.receivables import settlement
 from models.invoice import Invoice
 from models.payment_link import PaymentLink
 from schemas.payment_link import PaymentLinkResponse
-from services import collection_service, crypto, customers, gateway_settings
+from services import collection_service, crypto, customers, gateway_settings, outbox_worker
 from services.razorpay_client import RazorpayClient
 
-logger = logging.getLogger(__name__)
-
 PAYABLE_DOC_TYPES = ("tax_invoice", "debit_note")
+NOT_CANCELLABLE_REASON = "not cancellable at gateway"
 
 
 def _utcnow() -> datetime:
@@ -41,9 +37,18 @@ def to_minor_units(amount: Decimal, currency: str) -> int:
     return int((rounded / quantum).to_integral_value(rounding=ROUND_HALF_UP))
 
 
-async def _load_invoice(session: AsyncSession, org_id: uuid.UUID, invoice_id: uuid.UUID) -> Invoice:
-    invoice = await session.get(Invoice, invoice_id)
-    if invoice is None or invoice.organization_id != org_id:
+async def _load_invoice(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> Invoice:
+    query = select(Invoice).where(Invoice.id == invoice_id, Invoice.organization_id == org_id)
+    if for_update:
+        query = query.with_for_update()
+    invoice = (await session.execute(query)).scalars().first()
+    if invoice is None:
         raise InvoiceNotFoundError(str(invoice_id))
     return invoice
 
@@ -71,6 +76,32 @@ async def _credentials(session: AsyncSession, org_id: uuid.UUID) -> tuple[str, s
     return conn.key_id, crypto.decrypt(conn.key_secret_encrypted)
 
 
+def _mark_cancelled_and_queue(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    row: PaymentLink,
+    now: datetime,
+    reason: str,
+) -> None:
+    """Cancel locally inside the caller's transaction and relay remote cancellation via the outbox."""
+    row.status = "cancelled"
+    row.cancelled_at = now
+    row.cancel_reason = reason[:200]
+    outbox_worker.queue_event(
+        session,
+        org_id,
+        event_type=outbox_worker.RAZORPAY_PAYMENT_LINK_CANCEL,
+        aggregate_type="payment_link",
+        aggregate_id=row.id,
+        payload={
+            "payment_link_id": str(row.id),
+            "invoice_id": str(row.invoice_id),
+            "provider_link_id": row.provider_link_id,
+            "reason": reason[:200],
+        },
+    )
+
+
 async def get_active_link(
     session: AsyncSession, org_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> Optional[PaymentLinkResponse]:
@@ -88,8 +119,9 @@ async def create_or_replace_link(
     client: RazorpayClient,
 ) -> PaymentLinkResponse:
     """Create a Razorpay Payment Link for an open invoice's payable amount (net of expected TDS when
-    configured). Reuses an active link whose amount matches; cancels and remakes it if the balance changed."""
-    invoice = await _load_invoice(session, org_id, invoice_id)
+    configured). Locks the invoice row first so concurrent clicks cannot create two live links.
+    Reuses an active link whose amount matches; queues outbox cancellation for stale links."""
+    invoice = await _load_invoice(session, org_id, invoice_id, for_update=True)
     if invoice.doc_type not in PAYABLE_DOC_TYPES or invoice.status not in settlement.OPEN_STATUSES:
         raise PaymentLinkNotAllowedError("Payment links can only be created for open issued invoices or debit notes.")
 
@@ -111,10 +143,7 @@ async def create_or_replace_link(
 
     now = _utcnow()
     for stale in active_rows:
-        await client.cancel_payment_link(key_id, key_secret, stale.provider_link_id)
-        stale.status = "cancelled"
-        stale.cancelled_at = now
-        stale.cancel_reason = "balance_changed"
+        _mark_cancelled_and_queue(session, org_id, stale, now, "balance_changed")
 
     customer = await customers.get(session, org_id, invoice.client_id)
     ref_id = f"{invoice.id.hex[:24]}-{secrets.token_hex(4)}"
@@ -159,8 +188,9 @@ async def cancel_active_link(
     *,
     reason: str = "manual_cancel",
 ) -> PaymentLinkResponse:
-    """Explicitly cancel the active payment link on Razorpay and mark it cancelled locally."""
-    await _load_invoice(session, org_id, invoice_id)
+    """Explicitly cancel the active payment link on Razorpay and mark it cancelled locally.
+    If Razorpay refuses the cancel (400), record NOT_CANCELLABLE_REASON so step 7.5 can tell."""
+    await _load_invoice(session, org_id, invoice_id, for_update=True)
     active_rows = await _active_link_rows(session, org_id, invoice_id)
     if not active_rows:
         raise PaymentLinkNotFoundError()
@@ -168,10 +198,10 @@ async def cancel_active_link(
     key_id, key_secret = await _credentials(session, org_id)
     now = _utcnow()
     for row in active_rows:
-        await client.cancel_payment_link(key_id, key_secret, row.provider_link_id)
+        cancelled_remotely = await client.cancel_payment_link(key_id, key_secret, row.provider_link_id)
         row.status = "cancelled"
         row.cancelled_at = now
-        row.cancel_reason = reason[:200]
+        row.cancel_reason = (reason if cancelled_remotely else NOT_CANCELLABLE_REASON)[:200]
     await session.flush()
     return PaymentLinkResponse.model_validate(active_rows[0])
 
@@ -180,36 +210,17 @@ async def cancel_for_balance_change(
     session: AsyncSession,
     org_id: uuid.UUID,
     invoice_id: uuid.UUID,
-    client: Optional[RazorpayClient],
     *,
     reason: str,
 ) -> int:
-    """Best-effort auto-cancel when a credit note, write-off, or payment changes an invoice's balance.
-    Never blocks or rolls back the accounting document if Razorpay is unreachable or disabled."""
+    """Mark active links cancelled inside the caller's transaction and queue remote cancellation
+    via the outbox (P7R.8). Never calls Razorpay while holding invoice locks."""
     active_rows = await _active_link_rows(session, org_id, invoice_id)
     if not active_rows:
         return 0
 
-    key_id: Optional[str] = None
-    key_secret: Optional[str] = None
-    if client is not None:
-        conn = await gateway_settings.get_by_org(session, org_id)
-        if conn is not None and conn.key_id and conn.key_secret_encrypted:
-            try:
-                key_id = conn.key_id
-                key_secret = crypto.decrypt(conn.key_secret_encrypted)
-            except EncryptionUnavailableError:
-                logger.warning("Skipping remote payment link cancel for invoice %s: encryption unavailable", invoice_id)
-
     now = _utcnow()
     for row in active_rows:
-        if client is not None and key_id and key_secret:
-            try:
-                await client.cancel_payment_link(key_id, key_secret, row.provider_link_id)
-            except GatewayRequestError as exc:
-                logger.warning("Remote cancel failed for payment link %s: %s", row.provider_link_id, exc.detail)
-        row.status = "cancelled"
-        row.cancelled_at = now
-        row.cancel_reason = reason[:200]
+        _mark_cancelled_and_queue(session, org_id, row, now, reason)
     await session.flush()
     return len(active_rows)
