@@ -2,7 +2,7 @@
 In-app notifications through the communication service.
 
 Fire-and-forget: sent after the business change is committed, in the background with a short
-timeout; a failure is only logged. Does nothing until started (NOTIFICATIONS_ENABLED), and in tests.
+timeout; a failure is only logged. Does nothing until started (on unless NOTIFICATIONS_ENABLED=false), and in tests.
 """
 
 import asyncio

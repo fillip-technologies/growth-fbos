@@ -1,6 +1,7 @@
 """Connecting, changing and testing an organization's channels (WhatsApp, SMS, webhook, ...)."""
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import services.crypto as crypto
 import services.mail_service as mail_service
+import services.notification_defaults as notification_defaults
 import services.webhook_service as webhook_service
 from channels import registry
 from channels.base import ChannelConfig, ChannelSender, OutboundDelivery, Rendered
@@ -181,7 +183,9 @@ async def send_test(session: AsyncSession, org_id: uuid.UUID, channel_id: uuid.U
     """Sends one test message through the channel as set up, so an admin sees it works before relying on it."""
     row = await get_channel(session, org_id, channel_id)
     cls = registry.sender_class(row.channel_type)
-    config: ChannelConfig = _config_from_row(row)
+    config: ChannelConfig = replace(
+        _config_from_row(row), phone_country_code=await notification_defaults.phone_country_code(session, org_id)
+    )
     await session.rollback()  # the read is done: no transaction stays open across the network call
     sender = cls(config)
     address = data.address or (config.sender_identity if cls.channel_type == "webhook" else "")
