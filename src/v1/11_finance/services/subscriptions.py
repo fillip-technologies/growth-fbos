@@ -31,6 +31,7 @@ from finance.recurring import (
     is_recurring_period,
     monthly_value,
     period_bounds,
+    period_containing,
     period_length_months,
 )
 from models.customer import Customer
@@ -422,7 +423,11 @@ async def create_subscription(
 
     next_bill = payload.next_bill_date
     if payload.billing == "invoice" and next_bill is None and payload.start_date is not None:
-        p_start, p_end = period_bounds(payload.start_date, payload.period, anchor_day=payload.start_date.day)
+        today = date.today()
+        if payload.start_date < today:
+            p_start, p_end = period_containing(payload.start_date, today, payload.period)
+        else:
+            p_start, p_end = period_bounds(payload.start_date, payload.period, anchor_day=payload.start_date.day)
         next_bill = bill_date_for_period(p_start, p_end, payload.bill_timing)
 
     sub = Subscription(
@@ -544,6 +549,21 @@ async def resume_subscription(
     if sub.status != "paused":
         raise SubscriptionStateError("INVALID_STATE", f"Only paused subscriptions can be resumed (current: '{sub.status}').")
     sub.status = "active"
+    if (
+        sub.billing == "invoice"
+        and is_recurring_period(sub.period)
+        and sub.next_bill_date is not None
+    ):
+        today = date.today()
+        if sub.next_bill_date < today:
+            anchor = sub.start_date or sub.next_bill_date
+            cur_start, cur_end = period_containing(anchor, today, sub.period)
+            if sub.end_date is not None and cur_start > sub.end_date:
+                sub.next_bill_date = None
+                sub.status = "expired"
+            else:
+                sub.billed_through = cur_start - timedelta(days=1)
+                sub.next_bill_date = bill_date_for_period(cur_start, cur_end, sub.bill_timing)
     sub.version += 1
     await session.commit()
     await session.refresh(sub)
@@ -619,6 +639,21 @@ async def renew_subscription(
 
     if sub.status == "expired":
         sub.status = "active"
+    if (
+        sub.billing == "invoice"
+        and is_recurring_period(sub.period)
+        and sub.next_bill_date is not None
+    ):
+        today = date.today()
+        if sub.next_bill_date < today:
+            anchor = sub.start_date or sub.next_bill_date
+            cur_start, cur_end = period_containing(anchor, today, sub.period)
+            if sub.end_date is not None and cur_start > sub.end_date:
+                sub.next_bill_date = None
+                sub.status = "expired"
+            else:
+                sub.billed_through = cur_start - timedelta(days=1)
+                sub.next_bill_date = bill_date_for_period(cur_start, cur_end, sub.bill_timing)
     sub.version += 1
     await session.commit()
     await session.refresh(sub)

@@ -190,3 +190,50 @@ async def test_issue_mode_setting_issues_invoice(test_engine, crm):
         inv = (await session.execute(select(Invoice))).scalar_one()
         assert inv.status == "issued"
         assert inv.invoice_no is not None
+
+
+async def test_never_billed_subscription_starts_from_next_bill_date_not_start_date(test_engine, crm):
+    """P5R.1 repro: hosting started 2024-01-15 with billing enabled for 2027-01-15 bills Jan 2027, not Jan 2024."""
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    cid = await _setup_org(factory)
+    sid = await _make_sub(
+        factory, cid, source="client_service", name="Copied hosting",
+        start_date=date(2024, 1, 15), next_bill_date=date(2027, 1, 15), billed_through=None,
+    )
+
+    counts = await run_subscription_billing(factory, date(2027, 1, 15))
+    assert counts["invoiced"] == 1
+    async with factory() as session:
+        inv = (await session.execute(select(Invoice))).scalar_one()
+        assert inv.service_period_start == date(2027, 1, 15)
+        assert inv.service_period_end == date(2027, 2, 14)
+        sub = await session.get(Subscription, sid)
+        assert sub.billed_through == date(2027, 2, 14)
+        assert sub.next_bill_date == date(2027, 2, 15)
+
+
+async def test_non_claim_integrity_error_is_marked_failed_not_skipped(test_engine, crm, monkeypatch, caplog):
+    """P5R.4: IntegrityError outside the period-claim insert must log and mark the period failed."""
+    from sqlalchemy.exc import IntegrityError
+    from services import recurring_runner
+
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    cid = await _setup_org(factory)
+    sid = await _make_sub(factory, cid)
+
+    async def boom(*args, **kwargs):
+        raise IntegrityError("INSERT INTO invoices ...", {}, Exception("UNIQUE constraint failed: invoices.invoice_no"))
+
+    monkeypatch.setattr(recurring_runner, "create_draft", boom)
+
+    with caplog.at_level("WARNING", logger="finance.recurring_runner"):
+        outcome = await bill_one_subscription(factory, sid, date(2026, 4, 1))
+
+    assert outcome == "failed"
+    assert any("Failed to bill subscription" in rec.message for rec in caplog.records)
+    async with factory() as session:
+        period = (await session.execute(
+            select(SubscriptionPeriod).where(SubscriptionPeriod.subscription_id == sid)
+        )).scalar_one()
+        assert period.status == "failed"
+        assert "invoices.invoice_no" in period.error

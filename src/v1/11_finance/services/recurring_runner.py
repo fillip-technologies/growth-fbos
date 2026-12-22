@@ -19,10 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from database.session import AsyncSessionLocal
 from finance.money import to_decimal
 from finance.recurring import (
+    add_months,
     bill_date_for_period,
     is_recurring_period,
     period_bounds,
+    period_containing,
     period_label,
+    period_length_months,
     prorate_amount,
 )
 from models.customer import Customer
@@ -54,9 +57,21 @@ def _compute_period(sub: Subscription) -> tuple[date, date, date, int]:
     anchor_day = sub.start_date.day if sub.start_date else (sub.next_bill_date.day if sub.next_bill_date else 1)
     if sub.billed_through is not None:
         raw_start = sub.billed_through + timedelta(days=1)
+        full_start, full_end = period_bounds(raw_start, sub.period, anchor_day=anchor_day)
+    elif sub.next_bill_date is not None:
+        if sub.bill_timing == "arrears":
+            target_end = sub.next_bill_date - timedelta(days=1)
+            if sub.start_date is not None and sub.start_date <= target_end:
+                full_start, full_end = period_containing(sub.start_date, target_end, sub.period)
+            else:
+                months = period_length_months(sub.period) or 1
+                raw_start = add_months(sub.next_bill_date, -months, anchor_day=anchor_day)
+                full_start, full_end = period_bounds(raw_start, sub.period, anchor_day=anchor_day)
+        else:
+            full_start, full_end = period_bounds(sub.next_bill_date, sub.period, anchor_day=anchor_day)
     else:
-        raw_start = sub.start_date or sub.next_bill_date
-    full_start, full_end = period_bounds(raw_start, sub.period, anchor_day=anchor_day)
+        raw_start = sub.start_date
+        full_start, full_end = period_bounds(raw_start, sub.period, anchor_day=anchor_day)
     served_end = min(full_end, sub.end_date) if sub.end_date is not None else full_end
     return full_start, full_end, served_end, anchor_day
 
@@ -115,147 +130,162 @@ async def bill_one_subscription(
     """Attempt to bill one due subscription. Returns: 'invoiced' | 'expired' | 'skipped' | 'failed'."""
     period_start: Optional[date] = None
     period_end: Optional[date] = None
+    claiming = False
+    error_to_record: Optional[str] = None
     try:
         async with session_factory() as session:
-            sub = await session.get(Subscription, subscription_id)
-            if (
-                sub is None
-                or sub.status != "active"
-                or sub.billing != "invoice"
-                or sub.next_bill_date is None
-                or sub.next_bill_date > today
-                or not is_recurring_period(sub.period)
-            ):
-                return "skipped"
-
-            full_start, full_end, served_end, anchor_day = _compute_period(sub)
-            period_start, period_end = full_start, served_end
-
-            if sub.end_date is not None and full_start > sub.end_date:
-                sub.next_bill_date = None
-                sub.status = "expired"
-                await session.commit()
-                return "expired"
-
-            # Remove any previously failed claim for this period so it can be retried cleanly.
-            existing = await session.scalar(
-                select(SubscriptionPeriod).where(
-                    SubscriptionPeriod.subscription_id == sub.id,
-                    SubscriptionPeriod.period_start == full_start,
-                )
-            )
-            if existing is not None:
-                if existing.status != "failed":
+            try:
+                sub = await session.get(Subscription, subscription_id)
+                if (
+                    sub is None
+                    or sub.status != "active"
+                    or sub.billing != "invoice"
+                    or sub.next_bill_date is None
+                    or sub.next_bill_date > today
+                    or not is_recurring_period(sub.period)
+                ):
                     return "skipped"
-                await session.execute(delete(SubscriptionPeriod).where(SubscriptionPeriod.id == existing.id))
+
+                full_start, full_end, served_end, anchor_day = _compute_period(sub)
+                period_start, period_end = full_start, served_end
+
+                if sub.end_date is not None and full_start > sub.end_date:
+                    sub.next_bill_date = None
+                    sub.status = "expired"
+                    await session.commit()
+                    return "expired"
+
+                # Remove any previously failed claim for this period so it can be retried cleanly.
+                existing = await session.scalar(
+                    select(SubscriptionPeriod).where(
+                        SubscriptionPeriod.subscription_id == sub.id,
+                        SubscriptionPeriod.period_start == full_start,
+                    )
+                )
+                if existing is not None:
+                    if existing.status != "failed":
+                        return "skipped"
+                    await session.execute(delete(SubscriptionPeriod).where(SubscriptionPeriod.id == existing.id))
+                    await session.flush()
+
+                # Unique (subscription_id, period_start) acts as the claim lock across runners.
+                # `claiming` stays True only across this flush so unrelated IntegrityErrors fail loudly.
+                period_row = SubscriptionPeriod(
+                    id=uuid.uuid4(),
+                    subscription_id=sub.id,
+                    period_start=full_start,
+                    period_end=served_end,
+                    status="invoiced",
+                )
+                claiming = True
+                session.add(period_row)
                 await session.flush()
+                claiming = False
 
-            # Unique (subscription_id, period_start) acts as the claim lock across runners.
-            period_row = SubscriptionPeriod(
-                id=uuid.uuid4(),
-                subscription_id=sub.id,
-                period_start=full_start,
-                period_end=served_end,
-                status="invoiced",
-            )
-            session.add(period_row)
-            await session.flush()
-
-            items = list(
-                (await session.execute(
-                    select(SubscriptionItem)
-                    .where(SubscriptionItem.subscription_id == sub.id)
-                    .order_by(SubscriptionItem.line_no)
-                )).scalars().all()
-            )
-            if not items:
-                raise ValueError("Subscription has no items to bill.")
-
-            client = await session.get(Customer, sub.customer_id)
-            if client is None or client.organization_id != sub.organization_id:
-                raise ValueError(f"Customer {sub.customer_id} not found.")
-
-            should_prorate = sub.prorate_first_period and served_end < full_end
-            label = period_label(full_start, served_end)
-            drafted: list[DraftLine] = []
-            line_no = 1
-            for item in items:
-                unit_price = to_decimal(item.unit_price)
-                if should_prorate:
-                    unit_price = prorate_amount(unit_price, full_start, served_end, full_start, full_end, sub.currency)
-                desc = f"{item.description} ({label})"
-                drafted.append(
-                    DraftLine(
-                        description=desc[:500],
-                        offering_id=item.offering_id,
-                        subscription_id=sub.id,
-                        spec=DocumentLineSpec(
-                            line_no=line_no,
-                            quantity=to_decimal(item.quantity),
-                            unit_price=unit_price,
-                            category_code=item.tax_category_code,
-                            classification_code=item.hsn_sac,
-                        ),
-                    )
+                items = list(
+                    (await session.execute(
+                        select(SubscriptionItem)
+                        .where(SubscriptionItem.subscription_id == sub.id)
+                        .order_by(SubscriptionItem.line_no)
+                    )).scalars().all()
                 )
-                line_no += 1
+                if not items:
+                    raise ValueError("Subscription has no items to bill.")
 
-            unbilled_charges = list(
-                (await session.execute(
-                    select(SubscriptionCharge)
-                    .where(
-                        SubscriptionCharge.subscription_id == sub.id,
-                        SubscriptionCharge.period_id.is_(None),
+                client = await session.get(Customer, sub.customer_id)
+                if client is None or client.organization_id != sub.organization_id:
+                    raise ValueError(f"Customer {sub.customer_id} not found.")
+
+                should_prorate = sub.prorate_first_period and served_end < full_end
+                label = period_label(full_start, served_end)
+                drafted: list[DraftLine] = []
+                line_no = 1
+                for item in items:
+                    unit_price = to_decimal(item.unit_price)
+                    if should_prorate:
+                        unit_price = prorate_amount(unit_price, full_start, served_end, full_start, full_end, sub.currency)
+                    desc = f"{item.description} ({label})"
+                    drafted.append(
+                        DraftLine(
+                            description=desc[:500],
+                            offering_id=item.offering_id,
+                            subscription_id=sub.id,
+                            spec=DocumentLineSpec(
+                                line_no=line_no,
+                                quantity=to_decimal(item.quantity),
+                                unit_price=unit_price,
+                                category_code=item.tax_category_code,
+                                classification_code=item.hsn_sac,
+                            ),
+                        )
                     )
-                    .order_by(SubscriptionCharge.created_at, SubscriptionCharge.id)
-                )).scalars().all()
-            )
-            for ch in unbilled_charges:
-                drafted.append(
-                    DraftLine(
-                        description=ch.description[:500],
-                        offering_id=ch.offering_id,
-                        subscription_id=sub.id,
-                        spec=DocumentLineSpec(
-                            line_no=line_no,
-                            quantity=to_decimal(ch.quantity),
-                            unit_price=to_decimal(ch.unit_price),
-                            category_code=ch.tax_category_code,
-                        ),
+                    line_no += 1
+
+                unbilled_charges = list(
+                    (await session.execute(
+                        select(SubscriptionCharge)
+                        .where(
+                            SubscriptionCharge.subscription_id == sub.id,
+                            SubscriptionCharge.period_id.is_(None),
+                        )
+                        .order_by(SubscriptionCharge.created_at, SubscriptionCharge.id)
+                    )).scalars().all()
+                )
+                for ch in unbilled_charges:
+                    drafted.append(
+                        DraftLine(
+                            description=ch.description[:500],
+                            offering_id=ch.offering_id,
+                            subscription_id=sub.id,
+                            spec=DocumentLineSpec(
+                                line_no=line_no,
+                                quantity=to_decimal(ch.quantity),
+                                unit_price=to_decimal(ch.unit_price),
+                                category_code=ch.tax_category_code,
+                            ),
+                        )
                     )
+                    ch.period_id = period_row.id
+                    line_no += 1
+
+                invoice = await create_draft(
+                    session,
+                    sub.organization_id,
+                    SYSTEM_USER_ID,
+                    client,
+                    drafted,
+                    contract_id=sub.contract_id,
+                    currency=sub.currency,
+                    service_period=(full_start, served_end),
                 )
-                ch.period_id = period_row.id
-                line_no += 1
+                period_row.invoice_id = invoice.id
 
-            invoice = await create_draft(
-                session,
-                sub.organization_id,
-                SYSTEM_USER_ID,
-                client,
-                drafted,
-                contract_id=sub.contract_id,
-                currency=sub.currency,
-                service_period=(full_start, served_end),
-            )
-            period_row.invoice_id = invoice.id
+                if await _invoice_mode(session, sub.organization_id) == "issue":
+                    await InvoiceService.issue_invoice(
+                        session, invoice.id, sub.organization_id, SYSTEM_USER_ID, if_match=f'"{invoice.version}"'
+                    )
 
-            if await _invoice_mode(session, sub.organization_id) == "issue":
-                await InvoiceService.issue_invoice(
-                    session, invoice.id, sub.organization_id, SYSTEM_USER_ID, if_match=f'"{invoice.version}"'
-                )
-
-            _advance_subscription(sub, served_end, anchor_day)
-            sub.version += 1
-            await session.commit()
-            return "invoiced"
-    except IntegrityError:
-        # Another runner claimed this (subscription_id, period_start) first.
-        return "skipped"
+                _advance_subscription(sub, served_end, anchor_day)
+                sub.version += 1
+                await session.commit()
+                return "invoiced"
+            except IntegrityError as exc:
+                await session.rollback()
+                if claiming:
+                    return "skipped"
+                logger.warning("Failed to bill subscription %s: %s", subscription_id, exc)
+                error_to_record = str(exc)
+            except Exception as exc:
+                await session.rollback()
+                logger.warning("Failed to bill subscription %s: %s", subscription_id, exc)
+                error_to_record = str(exc)
     except Exception as exc:
         logger.warning("Failed to bill subscription %s: %s", subscription_id, exc)
-        if period_start is not None and period_end is not None:
-            await _record_failure(session_factory, subscription_id, period_start, period_end, str(exc))
-        return "failed"
+        error_to_record = str(exc)
+
+    if period_start is not None and period_end is not None and error_to_record is not None:
+        await _record_failure(session_factory, subscription_id, period_start, period_end, error_to_record)
+    return "failed"
 
 
 async def run_subscription_billing(

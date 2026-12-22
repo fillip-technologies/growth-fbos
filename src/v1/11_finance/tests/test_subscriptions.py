@@ -223,3 +223,60 @@ async def test_customer_record_counts_include_subscriptions(async_client, test_e
     )
     assert res.status_code == 200
     assert res.json()["subscriptions"] == 1
+
+
+async def test_new_subscription_with_past_start_date_defaults_to_current_period(client_as, test_engine):
+    """P5R.1: a new subscription with a past start_date defaults next_bill_date to the current period."""
+    from finance.recurring import period_containing
+
+    cid = await _seed_customer(test_engine)
+    writer = client_as("finance.subscription.read", "finance.subscription.write")
+    today = date.today()
+    past_start = date(2024, 1, 15)
+    cur_start, _cur_end = period_containing(past_start, today, "month")
+
+    created = await writer.post(f"{BASE}/subscriptions", json={
+        "customer_id": str(cid),
+        "name": "Backdated Start",
+        "billing": "invoice",
+        "period": "month",
+        "bill_timing": "advance",
+        "start_date": past_start.isoformat(),
+        "items": [{"description": "Fee", "unit_price": "1000.00"}],
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["next_bill_date"] == cur_start.isoformat()
+
+
+async def test_resume_advances_billing_past_paused_periods(client_as, test_engine):
+    """P5R.2: resuming a paused subscription skips paused periods and resumes at the current period."""
+    from finance.recurring import bill_date_for_period, period_containing
+
+    cid = await _seed_customer(test_engine)
+    writer = client_as("finance.subscription.read", "finance.subscription.write")
+    today = date.today()
+    start = date(2025, 1, 1)
+    cur_start, cur_end = period_containing(start, today, "month")
+
+    for timing in ("advance", "arrears"):
+        created = await writer.post(f"{BASE}/subscriptions", json={
+            "customer_id": str(cid),
+            "name": f"Paused {timing}",
+            "billing": "invoice",
+            "period": "month",
+            "bill_timing": timing,
+            "start_date": start.isoformat(),
+            "next_bill_date": date(2025, 3, 1).isoformat(),
+            "items": [{"description": "Fee", "unit_price": "500.00"}],
+        })
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+
+        paused = await writer.post(f"{BASE}/subscriptions/{sid}/pause")
+        assert paused.status_code == 200
+        resumed = await writer.post(f"{BASE}/subscriptions/{sid}/resume")
+        assert resumed.status_code == 200
+        body = resumed.json()
+        assert body["status"] == "active"
+        assert body["billed_through"] == (cur_start - timedelta(days=1)).isoformat()
+        assert body["next_bill_date"] == bill_date_for_period(cur_start, cur_end, timing).isoformat()
