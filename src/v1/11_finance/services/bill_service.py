@@ -675,16 +675,23 @@ async def get_bill(session: AsyncSession, org_id: uuid.UUID, bill_id: uuid.UUID)
     return (await _build_responses(session, org_id, [bill], include_lines=True))[0]
 
 
-async def bill_aging(session: AsyncSession, org_id: uuid.UUID, *, as_of: Optional[date] = None) -> list[BillAgingBucket]:
+async def bill_aging(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    as_of: Optional[date] = None,
+    currency: Optional[str] = None,
+) -> list[BillAgingBucket]:
     today = as_of or date.today()
+    clauses = [
+        Bill.organization_id == org_id,
+        Bill.status.in_(OPEN_STATUSES),
+        Bill.balance_due > 0,
+    ]
+    if currency is not None:
+        clauses.append(func.upper(Bill.currency) == currency.upper())
     rows = (
-        await session.execute(
-            select(Bill.due_date, Bill.balance_due).where(
-                Bill.organization_id == org_id,
-                Bill.status.in_(OPEN_STATUSES),
-                Bill.balance_due > 0,
-            )
-        )
+        await session.execute(select(Bill.due_date, Bill.balance_due).where(*clauses))
     ).all()
     buckets = [
         ("Not due", 0, Decimal("0.00")),

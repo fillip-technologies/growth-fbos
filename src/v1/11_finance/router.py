@@ -6,6 +6,7 @@ from routes.billing_settings import router as billing_settings_router
 from routes.categories import router as categories_router
 from routes.client_tax_profiles import router as client_tax_profiles_router
 from routes.collections import router as collections_router
+from routes.dashboard import router as dashboard_router
 from routes.expenses import router as expenses_router
 from routes.income import router as income_router
 from routes.internal import router as internal_router
@@ -34,6 +35,7 @@ core_router.include_router(investments_router)
 core_router.include_router(income_router)
 core_router.include_router(settings_router)
 core_router.include_router(summaries_router)
+core_router.include_router(dashboard_router)
 core_router.include_router(ledger_router)
 core_router.include_router(reports_router)
 core_router.include_router(banking_router)

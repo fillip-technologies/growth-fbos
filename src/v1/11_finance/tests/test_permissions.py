@@ -185,7 +185,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", f"/recurring-bills/{SOME_ID}/resume", permissions.BILL_WRITE),
         ("post", f"/recurring-bills/{SOME_ID}/end", permissions.BILL_WRITE),
         ("post", f"/recurring-bills/{SOME_ID}/run", permissions.BILL_WRITE),
-        # Financial statements (Money plan phase 6).
+        # Financial statements & dashboard (Money plan phase 6).
+        ("get", "/dashboard", permissions.BANK_READ),
         ("get", "/reports/profit-and-loss", permissions.LEDGER_READ),
         ("get", "/reports/balance-sheet", permissions.LEDGER_READ),
     ],
