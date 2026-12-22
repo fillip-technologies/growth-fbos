@@ -511,17 +511,6 @@ class LegacyWebhookUrlError(FinanceServiceError):
         )
 
 
-class GatewayDisabledError(FinanceServiceError):
-    """400: Payment gateway is disabled for this company."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            status.HTTP_400_BAD_REQUEST,
-            "GATEWAY_DISABLED",
-            "This payment gateway connection is disabled",
-        )
-
-
 class EncryptionUnavailableError(FinanceServiceError):
     """503: Gateway secrets cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
 

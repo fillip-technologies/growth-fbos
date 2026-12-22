@@ -32,6 +32,16 @@ async def test_routes_are_found():
     assert len(_api_routes()) >= 40
 
 
+async def test_no_duplicate_method_and_path_routes():
+    seen: dict[tuple[str, str], int] = {}
+    for route in _api_routes():
+        for method in sorted(route.methods or ()):
+            key = (method, route.path)
+            seen[key] = seen.get(key, 0) + 1
+    duplicates = sorted(f"{method} {path} ({count}x)" for (method, path), count in seen.items() if count > 1)
+    assert duplicates == []
+
+
 async def test_every_route_is_guarded_unless_meant_to_be_open():
     def guarded(route) -> bool:
         names = [getattr(dep.dependency, "__name__", "") for dep in route.original_route.dependencies]

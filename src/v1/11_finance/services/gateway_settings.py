@@ -119,10 +119,20 @@ async def update_razorpay_settings(
         )
         session.add(row)
     else:
+        key_id_changed = next_key_id != row.key_id
+        key_secret_changed = (
+            (payload.key_secret is not None and bool(payload.key_secret.strip()))
+            or (next_key_secret_enc != row.key_secret_encrypted)
+        )
         row.enabled = next_enabled
         row.key_id = next_key_id
         row.key_secret_encrypted = next_key_secret_enc
         row.webhook_secret_encrypted = next_webhook_secret_enc
+        if key_id_changed or key_secret_changed:
+            # Clear stale connection test result so the UI does not show "ok" for untested keys.
+            row.last_tested_at = None
+            row.last_test_status = None
+            row.last_test_error = None
         row.version += 1
         row.updated_by = user_id
 

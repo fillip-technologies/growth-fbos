@@ -379,12 +379,19 @@ ACCOUNTANT_EXTRA_CODES = (
     "revenue.billing_schedule.read",
     "revenue.tds_receivable.read",
 )
+# Live payment gateway credentials stay admin-only (never given to the Accountant preset).
+ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage"}
 # When this code first enters the catalog, every existing organization gets the accountant preset.
 ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
 
 
 def accountant_permission_codes(catalog_codes) -> list[str]:
-    return sorted(code for code in catalog_codes if code.startswith("finance.") or code in ACCOUNTANT_EXTRA_CODES)
+    return sorted(
+        code
+        for code in catalog_codes
+        if (code.startswith("finance.") and code not in ACCOUNTANT_EXCLUDED_CODES)
+        or code in ACCOUNTANT_EXTRA_CODES
+    )
 
 
 # Reads the `member` preset leaves out: other people's security data (sign-in places, IP

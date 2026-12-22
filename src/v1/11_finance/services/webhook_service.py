@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
-    GatewayDisabledError,
     InvalidWebhookSignatureError,
     LegacyWebhookUrlError,
     ValidationFailedError,
@@ -47,11 +47,11 @@ class WebhookService:
             raise InvalidWebhookSignatureError()
 
         conn = await gateway_settings.get_by_company_key(session, company_key)
-        # Return 400 INVALID_SIGNATURE for unknown key or missing secret so callers cannot probe keys.
+        # Always give the same 400 for an unknown key, missing secret, or bad signature so callers
+        # cannot probe keys. Verify signature regardless of `conn.enabled` so paid events on older
+        # links are never lost when a connection is switched off.
         if conn is None or not conn.webhook_secret_encrypted:
             raise InvalidWebhookSignatureError()
-        if not conn.enabled:
-            raise GatewayDisabledError()
 
         secret = crypto.decrypt(conn.webhook_secret_encrypted)
         if not WebhookService.verify_razorpay_signature(raw_body, signature, secret):
@@ -86,7 +86,12 @@ class WebhookService:
             received_at=datetime.now(timezone.utc).replace(tzinfo=None),
             status="pending",
         )
-        session.add(inbox_entry)
-        await session.flush()
+        try:
+            async with session.begin_nested():
+                session.add(inbox_entry)
+                await session.flush()
+        except IntegrityError:
+            # Concurrent redelivery won the insert race; treat as already received.
+            return WebhookResponse(status="received", event_id=event_key)
 
         return WebhookResponse(status="received", event_id=event_key)

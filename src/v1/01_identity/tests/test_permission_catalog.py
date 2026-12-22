@@ -429,3 +429,12 @@ async def test_subscription_codes_granted_from_client_service_and_accountant(asy
     assert "finance.subscription.write" not in member_codes
     # New member presets exclude it (it is in SENSITIVE_READ_CODES).
     assert "finance.subscription.read" not in permission_catalog.member_permission_codes(["finance.subscription.read"])
+
+
+@pytest.mark.asyncio
+async def test_gateway_manage_is_admin_only():
+    catalog = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    assert "finance.gateway.manage" in catalog
+    assert "finance.gateway.manage" not in permission_catalog.accountant_permission_codes(catalog)
+    assert "finance.gateway.manage" not in permission_catalog.member_permission_codes(catalog)
+    assert "finance.gateway.manage" not in permission_catalog.GRANTED_WITH

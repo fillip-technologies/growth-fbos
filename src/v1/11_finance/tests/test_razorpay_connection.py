@@ -285,12 +285,99 @@ async def test_webhook_signature_checks_raw_body_and_cross_org_isolation(client_
     assert r.json()["detail"]["code"] == "ENCRYPTION_UNAVAILABLE"
     assert len(await _inbox_rows(db_session)) == 3
 
-    # 10. Disabled connection -> 400 GATEWAY_DISABLED, nothing stored
+    # 10. Disabled connection still accepts and stores a validly signed event (200) so payments on
+    # older links are never lost; an invalid signature on a disabled connection still returns 400.
     monkeypatch.setattr(settings, "field_encryption_key", enc_key)
     crypto._fernet_for.cache_clear()
     admin_a_again = client_as(permissions.GATEWAY_MANAGE, org_id=TEST_ORG_ID)
     assert (await admin_a_again.put(f"{BASE}/billing-settings/razorpay", json={"enabled": False})).status_code == 200
-    r = await admin_a_again.post(f"{BASE}/webhooks/razorpay/{key_a}", content=b3, headers={"X-Razorpay-Signature": _sign(b3, "whsec_org_a")})
-    assert r.status_code == 400
-    assert r.json()["detail"]["code"] == "GATEWAY_DISABLED"
+    bad_disabled = await admin_a_again.post(
+        f"{BASE}/webhooks/razorpay/{key_a}",
+        content=b3,
+        headers={"X-Razorpay-Signature": _sign(b3, "wrong_secret")},
+    )
+    assert bad_disabled.status_code == 400
+    assert bad_disabled.json()["detail"]["code"] == "INVALID_SIGNATURE"
     assert len(await _inbox_rows(db_session)) == 3
+
+    ok_disabled = await admin_a_again.post(
+        f"{BASE}/webhooks/razorpay/{key_a}",
+        content=b3,
+        headers={"X-Razorpay-Signature": _sign(b3, "whsec_org_a"), "X-Razorpay-Event-Id": "evt_disabled_ok"},
+    )
+    assert ok_disabled.status_code == 200, ok_disabled.text
+    rows_after = await _inbox_rows(db_session)
+    assert len(rows_after) == 4
+    assert any(row.provider_event_id == "evt_disabled_ok" and row.organization_id == TEST_ORG_ID for row in rows_after)
+
+
+async def test_concurrent_duplicate_webhook_integrity_error_returns_received(client_as, db_session, enc_key, monkeypatch):
+    """P7R.4: if two deliveries race past the pre-check SELECT, IntegrityError returns 200 received."""
+    admin = client_as(permissions.GATEWAY_MANAGE, org_id=TEST_ORG_ID)
+    cfg = (
+        await admin.put(
+            f"{BASE}/billing-settings/razorpay",
+            json={"enabled": True, "key_id": "rzp_race", "key_secret": "sec_race", "webhook_secret": "whsec_race"},
+        )
+    ).json()
+    key = cfg["company_key"]
+    body = b'{"event":"payment.captured","id":"evt_race_1"}'
+    headers = {"Content-Type": "application/json", "X-Razorpay-Signature": _sign(body, "whsec_race"), "X-Razorpay-Event-Id": "evt_race_1"}
+
+    # Seed the existing row so the INSERT hits the real unique constraint.
+    first = await admin.post(f"{BASE}/webhooks/razorpay/{key}", content=body, headers=headers)
+    assert first.status_code == 200
+
+    # Force the pre-SELECT to miss (simulating a concurrent transaction committing in between).
+    real_execute = db_session.execute
+
+    async def miss_dedupe_select(stmt, *args, **kwargs):
+        result = await real_execute(stmt, *args, **kwargs)
+        if "webhook_inbox" in str(stmt):
+            class _Empty:
+                def scalars(self):
+                    class _S:
+                        def first(self):
+                            return None
+                    return _S()
+            return _Empty()
+        return result
+
+    monkeypatch.setattr(db_session, "execute", miss_dedupe_select)
+    dup = await admin.post(f"{BASE}/webhooks/razorpay/{key}", content=body, headers=headers)
+    assert dup.status_code == 200, dup.text
+    assert dup.json() == {"status": "received", "event_id": "evt_race_1"}
+    monkeypatch.undo()
+    assert len(await _inbox_rows(db_session)) == 1
+
+
+async def test_changing_credentials_clears_stale_test_status(client_as, enc_key, mock_razorpay):
+    """P7R.5: changing key_id or key_secret clears last_test_*; toggling enabled/webhook_secret keeps it."""
+    _, state = mock_razorpay
+    admin = client_as(permissions.GATEWAY_MANAGE)
+    await admin.put(
+        f"{BASE}/billing-settings/razorpay",
+        json={"enabled": True, "key_id": "rzp_test_1", "key_secret": "sec_1", "webhook_secret": "wh_1"},
+    )
+    ok = await admin.post(f"{BASE}/billing-settings/razorpay/test")
+    assert ok.json()["ok"] is True
+
+    # Changing only webhook_secret keeps test status.
+    wh_upd = await admin.put(f"{BASE}/billing-settings/razorpay", json={"webhook_secret": "wh_2"})
+    assert wh_upd.json()["last_test_status"] == "ok"
+    assert wh_upd.json()["last_tested_at"] is not None
+
+    # Changing key_id clears test status.
+    id_upd = await admin.put(f"{BASE}/billing-settings/razorpay", json={"key_id": "rzp_test_2"})
+    assert id_upd.json()["last_test_status"] is None
+    assert id_upd.json()["last_tested_at"] is None
+    assert id_upd.json()["last_test_error"] is None
+
+    # Re-test to get a fresh failure, then replacing key_secret clears it too.
+    state["status"] = 401
+    fail = await admin.post(f"{BASE}/billing-settings/razorpay/test")
+    assert fail.json()["ok"] is False
+    sec_upd = await admin.put(f"{BASE}/billing-settings/razorpay", json={"key_secret": "sec_2"})
+    assert sec_upd.json()["last_test_status"] is None
+    assert sec_upd.json()["last_tested_at"] is None
+    assert sec_upd.json()["last_test_error"] is None
