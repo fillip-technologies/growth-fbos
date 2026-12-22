@@ -242,4 +242,5 @@ async def test_work_sent_back_from_review_tells_the_assignee(act_as, db_session)
     sent_back = (await db_session.execute(
         select(OutboxEvent).where(OutboxEvent.event_type == "delivery.task.sent_back.v1")
     )).scalar_one()
-    assert (sent_back.payload["recipient_user_ids"], sent_back.payload["body"]) == ([str(DEVELOPER)], "Breaks on Safari")
+    assert (sent_back.payload["recipients_by_role"]["assignee"], sent_back.payload["body"]) == ([str(DEVELOPER)], "Breaks on Safari")
+    assert sent_back.payload["data"]["feedback"] == "Breaks on Safari"

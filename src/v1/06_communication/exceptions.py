@@ -182,3 +182,44 @@ class MailAccountRequiredError(CommunicationServiceError):
             "MAIL_ACCOUNT_REQUIRED",
             "No mail account is set up for this company. Ask an administrator to add one in Mail accounts and make it the default. Nothing was sent.",
         )
+
+
+class NotificationEventNotFoundError(CommunicationServiceError):
+    """404: The event code is not in the notification catalog."""
+
+    def __init__(self, event_type: str) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND, "NOT_FOUND", f"Notification event '{event_type}' is not in the catalog"
+        )
+
+
+class NotificationSettingConflictError(CommunicationServiceError):
+    """409: Another admin saved the same event's setting at the same moment."""
+
+    def __init__(self, event_type: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CONFLICT",
+            f"The setting for '{event_type}' was changed at the same time. Reload and try again.",
+        )
+
+
+class NotificationChannelNotFoundError(CommunicationServiceError):
+    def __init__(self, channel_id: Optional[str] = None) -> None:
+        msg = f"Notification channel '{channel_id}' not found" if channel_id else "Notification channel not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class DuplicateChannelError(CommunicationServiceError):
+    def __init__(self, channel_type: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DUPLICATE_CHANNEL",
+            f"This organization already has a '{channel_type}' channel. Change that one instead.",
+            meta={"channel_type": channel_type},
+        )
+
+
+class NotificationTemplateNotFoundError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "No custom template for this event and channel")

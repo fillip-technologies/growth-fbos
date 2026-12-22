@@ -186,15 +186,25 @@ class FakeCommunication:
         subject_type: Optional[str] = None,
         subject_id: Optional[uuid.UUID] = None,
         source_event_id: Optional[uuid.UUID] = None,
+        roles: Optional[dict[str, list[uuid.UUID]]] = None,
+        data: Optional[dict] = None,
+        actor_user_id: Optional[uuid.UUID] = None,
     ) -> None:
-        if not recipient_user_ids:
+        # Like the real client: nothing is sent when nobody is named, by id or by role.
+        named = [*recipient_user_ids, *(u for users in (roles or {}).values() for u in users)]
+        if not named:
             return
         if self.fail_notifications is not None:
             return
         self.notifications.append(
             {
                 "organization_id": organization_id,
-                "recipient_user_ids": list(dict.fromkeys(recipient_user_ids)),
+                # everyone named, as the default settings would reach them; `always` and `roles` show how
+                "recipient_user_ids": list(dict.fromkeys(named)),
+                "always": list(dict.fromkeys(recipient_user_ids)),
+                "roles": {role: list(users) for role, users in (roles or {}).items()},
+                "data": data or {},
+                "actor_user_id": actor_user_id,
                 "event_type": event_type,
                 "title": title,
                 "body": body,

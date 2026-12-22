@@ -1034,6 +1034,10 @@ async def test_notifications_and_delivery_task_sync_lifecycle(client_as, identit
     sched = communication.notifications[0]
     assert uuid.UUID(str(organizer)) not in sched["recipient_user_ids"]
     assert set(sched["recipient_user_ids"]) == {chair, taker, member, new_owner}
+    # named by role, not as "always": the organization's setting decides who is really told
+    assert sched["always"] == [] and set(sched["roles"]["affected_user"]) == {chair, taker, member, new_owner}
+    assert sched["actor_user_id"] == organizer
+    assert sched["data"]["meeting_title"] and sched["data"]["meeting_link"].startswith("/meetings/")
     assert sched["action_url"] == f"/meetings/{mid}"
     assert sched["source_event_id"] is not None
 
@@ -1100,11 +1104,13 @@ async def test_notifications_and_delivery_task_sync_lifecycle(client_as, identit
     await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
     assert communication.notifications[-1]["event_type"] == "management.meeting.minutes_submitted.v1"
     assert communication.notifications[-1]["recipient_user_ids"] == [chair]
+    assert communication.notifications[-1]["roles"] == {"owner": [chair]}
     assert communication.notifications[-1]["action_url"] == f"/meetings/{mid}?tab=minutes"
 
     await ok(await chair_client.post(f"{BASE}/meetings/{mid}/minutes/send-back", json={"note": "Check spelling"}))
     assert communication.notifications[-1]["event_type"] == "management.meeting.minutes_sent_back.v1"
     assert communication.notifications[-1]["recipient_user_ids"] == [taker]
+    assert communication.notifications[-1]["roles"] == {"assignee": [taker]} and "note" in communication.notifications[-1]["data"]
 
     await ok(await taker_client.post(f"{BASE}/meetings/{mid}/minutes/submit"))
 
@@ -2280,6 +2286,7 @@ async def test_revenue_activity_client_http_contract():
                 summary="Down",
                 owner_user_id=owner_id,
             )
+
 
 
 

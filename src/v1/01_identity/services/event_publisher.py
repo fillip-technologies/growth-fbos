@@ -26,7 +26,7 @@ class DomainEvent:
 class EventPublisher:
     """
     Publishes identity domain events. Nothing subscribes yet: an event's only effect is the
-    email some of them send. Events are not kept, and only their type and id are logged:
+    email some of them send and the notice (identity_notices) some of them raise. Events are not kept, and only their type and id are logged:
     their data can hold invitation and password-reset tokens.
     """
 
@@ -37,6 +37,9 @@ class EventPublisher:
         event = DomainEvent(event_type=event_type, data=data)
         logger.info("Published domain event %s (%s)", event.event_type, event.event_id)
         self._dispatch_email(event)
+        from services import identity_notices  # local import: avoids a cycle at module load
+
+        identity_notices.from_domain_event(event.event_type, event.data)
         return event
 
     def _dispatch_email(self, event: DomainEvent) -> None:

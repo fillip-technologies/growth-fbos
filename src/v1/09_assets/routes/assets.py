@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
+import services.asset_notices as notices
 import services.asset_service as service
 from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_permission
 from schemas.assets import (
@@ -141,6 +142,7 @@ async def assign_asset(
     """Assign an asset to an Employee, Department, Branch, or Project."""
     asset = await service.assign_asset(session, org_id, asset_id, payload, actor.user_id, if_match)
     await session.commit()
+    notices.asset_assigned(actor, asset, notices.custodian_of(payload))
     response.headers["ETag"] = f'"{asset.version}"'
     return asset
 
@@ -158,6 +160,7 @@ async def transfer_asset(
     """Directly transfer asset custody to a new employee, department, or branch."""
     asset = await service.transfer_asset(session, org_id, asset_id, payload, actor.user_id, if_match)
     await session.commit()
+    notices.asset_assigned(actor, asset, notices.custodian_of(payload))
     response.headers["ETag"] = f'"{asset.version}"'
     return asset
 
@@ -168,12 +171,14 @@ async def return_asset(
     payload: AssetReturn,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
     response: Response,
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> AssetResponse:
     """Return an assigned asset back to stock."""
     asset = await service.return_asset(session, org_id, asset_id, payload, if_match)
     await session.commit()
+    notices.asset_returned(actor, asset)
     response.headers["ETag"] = f'"{asset.version}"'
     return asset
 

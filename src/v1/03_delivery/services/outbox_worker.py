@@ -73,7 +73,7 @@ KEEP_FOR = timedelta(days=14)
 # How often the worker checks time limits (it sends every `worker_interval_seconds`).
 TIME_LIMIT_CHECK_SECONDS = 300
 # What the worker adds to the event for communication, and keeps to itself.
-_RECIPIENT_KEYS = ("unit_heads", "exclude_user_ids")
+_RECIPIENT_KEYS = ("unit_heads", "exclude_user_ids", "recipient_user_ids", "recipients_by_role")
 
 
 class UnitHeads(Protocol):
@@ -93,27 +93,35 @@ def retry_wait(attempts: int) -> timedelta:
     return min(FIRST_RETRY * 2 ** (attempts - 1), LONGEST_WAIT)
 
 
-async def _recipients(heads: UnitHeads, event: OutboxEvent) -> list[str]:
-    """The people the event names, plus the unit head it asks for, less whoever acted."""
-    to = set(event.payload.get("recipient_user_ids", []))
-    spec = event.payload.get("unit_heads")
+async def _recipients(heads: UnitHeads, event: OutboxEvent) -> tuple[list[str], dict[str, list[str]]]:
+    """
+    Whom the event names, less whoever acted: the people always told (rows saved before the
+    settings existed list everyone here) and the people by role, with the unit head the row asks
+    for added as the `unit_head` role. Communication keeps the roles the organization chose.
+    """
+    payload = event.payload
+    excluded = set(payload.get("exclude_user_ids", []))
+    always = sorted(set(payload.get("recipient_user_ids", [])) - excluded)
+    roles = {role: sorted(set(ids) - excluded) for role, ids in payload.get("recipients_by_role", {}).items()}
+    spec = payload.get("unit_heads")
     if spec:
         chain = await heads.unit_heads(event.organization_id, uuid.UUID(spec["unit_id"]))
-        if len(chain) > spec["skip"]:
-            to.add(str(chain[spec["skip"]]))
-    return sorted(to - set(event.payload.get("exclude_user_ids", [])))
+        if len(chain) > spec["skip"] and str(chain[spec["skip"]]) not in excluded:
+            roles["unit_head"] = sorted({*roles.get("unit_head", []), str(chain[spec["skip"]])})
+    return always, {role: ids for role, ids in roles.items() if ids}
 
 
 async def _deliver(http: httpx.AsyncClient, internal_token: str, heads: UnitHeads, event: OutboxEvent) -> Outcome:
     try:
-        recipients = await _recipients(heads, event)
+        always, roles = await _recipients(heads, event)
     except TeamMembersUnavailableError:
         return Outcome(PENDING, "Identity couldn't name the team's head")
-    if not recipients:
+    if not always and not roles:
         return Outcome(SKIPPED, "Nobody to tell")
     payload = {
         **{key: value for key, value in event.payload.items() if key not in _RECIPIENT_KEYS},
-        "recipient_user_ids": recipients,
+        "recipient_user_ids": always,
+        "recipients_by_role": roles,
         "organization_id": str(event.organization_id),
         "event_type": event.event_type,
         "source_event_id": str(event.id),

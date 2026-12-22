@@ -1159,7 +1159,10 @@ async def create_meeting(
         event_type = "management.meeting.scheduled.v1"
         await communication_client.send_notification(
             organization_id=org_id,
-            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees, exclude=actor.user_id)},
+            data={"meeting_title": meeting.title, "starts_at": _format_local_when(starts_at_utc, zone), "location": meeting.location or "", "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
             body=f"{meeting.code} on {_format_local_when(starts_at_utc, zone)}",
@@ -1254,7 +1257,10 @@ async def update_meeting(
         event_type = "management.meeting.updated.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees, exclude=actor.user_id)},
+            data={"meeting_title": meeting.title, "starts_at": _format_local_when(new_starts, zone), "location": meeting.location or "", "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Meeting updated: {meeting.title}",
             body=f"{meeting.code} rescheduled or moved to {_format_local_when(new_starts, zone)}",
@@ -1299,7 +1305,10 @@ async def cancel_meeting(
         event_type = "management.meeting.cancelled.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees, exclude=actor.user_id)},
+            data={"meeting_title": meeting.title, "reason": meeting.cancel_reason or "", "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Meeting cancelled: {meeting.title}",
             body=meeting.cancel_reason or f"{meeting.code} has been cancelled.",
@@ -2217,7 +2226,10 @@ async def submit_minutes(
         event_type = "management.meeting.minutes_submitted.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=[meeting.chair_user_id],
+            recipient_user_ids=[],
+            roles={"owner": [meeting.chair_user_id]},
+            data={"meeting_title": meeting.title, "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}?tab=minutes"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Minutes submitted for review: {meeting.title}",
             body=f"{meeting.code} minutes are ready for chair review.",
@@ -2369,7 +2381,10 @@ async def approve_minutes(
         event_type = "management.meeting.minutes_approved.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=_internal_user_ids(attendees),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees)},
+            data={"meeting_title": meeting.title, "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}?tab=minutes"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Minutes approved: {meeting.title}",
             body=f"{meeting.code} minutes (v{next_version}) were approved.",
@@ -2408,7 +2423,10 @@ async def send_back_minutes(
         event_type = "management.meeting.minutes_sent_back.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=[meeting.minute_taker_user_id],
+            recipient_user_ids=[],
+            roles={"assignee": [meeting.minute_taker_user_id]},
+            data={"meeting_title": meeting.title, "note": payload.note, "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}?tab=minutes"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Minutes sent back: {meeting.title}",
             body=payload.note,
@@ -2948,7 +2966,10 @@ async def create_series(
         event_type = "management.meeting.scheduled.v1"
         await communication_client.send_notification(
             organization_id=org_id,
-            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees, exclude=actor.user_id)},
+            data={"meeting_title": meeting.title, "starts_at": _format_local_when(starts_at_utc, zone), "location": meeting.location or "", "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
             body=f"{meeting.code} on {_format_local_when(starts_at_utc, zone)}",
@@ -3099,7 +3120,10 @@ async def create_next_series_meeting(
         event_type = "management.meeting.scheduled.v1"
         await communication_client.send_notification(
             organization_id=actor.organization_id,
-            recipient_user_ids=_internal_user_ids(attendees, exclude=actor.user_id),
+            recipient_user_ids=[],
+            roles={"affected_user": _internal_user_ids(attendees, exclude=actor.user_id)},
+            data={"meeting_title": meeting.title, "starts_at": _format_local_when(next_start, zone), "location": meeting.location or "", "actor_name": actor.name, "meeting_link": f"/meetings/{meeting.id}"},
+            actor_user_id=actor.user_id,
             event_type=event_type,
             title=f"Meeting scheduled: {meeting.title}",
             body=f"{meeting.code} on {_format_local_when(next_start, zone)}",

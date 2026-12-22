@@ -91,7 +91,8 @@ async def test_a_reached_milestone_makes_its_planned_payment_ready_and_tells_bil
     await notification_client.drain()
     [notice] = sent
     assert fake_identity.asked[-1] == (permissions.BILLING_SCHEDULE_WRITE, None)
-    assert notice["recipient_user_ids"] == [str(BILLER)]
+    assert notice["recipients_by_role"] == {"owner": [str(BILLER)]}
+    assert notice["data"]["payments"] >= 1 and notice["data"]["link"].startswith("/contracts/")
     assert notice["title"] == "Payment ready to bill: CT-0007"
     assert notice["body"] == "Milestone DESIGN was reached on 10 Dec 2026. 1 payment of 25,000.00 INR can be invoiced now."
     assert (notice["action_url"], notice["subject"]) == (f"/contracts/{contract.id}", {"type": "contract", "id": str(contract.id)})

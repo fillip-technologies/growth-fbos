@@ -6,6 +6,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from services.identity_client import Actor
 from services.notification_client import NOTIFICATIONS_PATH, notification_client
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
@@ -57,8 +58,11 @@ async def test_assigning_a_lead_tells_the_new_owner(async_client, sent):
 
     [notification] = sent
     assert notification["organization_id"] == str(TEST_ORG_ID)
-    assert notification["recipient_user_ids"] == [str(owner)]
+    assert notification["recipient_user_ids"] == []
+    assert notification["recipients_by_role"] == {"owner": [str(owner)]}
     assert notification["event_type"] == "revenue.lead.assigned.v1"
+    assert notification["data"]["lead_code"] == lead["code"] and notification["data"]["lead_link"] == f"/leads/{lead['id']}"
+    assert notification["data"]["actor_name"]
     assert notification["action_url"] == f"/leads/{lead['id']}"
     assert notification["subject"] == {"type": "lead", "id": lead["id"]}
 
@@ -92,7 +96,7 @@ async def test_passing_a_lead_on_tells_the_new_owner(async_client, sent):
     await notification_client.drain()
 
     [notification] = sent
-    assert notification["recipient_user_ids"] == [str(colleague)]
+    assert notification["recipients_by_role"] == {"owner": [str(colleague)]}
     assert notification["event_type"] == "revenue.lead.assigned.v1"
 
 
@@ -114,8 +118,9 @@ async def test_reassigning_a_customer_tells_the_new_owner(async_client, sent):
     await notification_client.drain()
 
     [notification] = sent
-    assert notification["recipient_user_ids"] == [str(new_owner)]
+    assert notification["recipients_by_role"] == {"owner": [str(new_owner)]}
     assert notification["event_type"] == "revenue.client.assigned.v1"
+    assert notification["data"]["customer_name"] == "Asha Traders"
     assert notification["action_url"] == f"/customers/{customer['id']}"
 
 
@@ -130,3 +135,33 @@ async def test_communication_down_does_not_fail_the_request(async_client):
             await notification_client.drain()
         finally:
             notification_client.stop()
+
+
+async def test_an_old_style_caller_still_names_its_people_and_roles_are_optional(sent):
+    # `recipients_by_role` and `data` are optional: a caller that names people only keeps working.
+    owner = uuid.uuid4()
+    notification_client.send(
+        TEST_ORG_ID, [owner], event_type="revenue.lead.assigned.v1", title="t", body="", action_url="/leads",
+        subject_type="lead", subject_id=uuid.uuid4(),
+    )
+    await notification_client.drain()
+    [notification] = sent
+    assert (notification["recipient_user_ids"], notification["recipients_by_role"], notification["data"]) == ([str(owner)], {}, {})
+
+
+async def test_roles_are_sent_without_the_person_who_acted_and_empty_roles_are_dropped(sent):
+    actor = Actor(user_id=uuid.uuid4(), organization_id=TEST_ORG_ID, user_type="employee", name="Asha")
+    colleague = uuid.uuid4()
+    notification_client.notify(
+        actor, [], roles={"owner": [actor.user_id, colleague], "watchers": [actor.user_id]},
+        event_type="revenue.quotation.approved.v1", title="t", body="", action_url="/quotations/1",
+        subject_type="quotation", subject_id=uuid.uuid4(), data={"document_number": "Q-1", "skipped": {"nested": 1}},
+    )
+    notification_client.notify(  # nobody left to tell: nothing is sent
+        actor, [], roles={"owner": [actor.user_id]}, event_type="revenue.quotation.approved.v1", title="t", body="",
+        action_url="/quotations/1", subject_type="quotation", subject_id=uuid.uuid4(),
+    )
+    await notification_client.drain()
+    [notification] = sent
+    assert notification["recipients_by_role"] == {"owner": [str(colleague)]}
+    assert notification["data"] == {"actor_name": "Asha", "document_number": "Q-1"}  # scalars only

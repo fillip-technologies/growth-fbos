@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from database.base import Base
 from database.session import get_db_session
-from dependencies import get_actor
+from dependencies import get_actor, get_identity_client
 from main import app
 import models  # noqa: F401 — registers the tables on Base.metadata
 from services.identity_client import Actor
@@ -30,6 +30,18 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     async with async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)() as session:
         yield session
     await engine.dispose()
+
+
+class FakeIdentity:
+    """Identity as far as raising a notification goes: names the organization's admins (none unless set)."""
+
+    def __init__(self, admins: Optional[list[uuid.UUID]] = None) -> None:
+        self.admins = admins or []
+        self.asked: list[uuid.UUID] = []
+
+    async def admin_ids(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
+        self.asked.append(organization_id)
+        return list(self.admins)
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -54,6 +66,7 @@ async def async_client(db_session: AsyncSession) -> AsyncGenerator[httpx.AsyncCl
 
     app.dependency_overrides[get_db_session] = override_get_db
     app.dependency_overrides[get_actor] = override_get_actor
+    app.dependency_overrides[get_identity_client] = lambda: FakeIdentity()
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         yield client

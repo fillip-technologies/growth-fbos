@@ -147,3 +147,48 @@ async def test_the_list_names_the_employee_and_counts_every_page(async_client: A
     rest = await async_client.get("/api/people/v1/leaves/requests", params={"status": "pending", "limit": 2, "offset": 2})
     assert len(rest.json()) == 1
     assert {r["id"] for r in page.json()}.isdisjoint({r["id"] for r in rest.json()})
+
+
+# ── the notices (communication decides who actually hears) ──────────────────────
+
+@pytest.fixture
+def notices(monkeypatch):
+    from services import notification_client
+
+    sent: list[dict] = []
+
+    def capture(organization_id, recipient_ids, **kw):
+        sent.append({"organization_id": organization_id, "recipient_ids": list(recipient_ids), **kw})
+
+    monkeypatch.setattr(notification_client.notification_client, "notify", capture)
+    return sent
+
+
+async def test_the_person_asking_hears_the_outcome_and_the_approver_is_not_told_by_people(async_client: AsyncClient, control, notices):
+    worker_id, plan_id = await _setup(async_client)
+    leave_id = (await _ask(async_client, worker_id, plan_id)).json()["id"]
+    assert notices == []  # control's approval.waiting tells the approver; people sends no "leave requested"
+
+    control.approvers.add(MANAGER_USER)
+    _act_as(MANAGER_USER, {"people.leave.apply"})
+    res = await async_client.patch(f"/api/people/v1/leaves/requests/{leave_id}/approve?approved=true")
+    assert res.status_code == 200, res.text
+    [note] = notices
+    assert note["event_type"] == "people.leave.approved.v1"
+    assert note["roles"] == {"requester": [EMPLOYEE_USER]} and note["recipient_ids"] == []
+    assert note["skip_user_id"] == MANAGER_USER
+    assert note["data"]["worker_name"] == "Ravi Kumar" and note["data"]["leave_type"] == "Paid"
+    assert (note["data"]["from_date"], note["data"]["to_date"]) == ("2026-05-04", "2026-05-05")
+
+
+async def test_a_rejection_is_told_as_rejected_and_a_step_still_waiting_tells_nobody(async_client: AsyncClient, control, notices):
+    worker_id, plan_id = await _setup(async_client)
+    first = (await _ask(async_client, worker_id, plan_id)).json()["id"]
+    control.steps_left = 1
+    await async_client.patch(f"/api/people/v1/leaves/requests/{first}/approve?approved=true", headers=AS_APPROVER)
+    assert notices == []  # still pending: another step waits
+    control.steps_left = 0
+    second = (await _ask(async_client, worker_id, plan_id, start="2026-06-08")).json()["id"]
+    await async_client.patch(f"/api/people/v1/leaves/requests/{second}/approve?approved=false", headers=AS_APPROVER)
+    [note] = notices
+    assert note["event_type"] == "people.leave.rejected.v1" and note["roles"] == {"requester": [EMPLOYEE_USER]}

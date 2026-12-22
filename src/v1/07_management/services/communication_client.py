@@ -42,12 +42,24 @@ class CommunicationClient:
         subject_type: Optional[str] = None,
         subject_id: Optional[uuid.UUID] = None,
         source_event_id: Optional[uuid.UUID] = None,
+        roles: Optional[dict[str, list[uuid.UUID]]] = None,
+        data: Optional[dict[str, Any]] = None,
+        actor_user_id: Optional[uuid.UUID] = None,
     ) -> None:
+        """
+        Tells `recipient_user_ids` (always) and the people in `roles` (when the organization's setting for
+        the event lists the role). `data`: the values a message template can use (scalars only).
+        """
         unique_recipients = list(dict.fromkeys(recipient_user_ids))
-        if not unique_recipients:
+        by_role = {
+            role: list(dict.fromkeys(users)) for role, users in (roles or {}).items() if users
+        }
+        named_by_role = list(dict.fromkeys(uid for users in by_role.values() for uid in users))
+        if not unique_recipients and not named_by_role:
             return
         headers = self._headers()
-        for start in range(0, len(unique_recipients), _MAX_NOTIFICATION_RECIPIENTS):
+        # Always-sent people go in chunks of at most 200; the roles ride with the first chunk.
+        for start in range(0, max(len(unique_recipients), 1), _MAX_NOTIFICATION_RECIPIENTS):
             chunk = unique_recipients[start : start + _MAX_NOTIFICATION_RECIPIENTS]
             payload: dict[str, Any] = {
                 "organization_id": str(organization_id),
@@ -55,6 +67,12 @@ class CommunicationClient:
                 "event_type": event_type,
                 "title": title,
             }
+            if by_role and start == 0:
+                payload["recipients_by_role"] = {role: [str(uid) for uid in users] for role, users in by_role.items()}
+            if data:
+                payload["data"] = {k: v for k, v in data.items() if isinstance(v, (str, int, float, bool))}
+            if actor_user_id is not None:
+                payload["actor_user_id"] = str(actor_user_id)
             if body:
                 payload["body"] = body
             if action_url:

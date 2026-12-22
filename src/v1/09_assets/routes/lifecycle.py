@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Response, status
 
 import permissions
+import services.asset_notices as notices
 import services.lifecycle_service as service
 from dependencies import CurrentActor, DatabaseSession, OrgId, require_permission
 from schemas.lifecycle import (
@@ -44,10 +45,12 @@ async def schedule_maintenance(
     payload: MaintenanceRecordCreate,
     session: DatabaseSession,
     org_id: OrgId,
+    actor: CurrentActor,
 ) -> MaintenanceRecordResponse:
     """Log or schedule maintenance, repair, or calibration."""
     res = await service.schedule_or_log_maintenance(session, org_id, asset_id, payload)
     await session.commit()
+    await notices.maintenance_scheduled(session, actor, asset_id, res)
     return res
 
 

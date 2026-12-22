@@ -26,7 +26,7 @@ import permissions
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate
-from services import categories, settings_service
+from services import categories, expense_notices, settings_service
 from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate
@@ -215,7 +215,10 @@ async def decide_expense(
         expense.decision_comment = body.comment
     await session.commit()
     await session.refresh(expense)
-    return to_response(expense, await categories.get_category(session, actor.organization_id, expense.category_id))
+    category = await categories.get_category(session, actor.organization_id, expense.category_id)
+    if outcome.request_completed:
+        expense_notices.expense_decided(actor, expense, category, body.comment)
+    return to_response(expense, category)
 
 
 async def _decide_in_control(session: AsyncSession, approvals: ExpenseApprovals, expense: Expense, body: ExpenseDecision):

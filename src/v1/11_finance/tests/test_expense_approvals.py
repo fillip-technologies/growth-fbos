@@ -115,3 +115,40 @@ async def test_an_expense_from_before_control_gets_its_request_on_first_decision
     assert res.status_code == 200, res.text
     assert res.json()["approval_status"] == "approved"
     assert len(control.raised) == 2
+
+
+# ── the notices ─────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def notices(monkeypatch):
+    from services.notification_client import notification_client
+
+    sent: list[dict] = []
+    monkeypatch.setattr(notification_client, "notify", lambda organization_id, recipient_ids, **kw: sent.append({"recipient_ids": list(recipient_ids), **kw}))
+    return sent
+
+
+async def test_the_person_who_recorded_it_hears_the_outcome_and_approvers_are_left_to_control(client_as, admin, control, notices):
+    expense = await _waiting(client_as, admin)
+    assert notices == []  # control's approval.waiting tells the approver; finance sends no "expense submitted"
+    control.approvers.add(UNIT_HEAD)
+    head = client_as(permissions.EXPENSE_READ, user_id=UNIT_HEAD)
+    res = await head.post(f"{BASE}/expenses/{expense['id']}/decisions", json={"decision": "approve"})
+    assert res.status_code == 200, res.text
+    [note] = notices
+    assert note["event_type"] == "finance.expense.approved.v1" and note["recipient_ids"] == []
+    assert note["roles"] == {"requester": [uuid.UUID(expense["created_by"])]} and note["skip_user_id"] == UNIT_HEAD
+    assert note["data"]["amount"].endswith("INR") and note["data"]["link"] == f"/finance/expenses/{expense['id']}"
+
+
+async def test_a_rejection_carries_the_reason_and_a_second_step_tells_nobody(client_as, admin, control, notices):
+    expense = await _waiting(client_as, admin, amount="50000")
+    control.steps_left = 1
+    first = client_as(permissions.EXPENSE_APPROVE, user_id=APPROVER_ID)
+    await first.post(f"{BASE}/expenses/{expense['id']}/decisions", json={"decision": "approve"})
+    assert notices == []
+    control.steps_left = 0
+    second = client_as(permissions.EXPENSE_APPROVE, user_id=uuid.uuid4())
+    await second.post(f"{BASE}/expenses/{expense['id']}/decisions", json={"decision": "reject", "comment": "No receipt"})
+    [note] = notices
+    assert note["event_type"] == "finance.expense.rejected.v1" and note["data"]["reason"] == "No receipt"

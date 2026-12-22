@@ -129,6 +129,11 @@ def _actor(
     )
 
 
+def _told(notification: dict) -> set[str]:
+    """Everyone a notification names, always-sent or by role."""
+    return {*notification["recipient_user_ids"], *(u for ids in notification["recipients_by_role"].values() for u in ids)}
+
+
 @pytest_asyncio.fixture
 async def vault_env(db_session: AsyncSession, monkeypatch):
     master_key = Fernet.generate_key().decode("ascii")
@@ -563,7 +568,7 @@ async def test_client_admin_vs_break_glass_manager_vs_non_admin_superuser(vault_
         await notification_client.drain()
         assert len(sent_notifications) == 1
         notif = sent_notifications[0]
-        assert notif["recipient_user_ids"] == [str(ALICE)]
+        assert _told(notif) == {str(ALICE)} and notif["recipients_by_role"] == {"owner": [str(ALICE)]}
         assert notif["title"] == "Break-glass reveal of Stripe Live"
         assert "Emergency incident #42 key rotation" in notif["body"]
         assert "stripe-v2-val" not in json.dumps(notif)
@@ -925,7 +930,7 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
 
         assert len(sent_notifications) == 1
         n_add = sent_notifications[0]
-        assert n_add["recipient_user_ids"] == [str(ALICE)]
+        assert _told(n_add) == {str(ALICE)}
         assert n_add["title"] == "Sharing changed on GitHub Deploy Key"
         assert "Bob Security" in n_add["body"]
         assert "user" in n_add["body"]
@@ -936,7 +941,7 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         await notification_client.drain()
         assert len(sent_notifications) == 2
         n_rem = sent_notifications[1]
-        assert set(n_rem["recipient_user_ids"]) == {str(ALICE), str(CAROL)}
+        assert _told(n_rem) == {str(ALICE), str(CAROL)}
         assert n_rem["title"] == "Sharing changed on GitHub Deploy Key"
         assert "Bob Security" in n_rem["body"]
         assert "user" in n_rem["body"]
@@ -980,7 +985,7 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         await notification_client.drain()
         assert len(sent_notifications) == 3
         n_dave = sent_notifications[2]
-        assert n_dave["recipient_user_ids"] == [str(DAVE)]
+        assert _told(n_dave) == {str(DAVE)} and n_dave["recipients_by_role"] == {"affected_user": [str(DAVE)]}
         assert n_dave["title"] == "Sharing changed on GitHub Deploy Key"
         assert "Admin" in n_dave["body"]
         assert "view" in n_dave["body"]
@@ -1009,7 +1014,7 @@ async def test_sharing_changes_by_non_manage_holder_notify_managers(vault_env):
         await notification_client.drain()
         assert len(sent_notifications) == 4
         n_creator = sent_notifications[3]
-        assert n_creator["recipient_user_ids"] == [str(ALICE)]
+        assert _told(n_creator) == {str(ALICE)}
         assert n_creator["title"] == "Sharing changed on GitHub Deploy Key"
         assert "Carol Unit Manager" in n_creator["body"]
         assert "manage" in n_creator["body"]

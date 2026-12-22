@@ -87,7 +87,7 @@ def _tell(session: AsyncSession, task: Task, kind: str, level: str, sla: dict, n
         title = "Still overdue"
         body = f"Its time limit ran out {_in_words(now - sla['due_at'])} ago, and it isn't {clock} yet."
         recipients, heads = [], (unit, 1) if unit else None
-    notify.sla_alert(session, task, level, title, body, recipients, heads)
+    notify.sla_alert(session, task, level, title, body, recipients, heads, sla_kind=kind, consumed_pct=sla.get("consumed_pct"))
 
 
 async def check_time_limits(session_factory: async_sessionmaker[AsyncSession], now: Optional[datetime] = None) -> int:

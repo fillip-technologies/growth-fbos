@@ -98,7 +98,8 @@ def tell_owner(notifications: NotificationClient, due: RenewalDue, today: Option
     system = Actor(user_id=SYSTEM_USER_ID, organization_id=due.organization_id, user_type="system", name="FBOS")
     notifications.notify(
         system,
-        [due.owner_user_id],
+        [],
+        roles={"owner": [due.owner_user_id]},
         event_type=EVENT_TYPE,
         title=f"{due.service_name} for {due.client_name} renews {when}",
         body=f"{due.provider_name} · renews on {due.renewal_date.isoformat()}. {how}",
@@ -106,6 +107,10 @@ def tell_owner(notifications: NotificationClient, due: RenewalDue, today: Option
         subject_type="client_service",
         subject_id=due.service_id,
         urgency="high" if days_left <= URGENT_WITHIN_DAYS else "normal",
+        data={
+            "customer_name": due.client_name, "service_name": due.service_name, "provider_name": due.provider_name,
+            "renewal_date": due.renewal_date.isoformat(), "link": f"/customers/{due.client_id}",
+        },
     )
 
 

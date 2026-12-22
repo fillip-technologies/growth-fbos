@@ -526,5 +526,10 @@ async def email_quotation(
         session, org_id, actor, documents, authorization, quotation_id, payload, if_match
     )
     await session.commit()
+    await notifications.customer_document_emailed(
+        session, actor, kind="quotation", record_id=quotation_id, number=result.quotation.quote_no,
+        title=result.subject, client_id=result.quotation.client.id, client_name=result.quotation.client.name,
+        opportunity_id=result.quotation.opportunity_id, to=result.to,
+    )
     response.headers["ETag"] = f'"{result.quotation.version}"'
     return result

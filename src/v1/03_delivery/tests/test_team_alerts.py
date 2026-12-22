@@ -59,7 +59,7 @@ async def alerts_told(sessions) -> list[tuple[str, list[str], dict | None]]:
             )
         ).scalars().all()
     return [
-        (row.event_type.removeprefix("delivery.task.sla_").removesuffix(".v1"), row.payload["recipient_user_ids"], row.payload.get("unit_heads"))
+        (row.event_type.removeprefix("delivery.task.sla_").removesuffix(".v1"), row.payload["recipients_by_role"].get("assignee", []), row.payload.get("unit_heads"))
         for row in rows
     ]
 
@@ -197,8 +197,15 @@ async def test_the_worker_names_the_head_and_tells_each_person_once(sessions, pe
     await add_event(sessions, **asking_for_heads(0, named=[WORKER, TEAM_HEAD]))
     await add_event(sessions, **asking_for_heads(1))
     communication = await send(sessions, people)
-    sent = sorted(tuple(payload["recipient_user_ids"]) for payload, _ in communication.received)
+    # Each message names its people (always sent) and the head it asked identity for, by role.
+    sent = sorted(
+        tuple(sorted({*payload["recipient_user_ids"], *(i for ids in payload["recipients_by_role"].values() for i in ids)}))
+        for payload, _ in communication.received
+    )
     assert sent == sorted([tuple(sorted([str(TEAM_HEAD), str(WORKER)])), (str(DEPARTMENT_HEAD),)])
+    assert [payload["recipients_by_role"] for payload, _ in communication.received if payload["recipient_user_ids"] == []] == [
+        {"unit_head": [str(DEPARTMENT_HEAD)]}
+    ]
     # What the worker keeps to itself doesn't go to communication.
     assert all("unit_heads" not in payload and "exclude_user_ids" not in payload for payload, _ in communication.received)
 

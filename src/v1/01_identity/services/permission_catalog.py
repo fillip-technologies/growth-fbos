@@ -338,6 +338,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "communication",
         "See every email sent from the company's mail accounts, by anyone",
     ),
+    (
+        "communication.notification.manage",
+        "communication",
+        "Choose which events send notices, on which channels and to whom; connect channels and edit templates",
+    ),
 ]
 
 ADMIN_ROLE_CODE = "admin"

@@ -1,3 +1,4 @@
+import uuid
 from typing import AsyncGenerator, Callable
 
 import httpx
@@ -132,3 +133,29 @@ async def test_internal_endpoint_is_not_under_the_public_prefix(call_service):
     client = call_service(_answer(_actor_body()))
     res = await client.post(f"{BASE}/internal/notifications", json={})
     assert res.status_code == 404
+
+
+async def test_contacts_ask_identity_for_every_active_user_type():
+    import httpx
+
+    import services.identity_client as identity_client
+
+    seen = {}
+    admin_id, worker_id = uuid.uuid4(), uuid.uuid4()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen["path"], seen["params"], seen["token"] = request.url.path, request.url.params.multi_items(), request.headers.get("X-FBOS-Internal-Token")
+        return httpx.Response(200, json={"data": [
+            {"id": str(admin_id), "name": "Boss", "email": "boss@example.com", "phone": None, "user_type": "client_admin"},
+            {"id": str(worker_id), "name": "Asha", "email": "asha@example.com", "phone": "+919800000001", "user_type": "employee"},
+        ]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://identity") as http:
+        client = identity_client.IdentityClient(http, "tok")
+        org = uuid.uuid4()
+        found = await client.contacts(org, [admin_id, worker_id, admin_id])
+
+    assert seen["path"] == "/api/identity/v1/internal/people/contacts" and seen["token"] == "tok"
+    assert ("organization_id", str(org)) in seen["params"]
+    assert [v for k, v in seen["params"] if k == "user_id"] == [str(admin_id), str(worker_id)]
+    assert found[admin_id].email == "boss@example.com" and found[worker_id].phone == "+919800000001"

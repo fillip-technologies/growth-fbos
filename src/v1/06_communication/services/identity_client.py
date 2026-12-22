@@ -23,6 +23,8 @@ from exceptions import (
 ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
+CONTACTS_PATH = "/api/identity/v1/internal/people/contacts"
+CONTACTS_CHUNK_SIZE = 100
 NAMES_CHUNK_SIZE = 200
 
 
@@ -129,6 +131,53 @@ class IdentityClient:
             except (ValueError, KeyError, TypeError) as exc:
                 raise PeopleDirectoryUnavailableError() from exc
         return names
+
+
+    async def admin_ids(self, organization_id: uuid.UUID) -> list[uuid.UUID]:
+        """The organization's active admins: client admins and holders of the admin role."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(
+                CONTACTS_PATH, params={"organization_id": str(organization_id), "admins": "true"}, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise PeopleDirectoryUnavailableError() from exc
+        if response.status_code >= 400:
+            raise PeopleDirectoryUnavailableError()
+        try:
+            return [uuid.UUID(person["id"]) for person in response.json()["data"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PeopleDirectoryUnavailableError() from exc
+
+    async def contacts(self, organization_id: uuid.UUID, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, "Recipient"]:
+        """
+        Name, email and phone of these users: the active ones of the organization, of any type
+        (client admins included). Anyone else is not answered. Used to address a message when the
+        channel worker sends it.
+        """
+        from channels.base import Recipient  # local: channels import services that import this module
+
+        unique_ids = list(dict.fromkeys(user_ids))
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        found: dict[uuid.UUID, Recipient] = {}
+        for start in range(0, len(unique_ids), CONTACTS_CHUNK_SIZE):
+            chunk = unique_ids[start : start + CONTACTS_CHUNK_SIZE]
+            params = [("organization_id", str(organization_id))]
+            params += [("user_id", str(uid)) for uid in chunk]
+            try:
+                response = await self._http.get(CONTACTS_PATH, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+            if response.status_code >= 400:
+                raise PeopleDirectoryUnavailableError()
+            try:
+                for person in response.json()["data"]:
+                    found[uuid.UUID(person["id"])] = Recipient(
+                        type="user", name=person.get("name"), email=person.get("email"), phone=person.get("phone")
+                    )
+            except (ValueError, KeyError, TypeError) as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+        return found
 
 
 def _relayed_error(response: httpx.Response) -> Optional[CommunicationServiceError]:

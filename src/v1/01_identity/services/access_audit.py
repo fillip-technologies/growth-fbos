@@ -5,6 +5,7 @@ from typing import Optional
 import uuid
 
 from services.access_control import Actor
+from services import identity_notices
 from services.audit_client import audit_client
 
 CATEGORY = "access"
@@ -27,6 +28,10 @@ def role_created(actor: Actor, role_id: uuid.UUID, code: str, name: str, permiss
         subject_type="identity.role", subject_id=role_id, subject_label=f"{name} ({code})",
         changes=[("permissions", None, sorted(permissions))],
     )
+    identity_notices.from_access_change(
+        actor.organization_id, "identity.role.created.v1", actor_id=actor.user_id, actor_name=actor.name,
+        subject_type="identity.role", subject_id=role_id, label=f"{name} ({code})", role_name=name,
+    )
 
 
 def role_permissions_changed(
@@ -36,6 +41,11 @@ def role_permissions_changed(
         organization_id, actor, event_type="role.permissions_changed", action="update",
         subject_type="identity.role", subject_id=role_id, subject_label=label,
         changes=[("permissions", sorted(old), sorted(new))], severity="warning",
+    )
+    identity_notices.from_access_change(
+        organization_id, "identity.role.permissions_changed.v1", actor_id=actor.user_id if actor else None,
+        actor_name=actor.name if actor else None, subject_type="identity.role", subject_id=role_id, label=label,
+        added=sorted(set(new) - set(old)), removed=sorted(set(old) - set(new)), role_name=label,
     )
 
 
@@ -48,6 +58,11 @@ def role_granted(
         changes=[("role", None, role_code), ("scope_unit_id", None, scope_unit_id), ("permissions_added", None, sorted(granted))],
         severity="warning",
     )
+    identity_notices.from_access_change(
+        actor.organization_id, "identity.role.granted.v1", actor_id=actor.user_id, actor_name=actor.name,
+        subject_type="identity.user", subject_id=user_id, label=f"Role {role_code}", affected_user_id=user_id,
+        added=granted, role_name=role_code,
+    )
 
 
 def role_revoked(
@@ -58,6 +73,11 @@ def role_revoked(
         subject_type="identity.user", subject_id=user_id, subject_label=f"Role {role_code}" if role_code else None,
         changes=[("role", role_code, None), ("permissions_removed", sorted(revoked), None), ("reason", None, reason)],
         severity="warning",
+    )
+    identity_notices.from_access_change(
+        actor.organization_id, "identity.role.revoked.v1", actor_id=actor.user_id, actor_name=actor.name,
+        subject_type="identity.user", subject_id=user_id, label=f"Role {role_code}" if role_code else None,
+        affected_user_id=user_id, removed=revoked, reason=reason, role_name=role_code,
     )
 
 
@@ -73,4 +93,9 @@ def permissions_replaced(
     _record(
         organization_id, actor, event_type="user.permissions_changed", action="update",
         subject_type="identity.user", subject_id=user_id, subject_label=label, changes=changes, severity="warning",
+    )
+    identity_notices.from_access_change(
+        organization_id, "identity.user.permissions_changed.v1", actor_id=actor.user_id, actor_name=actor.name,
+        subject_type="identity.user", subject_id=user_id, label=label, affected_user_id=user_id,
+        added=added, removed=removed, reason=reason,
     )

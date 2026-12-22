@@ -111,7 +111,8 @@ async def test_each_renewal_is_reminded_once(async_client, db_session):
     assert note["urgency"] == "high"
     assert note["title"] == "acme.com for Acme Traders renews in 5 days"
     assert note["action_url"] == f"/customers/{client_id}"
-    assert note["recipients"] == [claimed[0].owner_user_id] and note["actor"].user_id != claimed[0].owner_user_id
+    assert note["roles"] == {"owner": [claimed[0].owner_user_id]} and note["actor"].user_id != claimed[0].owner_user_id
+    assert note["data"]["service_name"] == "acme.com" and note["data"]["renewal_date"] == (today + timedelta(days=5)).isoformat()
 
     assert await reminders.claim_due_renewals(db_session, 30, today) == []
 

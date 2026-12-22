@@ -15,8 +15,18 @@ With the organization's `team_alerts` setting (the callers check it):
 A team's head isn't known here (identity is): the row names the unit, and the worker asks
 identity whom to tell when it sends it (`unit_heads`: the unit, and how many heads up the chain
 to skip). So saving never waits on identity.
+
+Who hears about each event is the organization's choice (communication's notification settings).
+A row therefore carries everyone it can name *by role* (`recipients_by_role`: assignee, reviewer,
+requester, watchers, and unit_head once the worker has asked identity), and communication keeps the
+roles the organization's setting lists. The defaults are what people were told before the settings
+existed. `data` holds the values a message template can use ({{task_code}}, {{task_title}}, ...).
+
+Four more events exist for organizations that want them and are off until an admin turns them on:
+created, status_changed, started, blocked (`record_status_change` sends the last three; every
+status change in services/tasks.py passes there).
 """
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Optional
 import uuid
 
@@ -30,6 +40,9 @@ TASK_SUBJECT = "task.task"
 _TITLE_MAX, _BODY_MAX = 255, 2000
 
 
+Roles = Mapping[str, Iterable[Optional[uuid.UUID]]]
+
+
 def _add(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -38,22 +51,30 @@ def _add(
     title: str,
     subject: dict,
     action_url: str,
-    recipients: Iterable[Optional[uuid.UUID]] = (),
+    roles: Optional[Roles] = None,
     by_user_id: Optional[uuid.UUID] = None,
     body: str = "",
     urgency: str = "normal",
     unit_heads: Optional[tuple[uuid.UUID, int]] = None,
+    data: Optional[Mapping[str, object]] = None,
 ) -> None:
-    to = sorted({str(user_id) for user_id in recipients if user_id and user_id != by_user_id})
-    if not to and unit_heads is None:
+    named = {
+        role: sorted({str(user_id) for user_id in users if user_id and user_id != by_user_id})
+        for role, users in (roles or {}).items()
+    }
+    named = {role: ids for role, ids in named.items() if ids}
+    if not named and unit_heads is None:
         return
     payload = {
-        "recipient_user_ids": to,
+        "recipient_user_ids": [],  # always-send: none; who hears is decided by role
+        "recipients_by_role": named,
         "title": title[:_TITLE_MAX],
         "body": body[:_BODY_MAX],
         "action_url": action_url,
         "subject": subject,
         "urgency": urgency,
+        "actor_user_id": str(by_user_id) if by_user_id else None,
+        "data": {key: value for key, value in (data or {}).items() if value is not None},
     }
     if unit_heads is not None:
         unit_id, skip = unit_heads
@@ -62,17 +83,38 @@ def _add(
     session.add(OutboxEvent(organization_id=organization_id, event_type=event_type, payload=payload))
 
 
+def _task_roles(task: Task, watchers: Iterable[uuid.UUID] = ()) -> dict[str, list[Optional[uuid.UUID]]]:
+    """Everyone the task itself names, by role. `watchers` only where the caller has them (a query)."""
+    return {
+        "assignee": [task.assignee_user_id],
+        "reviewer": [task.reviewer_user_id],
+        "requester": [task.created_by],
+        "watchers": list(watchers),
+    }
+
+
+def _task_data(task: Task, **extra: object) -> dict[str, object]:
+    return {
+        "task_code": task.code,
+        "task_title": task.title,
+        "task_link": f"/tasks/{task.id}",
+        "due_date": task.due_at.date().isoformat() if task.due_at else None,
+        **extra,
+    }
+
+
 def _about_task(
     session: AsyncSession,
     task: Task,
     event: str,
     title: str,
     *,
-    recipients: Iterable[Optional[uuid.UUID]] = (),
+    roles: Optional[Roles] = None,
     by_user_id: Optional[uuid.UUID] = None,
     body: str = "",
     urgency: Optional[str] = None,
     unit_heads: Optional[tuple[uuid.UUID, int]] = None,
+    data: Optional[Mapping[str, object]] = None,
 ) -> None:
     _add(
         session,
@@ -81,11 +123,12 @@ def _about_task(
         title=f"{title}: {task.code} {task.title}",
         subject={"type": TASK_SUBJECT, "id": str(task.id)},
         action_url=f"/tasks/{task.id}",
-        recipients=recipients,
+        roles=roles,
         by_user_id=by_user_id,
         body=body,
         urgency=urgency or ("high" if task.priority == "p1" else "normal"),
         unit_heads=unit_heads,
+        data={**_task_data(task), **(data or {})},
     )
 
 
@@ -97,36 +140,75 @@ async def _watchers(session: AsyncSession, task: Task) -> list[uuid.UUID]:
 def assigned(session: AsyncSession, task: Task, by_user_id: Optional[uuid.UUID]) -> None:
     """`by_user_id` None: the team's assignment policy gave it out."""
     body = "Given to you by your team's rule for new work." if by_user_id is None else ""
-    _about_task(session, task, "assigned", "Assigned to you", recipients=[task.assignee_user_id], by_user_id=by_user_id, body=body)
+    _about_task(session, task, "assigned", "Assigned to you", roles=_task_roles(task), by_user_id=by_user_id, body=body)
 
 
 def review_requested(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
-    _about_task(session, task, "review_requested", "Ready for your review", recipients=[task.reviewer_user_id], by_user_id=by_user_id)
+    _about_task(session, task, "review_requested", "Ready for your review", roles=_task_roles(task), by_user_id=by_user_id)
 
 
 def sent_back(session: AsyncSession, task: Task, by_user_id: uuid.UUID, feedback: str) -> None:
     _about_task(
-        session, task, "sent_back", "Sent back for changes", recipients=[task.assignee_user_id], by_user_id=by_user_id, body=feedback
+        session, task, "sent_back", "Sent back for changes", roles=_task_roles(task), by_user_id=by_user_id, body=feedback,
+        data={"feedback": feedback},
     )
 
 
 async def done(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
-    _about_task(session, task, "done", "Done", recipients=await _watchers(session, task), by_user_id=by_user_id)
+    roles = _task_roles(task, await _watchers(session, task))
+    _about_task(session, task, "done", "Done", roles=roles, by_user_id=by_user_id)
 
 
 async def cancelled(session: AsyncSession, task: Task, by_user_id: uuid.UUID, reason: str) -> None:
-    recipients = [*await _watchers(session, task), task.assignee_user_id]
-    _about_task(session, task, "cancelled", "Cancelled", recipients=recipients, by_user_id=by_user_id, body=reason)
+    roles = _task_roles(task, await _watchers(session, task))
+    _about_task(session, task, "cancelled", "Cancelled", roles=roles, by_user_id=by_user_id, body=reason, data={"reason": reason})
 
 
-def held(session: AsyncSession, task: Task, by_user_id: uuid.UUID, reason: str) -> None:
-    recipients = [task.assignee_user_id, task.reviewer_user_id, task.created_by]
-    _about_task(session, task, "held", "Put on hold", recipients=recipients, by_user_id=by_user_id, body=reason)
+async def held(session: AsyncSession, task: Task, by_user_id: uuid.UUID, reason: str) -> None:
+    roles = _task_roles(task, await _watchers(session, task))
+    _about_task(session, task, "held", "Put on hold", roles=roles, by_user_id=by_user_id, body=reason, data={"reason": reason})
 
 
-def resumed(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
-    recipients = [task.assignee_user_id, task.reviewer_user_id, task.created_by]
-    _about_task(session, task, "resumed", "Back in play", recipients=recipients, by_user_id=by_user_id)
+async def resumed(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
+    roles = _task_roles(task, await _watchers(session, task))
+    _about_task(session, task, "resumed", "Back in play", roles=roles, by_user_id=by_user_id)
+
+
+# --- Events organizations can switch on (off until an admin does) ---------------------
+
+
+async def created(session: AsyncSession, task: Task, by_user_id: Optional[uuid.UUID]) -> None:
+    roles = _task_roles(task, await _watchers(session, task))
+    _about_task(session, task, "created", "New task", roles=roles, by_user_id=by_user_id)
+
+
+async def record_status_change(
+    session: AsyncSession,
+    task: Task,
+    from_status: Optional[str],
+    to_status: str,
+    by_user_id: Optional[uuid.UUID],
+    reason: Optional[str] = None,
+) -> None:
+    """
+    One status change: `status_changed` always, and `started` / `blocked` for those two statuses.
+    Every one of these is off until an organization switches it on, so a change that happens often
+    costs one small row here and a skipped record there.
+    """
+    if from_status is None or from_status == to_status:
+        return  # a new task is "created", not a status change
+    roles = _task_roles(task, await _watchers(session, task))
+    extra = {"from_status": from_status, "to_status": to_status, "reason": reason}
+    _about_task(
+        session, task, "status_changed", "Status changed", roles=roles, by_user_id=by_user_id, body=reason or "",
+        data=extra,
+    )
+    if to_status == "in_progress":
+        _about_task(session, task, "started", "Started", roles=roles, by_user_id=by_user_id, data=extra)
+    elif to_status == "blocked":
+        _about_task(
+            session, task, "blocked", "Blocked", roles=roles, by_user_id=by_user_id, body=reason or "", data=extra
+        )
 
 
 # --- For team heads (the `team_alerts` setting) -----------------------------------
@@ -177,6 +259,7 @@ def handover_for_team(
         by_user_id=by_user_id,
         body=reason,
         unit_heads=(to_unit_id, 0),
+        data={"subject_label": label, "reason": reason, "link": "/tasks?view=handovers"},
     )
 
 
@@ -188,8 +271,16 @@ def sla_alert(
     body: str,
     recipients: Iterable[Optional[uuid.UUID]],
     unit_heads: Optional[tuple[uuid.UUID, int]],
+    sla_kind: Optional[str] = None,
+    consumed_pct: Optional[float] = None,
 ) -> None:
+    """`recipients`: the people the time limit concerns (the assignee), sent as the `assignee` role."""
+    recipients = list(recipients)
+    if not any(recipients) and unit_heads is None:
+        return  # nobody to tell: no row at all
+    roles = {"assignee": list(recipients), "reviewer": [task.reviewer_user_id], "requester": [task.created_by]}
     _about_task(
-        session, task, f"sla_{level}", title, recipients=recipients, body=body,
+        session, task, f"sla_{level}", title, roles=roles, body=body,
         urgency="high" if level == "at_risk" else "urgent", unit_heads=unit_heads,
+        data={"sla_kind": sla_kind, "consumed_pct": consumed_pct},
     )

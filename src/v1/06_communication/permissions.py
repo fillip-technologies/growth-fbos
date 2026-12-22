@@ -9,3 +9,4 @@ from any active account in the organization and read all sent mail logs.
 MAIL_ACCOUNT_MANAGE = "communication.mail_account.manage"
 MAIL_SEND = "communication.mail.send"
 MAIL_LOG_READ = "communication.mail_log.read"
+NOTIFICATION_MANAGE = "communication.notification.manage"

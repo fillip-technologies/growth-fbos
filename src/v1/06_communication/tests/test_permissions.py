@@ -28,6 +28,8 @@ OPEN_PATHS = {
             "/inbox/{item_id}/read",
             "/inbox/{item_id}/unread",
             "/inbox/{item_id}/archive",
+            "/notification-catalog",
+            "/notification-settings/mine",
             "/preferences",
             "/device-tokens",
         )
@@ -70,6 +72,28 @@ async def test_every_communication_code_is_in_identitys_catalog():
     codes = {value for name, value in vars(permissions).items() if name.isupper() and isinstance(value, str)}
     listed = set(re.findall(r'"(communication\.[a-z_]+\.[a-z_]+)"', source))
     assert codes and codes <= listed
+
+
+SETTINGS_ROUTES = [
+    ("GET", "/notification-channels"),
+    ("POST", "/notification-channels"),
+    ("PATCH", f"/notification-channels/{SOME_ID}"),
+    ("POST", f"/notification-channels/{SOME_ID}/test"),
+    ("GET", "/notification-templates"),
+    ("PUT", "/notification-templates/delivery.task.assigned.v1/email"),
+    ("DELETE", "/notification-templates/delivery.task.assigned.v1/email"),
+    ("GET", "/notification-deliveries"),
+    ("GET", "/notification-settings"),
+    ("PUT", "/notification-settings"),
+    ("PUT", "/notification-settings/delivery.task.assigned.v1"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), SETTINGS_ROUTES, ids=[f"{m} {p}" for m, p in SETTINGS_ROUTES])
+async def test_settings_routes_refuse_employee_without_permission(async_client, method: str, path: str):
+    body = {} if method in ("PUT", "POST", "PATCH") else None
+    res = await async_client.request(method, f"{BASE}{path}", json=body)
+    assert res.status_code == 403, res.text
 
 
 MAIL_ROUTES = [
