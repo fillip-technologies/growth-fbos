@@ -280,3 +280,145 @@ async def test_resume_advances_billing_past_paused_periods(client_as, test_engin
         assert body["status"] == "active"
         assert body["billed_through"] == (cur_start - timedelta(days=1)).isoformat()
         assert body["next_bill_date"] == bill_date_for_period(cur_start, cur_end, timing).isoformat()
+
+
+async def test_renew_active_subscription_keeps_due_bills(client_as, test_engine):
+    """P5R.6: renewing an active subscription with bills due must not skip those periods."""
+    cid = await _seed_customer(test_engine)
+    sid = uuid.uuid4()
+    billed_through = date(2026, 1, 31)
+    due_date = date(2026, 2, 1)
+    old_end = date(2026, 12, 31)
+    old_renewal = date(2026, 12, 31)
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Subscription(
+            id=sid,
+            organization_id=TEST_ORG_ID,
+            customer_id=cid,
+            source="manual",
+            billing="invoice",
+            name="Annual Hosting",
+            period="month",
+            bill_timing="advance",
+            currency="INR",
+            start_date=date(2025, 1, 1),
+            end_date=old_end,
+            renewal_date=old_renewal,
+            billed_through=billed_through,
+            next_bill_date=due_date,
+            uplift_percent=Decimal("10.0000"),
+            status="active",
+            version=1,
+        ))
+        session.add(SubscriptionItem(
+            subscription_id=sid, line_no=1, description="Hosting",
+            quantity=Decimal("1.000"), unit_price=Decimal("1000.00"),
+        ))
+        await session.commit()
+
+    writer = client_as("finance.subscription.read", "finance.subscription.write")
+    res = await writer.post(f"{BASE}/subscriptions/{sid}/renew", json={"apply_uplift": True})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "active"
+    assert body["billed_through"] == billed_through.isoformat()
+    assert body["next_bill_date"] == due_date.isoformat()
+    assert body["end_date"] == date(2027, 1, 31).isoformat()
+    assert body["renewal_date"] == date(2027, 1, 31).isoformat()
+    assert body["items"][0]["unit_price"] == "1100.00"
+
+
+async def test_renew_expired_subscription_restores_next_bill_date(client_as, test_engine):
+    """P5R.6: renewing an expired subscription reactivates it and restores next_bill_date."""
+    from finance.recurring import bill_date_for_period, period_bounds
+
+    cid = await _seed_customer(test_engine)
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    start = date(2025, 1, 1)
+    old_end = date(2025, 12, 31)
+    next_start = old_end + timedelta(days=1)
+    expected_start, expected_end = period_bounds(next_start, "year", anchor_day=start.day)
+
+    created_ids: list[tuple[str, uuid.UUID]] = []
+    async with factory() as session:
+        for timing in ("advance", "arrears"):
+            sid = uuid.uuid4()
+            session.add(Subscription(
+                id=sid,
+                organization_id=TEST_ORG_ID,
+                customer_id=cid,
+                source="manual",
+                billing="invoice",
+                name=f"Expired {timing}",
+                period="year",
+                bill_timing=timing,
+                currency="INR",
+                start_date=start,
+                end_date=old_end,
+                renewal_date=old_end,
+                billed_through=old_end,
+                next_bill_date=None,
+                status="expired",
+                version=1,
+            ))
+            session.add(SubscriptionItem(
+                subscription_id=sid, line_no=1, description="Annual plan",
+                quantity=Decimal("1.000"), unit_price=Decimal("12000.00"),
+            ))
+            created_ids.append((timing, sid))
+        await session.commit()
+
+    writer = client_as("finance.subscription.read", "finance.subscription.write")
+    for timing, sid in created_ids:
+        res = await writer.post(f"{BASE}/subscriptions/{sid}/renew", json={})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "active"
+        assert body["end_date"] == date(2026, 12, 31).isoformat()
+        assert body["renewal_date"] == date(2026, 12, 31).isoformat()
+        assert body["billed_through"] == old_end.isoformat()
+        assert body["next_bill_date"] == bill_date_for_period(expected_start, expected_end, timing).isoformat()
+
+
+async def test_renew_expired_never_billed_subscription_defaults_to_current_period(client_as, test_engine):
+    """P5R.6: renewing an expired subscription that was never billed picks the current period."""
+    from finance.recurring import bill_date_for_period, period_containing
+
+    cid = await _seed_customer(test_engine)
+    today = date.today()
+    past_start = date(2025, 1, 15)
+    cur_start, cur_end = period_containing(past_start, today, "month")
+    sid = uuid.uuid4()
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        session.add(Subscription(
+            id=sid,
+            organization_id=TEST_ORG_ID,
+            customer_id=cid,
+            source="manual",
+            billing="invoice",
+            name="Expired never billed",
+            period="month",
+            bill_timing="advance",
+            currency="INR",
+            start_date=past_start,
+            end_date=today,
+            renewal_date=today,
+            billed_through=None,
+            next_bill_date=None,
+            status="expired",
+            version=1,
+        ))
+        session.add(SubscriptionItem(
+            subscription_id=sid, line_no=1, description="Monthly plan",
+            quantity=Decimal("1.000"), unit_price=Decimal("500.00"),
+        ))
+        await session.commit()
+
+    writer = client_as("finance.subscription.read", "finance.subscription.write")
+    res = await writer.post(f"{BASE}/subscriptions/{sid}/renew", json={})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["status"] == "active"
+    assert body["next_bill_date"] == bill_date_for_period(cur_start, cur_end, "advance").isoformat()

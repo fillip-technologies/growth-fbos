@@ -639,21 +639,19 @@ async def renew_subscription(
 
     if sub.status == "expired":
         sub.status = "active"
-    if (
-        sub.billing == "invoice"
-        and is_recurring_period(sub.period)
-        and sub.next_bill_date is not None
-    ):
-        today = date.today()
-        if sub.next_bill_date < today:
-            anchor = sub.start_date or sub.next_bill_date
-            cur_start, cur_end = period_containing(anchor, today, sub.period)
-            if sub.end_date is not None and cur_start > sub.end_date:
-                sub.next_bill_date = None
-                sub.status = "expired"
+        if sub.billing == "invoice" and is_recurring_period(sub.period) and sub.next_bill_date is None:
+            if sub.billed_through is not None:
+                next_start = sub.billed_through + timedelta(days=1)
+                anchor_day = sub.start_date.day if sub.start_date else next_start.day
+                p_start, p_end = period_bounds(next_start, sub.period, anchor_day=anchor_day)
             else:
-                sub.billed_through = cur_start - timedelta(days=1)
-                sub.next_bill_date = bill_date_for_period(cur_start, cur_end, sub.bill_timing)
+                today = date.today()
+                base_start = sub.start_date or today
+                if base_start < today:
+                    p_start, p_end = period_containing(base_start, today, sub.period)
+                else:
+                    p_start, p_end = period_bounds(base_start, sub.period, anchor_day=base_start.day)
+            sub.next_bill_date = bill_date_for_period(p_start, p_end, sub.bill_timing)
     sub.version += 1
     await session.commit()
     await session.refresh(sub)
