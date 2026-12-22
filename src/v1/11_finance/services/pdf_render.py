@@ -272,6 +272,51 @@ def proforma_html(
     return _page(f"Proforma invoice {number}", body, draft, images)
 
 
+def statement_html(
+    org: Optional[Party],
+    to: Party,
+    statement,
+    images: Optional[LetterheadImages] = None,
+) -> str:
+    """A customer statement of account: opening balance, dated transactions, closing balance and ageing."""
+    currency = statement.currency
+    period_label = f"{statement.from_date:%d %b %Y} to {statement.to_date:%d %b %Y}"
+    rows = [
+        f'<tr><td>{statement.from_date:%d %b %Y}</td><td>Opening balance</td><td></td>'
+        f'<td class="num"></td><td class="num"></td>'
+        f'<td class="num">{_money(float(statement.opening_balance), currency)}</td></tr>'
+    ]
+    for line in statement.lines:
+        rows.append(
+            f'<tr><td>{line.date:%d %b %Y}</td>'
+            f'<td>{escape(line.description)}</td>'
+            f'<td>{escape(line.reference or "")}</td>'
+            f'<td class="num">{_money(float(line.debit), currency) if line.debit else ""}</td>'
+            f'<td class="num">{_money(float(line.credit), currency) if line.credit else ""}</td>'
+            f'<td class="num">{_money(float(line.balance), currency)}</td></tr>'
+        )
+    rows.append(
+        f'<tr class="total"><td colspan="3">Closing balance ({period_label})</td>'
+        f'<td class="num">{_money(float(statement.total_debits), currency)}</td>'
+        f'<td class="num">{_money(float(statement.total_credits), currency)}</td>'
+        f'<td class="num">{_money(float(statement.closing_balance), currency)}</td></tr>'
+    )
+    ageing_headers = "".join(f'<th class="num">{escape(b.label)}</th>' for b in statement.aging)
+    ageing_cells = "".join(f'<td class="num">{_money(float(b.amount), currency)}</td>' for b in statement.aging)
+    body = (
+        _head(org, "STATEMENT OF ACCOUNT", period_label, statement.to_date, show_org=not (images and images.header))
+        + f'<div class="parties">{_party("From", org)}{_party("To", to)}</div>'
+        + f'<p class="muted">Currency: {escape(currency)}</p>'
+        + '<table><thead><tr><th>Date</th><th>Description</th><th>Reference</th>'
+        '<th class="num">Charges</th><th class="num">Payments / Credits</th><th class="num">Balance</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table>'
+        + '<h2>Ageing as of ' + f'{statement.to_date:%d %b %Y}' + '</h2>'
+        + f'<table><thead><tr>{ageing_headers}</tr></thead><tbody><tr>{ageing_cells}</tr></tbody></table>'
+        + '<p class="note">Proformas, drafts and cancelled invoices are excluded. Amounts in other currencies are not converted.</p>'
+    )
+    return _page(f"Statement of account - {to.name}", body, draft=False, images=images)
+
+
 def _write_pdf(html: str) -> bytes:
     # Imported here: WeasyPrint loads Pango when imported, which only the PDF routes need.
     from weasyprint import HTML

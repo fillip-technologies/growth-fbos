@@ -189,6 +189,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", "/dashboard", permissions.BANK_READ),
         ("get", "/reports/profit-and-loss", permissions.LEDGER_READ),
         ("get", "/reports/balance-sheet", permissions.LEDGER_READ),
+        ("get", f"/customers/{SOME_ID}/statement", permissions.INVOICE_READ),
+        ("get", f"/customers/{SOME_ID}/statement.pdf", permissions.INVOICE_READ),
     ],
 )
 async def test_missing_permission_is_refused(client_as, method, path, required_permission):

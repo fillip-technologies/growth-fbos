@@ -19,6 +19,7 @@ from routes.receivables import router as receivables_router
 from routes.recurring_bills import router as recurring_bills_router
 from routes.reports import router as reports_router
 from routes.settings import router as settings_router
+from routes.statements import router as statements_router
 from routes.statutory_payments import router as statutory_payments_router
 from routes.subscriptions import router as subscriptions_router
 from routes.summaries import router as summaries_router
@@ -50,6 +51,7 @@ core_router.include_router(invoices_router)
 core_router.include_router(payments_router)
 core_router.include_router(collections_router)
 core_router.include_router(receivables_router)
+core_router.include_router(statements_router)
 core_router.include_router(tax_router)
 core_router.include_router(tax_registrations_router)
 core_router.include_router(billing_settings_router)
