@@ -82,6 +82,7 @@ class WebhookService:
             organization_id=conn.organization_id,
             provider="razorpay",
             provider_event_id=event_key,
+            event_type=str(payload.get("event"))[:100] if payload.get("event") else None,
             payload=payload,
             received_at=datetime.now(timezone.utc).replace(tzinfo=None),
             status="pending",

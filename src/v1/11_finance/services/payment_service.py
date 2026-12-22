@@ -313,8 +313,14 @@ class PaymentService:
         org_id: uuid.UUID,
         user_id: uuid.UUID,
         payload: PaymentCreate,
+        *,
+        refresh_customer: bool = True,
     ) -> PaymentResponse:
-        client = await customers.fresh(session, org_id, payload.client_id)
+        client = (
+            await customers.fresh(session, org_id, payload.client_id)
+            if refresh_customer
+            else await customers.get(session, org_id, payload.client_id)
+        )
         received_in_id = payload.received_in_account_id
         if received_in_id is not None:
             await chart_of_accounts.money_account(session, org_id, received_in_id, "received_in_account_id")

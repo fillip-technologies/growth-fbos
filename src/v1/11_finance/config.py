@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # Recurring billing and renewal reminder loop (Money plan phase 5, step 5.4).
     # Off unless set (dev and live share databases).
     recurring_interval_seconds: Optional[int] = None
+    # Razorpay webhook inbox worker (Money plan phase 7, step 7.5).
+    # Off unless set (dev and live share databases).
+    webhook_interval_seconds: Optional[int] = None
 
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.

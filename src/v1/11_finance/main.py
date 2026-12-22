@@ -19,6 +19,7 @@ from services.outbox_worker import start_outbox_loop
 from services.razorpay_client import RazorpayClient
 from services.recurring_runner import start_recurring_loop
 from services.revenue_client import RevenueClient
+from services.webhook_worker import start_webhook_loop
 
 
 @asynccontextmanager
@@ -72,7 +73,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         else:
             comm_http = None
+        webhook_task = (
+            start_webhook_loop(settings.webhook_interval_seconds)
+            if settings.webhook_interval_seconds
+            else None
+        )
         yield
+        if webhook_task is not None:
+            webhook_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await webhook_task
         if recurring_task is not None:
             recurring_task.cancel()
             with suppress(asyncio.CancelledError):

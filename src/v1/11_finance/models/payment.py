@@ -18,7 +18,10 @@ class Payment(Base):
     """
 
     __tablename__ = "payments"
-    __table_args__ = (UniqueConstraint("organization_id", "receipt_no", name="uq_payments_org_receipt_no"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "receipt_no", name="uq_payments_org_receipt_no"),
+        UniqueConstraint("organization_id", "gateway", "gateway_payment_id", name="uq_payments_org_gateway_payment_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
