@@ -556,6 +556,31 @@ class PortalLinkNotFoundError(NotFoundError):
         super().__init__("PORTAL_LINK_NOT_FOUND", "Link")
 
 
+class MailUnavailableError(FinanceServiceError):
+    """503: email can't be sent (not set up, or the mail service can't be reached); nothing was sent."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "MAIL_SERVICE_UNAVAILABLE",
+            "Email can't be sent right now. Nothing was sent; try again shortly.",
+        )
+
+
+class NotEmailableError(ConflictError):
+    """409: only issued tax invoices, debit notes and credit notes are emailed from here."""
+
+    def __init__(self, status_name: str) -> None:
+        super().__init__("NOT_EMAILABLE", f"This document can't be emailed while it is {status_name.replace('_', ' ')}.")
+
+
+class PortalLinkConflictError(ConflictError):
+    """409: another link for the customer was made at the same moment; nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__("PORTAL_LINK_CONFLICT", "Another link for this customer was just made. Reload and try again.")
+
+
 class OnlinePaymentUnavailableError(ConflictError):
     """409: the customer asked to pay online but the company has not set up online payments."""
 

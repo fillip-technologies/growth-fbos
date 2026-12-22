@@ -160,3 +160,24 @@ async def test_public_pay_link(async_client, crm: FakeCrm, enc_key, fake_rzp):
         settled = await public.post(f"{BASE}/public/portal/{token}/invoices/{paid['id']}/payment-link")
         assert settled.status_code == 409 and settled.json()["detail"]["code"] == "PAYMENT_LINK_NOT_ALLOWED"
         assert len(calls) == 1
+
+
+async def test_two_links_made_at_once_leave_one_active(async_client, db_session, crm: FakeCrm, enc_key, monkeypatch):
+    """P7R.14: if a second click slips past the lock, the unique key refuses it and the first link stays."""
+    cust_id = customer(crm, name="Race Co")
+    await draft(async_client, cust_id)
+    first = await _make_link(async_client, cust_id)
+
+    async def none_active(*_args):
+        return []  # the second request read before the first one committed
+
+    monkeypatch.setattr(customer_portal, "_active_rows", none_active)
+    res = await async_client.post(f"{BASE}/customers/{cust_id}/portal-links")
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "PORTAL_LINK_CONFLICT"
+    monkeypatch.undo()
+
+    await db_session.rollback()
+    rows = (await db_session.execute(select(CustomerPortalLink))).scalars().all()
+    assert [(str(r.id), r.revoked_at) for r in rows] == [(first["id"], None)]
+    async with anonymous() as public:
+        assert (await public.get(f"{BASE}/public/portal/{_token(first['url'])}")).status_code == 200

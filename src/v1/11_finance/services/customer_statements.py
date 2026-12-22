@@ -390,6 +390,11 @@ async def build_statement(
     )
 
 
+def statement_filename(customer_name: str, from_date: date, to_date: date) -> str:
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", customer_name).strip("-") or "customer"
+    return f"statement-{safe_name}-{from_date.isoformat()}-{to_date.isoformat()}.pdf"
+
+
 async def statement_pdf(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -435,6 +440,4 @@ async def statement_pdf(
             note=f"Statement {statement.to_date.isoformat()}",
         )
     html = pdf_render.statement_html(org, pdf_render.customer(client), statement, images=images, upi_qr=upi_qr)
-    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", client.name).strip("-") or "customer"
-    filename = f"statement-{safe_name}-{statement.from_date.isoformat()}-{statement.to_date.isoformat()}.pdf"
-    return await pdf_render.to_pdf(html), filename
+    return await pdf_render.to_pdf(html), statement_filename(client.name, statement.from_date, statement.to_date)

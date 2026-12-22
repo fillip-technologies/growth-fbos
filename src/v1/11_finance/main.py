@@ -14,7 +14,8 @@ from router import router
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
-from services import org_fiscal, revenue_client
+from services import mail_client, org_fiscal, revenue_client
+from services.mail_client import MailClient
 from services.outbox_worker import start_outbox_loop
 from services.razorpay_client import RazorpayClient
 from services.recurring_runner import start_recurring_loop
@@ -44,6 +45,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.razorpay_client = RazorpayClient(razorpay_http)
         org_fiscal.start(app.state.identity_client)
         revenue_client.start(RevenueClient(revenue_http, settings.internal_service_token))
+        # Invoice and statement emails (step 7.7); with no communication URL, sending answers 503.
+        mail_http = (
+            httpx.AsyncClient(base_url=settings.communication_service_url, timeout=settings.communication_timeout_seconds)
+            if settings.communication_service_url
+            else None
+        )
+        mail_client.start(MailClient(mail_http, settings.internal_service_token) if mail_http else None)
         outbox_task = None
         if settings.outbox_worker_enabled:
             outbox_task = start_outbox_loop(
@@ -93,6 +101,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             outbox_task.cancel()
             with suppress(asyncio.CancelledError):
                 await outbox_task
+        mail_client.stop()
+        if mail_http is not None:
+            await mail_http.aclose()
         revenue_client.stop()
         org_fiscal.stop()
     await dispose_engine()

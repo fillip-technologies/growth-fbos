@@ -15,6 +15,7 @@ from typing import Optional
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
@@ -22,6 +23,7 @@ from exceptions import (
     GatewayNotConfiguredError,
     InvoiceNotFoundError,
     OnlinePaymentUnavailableError,
+    PortalLinkConflictError,
     PortalLinkNotFoundError,
 )
 from finance import policies
@@ -94,6 +96,12 @@ async def _active_rows(session: AsyncSession, org_id: uuid.UUID, customer_id: uu
 # --------------------------------------------------------------------------- staff
 
 
+def _revoke(row: CustomerPortalLink, user_id: uuid.UUID, now: datetime) -> None:
+    row.revoked_at = now
+    row.revoked_by = user_id
+    row.active_customer_id = None
+
+
 async def list_links(session: AsyncSession, org_id: uuid.UUID, customer_id: uuid.UUID) -> PortalLinkList:
     await customers.get(session, org_id, customer_id)
     rows = (
@@ -114,13 +122,18 @@ async def create_link(
     token = secrets.token_urlsafe(32)
     # Encrypt first: with no key nothing changes (the old link stays live).
     encrypted = crypto.encrypt(token)
+    # Two clicks at once queue here (P7R.14); the unique key on active_customer_id backs it up.
+    await session.execute(
+        select(Customer.id).where(Customer.id == customer_id, Customer.organization_id == org_id).with_for_update()
+    )
     now = _utcnow()
     for old in await _active_rows(session, org_id, customer_id):
-        old.revoked_at = now
-        old.revoked_by = user_id
+        _revoke(old, user_id, now)
+    await session.flush()  # the old link gives up its active slot before the new one takes it
     row = CustomerPortalLink(
         organization_id=org_id,
         customer_id=customer_id,
+        active_customer_id=customer_id,
         token_hash=hash_token(token),
         token_encrypted=encrypted,
         token_preview=token[:6],
@@ -128,7 +141,10 @@ async def create_link(
         created_at=now,
     )
     session.add(row)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        raise PortalLinkConflictError() from None
     return _to_response(row)
 
 
@@ -145,8 +161,7 @@ async def revoke_link(
     if row is None or row.organization_id != org_id or row.customer_id != customer_id:
         raise PortalLinkNotFoundError()
     if row.revoked_at is None:
-        row.revoked_at = _utcnow()
-        row.revoked_by = user_id
+        _revoke(row, user_id, _utcnow())
         await session.flush()
 
 
@@ -200,7 +215,7 @@ def _is_overdue(invoice: Invoice, today: date) -> bool:
     return _is_open(invoice) and invoice.due_date is not None and invoice.due_date < today
 
 
-async def _gateway_ready(session: AsyncSession, org_id: uuid.UUID) -> bool:
+async def gateway_ready(session: AsyncSession, org_id: uuid.UUID) -> bool:
     conn = await gateway_settings.get_by_org(session, org_id)
     return bool(conn and conn.enabled and conn.key_id and conn.key_secret_encrypted)
 
@@ -247,7 +262,7 @@ async def summary(session: AsyncSession, link: CustomerPortalLink) -> PortalSumm
             )
             for currency, values in sorted(totals.items())
         ],
-        can_pay_online=await _gateway_ready(session, org_id),
+        can_pay_online=await gateway_ready(session, org_id),
         upi_id=billing.upi_id,
         upi_payee_name=billing.upi_payee_name or (org.name if org else None),
     )
@@ -261,7 +276,7 @@ async def list_invoices(
     rows = await _visible_invoices(session, link, open_only=open_only)
     page = rows[offset : offset + limit]
     to_pay = await _amounts_to_pay(session, page, billing.collections_on_net)
-    online = await _gateway_ready(session, org_id)
+    online = await gateway_ready(session, org_id)
     today = date.today()
     items = [
         PortalInvoice(
@@ -302,7 +317,7 @@ async def pay_link(
 ) -> PortalPaymentLink:
     """The invoice's Razorpay payment link (made or reused through step 7.4's service)."""
     await visible_invoice(session, link, invoice_id)
-    if client is None or not await _gateway_ready(session, link.organization_id):
+    if client is None or not await gateway_ready(session, link.organization_id):
         raise OnlinePaymentUnavailableError()
     try:
         created = await payment_links.create_or_replace_link(session, link.organization_id, None, invoice_id, client)

@@ -5,7 +5,9 @@ What Money (the finance service) reads from the CRM for billing (Money plan phas
   a billing schedule;
 - `GET /internal/contracts/matching?q=`: contracts whose opportunity's name contains `q` (invoice search);
 - `GET /internal/offerings/billing?id=…`: the tax facts of offerings that invoice lines name;
-- `GET /internal/letterhead/images`: the letterhead images Money's proforma PDFs print.
+- `GET /internal/letterhead/images`: the letterhead images Money's proforma PDFs print;
+- `GET /internal/clients/{id}/contacts`: the customer's contacts with an email, primary first
+  (who invoice and statement emails go to, Money plan step 7.7).
 All behind the internal service token.
 """
 from dataclasses import asdict
@@ -22,6 +24,8 @@ from models.billing import BillingSchedule
 from models.client import Client
 from models.contract import Contract
 from models.offering import Offering
+from schemas.customer_email import EmailContact
+from services import customer_email
 from services.customer_sync import billing_view
 from services.letterhead_service import LetterheadService
 from services.list_search import contract_ids_from_opportunities_matching, search_term
@@ -52,12 +56,26 @@ class IdList(BaseModel):
     data: list[uuid.UUID]
 
 
+class ContactList(BaseModel):
+    data: list[EmailContact]
+
+
 @router.get("/clients/{client_id}/billing", summary="A customer as billing keeps it (internal)")
 async def get_client_billing(client_id: uuid.UUID, session: DatabaseSession, organization_id: uuid.UUID = Query(...)) -> dict:
     client = await session.get(Client, client_id)
     if client is None or client.organization_id != organization_id:
         raise ClientNotFoundError(str(client_id))
     return billing_view(client)
+
+
+@router.get("/clients/{client_id}/contacts", response_model=ContactList, summary="A customer's email contacts (internal)")
+async def get_client_contacts(
+    client_id: uuid.UUID, session: DatabaseSession, organization_id: uuid.UUID = Query(...)
+) -> ContactList:
+    client = await session.get(Client, client_id)
+    if client is None or client.organization_id != organization_id:
+        raise ClientNotFoundError(str(client_id))
+    return ContactList(data=await customer_email.contacts(session, client.id, None))
 
 
 @router.get("/contracts/matching", response_model=IdList, summary="Contracts whose opportunity matches a search (internal)")

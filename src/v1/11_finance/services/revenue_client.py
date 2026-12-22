@@ -6,7 +6,8 @@ Billing moved here from the CRM, but customers, contracts, offerings and the let
 - a contract an invoice is drafted on: its PO and whether it bills from a schedule (`contract`),
 - the offerings named on invoice lines: tax category, old GST rate, SAC (`offerings`),
 - contracts whose opportunity matches a list search (`contracts_matching`, best effort),
-- the letterhead images of proforma PDFs (`letterhead_images`, best effort).
+- the letterhead images of proforma PDFs (`letterhead_images`, best effort),
+- a customer's email contacts for invoice and statement emails (`contacts`, best effort).
 
 `customer`, `contract` and `offerings` raise CrmUnavailableError when the CRM cannot be reached,
 since a document drafted without them would be wrong; the best-effort ones answer empty instead.
@@ -32,6 +33,7 @@ CONTRACT_PATH = API + "/contracts/{contract_id}/billing"
 CONTRACTS_MATCHING_PATH = API + "/contracts/matching"
 OFFERINGS_PATH = API + "/offerings/billing"
 LETTERHEAD_PATH = API + "/letterhead/images"
+CONTACTS_PATH = API + "/clients/{client_id}/contacts"
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,15 @@ class RevenueClient:
         if response is None or response.status_code >= 400:
             return None
         return response.json() or None
+
+    async def contacts(self, organization_id: uuid.UUID, client_id: uuid.UUID) -> Optional[list[dict]]:
+        """`[{name, email, designation, is_primary}]`, primary first; None when the CRM cannot be reached."""
+        response = await self._get(CONTACTS_PATH.format(client_id=client_id), {"organization_id": str(organization_id)})
+        if response is None:
+            return None
+        if response.status_code >= 400:
+            return [] if response.status_code == 404 else None
+        return [item for item in response.json().get("data", []) if isinstance(item, dict) and item.get("email")]
 
 
 _current: Optional[RevenueClient] = None

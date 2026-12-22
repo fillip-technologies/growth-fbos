@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import DateTime, Index, Integer, String, Text
+from sqlalchemy import DateTime, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -24,11 +24,15 @@ class CustomerPortalLink(Base):
     __tablename__ = "customer_portal_links"
     __table_args__ = (
         Index("ix_customer_portal_links_org_customer", "organization_id", "customer_id"),
+        # One active link per customer, held by the database (P7R.14): the customer id while active,
+        # NULL once revoked (unique indexes allow many NULLs on MariaDB and SQLite).
+        UniqueConstraint("organization_id", "active_customer_id", name="uq_customer_portal_links_active"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     customer_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    active_customer_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     # First characters of the token, so staff can tell links apart without the whole token.

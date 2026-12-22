@@ -189,6 +189,8 @@ class FakeCrm:
         self.contracts: dict[uuid.UUID, dict] = {}
         self.offering_rows: dict[uuid.UUID, dict] = {}
         self.letterhead: dict | None = None
+        # Customer id (str) -> the CRM's email contacts, primary first (Money plan 7.7).
+        self.contact_rows: dict[str, list[dict]] = {}
         self.down = False
 
     def _check(self) -> None:
@@ -258,6 +260,14 @@ class FakeCrm:
 
     async def letterhead_images(self, organization_id):
         return self.letterhead
+
+    async def contacts(self, organization_id, client_id):
+        if self.down:
+            return None
+        body = self.customers.get(client_id)
+        if body is None or body["organization_id"] != str(organization_id):
+            return []
+        return list(self.contact_rows.get(str(client_id), []))
 
 
 @pytest.fixture

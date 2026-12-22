@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     # Optional in-app renewal notifications (step 5.6).
     communication_service_url: str = ""
     communication_timeout_seconds: float = 5.0
+    # Invoice and statement emails (step 7.7) wait for the mail server's answer.
+    mail_timeout_seconds: float = 30.0
     outbox_worker_enabled: bool = True
     outbox_interval_seconds: float = 5.0
 

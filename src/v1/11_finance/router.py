@@ -6,6 +6,7 @@ from routes.billing_settings import router as billing_settings_router
 from routes.categories import router as categories_router
 from routes.client_tax_profiles import router as client_tax_profiles_router
 from routes.collections import router as collections_router
+from routes.customer_emails import router as customer_emails_router
 from routes.dashboard import router as dashboard_router
 from routes.expenses import router as expenses_router
 from routes.income import router as income_router
@@ -55,6 +56,7 @@ core_router.include_router(collections_router)
 core_router.include_router(receivables_router)
 core_router.include_router(statements_router)
 core_router.include_router(portal_staff_router)
+core_router.include_router(customer_emails_router)
 # Public customer portal (no login; the token decides company and customer).
 core_router.include_router(portal_public_router)
 core_router.include_router(tax_router)
