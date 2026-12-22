@@ -19,6 +19,7 @@ class WebhookInbox(Base):
     __tablename__ = "webhook_inbox"
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     provider: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)

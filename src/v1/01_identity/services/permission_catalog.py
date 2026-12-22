@@ -315,6 +315,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Finance: recurring engine (Money plan phase 5).
     ("finance.subscription.read", "finance", "View subscriptions, renewals, MRR and recurring schedules"),
     ("finance.subscription.write", "finance", "Add, edit, pause, cancel, renew and add charges to subscriptions"),
+    # Finance: online payment gateways (Money plan phase 7).
+    ("finance.gateway.manage", "finance", "Connect and test online payment gateways and manage their webhook secrets"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (

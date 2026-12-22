@@ -490,13 +490,46 @@ class IdempotencyKeyRequiredError(FinanceServiceError):
 
 
 class InvalidWebhookSignatureError(FinanceServiceError):
-    """401: Razorpay webhook signature verification failed."""
+    """400: Razorpay webhook signature missing or invalid."""
 
     def __init__(self) -> None:
         super().__init__(
-            status.HTTP_401_UNAUTHORIZED,
+            status.HTTP_400_BAD_REQUEST,
             "INVALID_SIGNATURE",
             "Razorpay webhook signature verification failed",
+        )
+
+
+class LegacyWebhookUrlError(FinanceServiceError):
+    """400: Webhook arrived at the legacy URL without a company key."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_400_BAD_REQUEST,
+            "LEGACY_WEBHOOK_URL",
+            "Use the company-specific webhook URL /webhooks/razorpay/{company_key}",
+        )
+
+
+class GatewayDisabledError(FinanceServiceError):
+    """400: Payment gateway is disabled for this company."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_400_BAD_REQUEST,
+            "GATEWAY_DISABLED",
+            "This payment gateway connection is disabled",
+        )
+
+
+class EncryptionUnavailableError(FinanceServiceError):
+    """503: Gateway secrets cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ENCRYPTION_UNAVAILABLE",
+            "Secret encryption is not configured on this server. Set FIELD_ENCRYPTION_KEY and try again.",
         )
 
 

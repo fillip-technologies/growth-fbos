@@ -27,6 +27,7 @@ from models.collection import CollectionCase, CollectionCaseInvoice, CollectionF
 from models.customer import Customer
 from models.document_tax import DocumentTaxLine
 from models.finance import Expense, ExpenseCategory, FinanceSettings, IncomeEntry, Investment
+from models.gateway import PaymentGatewaySettings
 from models.invoice import Invoice, InvoiceLine
 from models.invoice_series import InvoiceSeries
 from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, JournalLine, LedgerAccount
@@ -86,6 +87,7 @@ __all__ = [
     "Outbox",
     "Payment",
     "PaymentAllocation",
+    "PaymentGatewaySettings",
     "Refund",
     "Reconciliation",
     "RecurringBill",

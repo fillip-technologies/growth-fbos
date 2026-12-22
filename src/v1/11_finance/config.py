@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     outbox_worker_enabled: bool = True
     outbox_interval_seconds: float = 5.0
 
+    # Fernet key (urlsafe base64, 32 bytes) for encrypting stored payment gateway secrets.
+    field_encryption_key: str = ""
+
+    # Razorpay API connection (Money plan phase 7, step 7.1).
+    razorpay_api_base_url: str = "https://api.razorpay.com"
+    razorpay_timeout_seconds: float = 10.0
+
     # Recurring billing and renewal reminder loop (Money plan phase 5, step 5.4).
     # Off unless set (dev and live share databases).
     recurring_interval_seconds: Optional[int] = None

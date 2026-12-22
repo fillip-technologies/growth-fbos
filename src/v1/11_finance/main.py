@@ -16,6 +16,7 @@ from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 from services import org_fiscal, revenue_client
 from services.outbox_worker import start_outbox_loop
+from services.razorpay_client import RazorpayClient
 from services.recurring_runner import start_recurring_loop
 from services.revenue_client import RevenueClient
 
@@ -33,10 +34,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.revenue_service_url, timeout=settings.revenue_timeout_seconds
     ) as revenue_http, httpx.AsyncClient(
         base_url=settings.assets_service_url, timeout=settings.assets_timeout_seconds
-    ) as assets_http:
+    ) as assets_http, httpx.AsyncClient(
+        base_url=settings.razorpay_api_base_url, timeout=settings.razorpay_timeout_seconds
+    ) as razorpay_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
+        app.state.razorpay_client = RazorpayClient(razorpay_http)
         org_fiscal.start(app.state.identity_client)
         revenue_client.start(RevenueClient(revenue_http, settings.internal_service_token))
         outbox_task = None

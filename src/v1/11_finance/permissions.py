@@ -49,6 +49,9 @@ STATUTORY_WRITE = "finance.statutory.write"
 SUBSCRIPTION_READ = "finance.subscription.read"
 SUBSCRIPTION_WRITE = "finance.subscription.write"
 
+# Online payment gateways (Money plan phase 7): Razorpay keys, webhook secret, test connection.
+GATEWAY_MANAGE = "finance.gateway.manage"
+
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
 INVOICE_READ = "revenue.invoice.read"
@@ -110,4 +113,5 @@ ALL = frozenset([
     STATUTORY_WRITE,
     SUBSCRIPTION_READ,
     SUBSCRIPTION_WRITE,
+    GATEWAY_MANAGE,
 ]) | BILLING

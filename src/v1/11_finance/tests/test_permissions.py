@@ -12,8 +12,14 @@ from tests.conftest import BASE
 
 pytestmark = pytest.mark.asyncio
 
-# The Razorpay webhook is checked by its signature (services/webhook_service.py), not a sign-in.
-OPEN_PATHS = {"/health", "/v1/webhooks/razorpay", "/api/finance/v1/webhooks/razorpay"}
+# Payment webhooks are checked by their HMAC signature (services/webhook_service.py), not a sign-in.
+OPEN_PATHS = {
+    "/health",
+    "/v1/webhooks/razorpay",
+    "/api/finance/v1/webhooks/razorpay",
+    "/v1/webhooks/razorpay/{company_key}",
+    "/api/finance/v1/webhooks/razorpay/{company_key}",
+}
 SOME_ID = uuid.uuid4()
 
 
@@ -131,6 +137,9 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/tax-registrations", permissions.TAX_MANAGE),
         ("get", "/billing-settings", permissions.TAX_READ),
         ("patch", "/billing-settings", permissions.TAX_MANAGE),
+        ("get", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
+        ("put", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
+        ("post", "/billing-settings/razorpay/test", permissions.GATEWAY_MANAGE),
         ("get", "/tds-receivables", permissions.TDS_RECEIVABLE_READ),
         ("get", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_READ),
         # Vendors (Money plan phase 4).

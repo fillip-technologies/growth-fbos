@@ -177,10 +177,33 @@ async def test_payment_and_allocation(async_client: httpx.AsyncClient, crm: Fake
     assert inv_settled.json()["balance_due"]["amount"] == "0.00"
 
 
-async def test_collections_and_razorpay_webhook(async_client: httpx.AsyncClient, crm: FakeCrm):
-    client_id, _ = _setup_client_and_offering(crm)
+async def test_collections_and_razorpay_webhook(async_client: httpx.AsyncClient, crm: FakeCrm, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    from cryptography.fernet import Fernet
+    from config import settings
+    from services import crypto
 
-    # 1. Test Razorpay Webhook
+    client_id, _ = _setup_client_and_offering(crm)
+    monkeypatch.setattr(settings, "field_encryption_key", Fernet.generate_key().decode("ascii"))
+    crypto._fernet_for.cache_clear()
+
+    # Configure Razorpay for the test organization
+    wh_secret = "whsec_cluster3_test"
+    cfg = await async_client.put(
+        "/api/finance/v1/billing-settings/razorpay",
+        json={
+            "enabled": True,
+            "key_id": "rzp_test_cluster3",
+            "key_secret": "key_secret_cluster3",
+            "webhook_secret": wh_secret,
+        },
+    )
+    assert cfg.status_code == 200, cfg.text
+    company_key = cfg.json()["company_key"]
+
+    # 1. Test Razorpay Webhook (signed on exact raw body)
     webhook_event = {
         "event": "payment.captured",
         "id": f"evt_{str(uuid.uuid4())[:12]}",
@@ -195,22 +218,40 @@ async def test_collections_and_razorpay_webhook(async_client: httpx.AsyncClient,
             }
         },
     }
+    raw_body = json.dumps(webhook_event).encode("utf-8")
+    sig = hmac.new(wh_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     wh_res = await async_client.post(
-        "/api/finance/v1/webhooks/razorpay",
-        json=webhook_event,
-        headers={"X-Razorpay-Event-Id": webhook_event["id"]},
+        f"/api/finance/v1/webhooks/razorpay/{company_key}",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Event-Id": webhook_event["id"],
+            "X-Razorpay-Signature": sig,
+        },
     )
-    assert wh_res.status_code == 200
+    assert wh_res.status_code == 200, wh_res.text
     assert wh_res.json()["status"] == "received"
 
     # Redelivery (idempotency)
     wh_redelivery = await async_client.post(
-        "/api/finance/v1/webhooks/razorpay",
-        json=webhook_event,
-        headers={"X-Razorpay-Event-Id": webhook_event["id"]},
+        f"/api/finance/v1/webhooks/razorpay/{company_key}",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Razorpay-Event-Id": webhook_event["id"],
+            "X-Razorpay-Signature": sig,
+        },
     )
-    assert wh_redelivery.status_code == 200
+    assert wh_redelivery.status_code == 200, wh_redelivery.text
     assert wh_redelivery.json()["status"] == "received"
+
+    # Legacy unscoped URL refuses unsigned calls with 400
+    legacy = await async_client.post(
+        "/api/finance/v1/webhooks/razorpay",
+        content=raw_body,
+        headers={"Content-Type": "application/json"},
+    )
+    assert legacy.status_code == 400
 
     # 2. Test List Invoices
     inv_list = await async_client.get(f"/api/finance/v1/invoices?client_id={client_id}")

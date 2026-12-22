@@ -11,6 +11,7 @@ from exceptions import AuthenticationRequiredError, IdempotencyKeyRequiredError,
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import Actor, IdentityClient
+from services.razorpay_client import RazorpayClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -23,6 +24,10 @@ def get_control_client(request: Request) -> ControlClient:
 
 def get_delivery_client(request: Request) -> Optional[DeliveryClient]:
     return getattr(request.app.state, "delivery_client", None)
+
+
+def get_razorpay_client(request: Request) -> RazorpayClient:
+    return request.app.state.razorpay_client
 
 
 async def get_actor(
