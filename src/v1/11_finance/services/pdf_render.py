@@ -185,6 +185,11 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 tr.total td { font-weight: bold; border-bottom: none; border-top: 1.5px solid #0f172a; }
 .draft { position: fixed; top: 40%; left: 0; right: 0; text-align: center; font-size: 80pt; color: rgba(220, 38, 38, .12); transform: rotate(-30deg); font-weight: bold; }
 .note { font-size: 8pt; color: #64748b; margin-top: 8px; }
+.upi-box { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 4px; page-break-inside: avoid; }
+.upi-box img { width: 28mm; height: 28mm; display: block; }
+.upi-box .upi-title { font-size: 8.5pt; font-weight: bold; color: #0f172a; margin-bottom: 2px; }
+.upi-box .upi-id { font-size: 8.5pt; color: #334155; }
+.upi-box .upi-amt { font-size: 9pt; font-weight: bold; color: #0f172a; margin-top: 2px; }
 """
 
 
@@ -317,12 +322,28 @@ _INVOICE_HEADINGS = {
 }
 
 
+def _upi_block(upi_qr) -> str:
+    """Compact UPI scan-to-pay block for open INR invoices and statements."""
+    if upi_qr is None:
+        return ""
+    return (
+        '<div class="upi-box">'
+        f'<img src="{escape(upi_qr.qr_data_uri)}" alt="UPI QR">'
+        '<div>'
+        '<div class="upi-title">Scan to pay via UPI</div>'
+        f'<div class="upi-id">{escape(upi_qr.upi_id)}</div>'
+        f'<div class="upi-amt">{_money(float(upi_qr.amount), "INR")}</div>'
+        '</div></div>'
+    )
+
+
 def invoice_html(
     org: Optional[Party],
     to: Party,
     invoice: InvoiceResponse,
     images: Optional[LetterheadImages] = None,
     original_invoice_no: Optional[str] = None,
+    upi_qr=None,
 ) -> str:
     """Render a tax invoice, credit note, or debit note with the organization's letterhead."""
     heading, title_label, footer_note = _INVOICE_HEADINGS.get(
@@ -426,6 +447,7 @@ def invoice_html(
         f"{settlement_rows}"
         "</tbody></table>"
         + notes_html
+        + _upi_block(upi_qr)
         + f'<p class="note">{escape(footer_note)}</p>'
     )
     return _page(f"{title_label} {number}", body, draft=False, images=images, watermark=watermark)
@@ -436,6 +458,7 @@ def statement_html(
     to: Party,
     statement,
     images: Optional[LetterheadImages] = None,
+    upi_qr=None,
 ) -> str:
     """A customer statement of account: opening balance, dated transactions, closing balance and ageing."""
     currency = statement.currency
@@ -477,6 +500,7 @@ def statement_html(
         + '<h2>Ageing as of ' + f'{statement.to_date:%d %b %Y}' + '</h2>'
         + f'<table><thead><tr>{ageing_headers}</tr></thead><tbody><tr>{ageing_cells}</tr></tbody></table>'
         + f'<table><tbody>{reconcile_rows}</tbody></table>'
+        + _upi_block(upi_qr)
         + '<p class="note">Proformas, drafts and cancelled invoices are excluded. Amounts in other currencies are not converted.</p>'
     )
     return _page(f"Statement of account - {to.name}", body, draft=False, images=images)

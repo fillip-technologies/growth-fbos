@@ -421,6 +421,17 @@ class TaxConfigService:
                     "DEDUCTEE_TYPE_UNKNOWN", f"'{changes['deductee_type']}' is not a deductee type.",
                     meta={"allowed": sorted(deductee_types)},
                 )
+        if "upi_id" in changes:
+            from exceptions import ValidationFailedError
+            from services.upi import normalize_upi_id
+
+            try:
+                changes["upi_id"] = normalize_upi_id(changes["upi_id"])
+            except ValueError as exc:
+                raise ValidationFailedError("upi_id", str(exc)) from None
+        if "upi_payee_name" in changes:
+            raw_name = changes["upi_payee_name"]
+            changes["upi_payee_name"] = raw_name.strip() or None if isinstance(raw_name, str) else None
         if saved is None:
             saved = policies.defaults(org_id)
             saved.version = 0

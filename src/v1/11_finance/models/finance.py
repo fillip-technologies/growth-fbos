@@ -69,6 +69,9 @@ class FinanceSettings(Base):
     subscription_reminder_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=30, server_default="30"
     )
+    # UPI payment QR on INR invoice and statement PDFs (Money plan phase 7, step 7.3).
+    upi_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    upi_payee_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)

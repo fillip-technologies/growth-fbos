@@ -219,6 +219,8 @@ class BillingSettingsResponse(BaseModel):
     deductee_type: Optional[str] = None
     subscription_invoice_mode: SubscriptionInvoiceMode = "draft"
     subscription_reminder_days: int = 30
+    upi_id: Optional[str] = None
+    upi_payee_name: Optional[str] = None
     version: int
 
 
@@ -231,6 +233,8 @@ class BillingSettingsUpdate(BaseModel):
     deductee_type: Optional[str] = Field(None, max_length=40)
     subscription_invoice_mode: Optional[SubscriptionInvoiceMode] = None
     subscription_reminder_days: Optional[int] = Field(None, ge=0, le=365)
+    upi_id: Optional[str] = Field(None, max_length=120)
+    upi_payee_name: Optional[str] = Field(None, max_length=120)
 
 
 # ------------------------------------------------------------------ customer tax profile

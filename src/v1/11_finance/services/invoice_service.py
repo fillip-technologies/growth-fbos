@@ -818,7 +818,7 @@ class InvoiceService:
     @staticmethod
     async def get_invoice_pdf(session: AsyncSession, invoice_id: uuid.UUID, org_id: uuid.UUID) -> tuple[bytes, str]:
         """Render a tax invoice, credit note, or debit note as a PDF on the company's letterhead."""
-        from services import pdf_render
+        from services import pdf_render, upi
 
         invoice = await _invoice_in_org(session, org_id, invoice_id)
         response = await InvoiceService.get_invoice(session, invoice.id, org_id)
@@ -830,12 +830,28 @@ class InvoiceService:
             original = await session.get(Invoice, invoice.original_invoice_id)
             if original is not None and original.organization_id == org_id:
                 original_invoice_no = original.invoice_no
+        upi_qr = None
+        if (
+            invoice.doc_type in ("tax_invoice", "debit_note")
+            and invoice.status not in ("draft", "pending_approval", "cancelled", "written_off", "paid")
+        ):
+            billing = await policies.load_settings(session, org_id)
+            from_party = pdf_render._party_from_snapshot(response.supplier_snapshot, org)
+            upi_qr = upi.make_upi_qr(
+                billing.upi_id,
+                billing.upi_payee_name or (from_party.name if from_party else None),
+                to_decimal(invoice.balance_due),
+                invoice.currency,
+                note=f"Invoice {invoice.invoice_no}" if invoice.invoice_no else None,
+                reference=invoice.invoice_no,
+            )
         html = pdf_render.invoice_html(
             org,
             pdf_render.customer(client),
             response,
             images=images,
             original_invoice_no=original_invoice_no,
+            upi_qr=upi_qr,
         )
         labels = {"tax_invoice": "Tax invoice", "credit_note": "Credit note", "debit_note": "Debit note"}
         filename = pdf_render.safe_pdf_filename(labels.get(invoice.doc_type, "Tax invoice"), invoice.invoice_no)

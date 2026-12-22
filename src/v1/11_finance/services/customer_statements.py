@@ -398,12 +398,23 @@ async def statement_pdf(
     to_date: Optional[date] = None,
     currency: Optional[str] = None,
 ) -> tuple[bytes, str]:
+    from finance import policies
+    from services import upi
+
     statement = await build_statement(session, org_id, customer_id, from_date, to_date, currency)
     client = await customers.get(session, org_id, customer_id)
     org = await pdf_render.letterhead(session, org_id)
     revenue = revenue_client.current()
     images = pdf_render.LetterheadImages.from_json(await revenue.letterhead_images(org_id)) if revenue else None
-    html = pdf_render.statement_html(org, pdf_render.customer(client), statement, images=images)
+    billing = await policies.load_settings(session, org_id)
+    upi_qr = upi.make_upi_qr(
+        billing.upi_id,
+        billing.upi_payee_name or (org.name if org else None),
+        statement.closing_balance,
+        statement.currency,
+        note=f"Statement {statement.to_date.isoformat()}",
+    )
+    html = pdf_render.statement_html(org, pdf_render.customer(client), statement, images=images, upi_qr=upi_qr)
     safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", client.name).strip("-") or "customer"
     filename = f"statement-{safe_name}-{statement.from_date.isoformat()}-{statement.to_date.isoformat()}.pdf"
     return await pdf_render.to_pdf(html), filename
