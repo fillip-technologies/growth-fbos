@@ -1,15 +1,27 @@
 from fastapi import APIRouter
 
+from routes.catalog import router as catalog_router
 from routes.inbox import router as inbox_router
 from routes.internal import router as internal_router
 from routes.mail import router as mail_router
+from routes.notification_channels import router as notification_channels_router
+from routes.notification_deliveries import router as notification_deliveries_router
+from routes.notification_mine import router as notification_mine_router
+from routes.notification_settings import router as notification_settings_router
+from routes.notification_templates import router as notification_templates_router
 from routes.preferences import router as preferences_router
 from routes.rules import router as rules_router
 from routes.webhooks import router as webhooks_router
 
 core_router = APIRouter()
+core_router.include_router(catalog_router)
 core_router.include_router(inbox_router)
 core_router.include_router(mail_router)
+core_router.include_router(notification_mine_router)
+core_router.include_router(notification_settings_router)
+core_router.include_router(notification_channels_router)
+core_router.include_router(notification_templates_router)
+core_router.include_router(notification_deliveries_router)
 core_router.include_router(preferences_router)
 core_router.include_router(rules_router)
 core_router.include_router(webhooks_router)

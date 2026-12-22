@@ -6,6 +6,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_control_client
+import services.people_notices as people_notices
 from services.control_client import ControlClient
 from services.leave_approvals import LeaveApprovals
 from permissions import LEAVE_APPLY, LEAVE_APPROVE
@@ -18,6 +19,7 @@ from schemas.absence import (
     LeaveRequestCreate,
     LeaveRequestResponse,
 )
+from models.absence import LeavePlan
 from models.worker import Worker
 from services.access_scope import (
     own_or_managed_worker,
@@ -191,4 +193,6 @@ async def approve_leave_request_endpoint(
     refuse_self_decision(actor, worker, "leave request")
     result = await approve_leave_request(session, org_id, id, user_id, approved, approvals)
     await session.commit()
+    plan = await session.get(LeavePlan, result.leave_plan_id)
+    people_notices.leave_decided(actor, result, worker, plan.name if plan else None)
     return result

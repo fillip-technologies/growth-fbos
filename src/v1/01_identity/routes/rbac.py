@@ -1,7 +1,7 @@
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.session import get_db_session
@@ -14,6 +14,7 @@ from schemas.rbac import (
     GrantsResponse,
     PeopleByEmailResponse,
     ActivePeopleResponse,
+    PeopleContactsResponse,
     PeopleResponse,
     PermissionResponse,
     RoleAssignmentCreate,
@@ -31,6 +32,7 @@ from services.employee_directory import active_employees
 from services.auth_cache import auth_cache
 from services.rbac_service import rbac_service
 from services.unit_members import (
+    people_contacts,
     NAMES_LIMIT,
     active_people,
     org_units,
@@ -360,6 +362,30 @@ async def list_people_names(
     """
     verify_internal_caller(x_fbos_internal_token)
     return await people_names(db, organization_id, user_id)
+
+
+@internal_router.get(
+    "/people/contacts",
+    response_model=PeopleContactsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Name, email and phone of some active users of an organization (internal)",
+)
+async def list_people_contacts(
+    organization_id: uuid.UUID = Query(..., description="The organization the users belong to"),
+    user_id: list[uuid.UUID] = Query(default_factory=list, description=f"The users to look up (at most {NAMES_LIMIT})"),
+    admins: bool = Query(False, description="Also answer the organization's admins: client admins and holders of the admin role"),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> PeopleContactsResponse:
+    """
+    Communication addresses a notification by email, SMS or WhatsApp from this. Unlike
+    `/people/employees` it answers every active user type, client admins too. Only users of
+    `organization_id` are answered, and only with what is needed to reach them.
+    """
+    verify_internal_caller(x_fbos_internal_token)
+    if not user_id and not admins:
+        raise HTTPException(status_code=422, detail="Give at least one user_id, or admins=true")
+    return await people_contacts(db, organization_id, user_id, admins)
 
 
 @internal_router.get(

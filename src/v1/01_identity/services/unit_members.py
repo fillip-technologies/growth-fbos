@@ -13,15 +13,18 @@ from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import OrgUnitNotFoundError
 from models.membership import UnitMembership
 from models.org_unit import OrgUnit
+from models.organization import Organization
+from models.rbac import Role, RoleAssignment
 from models.user import User
 from models.user_permission import UserPermission
-from schemas.rbac import ActivePeopleResponse, ActivePerson, PeopleByEmailResponse, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
+from services.permission_catalog import ADMIN_ROLE_CODE
+from schemas.rbac import ActivePeopleResponse, ActivePerson, PeopleByEmailResponse, PeopleContactsResponse, PersonContact, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
 
 # `unit_memberships.member_role`: the one row mirroring `users.home_unit_id` (where they work),
 # and extra rows for teams they also belong to. Only teams take extra members.
@@ -132,6 +135,50 @@ async def people_names(session: AsyncSession, organization_id: uuid.UUID, user_i
     query = select(User.id, User.name).where(User.organization_id == organization_id, User.id.in_(wanted))
     rows = (await session.execute(query.order_by(User.name, User.id))).all()
     return PeopleResponse(data=[PersonRef(id=row.id, name=row.name) for row in rows])
+
+
+async def people_contacts(
+    session: AsyncSession, organization_id: uuid.UUID, user_ids: list[uuid.UUID], admins: bool = False
+) -> PeopleContactsResponse:
+    """
+    Name, email and phone of the organization's active users (at most NAMES_LIMIT) who are named in
+    `user_ids` or, with `admins`, are the organization's admins: client admins and users holding
+    the `admin` role. Any user type is answered. Ids outside the organization, unknown ones and
+    people who are not active are left out, so nothing about another organization's users can be
+    read this way.
+    """
+    wanted = list(dict.fromkeys(user_ids))[:NAMES_LIMIT]
+    if not wanted and not admins:
+        return PeopleContactsResponse(data=[])
+    members = []
+    if wanted:
+        members.append(User.id.in_(wanted))
+    sister_admins = None
+    if admins:
+        has_admin_role = (
+            select(RoleAssignment.user_id)
+            .join(Role, Role.id == RoleAssignment.role_id)
+            .where(
+                RoleAssignment.organization_id == organization_id,
+                Role.code == ADMIN_ROLE_CODE,
+                Role.is_system.is_(True),
+                RoleAssignment.valid_to.is_(None) | (RoleAssignment.valid_to > datetime.now(timezone.utc).replace(tzinfo=None)),
+            )
+        )
+        members += [User.user_type == "client_admin", User.id.in_(has_admin_role)]
+        # A client admin of a sister company (same client) acts in every active organization of the client,
+        # as identity's access check allows (rbac_service.resolve_user_grants): they are admins here too.
+        target = select(Organization.client_id).where(Organization.id == organization_id, Organization.status == "active")
+        sister_orgs = select(Organization.id).where(Organization.client_id == target.scalar_subquery())
+        sister_admins = and_(User.user_type == "client_admin", User.organization_id.in_(sister_orgs))
+    here = and_(User.organization_id == organization_id, or_(*members))
+    query = select(User.id, User.name, User.email, User.phone, User.user_type).where(
+        User.status == "active", or_(here, sister_admins) if sister_admins is not None else here
+    )
+    rows = (await session.execute(query.order_by(User.name, User.id).limit(NAMES_LIMIT))).all()
+    return PeopleContactsResponse(
+        data=[PersonContact(id=r.id, name=r.name, email=r.email, phone=r.phone, user_type=r.user_type) for r in rows]
+    )
 
 
 async def people_by_email(

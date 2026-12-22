@@ -168,13 +168,15 @@ async def test_internal_routes_need_the_internal_token(async_client, monkeypatch
 
 @pytest.fixture
 def told(monkeypatch) -> list[tuple[str, list[str]]]:
-    """Notifications sent: (title, recipients)."""
+    """Notifications sent: (title, the approvers named by role)."""
     from services.notification_client import notification_client
 
     sent: list[tuple[str, list[str]]] = []
 
     def notify(organization_id, recipient_ids, **kwargs):
-        sent.append((kwargs["title"], sorted(str(u) for u in recipient_ids)))
+        assert list(recipient_ids) == []  # who is told is the organization's choice: approvers go by role
+        assert kwargs["event_type"] == "approval.waiting" and kwargs["data"]["request_title"]
+        sent.append((kwargs["title"], sorted(str(u) for u in kwargs["roles"]["approvers"])))
 
     monkeypatch.setattr(notification_client, "notify", notify)
     return sent

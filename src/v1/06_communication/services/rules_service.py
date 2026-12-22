@@ -55,6 +55,15 @@ async def create_notification_rule(
     if dup.scalars().first():
         raise DuplicateRuleCodeError(data.code)
 
+    same_event = await session.execute(
+        select(NotificationRule.id).where(
+            NotificationRule.organization_id == org_id,
+            NotificationRule.event_type == data.event_type,
+        )
+    )
+    if same_event.first():
+        raise DuplicateRuleCodeError(data.event_type)
+
     rule = NotificationRule(
         organization_id=org_id,
         code=data.code,

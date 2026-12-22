@@ -158,7 +158,7 @@ async def test_webhook_test_and_notification_event_dispatch_with_hmac_signature(
         json={
             "organization_id": str(TEST_ORG_ID),
             "recipient_user_ids": [str(TEST_USER_ID)],
-            "event_type": "people.leave.requested.v1",
+            "event_type": "people.leave.approved.v1",
             "title": "Leave Request",
         },
     )

@@ -758,7 +758,10 @@ async def reveal_secret(
         if manager_user_ids:
             notification_client.notify(
                 actor.organization_id,
-                manager_user_ids,
+                [],
+                roles={"owner": manager_user_ids},
+                data={"secret_name": row.name, "actor_name": actor.name, "reason": cleaned_reason, "link": f"/vault?secret={row.id}"},
+                urgency="high",
                 event_type="assets.vault.break_glass_reveal",
                 title=f"Break-glass reveal of {row.name}",
                 body=f"{actor.name} revealed {row.name} without a direct grant. Reason: {cleaned_reason}",
@@ -884,7 +887,9 @@ async def add_grant(
         if manager_user_ids:
             notification_client.notify(
                 actor.organization_id,
-                manager_user_ids,
+                [],
+                roles={"owner": manager_user_ids},
+                data={"secret_name": row.name, "actor_name": actor.name, "link": f"/vault?secret={row.id}"},
                 event_type="assets.vault.sharing_changed",
                 title=f"Sharing changed on {row.name}",
                 body=f"{actor.name} added {payload.level} access ({payload.principal_type}) on {row.name}.",
@@ -933,7 +938,7 @@ async def remove_grant(
     await session.delete(target)
     await session.commit()
 
-    recipient_ids_list: list[uuid.UUID] = []
+    recipient_ids_list: list[uuid.UUID] = []  # the secret's managers (role "owner")
     if my_level != "manage":
         recipient_ids_list.extend(
             _active_user_manager_ids(
@@ -943,14 +948,15 @@ async def remove_grant(
                 exclude_grant_id=target.id,
             )
         )
-    if target.principal_type == "user" and target.principal_id != actor.user_id:
-        recipient_ids_list.append(target.principal_id)
+    affected = [target.principal_id] if target.principal_type == "user" and target.principal_id != actor.user_id else []
 
-    recipient_ids = list(dict.fromkeys(recipient_ids_list))
+    recipient_ids = list(dict.fromkeys([*recipient_ids_list, *affected]))
     if recipient_ids:
         notification_client.notify(
             actor.organization_id,
-            recipient_ids,
+            [],
+            roles={"owner": recipient_ids_list, "affected_user": affected},
+            data={"secret_name": row.name, "actor_name": actor.name, "link": f"/vault?secret={row.id}"},
             event_type="assets.vault.sharing_changed",
             title=f"Sharing changed on {row.name}",
             body=f"{actor.name} removed {target.level} access ({target.principal_type}) on {row.name}.",

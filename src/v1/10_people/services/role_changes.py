@@ -1211,6 +1211,10 @@ async def announce(session: AsyncSession, change: RoleChange, event: str, by_use
     url = f"/people/employees/{worker.id}"
     common = dict(action_url=url, subject_type="role_change", subject_id=change.id, skip_user_id=by_user_id)
     org = change.organization_id
+    values = {
+        "worker_name": name, "to_role": change.new_designation or "", "effective_date": change.effective_date.isoformat(),
+        "link": url,
+    }
 
     if event == "step":
         if change.approval_request_id is not None:
@@ -1218,25 +1222,28 @@ async def announce(session: AsyncSession, change: RoleChange, event: str, by_use
         waiting = next((step for step in await _steps_of(session, change) if step.status == "active"), None)
         if waiting is not None:
             notification_client.notify(
-                org, [uuid.UUID(user_id) for user_id in waiting.approver_user_ids], event_type="people.role_change.waiting.v1",
+                org, [], roles={"approvers": [uuid.UUID(user_id) for user_id in waiting.approver_user_ids]}, data=values,
+                event_type="people.role_change.waiting.v1",
                 title=f"Role change for {name} waits for your approval", body=waiting.name, **common,
             )
     elif event == "escalated":
         waiting = next((step for step in await _steps_of(session, change) if step.status == "active"), None)
-        recipients = [change.requested_by, *(uuid.UUID(user_id) for user_id in (waiting.approver_user_ids if waiting else []))]
+        approvers = [uuid.UUID(user_id) for user_id in (waiting.approver_user_ids if waiting else [])]
         notification_client.notify(
-            org, recipients, event_type="people.role_change.escalated.v1",
+            org, [], roles={"requester": [change.requested_by], "approvers": approvers}, data=values,
+            event_type="people.role_change.escalated.v1",
             title=f"Role change for {name} has waited {settings.role_change_escalation_days} days",
             body="Anyone who may approve role changes can now decide it.", **common,
         )
     elif event == "rejected":
         notification_client.notify(
-            org, [change.requested_by], event_type="people.role_change.rejected.v1",
+            org, [], roles={"requester": [change.requested_by]}, data={**values, "reason": change.decision_note or ""},
+            event_type="people.role_change.rejected.v1",
             title=f"Role change for {name} was rejected", body=change.decision_note or "", **common,
         )
     elif event == "approved":
         notification_client.notify(
-            org, [change.requested_by], event_type="people.role_change.approved.v1",
+            org, [], roles={"requester": [change.requested_by]}, data=values, event_type="people.role_change.approved.v1",
             title=f"Role change for {name} was approved",
             body=f"It takes effect on {change.effective_date.isoformat()}.", **common,
         )
@@ -1250,16 +1257,16 @@ async def announce(session: AsyncSession, change: RoleChange, event: str, by_use
         else:
             what = f"You are now {worker.designation}." if change.new_designation else "Your role details were updated."
         notification_client.notify(
-            org, [worker.user_id], event_type="people.role_change.applied.v1",
+            org, [], roles={"affected_user": [worker.user_id]}, data=values, event_type="people.role_change.applied.v1",
             title=f"Your role change is in effect ({kind})", body=what, **common,
         )
         manager = await session.get(Worker, change.new_manager_id) if change.new_manager_id else None
         if manager is not None:
             notification_client.notify(
-                org, [manager.user_id], event_type="people.role_change.manager.v1",
+                org, [], roles={"manager": [manager.user_id]}, data=values, event_type="people.role_change.manager.v1",
                 title=f"{name} now reports to you", body=f"Effective {change.effective_date.isoformat()}.", **common,
             )
         notification_client.notify(
-            org, [change.requested_by], event_type="people.role_change.applied.v1",
+            org, [], roles={"requester": [change.requested_by]}, data=values, event_type="people.role_change.applied.v1",
             title=f"Role change for {name} is in effect", body="", **common,
         )

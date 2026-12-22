@@ -41,6 +41,12 @@ class Settings(BaseSettings):
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
+
+    # Staff are told through communication's /internal/notifications (it decides channels and people from
+    # the organization's notification settings). Off until switched on.
+    notifications_enabled: bool = False
+    notification_timeout_seconds: float = 3.0
+    communication_service_url: str = "http://communication:8000"
     identity_timeout_seconds: float = 5.0
 
     # Expenses over the approval threshold are approved through control's /internal/approvals

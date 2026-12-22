@@ -13,10 +13,6 @@ from schemas.preferences import (
     QuietHours,
 )
 
-# In-app notices in these categories always go out, even if the user disabled them.
-MANDATORY_IN_APP_CATEGORIES = frozenset({"approvals", "security"})
-
-
 def resolve_event_category(event_type: str, explicit_category: Optional[str] = None) -> str:
     """Map an event_type (or explicit category) to its preference category."""
     if explicit_category and explicit_category.strip():
@@ -88,17 +84,18 @@ async def filter_enabled_recipients(
     event_type: str,
     channel_type: str = "in_app",
     event_category: Optional[str] = None,
+    locked: bool = False,
 ) -> list[uuid.UUID]:
     """
     Return the subset of `user_ids` who should receive this notification on `channel_type`.
-    Default is on when no preference row exists; in-app approvals and security always go out.
+    Default is on when no preference row exists. A `locked` event (the organization's setting)
+    ignores preferences: everyone listed gets it.
     """
     recipients = list(dict.fromkeys(user_ids))
     if not recipients:
         return []
 
-    category = resolve_event_category(event_type, event_category)
-    if channel_type == "in_app" and category in MANDATORY_IN_APP_CATEGORIES:
+    if locked:
         return recipients
 
     keys = _preference_keys(event_type, event_category)

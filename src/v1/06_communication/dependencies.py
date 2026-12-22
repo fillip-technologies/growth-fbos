@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database.session import get_db_session
+import permissions
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
 from services.identity_client import Actor, IdentityClient
 
@@ -66,6 +67,16 @@ async def require_org_admin(actor: CurrentActor) -> Actor:
     return actor
 
 
+async def require_notification_manager(actor: CurrentActor) -> Actor:
+    """
+    Route guard for the organization's notification settings and channels: client admins, or
+    anyone holding `communication.notification.manage`.
+    """
+    if not (actor.is_superuser or actor.user_type == "client_admin" or actor.has(permissions.NOTIFICATION_MANAGE)):
+        raise PermissionDeniedError(permissions.NOTIFICATION_MANAGE)
+    return actor
+
+
 def verify_internal_caller(
     x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
 ) -> None:
@@ -95,3 +106,4 @@ Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 OrgAdmin = Annotated[Actor, Depends(require_org_admin)]
+NotificationManager = Annotated[Actor, Depends(require_notification_manager)]
