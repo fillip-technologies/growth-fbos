@@ -114,12 +114,13 @@ async def get_active_link(
 async def create_or_replace_link(
     session: AsyncSession,
     org_id: uuid.UUID,
-    user_id: uuid.UUID,
+    user_id: Optional[uuid.UUID],
     invoice_id: uuid.UUID,
     client: RazorpayClient,
 ) -> PaymentLinkResponse:
     """Create a Razorpay Payment Link for an open invoice's payable amount (net of expected TDS when
-    configured). Locks the invoice row first so concurrent clicks cannot create two live links.
+    configured); `user_id` is None when the customer asks from the portal. Locks the invoice row
+    first so concurrent clicks cannot create two live links.
     Reuses an active link whose amount matches; queues outbox cancellation for stale links."""
     invoice = await _load_invoice(session, org_id, invoice_id, for_update=True)
     if invoice.doc_type not in PAYABLE_DOC_TYPES or invoice.status not in settlement.OPEN_STATUSES:

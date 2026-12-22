@@ -15,6 +15,8 @@ from routes.investments import router as investments_router
 from routes.invoices import router as invoices_router
 from routes.ledger import router as ledger_router
 from routes.payments import router as payments_router
+from routes.portal import public_router as portal_public_router
+from routes.portal import staff_router as portal_staff_router
 from routes.receivables import router as receivables_router
 from routes.recurring_bills import router as recurring_bills_router
 from routes.reports import router as reports_router
@@ -52,6 +54,9 @@ core_router.include_router(payments_router)
 core_router.include_router(collections_router)
 core_router.include_router(receivables_router)
 core_router.include_router(statements_router)
+core_router.include_router(portal_staff_router)
+# Public customer portal (no login; the token decides company and customer).
+core_router.include_router(portal_public_router)
 core_router.include_router(tax_router)
 core_router.include_router(tax_registrations_router)
 core_router.include_router(billing_settings_router)

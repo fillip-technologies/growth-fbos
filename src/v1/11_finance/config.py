@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     razorpay_api_base_url: str = "https://api.razorpay.com"
     razorpay_timeout_seconds: float = 10.0
 
+    # Customer portal (step 7.6): links point to <portal_base_url>/<token> (the console's public /pay page).
+    portal_base_url: str = "http://localhost:5174/pay"
+
     # Recurring billing and renewal reminder loop (Money plan phase 5, step 5.4).
     # Off unless set (dev and live share databases).
     recurring_interval_seconds: Optional[int] = None

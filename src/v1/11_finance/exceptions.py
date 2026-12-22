@@ -549,6 +549,23 @@ class PaymentLinkNotAllowedError(ConflictError):
         super().__init__("PAYMENT_LINK_NOT_ALLOWED", message)
 
 
+class PortalLinkNotFoundError(NotFoundError):
+    """404: unknown, revoked or other-company portal link (all answered the same)."""
+
+    def __init__(self) -> None:
+        super().__init__("PORTAL_LINK_NOT_FOUND", "Link")
+
+
+class OnlinePaymentUnavailableError(ConflictError):
+    """409: the customer asked to pay online but the company has not set up online payments."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "ONLINE_PAYMENT_UNAVAILABLE",
+            "Online payment is not available. Please pay by bank transfer or UPI as shown on the invoice.",
+        )
+
+
 class CrmUnavailableError(FinanceServiceError):
     """503: customer, contract or offering records (kept by the CRM) could not be reached; nothing was changed."""
 

@@ -20,6 +20,15 @@ OPEN_PATHS = {
     "/v1/webhooks/razorpay/{company_key}",
     "/api/finance/v1/webhooks/razorpay/{company_key}",
 }
+# Customer portal (step 7.6): the token is the credential.
+PORTAL_PUBLIC_PATHS = (
+    "/public/portal/{token}",
+    "/public/portal/{token}/invoices",
+    "/public/portal/{token}/invoices/{invoice_id}/pdf",
+    "/public/portal/{token}/statement.pdf",
+    "/public/portal/{token}/invoices/{invoice_id}/payment-link",
+)
+OPEN_PATHS |= {f"{prefix}{path}" for prefix in ("/v1", "/api/finance/v1") for path in PORTAL_PUBLIC_PATHS}
 SOME_ID = uuid.uuid4()
 
 
@@ -143,6 +152,9 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/invoices/{SOME_ID}/payment-link", permissions.INVOICE_READ),
         ("post", f"/invoices/{SOME_ID}/payment-link", permissions.INVOICE_WRITE),
         ("delete", f"/invoices/{SOME_ID}/payment-link", permissions.INVOICE_WRITE),
+        ("get", f"/customers/{SOME_ID}/portal-links", permissions.INVOICE_READ),
+        ("post", f"/customers/{SOME_ID}/portal-links", permissions.INVOICE_WRITE),
+        ("delete", f"/customers/{SOME_ID}/portal-links/{SOME_ID}", permissions.INVOICE_WRITE),
         ("get", "/payments", permissions.PAYMENT_READ),
         ("post", "/payments", permissions.PAYMENT_WRITE),
         ("get", "/collection-cases", permissions.COLLECTION_READ),

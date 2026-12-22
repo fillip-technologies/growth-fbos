@@ -34,6 +34,7 @@ from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, Journa
 from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
 from models.payment_link import PaymentLink
+from models.portal import CustomerPortalLink
 from models.receivables import InvoiceWriteOff, TdsReceivable
 from models.recurring import (
     RecurringBill,
@@ -90,6 +91,7 @@ __all__ = [
     "PaymentAllocation",
     "PaymentGatewaySettings",
     "PaymentLink",
+    "CustomerPortalLink",
     "Refund",
     "Reconciliation",
     "RecurringBill",
