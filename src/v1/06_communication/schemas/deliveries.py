@@ -12,6 +12,8 @@ class DeliveryResponse(BaseModel):
     notification_id: uuid.UUID
     event_type: str
     title: Optional[str]
+    # Where the notice points inside FBOS (a task, a meeting, a lead...): always a path, never a full URL.
+    action_url: Optional[str]
     channel_type: str
     recipient_type: str
     user_id: Optional[uuid.UUID]
@@ -30,3 +32,5 @@ class DeliveryPage(BaseModel):
     has_more: bool
     limit: int
     offset: int
+    # Every delivery that matches the filters, on all pages.
+    total: int = 0

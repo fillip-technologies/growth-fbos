@@ -238,7 +238,9 @@ async def test_templates_are_per_organization(async_client):
 
 async def _seed_log(db, org=TEST_ORG_ID):
     note = Notification(organization_id=org, event_type="revenue.proposal.sent.v1", title="Proposal sent", body="b")
-    other = Notification(organization_id=org, event_type="delivery.task.assigned.v1", title="Task")
+    other = Notification(
+        organization_id=org, event_type="delivery.task.assigned.v1", title="Task", action_url="/tasks/123"
+    )
     db.add_all([note, other])
     await db.flush()
     db.add_all([
@@ -263,6 +265,24 @@ async def test_delivery_log_masks_the_customers_contact_details(async_client, db
     assert by_channel[("email", "customer")]["last_error"] == "550 rejected a***@e***.com"
     assert by_channel[("whatsapp", "customer")]["address"] == "+91********01"
     assert by_channel[("email", "user")]["address"] == "staff@example.com"  # staff are not customers
+
+
+async def test_delivery_log_links_to_what_the_notice_is_about(async_client, db_session):
+    _act_as()
+    await _seed_log(db_session)
+    rows = (await async_client.get(DELIVERIES)).json()["data"]
+    links = {row["event_type"]: row["action_url"] for row in rows}
+    assert links["delivery.task.assigned.v1"] == "/tasks/123"
+    assert links["revenue.proposal.sent.v1"] is None  # a notice with no page has no link
+
+
+async def test_delivery_log_counts_every_page(async_client, db_session):
+    _act_as()
+    await _seed_log(db_session)
+    first = (await async_client.get(f"{DELIVERIES}?limit=2&offset=0")).json()
+    assert first["total"] == 3 and len(first["data"]) == 2 and first["has_more"] is True
+    only_email = (await async_client.get(f"{DELIVERIES}?channel_type=email")).json()
+    assert only_email["total"] == 2
 
 
 async def test_delivery_log_filters_and_pages(async_client, db_session):
