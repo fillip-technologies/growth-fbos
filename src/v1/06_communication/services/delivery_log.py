@@ -1,7 +1,7 @@
 import uuid
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.notification import Delivery, Notification
@@ -17,6 +17,7 @@ def _to_response(delivery: Delivery, notification: Notification) -> DeliveryResp
         notification_id=notification.id,
         event_type=notification.event_type,
         title=notification.title,
+        action_url=notification.action_url,
         channel_type=delivery.channel_type,
         recipient_type=delivery.recipient_type,
         user_id=delivery.user_id,
@@ -58,6 +59,9 @@ async def list_deliveries(
             query.order_by(Notification.created_at.desc(), Delivery.id).limit(limit + 1).offset(offset)
         )
     ).all()
+    # How many match the filters, for numbered pages.
+    total = await session.scalar(select(func.count()).select_from(query.subquery())) or 0
     return DeliveryPage(
-        data=[_to_response(d, n) for d, n in rows[:limit]], has_more=len(rows) > limit, limit=limit, offset=offset
+        data=[_to_response(d, n) for d, n in rows[:limit]], has_more=len(rows) > limit, limit=limit, offset=offset,
+        total=total,
     )
