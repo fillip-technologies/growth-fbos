@@ -16,6 +16,7 @@ from routes.ledger import router as ledger_router
 from routes.payments import router as payments_router
 from routes.receivables import router as receivables_router
 from routes.recurring_bills import router as recurring_bills_router
+from routes.reports import router as reports_router
 from routes.settings import router as settings_router
 from routes.statutory_payments import router as statutory_payments_router
 from routes.subscriptions import router as subscriptions_router
@@ -34,6 +35,7 @@ core_router.include_router(income_router)
 core_router.include_router(settings_router)
 core_router.include_router(summaries_router)
 core_router.include_router(ledger_router)
+core_router.include_router(reports_router)
 core_router.include_router(banking_router)
 core_router.include_router(vendors_router)
 core_router.include_router(bills_router)

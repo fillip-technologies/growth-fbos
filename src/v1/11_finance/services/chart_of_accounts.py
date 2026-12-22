@@ -286,18 +286,81 @@ def signed_balance(account_type: str, debit: Decimal, credit: Decimal) -> Decima
     return debit - credit if account_type in DEBIT_NORMAL_TYPES else credit - debit
 
 
-async def account_totals(session: AsyncSession, organization_id: uuid.UUID, as_of=None) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
+async def account_totals(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    as_of=None,
+    *,
+    from_date=None,
+    currency: Optional[str] = None,
+    work_unit_id: Optional[uuid.UUID] = None,
+    org_unit_id: Optional[uuid.UUID] = None,
+) -> dict[uuid.UUID, tuple[Decimal, Decimal]]:
     """Total debits and credits per account from posted lines (reversed entries and their reversals both count)."""
     query = (
         select(JournalLine.account_id, func.coalesce(func.sum(JournalLine.debit), 0), func.coalesce(func.sum(JournalLine.credit), 0))
         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(JournalEntry.organization_id == organization_id)
+        .where(
+            JournalEntry.organization_id == organization_id,
+            JournalEntry.status.in_(("posted", "reversed")),
+        )
         .group_by(JournalLine.account_id)
     )
+    if from_date is not None:
+        query = query.where(JournalEntry.entry_date >= from_date)
     if as_of is not None:
         query = query.where(JournalEntry.entry_date <= as_of)
+    if currency is not None:
+        query = query.where(func.upper(JournalLine.currency) == currency.upper())
+    if work_unit_id is not None:
+        query = query.where(JournalLine.work_unit_id == work_unit_id)
+    if org_unit_id is not None:
+        query = query.where(JournalLine.org_unit_id == org_unit_id)
     rows = (await session.execute(query)).all()
     return {account_id: (Decimal(str(debit)), Decimal(str(credit))) for account_id, debit, credit in rows}
+
+
+async def other_currency_totals(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    main_currency: str,
+    *,
+    from_date=None,
+    as_of=None,
+    account_types: Optional[tuple[str, ...]] = None,
+    work_unit_id: Optional[uuid.UUID] = None,
+    org_unit_id: Optional[uuid.UUID] = None,
+) -> list[tuple[str, Decimal, Decimal]]:
+    """Posted debit and credit totals per non-main currency, kept separate from books currency."""
+    query = (
+        select(
+            func.upper(JournalLine.currency),
+            func.coalesce(func.sum(JournalLine.debit), 0),
+            func.coalesce(func.sum(JournalLine.credit), 0),
+        )
+        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
+        .join(LedgerAccount, LedgerAccount.id == JournalLine.account_id)
+        .where(
+            JournalEntry.organization_id == organization_id,
+            LedgerAccount.organization_id == organization_id,
+            JournalEntry.status.in_(("posted", "reversed")),
+            func.upper(JournalLine.currency) != main_currency.upper(),
+        )
+        .group_by(func.upper(JournalLine.currency))
+        .order_by(func.upper(JournalLine.currency))
+    )
+    if from_date is not None:
+        query = query.where(JournalEntry.entry_date >= from_date)
+    if as_of is not None:
+        query = query.where(JournalEntry.entry_date <= as_of)
+    if account_types:
+        query = query.where(LedgerAccount.account_type.in_(account_types))
+    if work_unit_id is not None:
+        query = query.where(JournalLine.work_unit_id == work_unit_id)
+    if org_unit_id is not None:
+        query = query.where(JournalLine.org_unit_id == org_unit_id)
+    rows = (await session.execute(query)).all()
+    return [(str(cur), Decimal(str(debit)), Decimal(str(credit))) for cur, debit, credit in rows]
 
 
 async def _check_parent(session: AsyncSession, account: LedgerAccount, parent_id: Optional[uuid.UUID]) -> None:
