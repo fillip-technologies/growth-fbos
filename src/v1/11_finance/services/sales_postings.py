@@ -31,9 +31,9 @@ from models.document_tax import DocumentTaxLine
 from models.invoice import Invoice, InvoiceLine
 from models.payment import Payment, PaymentAllocation
 from models.receivables import InvoiceWriteOff
-from services import chart_of_accounts as chart
+from services import chart_of_accounts as chart, deferred_income
 from services.ledger_postings import SERVICE, money_account_id, standing_entries
-from services.posting import BOOKS_CURRENCY, Desired, LineSpec, Source, sync_source
+from services.posting import BOOKS_CURRENCY, Desired, LineSpec, Source, current_entries, sync_source
 
 INVOICE, PAYMENT, ALLOCATION, WRITE_OFF = "invoice", "payment", "payment_allocation", "invoice_write_off"
 POSTED_DOC_TYPES = ("tax_invoice", "debit_note", "credit_note")
@@ -83,6 +83,10 @@ async def _invoice_lines(
     stored = (await session.execute(
         select(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id).order_by(InvoiceLine.line_no)
     )).scalars().all()
+    # Advance billing to be recognised later goes to deferred income, taken from the lines in order.
+    to_defer = to_decimal(invoice.deferred_amount or 0)
+    advance = {line.id for line in await deferred_income._advance_lines(session, invoice)} if to_defer else set()
+    held = await _key(session, org, "deferred_income") if to_defer else None
     for line in stored:
         taxable = to_decimal(line.taxable_value)
         if taxable == ZERO:
@@ -92,7 +96,13 @@ async def _invoice_lines(
             **({"offering_id": line.offering_id} if line.offering_id else {}),
             **({"subscription_id": line.subscription_id} if line.subscription_id else {}),
         }
-        lines.append(LineSpec(income, **_side(taxable, not income_is_credit), memo=line.description[:500], dimensions=dims))
+        later = ZERO
+        if to_defer > ZERO and taxable > ZERO and (line.id in advance or invoice.doc_type == "credit_note"):
+            later = min(taxable, to_defer)
+            to_defer -= later
+            lines.append(LineSpec(held, **_side(later, not income_is_credit), memo=line.description[:500], dimensions=dims))
+        if taxable != later:
+            lines.append(LineSpec(income, **_side(taxable - later, not income_is_credit), memo=line.description[:500], dimensions=dims))
 
     taxes: dict[str, Decimal] = defaultdict(lambda: ZERO)
     rows = (await session.execute(
@@ -123,6 +133,10 @@ async def sync_invoice(session: AsyncSession, invoice: Invoice, *, created_by: O
         and invoice.issue_date is not None
         and invoice.currency == BOOKS_CURRENCY
     ):
+        if invoice.deferred_amount is None and not await current_entries(
+            session, _source(invoice.organization_id, INVOICE, invoice.id)
+        ):
+            invoice.deferred_amount = await deferred_income.amount_to_defer(session, invoice)
         is_credit_note = invoice.doc_type == "credit_note"
         lines = await _invoice_lines(session, invoice, credit_side_income=not is_credit_note)
         kind = {"tax_invoice": "Invoice", "debit_note": "Debit note", "credit_note": "Credit note"}[invoice.doc_type]

@@ -43,6 +43,8 @@ class Invoice(Base):
     # The service period an ongoing fee's invoice bills ("Services for January 2027").
     service_period_start: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     service_period_end: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # Taxable value this document put into (a credit note: took out of) deferred income; null until posted.
+    deferred_amount: Mapped[Optional[float]] = mapped_column(Numeric(14, 2), nullable=True)
     client_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
     issue_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)

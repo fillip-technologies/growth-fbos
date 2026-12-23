@@ -193,6 +193,7 @@ class SettingsResponse(BaseModel):
     payroll_money_account_id: Optional[uuid.UUID] = None
     journal_approval_required: bool = False
     auto_depreciation: bool = False
+    recognise_advance_billing_monthly: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -203,6 +204,9 @@ class SettingsUpdate(BaseModel):
     default_currency: Optional[Currency] = None
     journal_approval_required: Optional[bool] = Field(
         None, description="Manual journals by someone who cannot approve them wait for approval"
+    )
+    recognise_advance_billing_monthly: Optional[bool] = Field(
+        None, description="Advance billing for more than a month becomes income month by month"
     )
     auto_depreciation: Optional[bool] = Field(None, description="Post last month's depreciation automatically")
     default_money_account_id: Optional[uuid.UUID] = Field(

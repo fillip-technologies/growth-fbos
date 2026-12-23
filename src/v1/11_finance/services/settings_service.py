@@ -28,6 +28,7 @@ async def read(session: AsyncSession, organization_id: uuid.UUID) -> SettingsRes
         payroll_money_account_id=row.payroll_money_account_id,
         journal_approval_required=row.journal_approval_required,
         auto_depreciation=row.auto_depreciation,
+        recognise_advance_billing_monthly=row.recognise_advance_billing_monthly,
     )
 
 
@@ -81,6 +82,8 @@ async def update(
         row.journal_approval_required = changes["journal_approval_required"]
     if changes.get("auto_depreciation") is not None:
         row.auto_depreciation = changes["auto_depreciation"]
+    if changes.get("recognise_advance_billing_monthly") is not None:
+        row.recognise_advance_billing_monthly = changes["recognise_advance_billing_monthly"]
     if "default_money_account_id" in changes:
         account_id = changes["default_money_account_id"]
         if account_id is not None:
