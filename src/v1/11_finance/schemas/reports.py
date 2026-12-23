@@ -79,3 +79,21 @@ class BalanceSheet(BaseModel):
     difference: MoneyOut
     is_balanced: bool
     other_currencies: list[OtherCurrencyRow] = Field(default_factory=list)
+
+
+class CashFlow(BaseModel):
+    currency: str
+    from_date: date
+    to_date: date
+    compare: CompareMode
+    compare_from: Optional[date] = None
+    compare_to: Optional[date] = None
+    operating: StatementSection
+    investing: StatementSection
+    financing: StatementSection
+    opening_cash: MoneyOut
+    closing_cash: MoneyOut
+    net_change: MoneyOut
+    compare_opening_cash: Optional[MoneyOut] = None
+    compare_closing_cash: Optional[MoneyOut] = None
+    compare_net_change: Optional[MoneyOut] = None

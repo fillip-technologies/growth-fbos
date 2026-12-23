@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends, Query
 
 from dependencies import DatabaseSession, OrgId, require_permission
 import permissions
-from schemas.reports import BalanceSheet, CompareMode, ProfitAndLoss
-from services import financial_statements
+from schemas.reports import BalanceSheet, CashFlow, CompareMode, ProfitAndLoss
+from services import cash_flow, financial_statements
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -51,3 +51,14 @@ async def get_balance_sheet(
     return await financial_statements.balance_sheet(
         session, org_id, as_of, compare_as_of=compare_as_of,
     )
+
+
+@router.get("/cash-flow", response_model=CashFlow, dependencies=[CAN_READ], summary="Cash flow (indirect method)")
+async def get_cash_flow(
+    session: DatabaseSession,
+    org_id: OrgId,
+    from_date: Optional[date] = Query(None, alias="from"),
+    to_date: Optional[date] = Query(None, alias="to"),
+    compare: CompareMode = Query("none"),
+) -> CashFlow:
+    return await cash_flow.cash_flow(session, org_id, from_date, to_date, compare=compare)
