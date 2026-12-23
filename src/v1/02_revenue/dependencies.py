@@ -7,11 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database.session import get_db_session
 from exceptions import (
+    ApolloNotConfiguredError,
     AuthenticationRequiredError,
     ClientAdminRequiredError,
     IdempotencyKeyRequiredError,
     PermissionDeniedError,
+    ProspectingNotAvailableError,
 )
+from services.apollo_client import ApolloClient
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
@@ -39,6 +42,14 @@ def get_subject_cleanup_client(request: Request) -> SubjectCleanupClient:
     return request.app.state.subject_cleanup_client
 
 
+def get_apollo_client(request: Request) -> ApolloClient:
+    """Apollo's client, only when this server has a key: Apollo routes answer 503 without one."""
+    client: ApolloClient = request.app.state.apollo_client
+    if not client.configured:
+        raise ApolloNotConfiguredError()
+    return client
+
+
 def get_authorization(authorization: Optional[str] = Header(None)) -> str:
     """The caller's bearer token, forwarded as is when revenue calls another service for them."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -62,6 +73,7 @@ async def get_actor(
 CurrentActor = Annotated[Actor, Depends(get_actor)]
 Authorization = Annotated[str, Depends(get_authorization)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
+Apollo = Annotated[ApolloClient, Depends(get_apollo_client)]
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
@@ -112,6 +124,26 @@ async def require_client_admin(actor: CurrentActor) -> Actor:
 CLIENT_ADMIN = Depends(require_client_admin)
 
 
+async def require_prospecting_organization(actor: CurrentActor) -> Actor:
+    """
+    Route guard for everything prospecting: Apollo's terms allow the key owner's own company only,
+    so any other organization, or every one while PROSPECTING_ORGANIZATION_ID is unset, gets
+    403 PROSPECTING_NOT_AVAILABLE. Listed before the permission guard, so it answers first.
+    """
+    allowed = settings.prospecting_organization_id
+    if allowed is None or actor.organization_id != allowed:
+        raise ProspectingNotAvailableError()
+    return actor
+
+
+PROSPECTING_ONLY = Depends(require_prospecting_organization)
+
+
+async def require_signed_in(actor: CurrentActor) -> Actor:
+    """Route guard for what any signed-in person may ask, whatever their permissions."""
+    return actor
+
+
 async def get_organization_id(actor: CurrentActor) -> uuid.UUID:
     return actor.organization_id
 
@@ -148,6 +180,11 @@ __all__ = [
     "UserId",
     "get_actor",
     "get_identity_client",
+    "get_apollo_client",
+    "Apollo",
+    "PROSPECTING_ONLY",
+    "require_signed_in",
+    "require_prospecting_organization",
     "get_organization_id",
     "get_current_user_id",
     "require_permission",

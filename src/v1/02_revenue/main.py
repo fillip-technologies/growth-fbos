@@ -10,6 +10,7 @@ from config import settings
 from database.session import warm_pool
 from finance.errors import FinanceError
 from router import router
+from services.apollo_client import ApolloClient
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
@@ -49,7 +50,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as insight_http, httpx.AsyncClient(
         headers={"Authorization": f"Bearer {settings.website_leads_api_key}"},
         timeout=settings.website_leads_timeout_seconds,
-    ) as website_http:
+    ) as website_http, httpx.AsyncClient(
+        base_url=settings.apollo_base_url, timeout=settings.apollo_timeout_seconds
+    ) as apollo_http:
+        app.state.apollo_client = ApolloClient(apollo_http, settings.apollo_api_key)
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         org_fiscal.start(app.state.identity_client)
         finance_client.start(FinanceClient(finance_http, settings.internal_service_token))

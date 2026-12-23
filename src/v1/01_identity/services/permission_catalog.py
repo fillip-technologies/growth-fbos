@@ -92,6 +92,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("revenue.amc_plan.manage", "revenue", "Set up AMC settings, AMC plans and AMC options on offerings"),
     ("revenue.key_account.manage", "revenue", "Mark key accounts, pick account managers and edit any account plan"),
     ("revenue.market_segment.manage", "revenue", "Create, edit and archive market segments"),
+    ("revenue.prospect.read", "revenue", "View prospects (new businesses found through Apollo, registries and new domains), saved searches, country rules and credit use"),
+    ("revenue.prospect.write", "revenue", "Search Apollo, save, shortlist, reject and assign prospects, and add them as leads"),
+    ("revenue.prospect.spend_credits", "revenue", "Reveal a prospect's email, or find a lead's contact, using Apollo credits"),
+    ("revenue.prospect.reveal_mobile", "revenue", "Reveal a prospect's mobile number using Apollo credits (sales managers)"),
+    ("revenue.prospect.manage", "revenue", "Set which countries may be emailed or only called, and remove do-not-contact entries"),
     # Delivery: projects (work units), tasks, time, handovers and workflows
     ("delivery.work_unit.read", "delivery", "View projects with their milestones, team, risks and change requests (own records only: the projects you manage, are on or have tasks in)"),
     ("delivery.work_unit.write", "delivery", "Create and update projects, milestones, team, risks and change requests"),
@@ -461,6 +466,8 @@ SENSITIVE_READ_CODES = {
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
+    # Prospects: names and contacts of people who have not agreed to be contacted.
+    "revenue.prospect.read",
     # Communication: reading the organization's sent-email log exposes other people's email.
     "communication.mail_log.read",
 }
@@ -494,6 +501,11 @@ GRANTED_WITH = {
     "delivery.knowledge.manage": "delivery.support.write",
     "management.committee.manage": "management.meeting.manage",
     "revenue.key_account.manage": "revenue.lead.assign",
+    "revenue.prospect.read": "revenue.lead.write",
+    "revenue.prospect.write": "revenue.lead.write",
+    "revenue.prospect.spend_credits": "revenue.lead.assign",
+    "revenue.prospect.reveal_mobile": "revenue.lead.assign",
+    "revenue.prospect.manage": "revenue.lead.assign",
     "finance.bank.read": "finance.ledger.read",
     "finance.bank.write": "finance.ledger.manage",
     "finance.bank.reconcile": "finance.period.close",

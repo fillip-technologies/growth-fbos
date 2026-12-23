@@ -96,6 +96,17 @@ class Settings(BaseSettings):
     website_leads_import_interval_seconds: int = 0
     website_leads_timeout_seconds: float = 15.0
 
+    # Prospecting (Apollo, registries, new domains): Apollo's API terms allow the key owner's own
+    # company only, so every /prospects route answers 403 PROSPECTING_NOT_AVAILABLE for any
+    # other organization, and for all of them while this is blank. Never set it for a customer's organization.
+    prospecting_organization_id: Optional[uuid.UUID] = None
+    # Blank: Apollo routes answer 503 APOLLO_NOT_CONFIGURED. Sent only as the x-api-key header.
+    apollo_api_key: str = ""
+    apollo_base_url: str = "https://api.apollo.io"
+    # Credits (revealed emails and mobiles) the organization may use per calendar month (India time).
+    apollo_monthly_credit_limit: int = 1000
+    apollo_timeout_seconds: float = 20.0
+
     # Reminders to a client's owner when one of the client's outside services (hosting, insurance...)
     # renews within this many days. 0 turns them off. They need notifications on
     # (COMMUNICATION_SERVICE_URL) and are checked every interval; each renewal date is reminded once.
@@ -116,7 +127,7 @@ class Settings(BaseSettings):
     def default_tax_pack_codes(self) -> list[str]:
         return [code.strip() for code in self.default_tax_packs.split(",") if code.strip()]
 
-    @field_validator("website_leads_organization_id", mode="before")
+    @field_validator("website_leads_organization_id", "prospecting_organization_id", mode="before")
     @classmethod
     def _blank_id_is_unset(cls, value: object) -> object:
         return None if value == "" else value
