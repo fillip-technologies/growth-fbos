@@ -25,6 +25,7 @@ from models.software_dev import DevRelease, DevRequirement, DevSprint
 from models.knowledge import KbTicketLink
 from models.support import SupportTicket, SupportTicketComment
 from models.task import Task
+from models.team_cost import WorkUnitTeamCost
 from models.task_assignment import Handover
 from models.stakeholder_lesson import WorkUnitLesson, WorkUnitStakeholder
 from models.task_template import RecurringTaskRule
@@ -177,6 +178,13 @@ async def local_work_unit_impact_rows(
         "Project members",
         await _count(
             session, select(func.count()).select_from(WorkUnitMember).where(WorkUnitMember.work_unit_id.in_(wu_ids))
+        ),
+    )
+    _add(
+        "team_costs",
+        "Team cost entries",
+        await _count(
+            session, select(func.count()).select_from(WorkUnitTeamCost).where(WorkUnitTeamCost.work_unit_id.in_(wu_ids))
         ),
     )
     _add(
@@ -515,6 +523,7 @@ async def delete_work_units_locally(
     await session.execute(delete(WorkUnitPeriod).where(WorkUnitPeriod.work_unit_id.in_(wu_ids)))
     await session.execute(delete(WorkUnitService).where(WorkUnitService.work_unit_id.in_(wu_ids)))
     await session.execute(delete(WorkUnitMember).where(WorkUnitMember.work_unit_id.in_(wu_ids)))
+    await session.execute(delete(WorkUnitTeamCost).where(WorkUnitTeamCost.work_unit_id.in_(wu_ids)))
     await session.execute(delete(Baseline).where(Baseline.work_unit_id.in_(wu_ids)))
     await session.execute(delete(ProgressSnapshot).where(ProgressSnapshot.work_unit_id.in_(wu_ids)))
     await session.execute(delete(StatusHistory).where(StatusHistory.work_unit_id.in_(wu_ids)))

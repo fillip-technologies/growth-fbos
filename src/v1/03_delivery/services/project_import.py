@@ -39,6 +39,7 @@ from schemas.project_import import (
 )
 from services.codes import next_work_unit_code, reserve_work_unit_codes
 from services.identity_client import Actor, IdentityClient, OrgUnit
+from services.people_cost_client import PeopleCostClient
 from services.revenue_client import ContractRef, CustomerRef, RevenueClient
 from services.work_units import LINKABLE_CONTRACT_STATUSES
 
@@ -232,6 +233,10 @@ MILESTONE_FORMAT = ProjectImportFormat(
 
 
 def format_for(kind: ProjectImportKind) -> ProjectImportFormat:
+    if kind == "team":
+        from services.team_cost_import import TEAM_FORMAT  # it builds on this module
+
+        return TEAM_FORMAT
     return MILESTONE_FORMAT if kind == "milestones" else PROJECT_FORMAT
 
 
@@ -550,6 +555,13 @@ def row_response(row: ProjectImportRow) -> ProjectImportRowResponse:
         outcome=row.outcome,
         work_unit_id=row.work_unit_id,
         milestone_id=row.milestone_id,
+        project_code=data.get("project_code"),
+        project_name=data.get("project_name"),
+        employee_code=data.get("employee_code"),
+        employee_name=data.get("employee_name"),
+        starts_on=data.get("starts_on"),
+        ends_on=data.get("ends_on"),
+        share_pct=data.get("share_pct"),
     )
 
 
@@ -727,6 +739,7 @@ async def check_rows(
     import_id: uuid.UUID,
     rows: list[ProjectImportRowInput],
     can_set_price: bool = False,
+    people_cost: Optional[PeopleCostClient] = None,
 ) -> tuple[ProjectImport, list[ProjectImportRow]]:
     job = await _import_in_org(session, org_id, import_id, lock=True)
     if job.status != "checking":
@@ -742,7 +755,11 @@ async def check_rows(
     if others + len(by_row_no) > job.total_rows:
         raise ProjectImportTooManyRowsError(job.total_rows)
 
-    if job.kind == "milestones":
+    if job.kind == "team":
+        from services import team_cost_import  # it builds on this module
+
+        kept = await team_cost_import.check_rows(session, people_cost, org_id, job, by_row_no, row_nos)
+    elif job.kind == "milestones":
         kept = await _check_milestone_rows(session, org_id, job, by_row_no, row_nos)
     else:
         kept = await _check_project_rows(session, identity, revenue, org_id, job, by_row_no, row_nos, can_set_price)
@@ -1015,7 +1032,13 @@ async def _check_milestone_rows(
 # --- Importing -----------------------------------------------------------------------------
 
 
-async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_errors: bool) -> ProjectImport:
+async def run(
+    session: AsyncSession,
+    actor: Actor,
+    import_id: uuid.UUID,
+    skip_errors: bool,
+    people_cost: Optional[PeopleCostClient] = None,
+) -> ProjectImport:
     job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
     if job.status != "checking":
         raise ProjectImportClosedError(job.status)
@@ -1024,6 +1047,11 @@ async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_er
         raise ProjectImportNotCheckedError(summary.checked_rows, job.total_rows)
     if summary.error_rows and not skip_errors:
         raise ProjectImportHasErrorsError(summary.error_rows)
+
+    if job.kind == "team":
+        from services import team_cost_import  # it builds on this module
+
+        return await team_cost_import.run(session, people_cost, actor, job)
 
     try:
         async with session.begin_nested():

@@ -12,6 +12,7 @@ from permissions import PROJECT_PROFIT_READ
 from schemas.price_visibility import price_visible
 from services.identity_client import Actor, IdentityClient
 from services.names import UserNamer
+from services.people_cost_client import PeopleCostClient
 from services.people_hr_client import PeopleHrClient
 from services.revenue_client import RevenueClient
 from services.subject_cleanup_client import SubjectCleanupClient
@@ -27,6 +28,10 @@ def get_revenue_client(request: Request) -> Optional[RevenueClient]:
 
 def get_people_hr_client(request: Request) -> Optional[PeopleHrClient]:
     return getattr(request.app.state, "people_hr_client", None)
+
+
+def get_people_cost_client(request: Request) -> Optional[PeopleCostClient]:
+    return getattr(request.app.state, "people_cost_client", None)
 
 
 def get_subject_cleanup_client(request: Request) -> SubjectCleanupClient:
@@ -106,6 +111,7 @@ DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 People = Annotated[IdentityClient, Depends(get_identity_client)]
 PeopleHr = Annotated[Optional[PeopleHrClient], Depends(get_people_hr_client)]
 Revenue = Annotated[Optional[RevenueClient], Depends(get_revenue_client)]
+PeopleCost = Annotated[Optional[PeopleCostClient], Depends(get_people_cost_client)]
 SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]

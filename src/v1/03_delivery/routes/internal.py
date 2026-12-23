@@ -10,6 +10,7 @@ from dependencies import CurrentActor, DatabaseSession, People, PeopleHr, Revenu
 from exceptions import SubjectNotFoundError, ValidationFailedError
 from models.financial import CostEntry
 from models.task_tracking import TimeEntry
+from models.team_cost import WorkUnitTeamCost
 from models.work_unit import WorkUnit, WorkUnitMember
 from schemas.activity_tasks import ActivityTaskComplete, ActivityTaskCreate, ActivityTaskResult
 from schemas.cost_feed import CostEntryFeedResponse, CostEntryFeedRow
@@ -286,6 +287,58 @@ async def list_work_units_by_code(
     ).all()
     return WorkUnitCodeRefsResponse(
         data=[WorkUnitCodeRef(id=wu_id, name=name, client_id=client_id, code=wu_code) for wu_id, name, client_id, wu_code in rows]
+    )
+
+
+class TeamCostInput(BaseModel):
+    id: uuid.UUID
+    work_unit_id: uuid.UUID
+    worker_id: uuid.UUID
+    valid_from: date
+    valid_to: Optional[date] = None
+    share_pct: str
+    # Pay: a cost given instead of the calculation, "0.00" with two places; null when the cost is worked out from salary.
+    amount: Optional[str] = None
+    currency: str
+
+
+class TeamCostInputsResponse(BaseModel):
+    data: list[TeamCostInput]
+
+
+@router.get(
+    "/work-units/team-costs",
+    response_model=TeamCostInputsResponse,
+    summary="Team cost inputs of projects (internal)",
+    description=(
+        "The money view of a project reads who was on it, when, their share and any amount given, and asks People for "
+        "the cost. `work_unit_id` is repeated for several projects (at most 200). These rows are not project members: "
+        "they give no access and are not the Team tab. The answer is pay: only the internal token reaches it."
+    ),
+)
+async def list_team_cost_inputs(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    work_unit_id: list[uuid.UUID] = Query(...),
+) -> TeamCostInputsResponse:
+    wanted = list(dict.fromkeys(work_unit_id))
+    if len(wanted) > 200:
+        raise ValidationFailedError("work_unit_id", "Ask for at most 200 projects at a time.")
+    rows = (
+        await session.execute(
+            select(WorkUnitTeamCost)
+            .where(WorkUnitTeamCost.organization_id == organization_id, WorkUnitTeamCost.work_unit_id.in_(wanted))
+            .order_by(WorkUnitTeamCost.work_unit_id, WorkUnitTeamCost.valid_from, WorkUnitTeamCost.id)
+        )
+    ).scalars()
+    return TeamCostInputsResponse(
+        data=[
+            TeamCostInput(
+                id=r.id, work_unit_id=r.work_unit_id, worker_id=r.worker_id, valid_from=r.valid_from, valid_to=r.valid_to,
+                share_pct=f"{r.share_pct:.2f}", amount=f"{r.amount:.2f}" if r.amount is not None else None, currency=r.currency,
+            )
+            for r in rows
+        ]
     )
 
 

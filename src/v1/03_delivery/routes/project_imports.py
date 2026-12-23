@@ -3,7 +3,8 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 
-from dependencies import CurrentActor, DatabaseSession, People, Revenue, require_permission
+from dependencies import CurrentActor, DatabaseSession, People, PeopleCost, Revenue, require_permission
+from exceptions import PermissionDeniedError
 from permissions import PROJECT_PROFIT_READ, WORK_UNIT_IMPORT
 from schemas.project_import import (
     ProjectImportCheckResponse,
@@ -17,12 +18,19 @@ from schemas.project_import import (
 )
 from services import project_import
 from services.project_import import ProjectImportFailedError
+from services.team_cost_import import TeamImportStoppedError
 
 router = APIRouter(
     prefix="/project-imports",
     tags=["work-units"],
     dependencies=[Depends(require_permission(WORK_UNIT_IMPORT))],
 )
+
+
+def _team_needs_pay_access(actor: CurrentActor, kind: str) -> None:
+    """A team cost file carries pay (amounts) and asks about salaries, so it is for those who may see project profit."""
+    if kind == "team" and not actor.has(PROJECT_PROFIT_READ):
+        raise PermissionDeniedError(PROJECT_PROFIT_READ)
 
 
 def _started_by_name(actor: CurrentActor, started_by: uuid.UUID) -> Optional[str]:
@@ -51,6 +59,7 @@ async def start_project_import(
     session: DatabaseSession,
     actor: CurrentActor,
 ) -> ProjectImportResponse:
+    _team_needs_pay_access(actor, payload.kind)
     job = await project_import.start(session, actor, payload)
     await session.commit()
     return await project_import.to_response(session, job, actor.name)
@@ -74,10 +83,12 @@ async def check_project_import_rows(
     identity: People,
     revenue: Revenue,
     actor: CurrentActor,
+    people_cost: PeopleCost,
 ) -> ProjectImportCheckResponse:
+    _team_needs_pay_access(actor, (await project_import.get(session, actor.organization_id, import_id)).kind)
     job, checked_rows = await project_import.check_rows(
         session, identity, revenue, actor.organization_id, import_id, payload.rows,
-        can_set_price=actor.has(PROJECT_PROFIT_READ),
+        can_set_price=actor.has(PROJECT_PROFIT_READ), people_cost=people_cost,
     )
     await session.commit()
     return ProjectImportCheckResponse(
@@ -104,9 +115,13 @@ async def run_project_import(
     payload: ProjectImportRun,
     session: DatabaseSession,
     actor: CurrentActor,
+    people_cost: PeopleCost,
 ) -> ProjectImportResponse:
-    job = await project_import.run(session, actor, import_id, payload.skip_errors)
+    _team_needs_pay_access(actor, (await project_import.get(session, actor.organization_id, import_id)).kind)
+    job = await project_import.run(session, actor, import_id, payload.skip_errors, people_cost)
     await session.commit()
+    if job.status == "failed" and job.kind == "team":
+        raise TeamImportStoppedError(job.id, (job.failure or "").replace("The import stopped and nothing was imported. ", ""))
     if job.status == "failed":
         raise ProjectImportFailedError(job.id)
     return await project_import.to_response(session, job, _started_by_name(actor, job.started_by))
