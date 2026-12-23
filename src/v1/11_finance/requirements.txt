@@ -13,6 +13,8 @@ pyyaml>=6.0.1
 
 # Proforma and tax invoice PDFs (needs Pango: see the Dockerfile)
 weasyprint>=70.0,<71
+# Excel workbooks of the tax returns
+openpyxl>=3.1,<4
 # UPI QR codes on invoice and statement PDFs
 segno==1.6.6
 
@@ -30,3 +32,5 @@ cryptography>=42.0.5
 pytest>=8.3.0
 pytest-asyncio>=0.24.0
 aiosqlite>=0.20.0
+# GSTN's published schema checks our GSTR-1 file
+jsonschema>=4.23
