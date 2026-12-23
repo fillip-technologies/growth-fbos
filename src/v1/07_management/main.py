@@ -14,12 +14,10 @@ from services.capacity_worker import run_forever
 from services.communication_client import CommunicationClient
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
-from services.delivery_cost_pull import run_forever as run_delivery_cost_pull
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
 from services.revenue_client import RevenueActivityClient
-from services.revenue_pull import run_forever as run_revenue_pull
-from services.source_clients import AbsenceClient, DeliveryCostClient, EffortClient, RevenueClient
+from services.source_clients import AbsenceClient, EffortClient, LedgerActualsClient
 
 
 @asynccontextmanager
@@ -47,18 +45,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.absence_client = AbsenceClient(people_http, settings.internal_service_token)
         app.state.effort_client = EffortClient(delivery_http, settings.internal_service_token)
-        app.state.delivery_cost_client = DeliveryCostClient(delivery_http, settings.internal_service_token)
-        app.state.revenue_client = RevenueClient(finance_http, settings.internal_service_token)
+        app.state.ledger_actuals_client = LedgerActualsClient(finance_http, settings.internal_service_token)
         app.state.revenue_activity_client = RevenueActivityClient(revenue_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.communication_client = CommunicationClient(communication_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
-        pull = asyncio.create_task(run_revenue_pull(app.state.revenue_client)) if settings.revenue_pull_enabled else None
-        cost_pull = (
-            asyncio.create_task(run_delivery_cost_pull(app.state.delivery_cost_client))
-            if settings.delivery_cost_pull_enabled
-            else None
-        )
         worker = (
             asyncio.create_task(
                 run_forever(app.state.identity_client, app.state.absence_client, app.state.effort_client)
@@ -67,9 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         yield
-        for task in (worker, pull, cost_pull):
-            if task is not None:
-                task.cancel()
+        if worker is not None:
+            worker.cancel()
     await dispose_engine()
 
 

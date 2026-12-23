@@ -1,14 +1,16 @@
 """
-Budgets: approval through control, allocation from approved amounts, mirrored actuals idempotent on
-their source event, and budget vs actual vs committed vs last year. Scenarios: a baseline from
+Budgets: approval through control, allocation from approved amounts, actuals from the books for
+lines that name ledger accounts (old recorded rows for the rest), and budget vs actual vs committed vs
+last year. Scenarios: a baseline from
 approved targets with one assumption applied.
 """
+from datetime import date
 import uuid
 
 import pytest
 
 from tests.conftest import BASE, TEST_ORG_ID, TEST_USER_ID
-from tests.helpers import approved_target, fiscal_year, kpi, measure, ok, resource
+from tests.helpers import approved_target, fiscal_year, kpi, measure, ok, recorded_actual, resource
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,30 +82,72 @@ async def test_allocations_come_out_of_the_approved_amount(async_client, control
     assert over.json()["detail"]["meta"]["available"] == 50.0
 
 
-async def test_mirrored_actuals_are_idempotent_on_their_source_event(async_client, control):
+async def test_a_line_naming_accounts_reads_its_actual_from_the_books(async_client, control, books):
     year = (await fiscal_year(async_client))["year"]
+    travel_account, other_account = uuid.uuid4(), uuid.uuid4()
     budget = await _approve(async_client, control, await _budget(async_client, year["id"]))
-    event = str(uuid.uuid4())
-    body = {"organization_id": str(TEST_ORG_ID), "budget_code": "OPS-30", "category": "travel", "amount": 80,
-            "occurred_on": "2030-03-01", "source_type": "revenue", "source_event_id": event}
-    first = await async_client.post(f"{BASE}/internal/budget-actuals", json=body)
-    again = await async_client.post(f"{BASE}/internal/budget-actuals", json=body)
-    assert (first.status_code, again.status_code) == (201, 200) and first.json()["id"] == again.json()["id"]
-    outside = await async_client.post(f"{BASE}/internal/budget-actuals", json={**body, "source_event_id": str(uuid.uuid4()), "occurred_on": "2031-01-01"})
-    assert outside.status_code == 422
-    seen = await ok(await async_client.get(f"{BASE}/budgets/{budget['id']}"))
-    assert _line(seen, "travel")["actual_amount"] == 80.0
+    books.add(travel_account, "2030-03", "80.50")
+    books.add(travel_account, "2031-01", 999)  # the next fiscal year
+    books.add(other_account, "2030-03", 5)
+
+    # Approved, yet the accounts may be named: they say where the actual comes from, not what was planned.
+    named = await ok(await async_client.patch(f"{BASE}/budget-lines/{_line(budget, 'travel')['id']}", json={
+        "ledger_account_ids": [str(travel_account), str(travel_account)],
+    }))
+    travel = _line(named, "travel")
+    assert (travel["actual_amount"], travel["actual_source"], travel["ledger_account_ids"]) == (80.5, "books", [str(travel_account)])
+    assert _line(named, "salaries")["actual_source"] == "recorded"
+    assert named["books_unavailable"] is False
+    # A company-wide budget asks for every entry, for its fiscal year.
+    assert books.calls[-1] == {"from": date(2030, 1, 1), "to": date(2030, 12, 31),
+                               "work_unit_id": None, "org_unit_id": None, "vertical_id": None}
+
+    plan_change = await async_client.patch(f"{BASE}/budget-lines/{travel['id']}", json={"planned_amount": 1})
+    assert plan_change.status_code == 409
+    assert (await async_client.post(f"{BASE}/budget-lines/{travel['id']}/actuals", json={"amount": 1, "occurred_on": "2030-01-01"})).status_code == 405
+
+    books.down = True
+    unreadable = await ok(await async_client.get(f"{BASE}/budgets/{budget['id']}"))
+    assert unreadable["books_unavailable"] is True and _line(unreadable, "travel")["actual_amount"] == 0.0
+
+    books.down = False
+    cleared = await ok(await async_client.patch(f"{BASE}/budget-lines/{travel['id']}", json={"ledger_account_ids": []}))
+    assert (_line(cleared, "travel")["actual_source"], _line(cleared, "travel")["ledger_account_ids"]) == ("recorded", [])
 
 
-async def test_variance_shows_actual_committed_and_last_year(async_client, control):
+async def test_a_project_budget_reads_the_projects_entries_only(async_client, books):
+    year = (await fiscal_year(async_client))["year"]
+    project, account = uuid.uuid4(), uuid.uuid4()
+    budget = await ok(await async_client.post(f"{BASE}/budgets", json={
+        "fiscal_year_id": year["id"], "code": "P-30", "name": "Website", "currency": "INR", "scope": {"project_id": str(project)},
+    }), 201)
+    books.add(account, "2030-02", 300, work_unit_id=project)
+    books.add(account, "2030-02", 700, work_unit_id=uuid.uuid4())
+
+    budget = await ok(await async_client.post(f"{BASE}/budgets/{budget['id']}/lines", json={
+        "category": "hosting", "planned_amount": 1000, "ledger_account_ids": [str(account)],
+    }), 201)
+
+    assert _line(budget, "hosting")["actual_amount"] == 300.0
+    assert books.calls[-1]["work_unit_id"] == project
+
+
+async def test_variance_shows_actual_committed_and_last_year(async_client, control, db_session, books):
     last = (await fiscal_year(async_client, code="FY29", start="2029-01-01", end="2029-12-31"))["year"]
     old = await _approve(async_client, control, await _budget(async_client, last["id"], code="OPS-29"))
-    await ok(await async_client.post(f"{BASE}/budget-lines/{_line(old, 'salaries')['id']}/actuals", json={"amount": 900, "occurred_on": "2029-06-01"}), 201)
+    await recorded_actual(db_session, _line(old, "salaries")["id"], 900, "2029-06-01")
 
     year = (await fiscal_year(async_client))["year"]
     budget = await _approve(async_client, control, await _budget(async_client, year["id"]))
     salaries = _line(budget, "salaries")["id"]
-    await ok(await async_client.post(f"{BASE}/budget-lines/{salaries}/actuals", json={"amount": 400, "occurred_on": "2030-01-05"}), 201)
+    await recorded_actual(db_session, salaries, 400, "2030-01-05")
+    # Travel reads the books, this year and last.
+    travel_account = uuid.uuid4()
+    books.add(travel_account, "2029-05", 150)
+    books.add(travel_account, "2030-02", 120)
+    await ok(await async_client.patch(f"{BASE}/budget-lines/{_line(budget, 'travel')['id']}", json={
+        "ledger_account_ids": [str(travel_account)],
+    }))
 
     initiative = await _initiative(async_client)
     await ok(await async_client.post(f"{BASE}/budget-lines/{salaries}/allocations", json={"target": {"type": "initiative", "id": initiative["id"]}, "amount": 500}), 201)
@@ -121,8 +165,11 @@ async def test_variance_shows_actual_committed_and_last_year(async_client, contr
     assert (line["approved"], line["actual"], line["committed"]) == (1000.0, 400.0, 360.0)
     assert line["available"] == 240.0 and line["variance_abs"] == -600.0 and line["variance_pct"] == -60.0
     assert line["last_year_actual"] == 900.0
+    travel = next(row for row in report["lines"] if row["category"] == "travel")
+    assert (travel["actual"], travel["last_year_actual"]) == (120.0, 150.0)
     assert report["unpriced_bookings"] == 1
     assert report["totals"]["committed"] == 360.0
+    assert (report["totals"]["actual"], report["totals"]["last_year_actual"]) == (520.0, 1050.0)
 
 
 async def test_scenarios_start_from_approved_company_targets(async_client, control):
@@ -156,20 +203,20 @@ async def test_scenarios_start_from_approved_company_targets(async_client, contr
     assert empty.status_code == 422
 
 
-async def test_budget_summary_per_budget_category_and_month(async_client, control):
+async def test_budget_summary_per_budget_category_and_month(async_client, control, db_session, books):
     year = (await fiscal_year(async_client))["year"]
     sales = uuid.uuid4()
-    await _approve(async_client, control, await _budget(async_client, year["id"], code="OPS-30"))
+    ops = await _approve(async_client, control, await _budget(async_client, year["id"], code="OPS-30"))
     draft = await ok(await async_client.post(f"{BASE}/budgets", json={
         "fiscal_year_id": year["id"], "code": "SALES-30", "name": "Sales", "currency": "INR", "scope": {"unit_id": str(sales)},
     }), 201)
     await ok(await async_client.post(f"{BASE}/budgets/{draft['id']}/lines", json={"category": "travel", "planned_amount": 500}), 201)
-    for category, amount, day in [("salaries", 300, "2030-01-15"), ("travel", 80, "2030-03-01"), ("travel", 20, "2030-03-20")]:
-        res = await async_client.post(f"{BASE}/internal/budget-actuals", json={
-            "organization_id": str(TEST_ORG_ID), "budget_code": "OPS-30", "category": category, "amount": amount,
-            "occurred_on": day, "source_type": "revenue", "source_event_id": str(uuid.uuid4()),
-        })
-        assert res.status_code == 201, res.text
+    await recorded_actual(db_session, _line(ops, "salaries")["id"], 300, "2030-01-15", "revenue")
+    travel_account = uuid.uuid4()
+    books.add(travel_account, "2030-03", 100)
+    await ok(await async_client.patch(f"{BASE}/budget-lines/{_line(ops, 'travel')['id']}", json={
+        "ledger_account_ids": [str(travel_account)],
+    }))
 
     body = await ok(await async_client.get(f"{BASE}/budgets/summary", params={"fiscal_year_id": year["id"]}))
 

@@ -137,6 +137,26 @@ async def test_actuals_by_project_read_the_books(async_client):
     assert (row["account_code"], row["month"], row["amount"]) == ("5160", START.strftime("%Y-%m"), "100.00")
 
 
+async def test_actuals_for_a_company_wide_budget_include_untagged_entries(async_client):
+    vendor = await async_client.post(f"{BASE}/vendors", json={"name": "Stationer"})
+    accounts = (await async_client.get(f"{BASE}/ledger-accounts")).json()["data"]
+    supplies = next(a["id"] for a in accounts if a["code"] == "5160")
+    bill = await async_client.post(f"{BASE}/bills", json={
+        "vendor_id": vendor.json()["id"], "bill_number": "S-1", "bill_date": START.isoformat(),
+        "lines": [{"description": "Paper", "quantity": 1, "unit_price": "70", "ledger_account_id": supplies}],
+    })
+    assert bill.status_code == 201, bill.text
+    window = {"organization_id": str(TEST_ORG_ID), "from": START.isoformat(), "to": TODAY.isoformat()}
+
+    tagged = await async_client.get(f"{BASE}/internal/ledger-actuals", params=window)
+    everything = await async_client.get(f"{BASE}/internal/ledger-actuals", params={**window, "include_untagged": "true"})
+
+    assert tagged.status_code == everything.status_code == 200
+    assert not [r for r in tagged.json()["data"] if r["account_code"] == "5160"]
+    [row] = [r for r in everything.json()["data"] if r["account_code"] == "5160"]
+    assert (row["work_unit_id"], row["org_unit_id"], row["amount"]) == (None, None, "70.00")
+
+
 async def test_the_bill_is_held_until_the_asset_is_removed(async_client):
     vendor = await async_client.post(f"{BASE}/vendors", json={"name": "Dealer"})
     accounts = (await async_client.get(f"{BASE}/ledger-accounts")).json()["data"]

@@ -76,15 +76,6 @@ class Settings(BaseSettings):
     capacity_window_past_days: int = 14
     capacity_window_future_days: int = 120
 
-    # Mirrors Revenue's issued documents (net of tax) into each budget's "revenue" line, once a day,
-    # over every open fiscal year (documents can be backdated). ONE server only.
-    revenue_pull_enabled: bool = False
-    revenue_pull_interval_seconds: int = 86400
-
-    # Mirrors Delivery cost entries into approved project-scoped Management budgets (C7). ONE server only.
-    delivery_cost_pull_enabled: bool = False
-    delivery_cost_pull_interval_seconds: int = 86400
-
 
 @lru_cache
 def get_settings() -> Settings:

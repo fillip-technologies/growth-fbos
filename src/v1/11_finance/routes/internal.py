@@ -253,8 +253,11 @@ async def get_ledger_actuals(
     account_type: Optional[Literal["income", "expense"]] = Query(None),
     work_unit_id: Optional[uuid.UUID] = Query(None),
     org_unit_id: Optional[uuid.UUID] = Query(None),
+    vertical_id: Optional[uuid.UUID] = Query(None),
+    include_untagged: bool = Query(False, description="Also entries with no project or unit (a company-wide budget)"),
 ) -> dict[str, list[dict]]:
     return {"data": await ledger_actuals.actuals(
         session, organization_id, from_date, to_date,
         account_type=account_type, work_unit_id=work_unit_id, org_unit_id=org_unit_id,
+        vertical_id=vertical_id, include_untagged=include_untagged,
     )}

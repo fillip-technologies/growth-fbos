@@ -64,3 +64,15 @@ async def resource(client: httpx.AsyncClient, user_id: Optional[uuid.UUID] = Non
 
 async def rebuild(client: httpx.AsyncClient, start: str, end: str) -> dict:
     return await ok(await client.post(f"{BASE}/capacity-ledger/rebuilds", json={"from": start, "to": end}))
+
+
+async def recorded_actual(session, line_id, amount: float, day: str, source_type: str = "manual"):
+    """An actual recorded before budgets read the books (nothing writes these any more)."""
+    from datetime import date
+
+    from models.planning import BudgetActual
+
+    session.add(BudgetActual(
+        budget_line_id=uuid.UUID(str(line_id)), amount=amount, occurred_on=date.fromisoformat(day), source_type=source_type,
+    ))
+    await session.commit()

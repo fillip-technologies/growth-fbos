@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -211,6 +211,9 @@ class BudgetLine(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     planned_amount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0.00)
     approved_amount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False, default=0.00)
+    # Ledger accounts (Money's chart, as id strings) whose movements are this line's actual, for the
+    # budget's project, unit or vertical and fiscal year (Money plan P8-g). Null: no accounts chosen.
+    ledger_account_ids: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
 
 
 class BudgetActual(Base):

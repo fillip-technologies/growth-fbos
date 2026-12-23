@@ -1,5 +1,6 @@
 import sys
 import uuid
+from decimal import Decimal
 from pathlib import Path
 from typing import AsyncGenerator, Callable, Optional
 
@@ -22,6 +23,7 @@ from dependencies import (
     get_documents_client,
     get_effort_client,
     get_identity_client,
+    get_ledger_actuals_client,
     get_revenue_activity_client,
 )
 from exceptions import AuthServiceUnavailableError
@@ -29,7 +31,7 @@ from main import app
 import models  # noqa: F401 — registers every ORM class on Base.metadata
 from services.control_client import ApprovalState
 from services.identity_client import Actor, Employee
-from services.source_clients import Absence, Effort
+from services.source_clients import Absence, Effort, LedgerActual
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
 TEST_USER_ID = uuid.UUID("0191f3a2-0015-7015-8093-000000218f0d")
@@ -334,6 +336,32 @@ class FakeDelivery:
         return (organization_id, link_key) in self.by_key
 
 
+class FakeBooks:
+    """Stands in for Money's ledger actuals: rows added with `add`, read back for the asked scope and dates."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[dict, LedgerActual]] = []
+        self.down = False
+        self.calls: list[dict] = []
+
+    def add(self, account_id, month: str, amount, *, work_unit_id=None, org_unit_id=None, vertical_id=None,
+            currency: str = "INR") -> None:
+        scope = {"work_unit_id": work_unit_id, "org_unit_id": org_unit_id, "vertical_id": vertical_id}
+        self.rows.append((scope, LedgerActual(str(account_id), month, Decimal(str(amount)), currency)))
+
+    async def actuals(self, organization_id, from_date, to_date, *, work_unit_id=None, org_unit_id=None, vertical_id=None):
+        asked = {"work_unit_id": work_unit_id, "org_unit_id": org_unit_id, "vertical_id": vertical_id}
+        self.calls.append({"from": from_date, "to": to_date, **asked})
+        if self.down:
+            return None
+        first, last = from_date.strftime("%Y-%m"), to_date.strftime("%Y-%m")
+        return [
+            row for scope, row in self.rows
+            if first <= row.month <= last
+            and all(value is None or scope[name] == value for name, value in asked.items())
+        ]
+
+
 class FakeRevenueActivities:
     def __init__(self) -> None:
         self.calls: list[dict] = []
@@ -419,6 +447,11 @@ def revenue_activities() -> FakeRevenueActivities:
     return FakeRevenueActivities()
 
 
+@pytest.fixture
+def books() -> FakeBooks:
+    return FakeBooks()
+
+
 @pytest_asyncio.fixture(scope="function")
 async def test_engine():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -457,7 +490,7 @@ async def _override_get_actor(
 
 
 def _wire(
-    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities, books=None
 ) -> None:
     async def override_get_db():
         # As database.session.get_db does: a request that fails leaves nothing behind.
@@ -477,14 +510,15 @@ def _wire(
     app.dependency_overrides[get_communication_client] = lambda: communication
     app.dependency_overrides[get_delivery_client] = lambda: delivery
     app.dependency_overrides[get_revenue_activity_client] = lambda: revenue_activities
+    app.dependency_overrides[get_ledger_actuals_client] = lambda: books or FakeBooks()
 
 
 @pytest_asyncio.fixture(scope="function")
 async def async_client(
-    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities, books
 ) -> AsyncGenerator[httpx.AsyncClient, None]:
     """A client admin (superuser) acting in TEST_ORG_ID, or the organization in X-Organization-Id."""
-    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities, books)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         yield client
     app.dependency_overrides.clear()
@@ -495,10 +529,10 @@ ClientAs = Callable[..., httpx.AsyncClient]
 
 @pytest_asyncio.fixture
 async def client_as(
-    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities
+    db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities, books
 ) -> AsyncGenerator[ClientAs, None]:
     """`client_as(user_id, *codes, own_only=())`: a client whose requests run as that user, holding just those codes."""
-    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities)
+    _wire(db_session, identity, control, absences, effort, documents, communication, delivery, revenue_activities, books)
     clients: list[httpx.AsyncClient] = []
 
     def as_user(user_id: uuid.UUID, *codes: str, own_only: tuple[str, ...] = ()) -> httpx.AsyncClient:

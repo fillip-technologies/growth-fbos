@@ -18,8 +18,12 @@ from services.posting import BOOKS_CURRENCY, IN_BOOKS
 async def actuals(
     session: AsyncSession, org_id: uuid.UUID, from_date: date, to_date: date, *,
     account_type: Optional[str] = None, work_unit_id: Optional[uuid.UUID] = None, org_unit_id: Optional[uuid.UUID] = None,
+    vertical_id: Optional[uuid.UUID] = None, include_untagged: bool = False,
 ) -> list[dict]:
-    """One row per project, unit, account and month. Only entries that carry a project or a unit."""
+    """
+    One row per project, unit, account and month. Only entries that carry a project or a unit, unless
+    `include_untagged` (a company-wide budget asks for everything) or a vertical is asked for.
+    """
     query = (
         select(
             JournalLine.work_unit_id, JournalLine.org_unit_id, LedgerAccount.id, LedgerAccount.code,
@@ -33,13 +37,16 @@ async def actuals(
             JournalEntry.currency == BOOKS_CURRENCY, JournalEntry.entry_date >= from_date,
             JournalEntry.entry_date <= to_date,
             LedgerAccount.account_type.in_((account_type,) if account_type else ("income", "expense")),
-            (JournalLine.work_unit_id.is_not(None)) | (JournalLine.org_unit_id.is_not(None)),
         )
         .group_by(
             JournalLine.work_unit_id, JournalLine.org_unit_id, LedgerAccount.id, LedgerAccount.code,
             LedgerAccount.name, LedgerAccount.account_type, JournalEntry.entry_date,
         )
     )
+    if not include_untagged and vertical_id is None:
+        query = query.where((JournalLine.work_unit_id.is_not(None)) | (JournalLine.org_unit_id.is_not(None)))
+    if vertical_id is not None:
+        query = query.where(JournalLine.vertical_id == vertical_id)
     if work_unit_id is not None:
         query = query.where(JournalLine.work_unit_id == work_unit_id)
     if org_unit_id is not None:

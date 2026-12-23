@@ -16,7 +16,7 @@ from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.resource_service import LedgerSources
 from services.revenue_client import RevenueActivityClient
-from services.source_clients import AbsenceClient, EffortClient
+from services.source_clients import AbsenceClient, EffortClient, LedgerActualsClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -49,6 +49,11 @@ def get_delivery_client(request: Request) -> DeliveryClient:
 
 def get_revenue_activity_client(request: Request) -> RevenueActivityClient:
     return request.app.state.revenue_activity_client
+
+
+def get_ledger_actuals_client(request: Request) -> LedgerActualsClient:
+    # Without one (a test app), the books simply can't be read: lines that need them say so.
+    return getattr(request.app.state, "ledger_actuals_client", None) or LedgerActualsClient(None, "")
 
 
 async def get_actor(
@@ -135,6 +140,7 @@ Communication = Annotated[CommunicationClient, Depends(get_communication_client)
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 RevenueActivities = Annotated[RevenueActivityClient, Depends(get_revenue_activity_client)]
+Books = Annotated[LedgerActualsClient, Depends(get_ledger_actuals_client)]
 Absences = Annotated[AbsenceClient, Depends(get_absence_client)]
 Effort = Annotated[EffortClient, Depends(get_effort_client)]
 Names = Annotated[Directory, Depends(get_directory)]
