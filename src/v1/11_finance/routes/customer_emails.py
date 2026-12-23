@@ -4,14 +4,22 @@ CRM's quotation emails:
 - `GET /invoices/{id}/email-draft`, `POST /invoices/{id}/emails`, `GET /invoices/{id}/emails`;
 - `GET /customers/{id}/statement/email-draft`, `POST /customers/{id}/statement/emails`;
 - `GET /customers/{id}/emails`: every invoice and statement email the customer was sent.
+Both POSTs need an `Idempotency-Key`: a repeat answers 200 with the first record and sends nothing.
 """
 from datetime import date
 from typing import Annotated, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, get_razorpay_client, require_permission
+from dependencies import (
+    CurrentActor,
+    DatabaseSession,
+    OrgId,
+    get_razorpay_client,
+    require_idempotency_key,
+    require_permission,
+)
 import permissions
 from schemas.customer_email import (
     CustomerEmailDraft,
@@ -26,6 +34,8 @@ from services.razorpay_client import RazorpayClient
 CAN_READ = Depends(require_permission(permissions.INVOICE_READ))
 CAN_WRITE = Depends(require_permission(permissions.INVOICE_WRITE))
 RzpClient = Annotated[Optional[RazorpayClient], Depends(get_razorpay_client)]
+# One key per opening of the send form: repeating it never sends twice (200 with the first record).
+IdempotencyKey = Annotated[Optional[str], Header(alias="Idempotency-Key", max_length=100)]
 
 router = APIRouter(tags=["customer emails"])
 
@@ -53,9 +63,13 @@ async def email_invoice(
     session: DatabaseSession,
     actor: CurrentActor,
     rzp_client: RzpClient,
+    response: Response,
+    idempotency_key: IdempotencyKey = None,
 ) -> DocumentEmailResponse:
-    sent = await customer_emails.send_invoice(session, actor, invoice_id, payload, rzp_client)
-    await session.commit()
+    key = require_idempotency_key(idempotency_key)
+    sent, repeated = await customer_emails.send_invoice(session, actor, invoice_id, payload, key, rzp_client)
+    if repeated:
+        response.status_code = status.HTTP_200_OK
     return sent
 
 
@@ -94,10 +108,17 @@ async def get_statement_email_draft(
     summary="Email the customer's statement of account (PDF attached, portal link in the message)",
 )
 async def email_statement(
-    customer_id: uuid.UUID, payload: StatementEmailCreate, session: DatabaseSession, actor: CurrentActor
+    customer_id: uuid.UUID,
+    payload: StatementEmailCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    response: Response,
+    idempotency_key: IdempotencyKey = None,
 ) -> DocumentEmailResponse:
-    sent = await customer_emails.send_statement(session, actor, customer_id, payload)
-    await session.commit()
+    key = require_idempotency_key(idempotency_key)
+    sent, repeated = await customer_emails.send_statement(session, actor, customer_id, payload, key)
+    if repeated:
+        response.status_code = status.HTTP_200_OK
     return sent
 
 

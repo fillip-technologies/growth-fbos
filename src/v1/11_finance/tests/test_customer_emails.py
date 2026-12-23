@@ -10,7 +10,7 @@ from sqlalchemy import select
 from exceptions import FinanceServiceError, MailUnavailableError
 from models.document_email import DocumentEmail
 from models.portal import CustomerPortalLink
-from services import mail_client
+from services import customer_emails, mail_client
 from services.mail_client import MailClient
 from tests.conftest import BASE, OTHER_ORG_ID, FakeCrm
 from tests.test_finance_flow import customer, draft, issue
@@ -57,6 +57,10 @@ def _contacts(crm: FakeCrm, cust_id: str) -> None:
     ]
 
 
+def _key(value: str | None = None) -> dict:
+    return {"Idempotency-Key": value or str(uuid.uuid4())}
+
+
 def _body(**over) -> dict:
     return {"to": ["priya@buyer.test"], "subject": "Invoice", "message": "Dear Priya,\n\nPlease pay.", **over}
 
@@ -80,7 +84,7 @@ async def test_invoice_draft_and_send_with_portal_and_pay_links(async_client, db
     assert got["portal_url"] is None and got["pay_link_url"] is None  # a draft makes nothing
     assert calls == []
 
-    sent = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(cc=["ravi@buyer.test"]))
+    sent = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(cc=["ravi@buyer.test"]), headers=_key())
     assert sent.status_code == 201, sent.text
     record = sent.json()
     assert record["kind"] == "invoice" and record["to"] == ["priya@buyer.test"] and record["cc"] == ["ravi@buyer.test"]
@@ -100,7 +104,7 @@ async def test_invoice_draft_and_send_with_portal_and_pay_links(async_client, db
     assert base64.b64decode(attachment["content_base64"]).startswith(b"%PDF")
 
     # Sent again: the same portal and pay links, no new Razorpay link.
-    again = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body())
+    again = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(), headers=_key())
     assert again.status_code == 201
     assert len(calls) == 1 and portal_url in mail.sent[1]["text"]
     assert len((await db_session.execute(select(CustomerPortalLink))).scalars().all()) == 1
@@ -117,7 +121,7 @@ async def test_links_can_be_left_out_and_staff_pasted_links_are_not_repeated(asy
 
     res = await async_client.post(
         f"{BASE}/invoices/{invoice['id']}/emails",
-        json=_body(include_portal_link=False, include_pay_link=False),
+        json=_body(include_portal_link=False, include_pay_link=False), headers=_key(),
     )
     assert res.status_code == 201, res.text
     assert res.json()["pay_link_url"] is None and res.json()["portal_url_included"] is False
@@ -126,33 +130,33 @@ async def test_links_can_be_left_out_and_staff_pasted_links_are_not_repeated(asy
     made = (await async_client.post(f"{BASE}/invoices/{invoice['id']}/payment-link")).json()["short_url"]
     pasted = await async_client.post(
         f"{BASE}/invoices/{invoice['id']}/emails",
-        json=_body(message=f"Pay here: {made}", include_portal_link=False),
+        json=_body(message=f"Pay here: {made}", include_portal_link=False), headers=_key(),
     )
     assert pasted.status_code == 201
     assert mail.sent[1]["text"] == f"Pay here: {made}" and pasted.json()["pay_link_url"] == made
 
 
-async def test_send_refusals_and_failures_record_nothing(async_client, db_session, crm: FakeCrm, enc_key, mail):
+async def test_send_refusals_and_failures_leave_no_history(async_client, db_session, crm: FakeCrm, enc_key, mail):
     cust_id = customer(crm, name="Refused Co")
     unissued = await draft(async_client, cust_id)
     assert (await async_client.get(f"{BASE}/invoices/{unissued['id']}/email-draft")).json()["emailable"] is False
-    refused = await async_client.post(f"{BASE}/invoices/{unissued['id']}/emails", json=_body())
+    refused = await async_client.post(f"{BASE}/invoices/{unissued['id']}/emails", json=_body(), headers=_key())
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "NOT_EMAILABLE"
 
     invoice = await issue(async_client, await draft(async_client, cust_id))
-    bad = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(to=["not-an-address"]))
+    bad = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(to=["not-an-address"]), headers=_key())
     assert bad.status_code == 422
 
-    # The mail service fails: 503, nothing recorded (the portal link made for it stays, for next time).
+    # The mail service fails: 503, nothing in the history (the portal link made for it stays, for next time).
     mail.fail = MailUnavailableError()
-    failed = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body())
+    failed = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(), headers=_key())
     assert failed.status_code == 503 and failed.json()["detail"]["code"] == "MAIL_SERVICE_UNAVAILABLE"
-    assert (await db_session.execute(select(DocumentEmail))).scalars().all() == []
+    assert [r.status for r in (await db_session.execute(select(DocumentEmail))).scalars()] == ["failed"]
     assert len((await db_session.execute(select(CustomerPortalLink))).scalars().all()) == 1
 
     # Email not set up at all: refused before anything is made.
     mail_client.stop()
-    unset = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body())
+    unset = await async_client.post(f"{BASE}/invoices/{invoice['id']}/emails", json=_body(), headers=_key())
     assert unset.status_code == 503
     draft_without_mail = (await async_client.get(f"{BASE}/invoices/{invoice['id']}/email-draft")).json()
     assert draft_without_mail["sender"]["enabled"] is False
@@ -173,7 +177,7 @@ async def test_other_company_cannot_draft_send_or_list(async_client, crm: FakeCr
         ("get", f"/customers/{cust_id}/emails", None),
         ("post", f"/customers/{cust_id}/statement/emails", _body()),
     ):
-        res = await async_client.request(method.upper(), f"{BASE}{path}", json=body, headers=OTHER)
+        res = await async_client.request(method.upper(), f"{BASE}{path}", json=body, headers={**OTHER, **_key()})
         assert res.status_code == 404, (path, res.text)
     assert mail.sent == []
 
@@ -189,7 +193,7 @@ async def test_statement_draft_and_send(async_client, crm: FakeCrm, enc_key, mai
     assert got["attachment_name"].startswith("statement-Statement-Co-")
 
     res = await async_client.post(
-        f"{BASE}/customers/{cust_id}/statement/emails", json=_body(subject="Your statement", currency="INR")
+        f"{BASE}/customers/{cust_id}/statement/emails", json=_body(subject="Your statement", currency="INR"), headers=_key()
     )
     assert res.status_code == 201, res.text
     record = res.json()
@@ -224,3 +228,77 @@ async def test_mail_client_relays_communications_reasons():
     with pytest.raises(MailUnavailableError):
         await client.send({"subject": "down"})
     await http.aclose()
+
+
+async def test_one_key_sends_one_email_and_two_keys_send_two(async_client, db_session, crm: FakeCrm, enc_key, mail):
+    cust_id = customer(crm, name="Twice Co")
+    invoice = await issue(async_client, await draft(async_client, cust_id))
+    for path in (f"/invoices/{invoice['id']}/emails", f"/customers/{cust_id}/statement/emails"):
+        before = len(mail.sent)
+        key = _key()
+        first = await async_client.post(f"{BASE}{path}", json=_body(), headers=key)
+        assert first.status_code == 201, first.text
+        again = await async_client.post(f"{BASE}{path}", json=_body(), headers=key)
+        assert again.status_code == 200 and again.json() == first.json()
+        assert len(mail.sent) == before + 1
+        other = await async_client.post(f"{BASE}{path}", json=_body(), headers=_key())
+        assert other.status_code == 201 and len(mail.sent) == before + 2
+
+        missing = await async_client.post(f"{BASE}{path}", json=_body())
+        assert missing.status_code == 400 and missing.json()["detail"]["code"] == "IDEMPOTENCY_KEY_REQUIRED"
+
+
+async def test_a_failed_send_is_retried_with_the_same_key(async_client, db_session, crm: FakeCrm, enc_key, mail):
+    cust_id = customer(crm, name="Retry Co")
+    invoice = await issue(async_client, await draft(async_client, cust_id))
+    url = f"{BASE}/invoices/{invoice['id']}/emails"
+    key = _key("retry-key")
+
+    mail.fail = MailUnavailableError()
+    assert (await async_client.post(url, json=_body(), headers=key)).status_code == 503
+    row = (await db_session.execute(select(DocumentEmail))).scalars().one()
+    assert row.status == "failed"
+    assert (await async_client.get(url)).json()["items"] == []
+    assert (await async_client.get(f"{BASE}/customers/{cust_id}/emails")).json()["items"] == []
+
+    # The address was wrong: corrected and sent again from the same form.
+    mail.fail = None
+    sent = await async_client.post(url, json=_body(to=["ravi@buyer.test"]), headers=key)
+    assert sent.status_code == 201, sent.text
+    assert sent.json()["to"] == ["ravi@buyer.test"] and len(mail.sent) == 1
+    rows = (await db_session.execute(select(DocumentEmail).execution_options(populate_existing=True))).scalars().all()
+    assert [(r.status, r.id) for r in rows] == [("sent", uuid.UUID(sent.json()["id"]))]
+
+
+async def test_a_key_in_flight_or_used_elsewhere_is_refused(async_client, db_session, crm: FakeCrm, enc_key, mail):
+    cust_id = customer(crm, name="Busy Co")
+    invoice = await issue(async_client, await draft(async_client, cust_id))
+    url = f"{BASE}/invoices/{invoice['id']}/emails"
+    key = _key("busy-key")
+    assert (await async_client.post(url, json=_body(), headers=key)).status_code == 201
+
+    elsewhere = await async_client.post(f"{BASE}/customers/{cust_id}/statement/emails", json=_body(), headers=key)
+    assert elsewhere.status_code == 409 and elsewhere.json()["detail"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    row = (await db_session.execute(select(DocumentEmail))).scalars().one()
+    row.status = "sending"
+    await db_session.commit()
+    busy = await async_client.post(url, json=_body(), headers=key)
+    assert busy.status_code == 409 and busy.json()["detail"]["code"] == "EMAIL_ALREADY_SENDING"
+    assert len(mail.sent) == 1
+
+
+async def test_second_click_losing_the_insert_race_sends_nothing(async_client, crm: FakeCrm, enc_key, mail, monkeypatch):
+    cust_id = customer(crm, name="Race Co")
+    invoice = await issue(async_client, await draft(async_client, cust_id))
+    url = f"{BASE}/invoices/{invoice['id']}/emails"
+    key = _key("race-key")
+    assert (await async_client.post(url, json=_body(), headers=key)).status_code == 201
+
+    async def saw_nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(customer_emails, "_previous", saw_nothing)
+    lost = await async_client.post(url, json=_body(), headers=key)
+    assert lost.status_code == 409 and lost.json()["detail"]["code"] == "EMAIL_ALREADY_SENDING"
+    assert len(mail.sent) == 1

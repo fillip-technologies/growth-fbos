@@ -1,7 +1,8 @@
 """Emails sent to a customer about an invoice or a statement (Money plan step 7.7).
 
-One row per email that left (the mail service accepted it); a failed send records nothing and
-the person sending is told. The invoice's history lists its rows; the customer page lists them all.
+One row per Idempotency-Key, written as `sending` before the email goes so the same key can't send
+twice, then marked `sent` (the mail service accepted it) or `failed` (it may be sent again with the
+same key). Only `sent` rows are history: the invoice lists its own, the customer page lists them all.
 """
 import uuid
 from datetime import date, datetime, timezone
@@ -23,6 +24,7 @@ class DocumentEmail(Base):
     __table_args__ = (
         Index("ix_document_emails_org_invoice", "organization_id", "invoice_id"),
         Index("ix_document_emails_org_customer", "organization_id", "customer_id"),
+        Index("uq_document_emails_org_key", "organization_id", "idempotency_key", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -48,5 +50,9 @@ class DocumentEmail(Base):
     message_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # staff | reminder (step 7.8)
     source: Mapped[str] = mapped_column(String(20), nullable=False, default="staff")
+    # sending | sent | failed
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="sending", server_default="sent")
+    # Null on emails sent before keys were stored.
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     sent_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

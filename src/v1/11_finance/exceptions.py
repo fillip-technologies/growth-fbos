@@ -574,6 +574,20 @@ class NotEmailableError(ConflictError):
         super().__init__("NOT_EMAILABLE", f"This document can't be emailed while it is {status_name.replace('_', ' ')}.")
 
 
+class EmailAlreadySendingError(ConflictError):
+    """409: a send with this Idempotency-Key is still going out."""
+
+    def __init__(self) -> None:
+        super().__init__("EMAIL_ALREADY_SENDING", "This email is already being sent.")
+
+
+class IdempotencyKeyReusedError(ConflictError):
+    """409: the Idempotency-Key was already used to email something else."""
+
+    def __init__(self) -> None:
+        super().__init__("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for another email.")
+
+
 class PortalLinkConflictError(ConflictError):
     """409: another link for the customer was made at the same moment; nothing was changed."""
 

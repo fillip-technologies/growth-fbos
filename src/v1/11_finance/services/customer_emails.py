@@ -5,25 +5,35 @@ Draft: the sender, the customer's contacts (from the CRM, primary ticked), a sub
 Send: the PDF attached, the portal link and the invoice's pay link added to the message, handed to
 communication's `/internal/emails`, then recorded in `document_emails`.
 
-The links are made and committed before the email goes: a Razorpay link is never left made at
-Razorpay but missing here, and the invoice is not kept locked while the mail server answers.
-If the email then fails, the links stay and are reused next time.
+The row is claimed (`sending`) and committed first, keyed by the caller's Idempotency-Key, so a
+second click can't send a second email. The links are made and committed before the email goes: a
+Razorpay link is never left made at Razorpay but missing here, and the invoice is not kept locked
+while the mail server answers. If the email then fails, the row is marked `failed`, the links stay,
+and both are reused next time.
 """
 import base64
+from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 import html
-from typing import Optional
+from typing import AsyncIterator, Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import InvoiceNotFoundError, MailUnavailableError, NotEmailableError
+from exceptions import (
+    EmailAlreadySendingError,
+    IdempotencyKeyReusedError,
+    InvoiceNotFoundError,
+    MailUnavailableError,
+    NotEmailableError,
+)
 from finance import policies
 from finance.money import ZERO, round_money, to_decimal
 from finance.receivables import settlement
-from models.document_email import DocumentEmail
+from models.document_email import DocumentEmail, utcnow
 from models.invoice import Invoice
 from schemas.customer_email import (
     CustomerEmailDraft,
@@ -240,35 +250,97 @@ def _to_response(row: DocumentEmail) -> DocumentEmailResponse:
     )
 
 
-async def _record(
-    session: AsyncSession, actor: Actor, data: InvoiceEmailCreate | StatementEmailCreate, *, kind: str,
-    customer_id: uuid.UUID, text: str, file_name: str, portal_url: Optional[str], pay_url: Optional[str],
-    sent: dict, invoice_id: Optional[uuid.UUID] = None, period: Optional[tuple[date, date, str]] = None,
-) -> DocumentEmailResponse:
-    row = DocumentEmail(
-        organization_id=actor.organization_id,
-        customer_id=customer_id,
-        kind=kind,
-        invoice_id=invoice_id,
-        period_from=period[0] if period else None,
-        period_to=period[1] if period else None,
-        currency=period[2] if period else None,
-        to_addresses=data.to,
-        cc_addresses=data.cc,
-        bcc_addresses=data.bcc,
-        subject=data.subject,
-        message=text,
-        attachments=[file_name],
-        portal_url_included=bool(portal_url and portal_url in text),
-        pay_link_url=pay_url if pay_url and pay_url in text else None,
-        from_address=sent.get("from_address"),
-        from_name=sent.get("from_name"),
-        message_id=sent.get("message_id"),
-        source="staff",
-        sent_by=actor.user_id,
+async def _previous(
+    session: AsyncSession, org_id: uuid.UUID, key: str, *, kind: str, customer_id: uuid.UUID,
+    invoice_id: Optional[uuid.UUID] = None,
+) -> Optional[DocumentEmail]:
+    """The email already recorded under this key, which must be about the same document."""
+    row = (
+        await session.execute(
+            select(DocumentEmail).where(
+                DocumentEmail.organization_id == org_id, DocumentEmail.idempotency_key == key
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None and (row.kind, row.customer_id, row.invoice_id) != (kind, customer_id, invoice_id):
+        raise IdempotencyKeyReusedError()
+    return row
+
+
+async def _claim(
+    session: AsyncSession, actor: Actor, data: InvoiceEmailCreate | StatementEmailCreate, key: str,
+    previous: Optional[DocumentEmail], *, kind: str, customer_id: uuid.UUID,
+    invoice_id: Optional[uuid.UUID] = None, period: Optional[tuple[date, date, str]] = None,
+) -> uuid.UUID:
+    """
+    Commit the email as `sending` before anything goes out. Of two requests with one key, only one
+    gets here: the other fails on the unique key, or finds the row no longer `failed`.
+    """
+    values = {
+        "to_addresses": data.to,
+        "cc_addresses": data.cc,
+        "bcc_addresses": data.bcc,
+        "subject": data.subject,
+        "message": data.message,
+        "period_from": period[0] if period else None,
+        "period_to": period[1] if period else None,
+        "currency": period[2] if period else None,
+        "sent_by": actor.user_id,
+        "status": "sending",
+    }
+    if previous is None:
+        row = DocumentEmail(
+            organization_id=actor.organization_id, customer_id=customer_id, kind=kind, invoice_id=invoice_id,
+            idempotency_key=key, attachments=[], source="staff", **values,
+        )
+        session.add(row)
+        try:
+            await session.commit()
+        except IntegrityError as error:
+            await session.rollback()
+            raise EmailAlreadySendingError() from error
+        return row.id
+    email_id = previous.id
+    taken = await session.execute(
+        update(DocumentEmail).where(DocumentEmail.id == email_id, DocumentEmail.status == "failed").values(**values)
     )
-    session.add(row)
-    await session.flush()
+    if taken.rowcount != 1:
+        raise EmailAlreadySendingError()
+    await session.commit()
+    return email_id
+
+
+@asynccontextmanager
+async def _failed_unless_sent(session: AsyncSession, email_id: uuid.UUID) -> AsyncIterator[None]:
+    """Whatever stops the send, leave the row `failed` so the same key can try again."""
+    sent = False
+    try:
+        yield
+        sent = True
+    finally:
+        if not sent:
+            await session.rollback()
+            await session.execute(
+                update(DocumentEmail).where(DocumentEmail.id == email_id).values(status="failed")
+            )
+            await session.commit()
+
+
+async def _mark_sent(
+    session: AsyncSession, email_id: uuid.UUID, *, text: str, file_name: str, portal_url: Optional[str],
+    pay_url: Optional[str], sent: dict,
+) -> DocumentEmailResponse:
+    row = await session.get(DocumentEmail, email_id, populate_existing=True)
+    row.status = "sent"
+    row.message = text
+    row.attachments = [file_name]
+    row.portal_url_included = bool(portal_url and portal_url in text)
+    row.pay_link_url = pay_url if pay_url and pay_url in text else None
+    row.from_address = sent.get("from_address")
+    row.from_name = sent.get("from_name")
+    row.message_id = sent.get("message_id")
+    row.sent_at = utcnow()
+    await session.commit()
     return _to_response(row)
 
 
@@ -302,35 +374,45 @@ async def invoice_draft(session: AsyncSession, actor: Actor, invoice_id: uuid.UU
 
 
 async def send_invoice(
-    session: AsyncSession, actor: Actor, invoice_id: uuid.UUID, data: InvoiceEmailCreate,
+    session: AsyncSession, actor: Actor, invoice_id: uuid.UUID, data: InvoiceEmailCreate, key: str,
     rzp_client: Optional[RazorpayClient],
-) -> DocumentEmailResponse:
+) -> tuple[DocumentEmailResponse, bool]:
+    """The email's record, and whether it is an earlier send being repeated (nothing sent now)."""
     org_id = actor.organization_id
     invoice = await _invoice(session, org_id, invoice_id)
+    customer_id = invoice.client_id
+    previous = await _previous(session, org_id, key, kind="invoice", customer_id=customer_id, invoice_id=invoice_id)
+    if previous is not None and previous.status == "sent":
+        return _to_response(previous), True
     if not _emailable(invoice):
         raise NotEmailableError(invoice.status)
     if mail_client.current() is None:
         raise MailUnavailableError()
-
-    pay_url: Optional[str] = None
-    if (
-        data.include_pay_link
-        and rzp_client is not None
-        and await _payable_now(session, invoice) > ZERO
-        and await customer_portal.gateway_ready(session, org_id)
-    ):
-        link = await payment_links.create_or_replace_link(session, org_id, actor.user_id, invoice.id, rzp_client)
-        pay_url = link.short_url
-    portal_url = await _portal_url(session, actor, invoice.client_id, data.include_portal_link)
-    await session.commit()  # links kept even if the email fails; invoice lock released before the send
-
-    attachment = await InvoiceService.get_invoice_pdf(session, invoice.id, org_id)
-    text, links = _with_links(data.message, portal_url, pay_url)
-    sent = await _deliver(actor, data, text, links, attachment, source="finance.invoice")
-    return await _record(
-        session, actor, data, kind="invoice", customer_id=invoice.client_id, invoice_id=invoice.id,
-        text=text, file_name=attachment[1], portal_url=portal_url, pay_url=pay_url, sent=sent,
+    email_id = await _claim(
+        session, actor, data, key, previous, kind="invoice", customer_id=customer_id, invoice_id=invoice_id
     )
+
+    async with _failed_unless_sent(session, email_id):
+        invoice = await _invoice(session, org_id, invoice_id)
+        pay_url: Optional[str] = None
+        if (
+            data.include_pay_link
+            and rzp_client is not None
+            and await _payable_now(session, invoice) > ZERO
+            and await customer_portal.gateway_ready(session, org_id)
+        ):
+            link = await payment_links.create_or_replace_link(session, org_id, actor.user_id, invoice_id, rzp_client)
+            pay_url = link.short_url
+        portal_url = await _portal_url(session, actor, customer_id, data.include_portal_link)
+        await session.commit()  # links kept even if the email fails; invoice lock released before the send
+
+        attachment = await InvoiceService.get_invoice_pdf(session, invoice_id, org_id)
+        text, links = _with_links(data.message, portal_url, pay_url)
+        sent = await _deliver(actor, data, text, links, attachment, source="finance.invoice")
+    record = await _mark_sent(
+        session, email_id, text=text, file_name=attachment[1], portal_url=portal_url, pay_url=pay_url, sent=sent
+    )
+    return record, False
 
 
 async def invoice_emails(session: AsyncSession, org_id: uuid.UUID, invoice_id: uuid.UUID) -> DocumentEmailList:
@@ -338,7 +420,11 @@ async def invoice_emails(session: AsyncSession, org_id: uuid.UUID, invoice_id: u
     rows = (
         await session.execute(
             select(DocumentEmail)
-            .where(DocumentEmail.organization_id == org_id, DocumentEmail.invoice_id == invoice_id)
+            .where(
+                DocumentEmail.organization_id == org_id,
+                DocumentEmail.invoice_id == invoice_id,
+                DocumentEmail.status == "sent",
+            )
             .order_by(DocumentEmail.sent_at.desc())
         )
     ).scalars().all()
@@ -381,28 +467,36 @@ async def statement_draft(
 
 
 async def send_statement(
-    session: AsyncSession, actor: Actor, customer_id: uuid.UUID, data: StatementEmailCreate
-) -> DocumentEmailResponse:
+    session: AsyncSession, actor: Actor, customer_id: uuid.UUID, data: StatementEmailCreate, key: str
+) -> tuple[DocumentEmailResponse, bool]:
     org_id = actor.organization_id
     await customers.get(session, org_id, customer_id)
+    previous = await _previous(session, org_id, key, kind="statement", customer_id=customer_id)
+    if previous is not None and previous.status == "sent":
+        return _to_response(previous), True
     if mail_client.current() is None:
         raise MailUnavailableError()
     statement = await customer_statements.build_statement(
         session, org_id, customer_id, data.period_from, data.period_to, data.currency
     )
-    portal_url = await _portal_url(session, actor, customer_id, data.include_portal_link)
-    await session.commit()
-
-    attachment = await customer_statements.statement_pdf(
-        session, org_id, customer_id, statement.from_date, statement.to_date, statement.currency
-    )
-    text, links = _with_links(data.message, portal_url, None)
-    sent = await _deliver(actor, data, text, links, attachment, source="finance.statement")
-    return await _record(
-        session, actor, data, kind="statement", customer_id=customer_id, text=text, file_name=attachment[1],
-        portal_url=portal_url, pay_url=None, sent=sent,
+    email_id = await _claim(
+        session, actor, data, key, previous, kind="statement", customer_id=customer_id,
         period=(statement.from_date, statement.to_date, statement.currency),
     )
+
+    async with _failed_unless_sent(session, email_id):
+        portal_url = await _portal_url(session, actor, customer_id, data.include_portal_link)
+        await session.commit()
+
+        attachment = await customer_statements.statement_pdf(
+            session, org_id, customer_id, statement.from_date, statement.to_date, statement.currency
+        )
+        text, links = _with_links(data.message, portal_url, None)
+        sent = await _deliver(actor, data, text, links, attachment, source="finance.statement")
+    record = await _mark_sent(
+        session, email_id, text=text, file_name=attachment[1], portal_url=portal_url, pay_url=None, sent=sent
+    )
+    return record, False
 
 
 async def customer_emails(session: AsyncSession, org_id: uuid.UUID, customer_id: uuid.UUID) -> DocumentEmailList:
@@ -410,7 +504,11 @@ async def customer_emails(session: AsyncSession, org_id: uuid.UUID, customer_id:
     rows = (
         await session.execute(
             select(DocumentEmail)
-            .where(DocumentEmail.organization_id == org_id, DocumentEmail.customer_id == customer_id)
+            .where(
+                DocumentEmail.organization_id == org_id,
+                DocumentEmail.customer_id == customer_id,
+                DocumentEmail.status == "sent",
+            )
             .order_by(DocumentEmail.sent_at.desc())
         )
     ).scalars().all()
