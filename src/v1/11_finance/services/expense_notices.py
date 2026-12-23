@@ -12,7 +12,7 @@ from services.identity_client import Actor
 from services.notification_client import notification_client
 
 SUBJECT_TYPE = "finance.expense"
-URL = "/finance/expenses"
+URL = "/expenses"
 
 
 def expense_decided(actor: Actor, expense: Expense, category: ExpenseCategory | None, comment: str | None) -> None:

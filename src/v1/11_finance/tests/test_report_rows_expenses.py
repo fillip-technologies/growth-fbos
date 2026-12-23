@@ -316,7 +316,7 @@ async def test_expense_rows_permissions_own_only_readable_names_and_paging(db_se
             # Unknown source 404, limit > 1000 -> 422, reversed dates -> 422
             assert (
                 await client.get(
-                    f"{BASE}/internal/report-rows/sales",
+                    f"{BASE}/internal/report-rows/leads",
                     params={"organization_id": str(TEST_ORG_ID), "user_id": str(full_reader)},
                 )
             ).status_code == 404

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.contract import Contract, ContractPaymentTerm
+from services.contract_term_sync import queue_contract_terms
 
 logger = logging.getLogger("revenue.contract_lifecycle")
 
@@ -40,6 +41,7 @@ async def close_finished_retainers(session: AsyncSession, today: date) -> int:
     for contract in finished:
         contract.status = "terminated" if contract.notice_given_on else "completed"
         contract.version += 1
+        await queue_contract_terms(session, contract)
     await session.flush()
     if finished:
         logger.info("Closed %d finished retainers", len(finished))

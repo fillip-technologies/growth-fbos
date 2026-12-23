@@ -66,6 +66,8 @@ class ActiveOrganization(BaseModel):
     relationship: str
     # The company's time zone (IANA, e.g. Asia/Kolkata): local dates and times, such as attendance.
     timezone: Optional[str] = None
+    # The company's fiscal year start as DD-MM (e.g. "01-04" = 1 April): the one fiscal-year source for every service.
+    fiscal_year_start: Optional[str] = None
 
 
 class ActiveOrganizationsResponse(BaseModel):

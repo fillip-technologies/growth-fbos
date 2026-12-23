@@ -19,7 +19,7 @@ from services.identity_client import Actor
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.test_amc_onboarding import _make_accepted_quote
 from tests.test_amc_plans import _base_terms
-from tests.test_finance_flow import TODAY, key
+from tests.helpers import TODAY, key
 from tests.test_sales_flow import BASE
 
 OTHER_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-000000999999")

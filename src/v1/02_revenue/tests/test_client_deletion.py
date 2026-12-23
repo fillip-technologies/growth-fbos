@@ -20,20 +20,15 @@ from models.billing import BillingSchedule
 from models.campaign import AdCampaign
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
-from models.client_service import ClientServiceRecord, ServiceProvider
-from models.client_tax_profile import ClientTaxProfile
-from models.collection import CollectionCase
+from models.client_service import ServiceProvider
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
-from models.invoice import Invoice
 from models.lead import Lead, LeadEvent
 from models.offering import Offering
 from models.opportunity import Opportunity
-from models.payment import Payment
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
-from models.receivables import TdsReceivable
 from models.renewal import Renewal
 from models.tender import Tender
 import permissions
@@ -78,13 +73,9 @@ async def _seed_rich_client_graph(db: AsyncSession, org_id: uuid.UUID = TEST_ORG
     await db.flush()
 
     contact = ClientContact(client_id=client.id, name="Jane Doe", email="jane@acme.com", is_primary=True)
-    tax_profile = ClientTaxProfile(client_id=client.id, organization_id=org_id, registration_type="registered")
-    cs = ClientServiceRecord(
-        organization_id=org_id, client_id=client.id, provider_id=provider.id, name="acme.com DNS", created_at=now
-    )
     imp = ClientImport(organization_id=org_id, file_name="clients.csv", total_rows=1, started_by=TEST_USER_ID)
     lead = Lead(organization_id=org_id, client_id=client.id, name="Acme Lead", owner_user_id=TEST_USER_ID)
-    db.add_all([contact, tax_profile, cs, imp, lead])
+    db.add_all([contact, imp, lead])
     await db.flush()
 
     imp_row = ClientImportRow(
@@ -266,7 +257,7 @@ async def _seed_rich_client_graph(db: AsyncSession, org_id: uuid.UUID = TEST_ORG
         name="Brand Campaign",
         platform="meta",
         client_id=client.id,
-        client_service_id=cs.id,
+        client_service_id=None,
     )
     act_c = Activity(
         organization_id=org_id,
@@ -387,7 +378,6 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
                 assert deletes["amc_declines"] == 1
                 assert deletes["renewals"] == 1
                 assert deletes["contacts"] == 1
-                assert deletes["client_services"] == 1
                 assert unlinks == {"tenders": 1, "campaigns": 1}
 
                 del_res = await client.delete(f"{BASE}/clients/{cid}")
@@ -400,7 +390,7 @@ async def test_client_deletion_enforces_restrict_fks_on_sqlite_and_cascades_in_o
             # Shared deal still referenced by bystander opportunity is preserved!
             assert (await fk_session.get(Deal, seeded["deal_shared_id"])) is not None
 
-            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Amc, AmcDecline, Opportunity, ClientContact, ClientTaxProfile, ClientServiceRecord):
+            for cls in (Lead, LeadEvent, Proposal, ProposalItem, ProposalEvent, Quotation, QuotationItem, QuotationEvent, NegotiationNote, Contract, ContractTerm, ContractPaymentTerm, Renewal, Amc, AmcDecline, Opportunity, ClientContact):
                 if cls is Client:
                     continue
                 if hasattr(cls, "client_id"):
@@ -458,47 +448,20 @@ async def _make_client(db: AsyncSession, org_id: uuid.UUID = TEST_ORG_ID) -> Cli
     return c
 
 
-async def test_all_customer_deletion_blockers(async_client, db_session: AsyncSession, fake_subject_cleanup):
+async def test_all_customer_deletion_blockers(async_client, db_session: AsyncSession, fake_subject_cleanup, fake_finance):
     today = date(2026, 5, 1)
 
     c_inv = await _make_client(db_session)
-    db_session.add(
-        Invoice(
-            organization_id=TEST_ORG_ID,
-            doc_type="invoice",
-            client_id=c_inv.id,
-            supplier_gstin=TEST_SUPPLIER_GSTIN,
-            place_of_supply="29",
-        )
-    )
+    fake_finance.record_counts[c_inv.id] = {"invoices": 1}
 
     c_pay = await _make_client(db_session)
-    pay = Payment(
-        organization_id=TEST_ORG_ID,
-        client_id=c_pay.id,
-        receipt_no=f"REC-{uuid.uuid4().hex[:6]}",
-        amount=1000,
-        method="bank_transfer",
-        recorded_by=TEST_USER_ID,
-    )
-    db_session.add(pay)
-    await db_session.flush()
+    fake_finance.record_counts[c_pay.id] = {"payments": 1}
 
     c_tds = await _make_client(db_session)
-    db_session.add(
-        TdsReceivable(
-            organization_id=TEST_ORG_ID,
-            client_id=c_tds.id,
-            payment_id=pay.id,
-            amount=Decimal("100.00"),
-            deducted_on=today,
-            fiscal_year="2026-27",
-            quarter=1,
-        )
-    )
+    fake_finance.record_counts[c_tds.id] = {"tds_receivables": 1}
 
     c_coll = await _make_client(db_session)
-    db_session.add(CollectionCase(organization_id=TEST_ORG_ID, client_id=c_coll.id, owner_user_id=TEST_USER_ID))
+    fake_finance.record_counts[c_coll.id] = {"collection_cases": 1}
 
     c_sched = await _make_client(db_session)
     db_session.add(

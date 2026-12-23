@@ -23,6 +23,7 @@ from schemas.kpi import KpiScope
 from services import kpi_engine
 from services.budget_service import budget_summary
 from services.kpi_service import active_goals_in
+from services.source_clients import LedgerActualsClient
 
 STATUS_SCORE = {"green": 100, "amber": 50, "red": 0}
 # (lowest score, label), best first.
@@ -59,7 +60,8 @@ def weighted_score(scored: list[_Scored]) -> Optional[float]:
 
 
 async def management_summary(
-    session: AsyncSession, org_id: uuid.UUID, from_date: date, to_date: date
+    session: AsyncSession, org_id: uuid.UUID, from_date: date, to_date: date,
+    books: Optional[LedgerActualsClient] = None,
 ) -> ManagementBusinessSummary:
     previous_from, previous_to = previous_period(from_date, to_date)
     health = await _health(session, org_id, from_date, to_date)
@@ -70,7 +72,7 @@ async def management_summary(
         period=Period(from_date=from_date, to_date=to_date),
         previous_period=Period(from_date=previous_from, to_date=previous_to),
         health=health,
-        budget=await _budget(session, org_id, from_date, to_date),
+        budget=await _budget(session, org_id, from_date, to_date, books),
     )
 
 
@@ -144,10 +146,13 @@ def share_of_year(amount: float, year_start: date, year_end: date, from_date: da
     return round(amount * overlap_days / year_days, 2)
 
 
-async def _budget(session: AsyncSession, org_id: uuid.UUID, from_date: date, to_date: date) -> BudgetVsActual:
+async def _budget(
+    session: AsyncSession, org_id: uuid.UUID, from_date: date, to_date: date,
+    books: Optional[LedgerActualsClient] = None,
+) -> BudgetVsActual:
     """The fiscal year the period ends in (else the latest), as the budget summary reads it."""
     try:
-        year = await budget_summary(session, org_id, None, today=to_date)
+        year = await budget_summary(session, org_id, None, today=to_date, books=books)
     except FiscalYearNotFoundError:
         return BudgetVsActual(available=False)
     procurement = next((row for row in year.by_category if row.category == PROCUREMENT_CATEGORY), None)

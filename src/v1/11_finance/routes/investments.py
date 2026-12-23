@@ -55,9 +55,9 @@ async def get_investment(investment_id: uuid.UUID, session: DatabaseSession, org
 
 @router.patch("/{investment_id}", response_model=InvestmentResponse, dependencies=[CAN_WRITE])
 async def update_investment(
-    investment_id: uuid.UUID, body: InvestmentUpdate, session: DatabaseSession, org_id: OrgId
+    investment_id: uuid.UUID, body: InvestmentUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId
 ) -> InvestmentResponse:
-    return await investment_service.update_investment(session, org_id, investment_id, body)
+    return await investment_service.update_investment(session, org_id, investment_id, body, user_id)
 
 
 @router.delete("/{investment_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])

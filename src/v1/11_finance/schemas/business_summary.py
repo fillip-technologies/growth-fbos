@@ -11,7 +11,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel
 
-from schemas.common import Period
+from schemas.common import MoneyOut, Period
 
 
 class AmountBucket(BaseModel):
@@ -69,3 +69,9 @@ class FinanceBusinessSummary(BaseModel):
     # type, `investment_in_companies`, and not counted under interest or dividend as well.
     income_by_type: List[AmountBucket]
     investments: InvestmentsPosition
+    # Additive ledger & payables tiles (Money plan phase 6, step 6.4).
+    cash_balance: Optional[MoneyOut] = None
+    payables_outstanding: Optional[MoneyOut] = None
+    payables_overdue: Optional[MoneyOut] = None
+    net_profit: Optional[MoneyOut] = None
+    net_profit_previous: Optional[MoneyOut] = None

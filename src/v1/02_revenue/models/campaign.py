@@ -48,9 +48,8 @@ class AdCampaign(Base):
         UUIDType, ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True
     )
     project_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
-    client_service_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUIDType, ForeignKey("client_services.id", ondelete="SET NULL"), nullable=True, index=True
-    )
+    # Points at Money's subscription id after client_services moved (Money plan step 5.11).
+    client_service_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
     # client (customer pays the platform on their own account) | agency (we pay; may be billed back).
     # Our own campaigns (for_whom = company) are always agency.
     spend_paid_by: Mapped[str] = mapped_column(String(20), nullable=False, default="client", server_default="client")

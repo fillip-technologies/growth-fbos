@@ -20,6 +20,7 @@ ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 GRANTS_PATH = "/api/identity/v1/internal/authz/grants"
 ORG_UNITS_PATH = "/api/identity/v1/internal/org-units"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
+ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
 
 
 @dataclass(frozen=True)
@@ -219,6 +220,24 @@ class IdentityClient:
                 if row.get("id") and row.get("name"):
                     names[uuid.UUID(row["id"])] = row["name"]
         return names
+
+    async def organization_fiscal_year_starts(self) -> dict[uuid.UUID, str]:
+        """
+        Every active organization's fiscal year start as identity stores it: DD-MM ("01-04" = 1 April).
+        Raises AuthServiceUnavailableError when identity can't answer.
+        """
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(ORGANIZATIONS_PATH, headers=headers)
+        except httpx.HTTPError as exc:
+            raise AuthServiceUnavailableError() from exc
+        if response.status_code >= 400:
+            raise AuthServiceUnavailableError()
+        return {
+            uuid.UUID(row["id"]): row["fiscal_year_start"]
+            for row in response.json().get("data", [])
+            if row.get("fiscal_year_start")
+        }
 
 
 def _relayed_error(response: httpx.Response) -> Optional[FinanceServiceError]:

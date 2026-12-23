@@ -138,7 +138,7 @@ async def test_the_person_who_recorded_it_hears_the_outcome_and_approvers_are_le
     [note] = notices
     assert note["event_type"] == "finance.expense.approved.v1" and note["recipient_ids"] == []
     assert note["roles"] == {"requester": [uuid.UUID(expense["created_by"])]} and note["skip_user_id"] == UNIT_HEAD
-    assert note["data"]["amount"].endswith("INR") and note["data"]["link"] == f"/finance/expenses/{expense['id']}"
+    assert note["data"]["amount"].endswith("INR") and note["data"]["link"] == f"/expenses/{expense['id']}"
 
 
 async def test_a_rejection_carries_the_reason_and_a_second_step_tells_nobody(client_as, admin, control, notices):

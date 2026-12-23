@@ -169,12 +169,11 @@ async def test_internal_route_needs_the_internal_token(async_client, monkeypatch
     from config import settings
 
     monkeypatch.setattr(settings, "internal_service_token", "secret")
-    body = {"organization_id": str(uuid.uuid4()), "budget_line_id": str(uuid.uuid4()), "amount": 1,
-            "occurred_on": "2030-01-01", "source_type": "revenue", "source_event_id": str(uuid.uuid4())}
-    res = await async_client.post(f"{BASE}/internal/budget-actuals", json=body)
+    params = {"organization_id": str(uuid.uuid4())}
+    res = await async_client.get(f"{BASE}/internal/skills", params=params)
     assert res.status_code == 403
-    res = await async_client.post(f"{BASE}/internal/budget-actuals", json=body, headers={"X-FBOS-Internal-Token": "secret"})
-    assert res.status_code == 404  # past the guard: the line doesn't exist
+    res = await async_client.get(f"{BASE}/internal/skills", params=params, headers={"X-FBOS-Internal-Token": "secret"})
+    assert res.status_code == 200  # past the guard
 
 
 # --- Record-level rules -------------------------------------------------------

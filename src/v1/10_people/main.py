@@ -46,7 +46,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
     ) as documents_http, httpx.AsyncClient(
         base_url=settings.management_service_url, timeout=settings.management_timeout_seconds
-    ) as management_http:
+    ) as management_http, httpx.AsyncClient(
+        base_url=settings.finance_service_url, timeout=settings.finance_timeout_seconds
+    ) as finance_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
@@ -58,7 +60,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         worker_task = asyncio.create_task(run_forever(app.state.identity_client, app.state.control_client)) if settings.role_change_worker_enabled else None
         task_outbox_task = (
             asyncio.create_task(
-                run_task_outbox_forever(delivery_http, settings.internal_service_token, settings.task_outbox_interval_seconds)
+                run_task_outbox_forever(
+                    delivery_http,
+                    settings.internal_service_token,
+                    settings.task_outbox_interval_seconds,
+                    finance_http=finance_http if settings.finance_service_url else None,
+                )
             )
             if settings.task_outbox_worker_enabled and settings.delivery_service_url
             else None

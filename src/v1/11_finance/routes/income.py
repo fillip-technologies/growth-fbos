@@ -61,9 +61,9 @@ async def get_income_entry(entry_id: uuid.UUID, session: DatabaseSession, org_id
 
 @router.patch("/{entry_id}", response_model=IncomeResponse, dependencies=[CAN_WRITE])
 async def update_income_entry(
-    entry_id: uuid.UUID, body: IncomeUpdate, session: DatabaseSession, org_id: OrgId
+    entry_id: uuid.UUID, body: IncomeUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId
 ) -> IncomeResponse:
-    return await investment_service.update_income(session, org_id, entry_id, body)
+    return await investment_service.update_income(session, org_id, entry_id, body, user_id)
 
 
 @router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[CAN_WRITE])

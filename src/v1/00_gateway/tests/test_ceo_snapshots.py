@@ -62,6 +62,25 @@ def test_a_figure_the_summary_does_not_give_is_left_out():
     assert values(rows_for(Read(DELIVERY, DAY, True), {"costs": 10})) == {("2026-11-02", "ceo.project_costs"): 10.0}
 
 
+def test_finance_snapshot_writes_cash_payables_and_net_profit():
+    summary = {
+        "expenses": 7, "income": 1,
+        "cash_balance": "12500.50", "payables_outstanding": "3000.00", "net_profit": "4500.00",
+    }
+    assert values(rows_for(Read(FINANCE, DAY, with_stocks=True), summary)) == {
+        ("2026-11-02", "ceo.operating_expenses"): 7.0,
+        ("2026-11-02", "ceo.other_income"): 1.0,
+        ("2026-11-02", "ceo.net_profit"): 4500.0,
+        ("2026-11-02", "ceo.cash"): 12500.5,
+        ("2026-11-02", "ceo.payables"): 3000.0,
+    }
+    assert values(rows_for(Read(FINANCE, DAY, with_stocks=False), summary)) == {
+        ("2026-11-02", "ceo.operating_expenses"): 7.0,
+        ("2026-11-02", "ceo.other_income"): 1.0,
+        ("2026-11-02", "ceo.net_profit"): 4500.0,
+    }
+
+
 def test_a_night_reads_the_day_in_full_the_days_before_again_and_last_months_payroll(monkeypatch):
     reads = night_reads((REVENUE, PEOPLE, MANAGEMENT), DAY, refresh_days=3)
     asked = {(read.source.name, read.day.isoformat(), read.with_stocks) for read in reads}

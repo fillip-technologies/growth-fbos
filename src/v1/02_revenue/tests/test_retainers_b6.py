@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.test_finance_flow import accepted_contract
+from tests.helpers import accepted_contract
 from tests.test_sales_flow import BASE
 from tests.test_spend_fees_b4 import LAST_MONTH, THIS_MONTH
 

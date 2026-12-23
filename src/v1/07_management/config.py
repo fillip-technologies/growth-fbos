@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     people_service_url: str = "http://people:8000"
     delivery_service_url: str = "http://delivery:8000"
     revenue_service_url: str = "http://revenue:8000"
+    # Money (the finance service) keeps the books: budget lines read their actuals from it (Money plan 8.11).
+    finance_service_url: str = "http://finance:8000"
     source_timeout_seconds: float = 5.0
 
     # Documents stores approved meeting minutes PDFs.
@@ -73,15 +75,6 @@ class Settings(BaseSettings):
     capacity_worker_interval_seconds: int = 3600
     capacity_window_past_days: int = 14
     capacity_window_future_days: int = 120
-
-    # Mirrors Revenue's issued documents (net of tax) into each budget's "revenue" line, once a day,
-    # over every open fiscal year (documents can be backdated). ONE server only.
-    revenue_pull_enabled: bool = False
-    revenue_pull_interval_seconds: int = 86400
-
-    # Mirrors Delivery cost entries into approved project-scoped Management budgets (C7). ONE server only.
-    delivery_cost_pull_enabled: bool = False
-    delivery_cost_pull_interval_seconds: int = 86400
 
 
 @lru_cache

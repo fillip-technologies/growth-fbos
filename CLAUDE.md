@@ -66,7 +66,7 @@ Before analyzing, writing, modifying, or reviewing any code in this repository, 
   # Identity service (port 8001) — Authentication, Organization and access
   uvicorn main:app --app-dir src/v1/01_identity --reload --host 0.0.0.0 --port 8001
 
-  # Revenue service (port 8002) — Commercial (CRM), Billing
+  # Revenue service (port 8002) — Commercial (CRM), quotations and billing schedules
   uvicorn main:app --app-dir src/v1/02_revenue --reload --host 0.0.0.0 --port 8002
 
   # Delivery service (port 8003) — Work units, Workflow, Tasks
@@ -93,7 +93,7 @@ Before analyzing, writing, modifying, or reviewing any code in this repository, 
   # People service (port 8010) — Workers, attendance, leave, payroll, recruitment
   uvicorn main:app --app-dir src/v1/10_people --reload --host 0.0.0.0 --port 8010
 
-  # Finance service (port 8011) — Operating expenses, investments, other income
+  # Finance service (port 8011) — Money: invoices, payments, receivables, tax engine, ledger, banking, operating expenses, investments, other income
   uvicorn main:app --app-dir src/v1/11_finance --reload --host 0.0.0.0 --port 8011
   ```
 - **Run Tests** (per service — tests must be run from within the service directory):
@@ -126,7 +126,7 @@ src/v1/
 │   └── requirements.txt  # Service-specific dependencies
 ├── 01_identity/          # Identity service (port 8001) — /api/identity/v1 — Authentication, Organization and access
 │   └── ...                 (same structure as above, plus models/ and database/ — every service below follows it)
-├── 02_revenue/           # Revenue service (port 8002) — /api/revenue/v1 — Commercial (CRM), Billing
+├── 02_revenue/           # Revenue service (port 8002) — /api/revenue/v1 — Commercial (CRM), quotations and billing schedules
 ├── 03_delivery/          # Delivery service (port 8003) — /api/delivery/v1 — Work units, Workflow, Tasks
 ├── 04_control/           # Control service (port 8004) — /api/control/v1 — Approvals, SLA
 ├── 05_documents/         # Documents service (port 8005) — /api/documents/v1 — Documents
@@ -135,13 +135,21 @@ src/v1/
 ├── 08_insight/           # Insight service (port 8008) — /api/insight/v1 — Audit, Analytics
 ├── 09_assets/            # Assets service (port 8009) — /api/assets/v1 — Assets
 ├── 10_people/            # People service (port 8010) — /api/people/v1 — HCM and recruitment
-└── 11_finance/           # Finance service (port 8011) — /api/finance/v1 — Operating expenses, investments, other income
+└── 11_finance/           # Finance service (port 8011) — /api/finance/v1 — Money: invoices, payments, receivables, tax engine, ledger, banking, operating expenses, investments, other income
 ```
 
-Money boundaries: Revenue keeps everything about selling (invoices, payments, receivables, the tax
-engine in `02_revenue/finance/`, which runs inside invoice transactions). Finance holds only money
-with no other home: operating expenses and investments with their income. Hardware purchases stay
-in inventory (Fixly), salaries in people, project costs in delivery, asset costs in assets.
+Money boundaries: Finance (Money) owns invoices, payments, receivables, collections, the tax
+engine and packs, the double-entry ledger, banking (money accounts for bank/cash/card/gateway,
+statement imports, transactions, matching, rules, transfers, and reconciliation), payables
+(the one vendor list with outbox copies to Assets and Revenue, bills with GST/RCM/TDS/approval,
+bill payments, vendor advances, vendor credits, statutory payments), payroll posting rules
+(People sends disbursed runs to `/internal/payroll-postings`), operating expenses (optional
+vendor and GST split), investments and other income.
+Revenue keeps the CRM (leads, opportunities, proposals, quotations and their tax lines, contracts,
+AMCs, letterhead) and billing schedules (the contract's plan), calling Finance for tax calculation
+and invoice drafts, and keeps a read-only copy of vendors in `service_providers`. Hardware
+purchases stay in inventory (Fixly), payroll calculation and payslips in people, project costs in
+delivery, the asset register (and a read-only copy of vendors) in assets.
 
 - `.agents/` — Core architecture, Python, and REST guidelines
 - `ref/fbos-api-reference (1).html` — source-of-truth API spec; service/module boundaries, base

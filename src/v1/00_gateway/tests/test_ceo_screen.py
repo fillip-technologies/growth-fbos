@@ -430,3 +430,86 @@ def test_field_activity_today():
                               inventory=inventory, can_see_financials=True, inventory_company=A.id,
                               technicians_today=DENIED).field.technicians_today
     assert (unreadable.available, unreadable.reason) == (False, "no_access")
+
+
+def test_when_money_is_down_billing_cards_are_unavailable_not_zero():
+    from datetime import date
+    from services.ceo_snapshots import Read, REVENUE, rows_for
+
+    money_down = SourceResult("ok", {
+        "currency": "INR",
+        "mixed_currencies": False,
+        "billing_available": False,
+        "revenue": None,
+        "revenue_previous": None,
+        "receivables": None,
+        "overdue": None,
+        "pipeline": _money(40_000),
+        "clients": {"total": 7, "active": 5},
+        "clients_by_state": [{"key": "29", "count": 7}],
+        "amc": {"active_contracts": 2, "active_value": _money(50_000), "clients": 2, "renewals_due": 1, "revenue": None},
+    })
+    result = screen({
+        A.id: company(
+            revenue=money_down, delivery=delivery(1, 0, 10_000), people=people(5, 50_000),
+            management=management(80), assets=assets(5_000),
+        )
+    }, organizations=(A,))
+
+    # Billing metrics and section are unavailable, never zero.
+    assert (result.kpis.total_revenue.available, result.kpis.total_revenue.reason, result.kpis.total_revenue.value) == (False, "unavailable", None)
+    assert (result.kpis.receivables.available, result.kpis.receivables.reason, result.kpis.receivables.value) == (False, "unavailable", None)
+    assert (result.kpis.total_profit.available, result.kpis.total_profit.reason, result.kpis.total_profit.value) == (False, "unavailable", None)
+    assert (result.revenue.available, result.revenue.reason) == (False, "unavailable")
+    assert result.companies.rows[0].revenue is None
+    assert result.companies.rows[0].receivables is None
+    assert result.alerts.overdue_receivables is None
+
+    # CRM metrics stay populated.
+    assert (result.kpis.sales_pipeline.available, result.kpis.sales_pipeline.value.amount) == (True, 40_000)
+    assert (result.kpis.total_clients.available, result.kpis.total_clients.value.amount) == (True, 7)
+    assert [(c.key, c.count) for c in result.revenue.clients_by_state] == [("29", 7)]
+    assert result.alerts.renewals_due == 1
+
+    # Nightly snapshots record gaps (no rows) for None billing figures.
+    snapshot_rows = rows_for(Read(REVENUE, date(2026, 12, 20), with_stocks=True), money_down.data)
+    codes = {row["metric_code"] for row in snapshot_rows}
+    assert {"ceo.revenue", "ceo.receivables", "ceo.overdue"}.isdisjoint(codes)
+    assert {"ceo.pipeline", "ceo.clients"}.issubset(codes)
+
+
+def test_finance_section_sums_cash_payables_and_net_profit():
+    fin_a = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 100, "expenses_previous": 50, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 20, "income_previous": 10, "income_by_type": [], "investments": {},
+        "cash_balance": "5000.00", "payables_outstanding": "1200.00", "payables_overdue": "300.00",
+        "net_profit": "2500.00", "net_profit_previous": "1500.00",
+    })
+    fin_b = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 200, "expenses_previous": 100, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 0, "income_previous": 0, "income_by_type": [], "investments": {},
+        "cash_balance": "3000.00", "payables_outstanding": "800.00", "payables_overdue": "100.00",
+        "net_profit": "-500.00", "net_profit_previous": "500.00",
+    })
+    fin = screen({A.id: company(finance=fin_a), B.id: company(finance=fin_b)}).finance
+    assert fin.cash_balance == 8000.0
+    assert fin.payables_outstanding == 2000.0
+    assert fin.payables_overdue == 400.0
+    assert fin.net_profit.amount == 2000.0
+    assert fin.net_profit.previous == 2000.0
+
+    # Older Money service without the new fields stays None (not zero).
+    older = SourceResult("ok", {
+        "currency": "INR", "mixed_currencies": False,
+        "expenses": 10, "expenses_previous": 0, "expenses_unpaid": 0,
+        "expenses_by_category": [], "pending_approval": {"count": 0, "amount": 0},
+        "income": 0, "income_previous": 0, "income_by_type": [], "investments": {},
+    })
+    older_fin = screen({A.id: company(finance=older)}, organizations=(A,)).finance
+    assert older_fin.cash_balance is None
+    assert older_fin.payables_outstanding is None
+    assert older_fin.net_profit is None

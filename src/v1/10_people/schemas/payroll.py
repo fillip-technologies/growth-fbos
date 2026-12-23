@@ -117,6 +117,8 @@ class PayrollRunResponse(BaseModel):
     total_deductions: Decimal
     status: str
     processed_by: Optional[uuid.UUID] = None
+    posting_status: Optional[str] = None
+    posting_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     payslips: Optional[List[PayslipResponse]] = None

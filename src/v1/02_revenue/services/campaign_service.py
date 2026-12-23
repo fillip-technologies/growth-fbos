@@ -29,7 +29,6 @@ from services.delivery_client import DeliveryClient
 from services.identity_client import Actor
 from models.campaign import AdCampaign, AdCampaignDaily
 from models.client import Client
-from models.client_service import ClientServiceRecord
 from models.contract import Contract
 from models.lead import Lead
 from models.opportunity import Opportunity
@@ -131,17 +130,6 @@ async def _validate_links(
         ).scalar_one_or_none()
         if cid is None:
             raise ClientNotFoundError(str(client_id))
-    if client_service_id is not None:
-        sid = (
-            await session.execute(
-                select(ClientServiceRecord.id).where(
-                    ClientServiceRecord.id == client_service_id,
-                    ClientServiceRecord.organization_id == org_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if sid is None:
-            raise RevenueServiceError(404, "CLIENT_SERVICE_NOT_FOUND", "Client service not found")
 
 
 async def _totals_for_campaigns(

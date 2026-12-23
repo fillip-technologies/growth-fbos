@@ -6,14 +6,12 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
-import services.budget_service as budget_service
 import services.kpi_service as kpi_service
 import services.meeting_service as meeting_service
 import services.resource_service as resource_service
 import services.subject_cleanup as subject_cleanup
 from dependencies import CurrentActor, DatabaseSession, verify_internal_caller
 from exceptions import ValidationFailedError
-from schemas.budget import BudgetActualResponse, InternalBudgetActualCreate
 from schemas.kpi import PersonTargetItem
 from schemas.resource import SkillResponse
 from schemas.subject_access import SubjectAccessResponse
@@ -31,18 +29,6 @@ async def check_subject_access(
 ) -> SubjectAccessResponse:
     """Confirm whether the caller may read or attach files to a management record."""
     return await meeting_service.check_subject_access(session, actor, subject_type, subject_id, action)
-
-
-@router.post("/budget-actuals", response_model=BudgetActualResponse, status_code=status.HTTP_201_CREATED)
-async def mirror_budget_actual(
-    payload: InternalBudgetActualCreate, session: DatabaseSession, response: Response
-) -> BudgetActualResponse:
-    """An actual from the service that owns the money. Posting the same `source_event_id` again changes nothing (200)."""
-    actual, created = await budget_service.mirror_actual(session, payload)
-    await session.commit()
-    if not created:
-        response.status_code = status.HTTP_200_OK
-    return actual
 
 
 @router.get("/kpi-targets", response_model=list[PersonTargetItem])

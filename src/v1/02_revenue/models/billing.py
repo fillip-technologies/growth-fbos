@@ -40,9 +40,8 @@ class BillingScheduleLine(Base):
     schedule_id: Mapped[uuid.UUID] = mapped_column(
         UUIDType, ForeignKey("billing_schedules.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    invoice_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUIDType, ForeignKey("invoices.id", ondelete="SET NULL"), nullable=True
-    )
+    # The invoice drafted for the line, kept by Money (Money plan phase 2): no foreign key.
+    invoice_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     milestone_type: Mapped[str] = mapped_column(String(50), nullable=False)
     milestone_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)

@@ -529,10 +529,14 @@ async def delete_work_units_locally(
     await session.execute(delete(WorkUnit).where(WorkUnit.organization_id == org_id, WorkUnit.id.in_(wu_ids)))
 
 
-def _extract_invoice_blockers(revenue_impact) -> tuple[list[Blocker], int]:
-    if revenue_impact is None:
+# Invoices are kept by Money, the finance service (Money plan phase 2); it reports them as unlinks.
+INVOICE_SERVICE = "finance"
+
+
+def _extract_invoice_blockers(finance_impact) -> tuple[list[Blocker], int]:
+    if finance_impact is None:
         return [], 0
-    invoice_count = sum(row.count for row in revenue_impact.unlinks if row.kind == "invoices" and row.count > 0)
+    invoice_count = sum(row.count for row in finance_impact.unlinks if row.kind == "invoices" and row.count > 0)
     if invoice_count <= 0:
         return [], 0
     noun = "invoice" if invoice_count == 1 else "invoices"
@@ -562,7 +566,7 @@ async def work_unit_deletion_impact(
         org_id, [("task", tid) for tid in scope.task_scope.all_task_ids]
     )
 
-    blockers, invoice_count = _extract_invoice_blockers(wu_remote.by_service.get("revenue"))
+    blockers, invoice_count = _extract_invoice_blockers(wu_remote.by_service.get(INVOICE_SERVICE))
     filtered_wu_unlinks = [
         row for row in wu_remote.unlinks if not (invoice_count > 0 and row.kind == "invoices")
     ]
@@ -593,15 +597,15 @@ async def delete_work_unit(
     work_unit = await load_work_unit_or_404(session, org_id, work_unit_id)
     scope = await collect_work_unit_scope(session, org_id, work_unit.id)
 
-    # Check Revenue for blocking invoices before deleting anything anywhere.
-    rev_check = await cleanup.get_impacts_for_subjects(
+    # Check Money for blocking invoices before deleting anything anywhere.
+    invoice_check = await cleanup.get_impacts_for_subjects(
         org_id,
         [("work_unit", wuid) for wuid in scope.all_work_unit_ids],
-        services=["revenue"],
+        services=[INVOICE_SERVICE],
     )
-    if "revenue" in rev_check.unavailable_services:
+    if INVOICE_SERVICE in invoice_check.unavailable_services:
         raise DeleteIncompleteError()
-    blockers, _ = _extract_invoice_blockers(rev_check.by_service.get("revenue"))
+    blockers, _ = _extract_invoice_blockers(invoice_check.by_service.get(INVOICE_SERVICE))
     if blockers:
         raise DeleteBlockedError(blockers)
 

@@ -40,16 +40,25 @@ class BudgetUpdate(BaseModel):
     scope: Optional[BudgetScope] = None
 
 
+# A line's actual is what these ledger accounts moved for the budget's scope in its fiscal year.
+LedgerAccountIds = Optional[list[uuid.UUID]]
+_ACCOUNTS = "Ledger accounts whose movements are the line's actual (expense for a cost line, income for a revenue line)"
+
+
 class BudgetLineCreate(BaseModel):
     category: str = Field(min_length=1, max_length=100)
     description: Optional[str] = None
     planned_amount: float = Field(ge=0)
+    ledger_account_ids: LedgerAccountIds = Field(None, max_length=50, description=_ACCOUNTS)
 
 
 class BudgetLineUpdate(BaseModel):
+    """`ledger_account_ids` alone may change in any state: it says where the actual comes from, not the plan."""
+
     category: Optional[str] = Field(None, min_length=1, max_length=100)
     description: Optional[str] = None
     planned_amount: Optional[float] = Field(None, ge=0)
+    ledger_account_ids: LedgerAccountIds = Field(None, max_length=50, description=_ACCOUNTS + "; [] clears them")
 
 
 class BudgetLineResponse(BaseModel):
@@ -60,6 +69,9 @@ class BudgetLineResponse(BaseModel):
     approved_amount: float
     allocated_amount: float
     actual_amount: float
+    ledger_account_ids: list[uuid.UUID] = Field(default_factory=list)
+    # "books": the accounts above, from Money; "recorded": actuals recorded before budgets read the books.
+    actual_source: Literal["books", "recorded"] = "recorded"
 
 
 class BudgetTotals(BaseModel):
@@ -80,6 +92,8 @@ class BudgetResponse(BaseModel):
     approval_request_id: Optional[uuid.UUID] = None
     lines: list[BudgetLineResponse]
     totals: BudgetTotals
+    # Some lines read the books and Money could not be reached: their actual shows 0 for now.
+    books_unavailable: bool = False
 
 
 class BudgetTarget(BaseModel):
@@ -97,30 +111,6 @@ class BudgetAllocationResponse(BaseModel):
     budget_line_id: uuid.UUID
     target: BudgetTarget
     amount: float
-
-
-class BudgetActualCreate(BaseModel):
-    amount: float
-    occurred_on: date
-
-
-class InternalBudgetActualCreate(BaseModel):
-    """An actual mirrored from the service that owns the money; idempotent on `source_event_id`."""
-
-    organization_id: uuid.UUID
-    budget_line_id: Optional[uuid.UUID] = None
-    budget_code: Optional[str] = None
-    category: Optional[str] = None
-    amount: float
-    occurred_on: date
-    source_type: str = Field(min_length=1, max_length=50)
-    source_event_id: uuid.UUID
-
-    @model_validator(mode="after")
-    def _names_a_line(self) -> "InternalBudgetActualCreate":
-        if self.budget_line_id is None and not (self.budget_code and self.category):
-            raise ValueError("give budget_line_id, or budget_code and category")
-        return self
 
 
 class BudgetActualResponse(BaseModel):
@@ -143,7 +133,7 @@ class VarianceLine(BaseModel):
     available: float  # approved - actual - committed
     variance_abs: float  # actual - approved (positive: over budget)
     variance_pct: Optional[float] = None
-    last_year_actual: Optional[float] = None  # same category, same scope, previous fiscal year
+    last_year_actual: Optional[float] = None  # same accounts (else category), same scope, previous fiscal year
 
 
 class VarianceResponse(BaseModel):
@@ -154,6 +144,7 @@ class VarianceResponse(BaseModel):
     unpriced_bookings: int
     lines: list[VarianceLine]
     totals: VarianceLine
+    books_unavailable: bool = False
 
 
 # --- Summary: every budget of a fiscal year, for the console's insights ---------------
@@ -199,3 +190,4 @@ class BudgetSummaryResponse(BaseModel):
     budgets: list[BudgetSummaryRow]  # most spent first
     by_category: list[BudgetCategoryRow]  # most spent first
     actual_by_month: list[BudgetMonth]  # every month of the year, in order
+    books_unavailable: bool = False

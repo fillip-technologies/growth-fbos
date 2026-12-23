@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.insert_ignore import insert_ignore
 from exceptions import CategoryCodeTakenError, CategoryInactiveError, ExpenseCategoryNotFoundError
 from models.finance import ExpenseCategory
+from services import chart_of_accounts
 from schemas.finance import CategoryCreate, CategoryUpdate
 
 _BUILTIN_NAMESPACE = uuid.UUID("3c1f8e52-9a7d-4b6e-a0f4-11f1a2b3c011")
@@ -38,6 +39,7 @@ def builtin_id(organization_id: uuid.UUID, code: str) -> uuid.UUID:
 
 
 async def ensure_builtin_categories(session: AsyncSession, organization_id: uuid.UUID) -> None:
+    await chart_of_accounts.ensure_chart(session, organization_id)
     rows = [
         {
             "id": builtin_id(organization_id, code),
@@ -47,6 +49,7 @@ async def ensure_builtin_categories(session: AsyncSession, organization_id: uuid
             "description": description,
             "is_builtin": True,
             "is_active": True,
+            "ledger_account_id": chart_of_accounts.template_id(organization_id, chart_of_accounts.category_account_key(code)),
         }
         for code, name, description in BUILTIN_CATEGORIES
     ]
@@ -87,6 +90,8 @@ async def create_category(session: AsyncSession, organization_id: uuid.UUID, bod
     )
     if taken:
         raise CategoryCodeTakenError(body.code)
+    if body.ledger_account_id is not None:
+        await chart_of_accounts.expense_account(session, organization_id, body.ledger_account_id, "ledger_account_id")
     category = ExpenseCategory(organization_id=organization_id, **body.model_dump(), is_builtin=False)
     session.add(category)
     try:
@@ -102,7 +107,10 @@ async def update_category(
     session: AsyncSession, organization_id: uuid.UUID, category_id: uuid.UUID, body: CategoryUpdate
 ) -> ExpenseCategory:
     category = await get_category(session, organization_id, category_id)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("ledger_account_id") is not None:
+        await chart_of_accounts.expense_account(session, organization_id, changes["ledger_account_id"], "ledger_account_id")
+    for field, value in changes.items():
         if field in ("name", "is_active") and value is None:
             continue  # required columns: null means "leave as is"
         setattr(category, field, value)

@@ -7,14 +7,17 @@ initiatives, the actuals posted against them, and budget vs actual vs committed.
   approved amount. Revising an approved budget reopens it as a draft with the next revision number;
   the last approved amounts stay until the revision is approved.
 - Allocations to initiatives come out of a line's approved amount and can't exceed it.
-- Actuals are a mirror of the service that owns the money, idempotent on `source_event_id`;
-  management is not the ledger of record. Hand-entered actuals are marked `manual`.
+- Actuals come from Money's books (Money plan phase 8, P8-g): a line names ledger accounts, and its
+  actual is what those accounts moved for the budget's project, unit or vertical (or the whole company)
+  in its fiscal year. Management is not the ledger of record and no longer records actuals itself; a
+  line with no accounts shows the actuals recorded before (`budget_actuals`, read-only now).
 - Committed money is labour promised but not yet spent: confirmed bookings from `as_of` on an
   initiative a line funds, priced at the resources' cost rates and split between the lines funding
   that initiative in proportion to their allocations.
 """
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Optional
@@ -36,7 +39,6 @@ from exceptions import (
 from models.planning import Budget, BudgetActual, BudgetAllocation, BudgetLine, FiscalYear, Initiative
 from models.resource import Allocation, CapacityLedger, Resource
 from schemas.budget import (
-    BudgetActualCreate,
     BudgetActualResponse,
     BudgetCategoryRow,
     BudgetMonth,
@@ -54,7 +56,6 @@ from schemas.budget import (
     BudgetTotals,
     BudgetUpdate,
     FiscalYearRef,
-    InternalBudgetActualCreate,
     VarianceLine,
     VarianceResponse,
 )
@@ -63,6 +64,7 @@ from services.common import get_in_org
 from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate_by_id
+from services.source_clients import LedgerActualsClient
 
 SUBJECT_TYPE = "management.budget"
 REQUEST_TYPE = "budget"
@@ -75,6 +77,74 @@ _AFTER_DECISION = {
     "expired": "draft",
 }
 ZERO = Decimal(0)
+
+
+# --- Actuals from the books ---------------------------------------------------
+
+
+def _account_ids(line: BudgetLine) -> set[str]:
+    return {str(value) for value in (line.ledger_account_ids or [])}
+
+
+def _clean_accounts(ids: Optional[list[uuid.UUID]]) -> Optional[list[str]]:
+    """Stored as id strings, each once, in the order given; an empty list clears them."""
+    if ids is None:
+        return None
+    return list(dict.fromkeys(str(value) for value in ids)) or None
+
+
+@dataclass
+class BooksRead:
+    """What the books say for the lines that name accounts: per line, per line and month, and whether read."""
+
+    by_line: dict[uuid.UUID, Decimal] = field(default_factory=dict)
+    by_line_month: dict[uuid.UUID, dict[str, Decimal]] = field(default_factory=dict)
+    unavailable: bool = False
+
+
+async def _read_books(
+    books: Optional[LedgerActualsClient], budget: Budget, lines: list[BudgetLine], start: date, end: date
+) -> BooksRead:
+    reading = [line for line in lines if _account_ids(line)]
+    result = BooksRead()
+    if not reading:
+        return result
+    rows = None
+    if books is not None:
+        rows = await books.actuals(
+            budget.organization_id, start, end, work_unit_id=budget.linked_work_unit_id,
+            org_unit_id=budget.scope_unit_id, vertical_id=budget.scope_vertical_id,
+        )
+    if rows is None:
+        result.unavailable = True
+        result.by_line = {line.id: ZERO for line in reading}
+        return result
+    currency = (budget.currency or "INR").upper()
+    for line in reading:
+        accounts = _account_ids(line)
+        months: dict[str, Decimal] = defaultdict(Decimal)
+        for row in rows:
+            if row.account_id in accounts and row.currency == currency:
+                months[row.month] += row.amount
+        result.by_line[line.id] = sum(months.values(), ZERO)
+        result.by_line_month[line.id] = dict(months)
+    return result
+
+
+async def _year_books(
+    session: AsyncSession, books: Optional[LedgerActualsClient], budget: Budget, lines: list[BudgetLine]
+) -> BooksRead:
+    year = await session.get(FiscalYear, budget.fiscal_year_id)
+    return await _read_books(books, budget, lines, year.start_date, year.end_date)
+
+
+async def _actual_by_line(session: AsyncSession, lines: list[BudgetLine], read: BooksRead) -> dict[uuid.UUID, Decimal]:
+    """Each line's actual: from the books when it names accounts, else what was recorded before."""
+    recorded, _ = await _line_sums(session, [line.id for line in lines if line.id not in read.by_line])
+    return {
+        line.id: read.by_line[line.id] if line.id in read.by_line else Decimal(recorded.get(line.id) or 0)
+        for line in lines
+    }
 
 
 # --- Responses ----------------------------------------------------------------
@@ -106,15 +176,21 @@ async def _lines(session: AsyncSession, budget_id: uuid.UUID) -> list[BudgetLine
     )
 
 
-async def _budget_response(session: AsyncSession, budget: Budget) -> BudgetResponse:
+async def _budget_response(
+    session: AsyncSession, budget: Budget, books: Optional[LedgerActualsClient] = None
+) -> BudgetResponse:
     year = await session.get(FiscalYear, budget.fiscal_year_id)
     lines = await _lines(session, budget.id)
-    actual, allocated = await _line_sums(session, [line.id for line in lines])
+    read = await _read_books(books, budget, lines, year.start_date, year.end_date)
+    actual = await _actual_by_line(session, lines, read)
+    _, allocated = await _line_sums(session, [line.id for line in lines])
     line_items = [
         BudgetLineResponse(
             id=line.id, category=line.category, description=line.description,
             planned_amount=float(line.planned_amount), approved_amount=float(line.approved_amount),
-            allocated_amount=float(allocated.get(line.id) or 0), actual_amount=float(actual.get(line.id) or 0),
+            allocated_amount=float(allocated.get(line.id) or 0), actual_amount=float(round(actual[line.id], 2)),
+            ledger_account_ids=[uuid.UUID(str(value)) for value in (line.ledger_account_ids or [])],
+            actual_source="books" if _account_ids(line) else "recorded",
         )
         for line in lines
     ]
@@ -133,6 +209,7 @@ async def _budget_response(session: AsyncSession, budget: Budget) -> BudgetRespo
             approved=round(sum(i.approved_amount for i in line_items), 2),
             actual=round(sum(i.actual_amount for i in line_items), 2),
         ),
+        books_unavailable=read.unavailable,
     )
 
 
@@ -169,6 +246,7 @@ def _require_draft(budget: Budget, action: str) -> None:
 async def list_budgets(
     session: AsyncSession, org_id: uuid.UUID, fiscal_year_id: Optional[uuid.UUID], status: Optional[str],
     limit: int, cursor: Optional[str], project_id: Optional[uuid.UUID] = None,
+    books: Optional[LedgerActualsClient] = None,
 ) -> PageResponse[BudgetResponse]:
     query = select(Budget).where(Budget.organization_id == org_id)
     if fiscal_year_id is not None:
@@ -178,7 +256,7 @@ async def list_budgets(
     if project_id is not None:
         query = query.where(Budget.linked_work_unit_id == project_id)
     rows, page = await paginate_by_id(session, query, Budget, limit, cursor)
-    return PageResponse(data=[await _budget_response(session, row) for row in rows], page=page)
+    return PageResponse(data=[await _budget_response(session, row, books) for row in rows], page=page)
 
 
 async def create_budget(session: AsyncSession, org_id: uuid.UUID, data: BudgetCreate) -> BudgetResponse:
@@ -214,7 +292,8 @@ async def _apply_decision(session: AsyncSession, budget: Budget, control_status:
 
 
 async def get_budget_response(
-    session: AsyncSession, actor: Actor, control: ControlClient, budget_id: uuid.UUID
+    session: AsyncSession, actor: Actor, control: ControlClient, budget_id: uuid.UUID,
+    books: Optional[LedgerActualsClient] = None,
 ) -> BudgetResponse:
     """The budget; one waiting on control picks up control's decision when the caller may see it."""
     budget = await get_budget(session, actor.organization_id, budget_id)
@@ -222,10 +301,13 @@ async def get_budget_response(
         state = await control.request_state(actor, budget.approval_request_id)
         if state is not None:
             await _apply_decision(session, budget, state.status)
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
-async def update_budget(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, data: BudgetUpdate) -> BudgetResponse:
+async def update_budget(
+    session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, data: BudgetUpdate,
+    books: Optional[LedgerActualsClient] = None,
+) -> BudgetResponse:
     budget = await get_budget(session, org_id, budget_id)
     _require_draft(budget, "change")
     changes = data.model_dump(exclude_unset=True)
@@ -238,24 +320,37 @@ async def update_budget(session: AsyncSession, org_id: uuid.UUID, budget_id: uui
     for field_name, value in changes.items():
         setattr(budget, field_name, value)
     await session.flush()
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
-async def add_line(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, data: BudgetLineCreate) -> BudgetResponse:
+async def add_line(
+    session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, data: BudgetLineCreate,
+    books: Optional[LedgerActualsClient] = None,
+) -> BudgetResponse:
     budget = await get_budget(session, org_id, budget_id)
     _require_draft(budget, "add a line to")
-    session.add(BudgetLine(budget_id=budget.id, approved_amount=0, **data.model_dump()))
+    fields = data.model_dump()
+    fields["ledger_account_ids"] = _clean_accounts(data.ledger_account_ids)
+    session.add(BudgetLine(budget_id=budget.id, approved_amount=0, **fields))
     await session.flush()
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
-async def update_line(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID, data: BudgetLineUpdate) -> BudgetResponse:
+async def update_line(
+    session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID, data: BudgetLineUpdate,
+    books: Optional[LedgerActualsClient] = None,
+) -> BudgetResponse:
+    """The plan changes only in a draft; which accounts give the actual may change at any time."""
     line, budget = await _get_line(session, org_id, line_id)
-    _require_draft(budget, "change a line of")
-    for field_name, value in data.model_dump(exclude_unset=True).items():
+    changes = data.model_dump(exclude_unset=True)
+    if "ledger_account_ids" in changes:
+        changes["ledger_account_ids"] = _clean_accounts(data.ledger_account_ids)
+    if set(changes) - {"ledger_account_ids"}:
+        _require_draft(budget, "change a line of")
+    for field_name, value in changes.items():
         setattr(line, field_name, value)
     await session.flush()
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
 async def delete_line(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID) -> None:
@@ -271,7 +366,8 @@ async def delete_line(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UU
 
 
 async def submit_budget(
-    session: AsyncSession, actor: Actor, control: ControlClient, budget_id: uuid.UUID
+    session: AsyncSession, actor: Actor, control: ControlClient, budget_id: uuid.UUID,
+    books: Optional[LedgerActualsClient] = None,
 ) -> BudgetResponse:
     budget = await get_budget(session, actor.organization_id, budget_id)
     _require_draft(budget, "submit")
@@ -301,10 +397,12 @@ async def submit_budget(
     budget.approval_request_id = state.id
     await session.flush()
     await _apply_decision(session, budget, state.status)
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
-async def revise_budget(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID) -> BudgetResponse:
+async def revise_budget(
+    session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, books: Optional[LedgerActualsClient] = None,
+) -> BudgetResponse:
     budget = await get_budget(session, org_id, budget_id)
     if budget.status not in ("approved", "rejected"):
         raise InvalidStateTransitionError("budget", budget.status, "revise")
@@ -312,7 +410,7 @@ async def revise_budget(session: AsyncSession, org_id: uuid.UUID, budget_id: uui
     budget.revision_no += 1
     budget.approval_request_id = None
     await session.flush()
-    return await _budget_response(session, budget)
+    return await _budget_response(session, budget, books)
 
 
 # --- Allocations and actuals --------------------------------------------------
@@ -353,12 +451,6 @@ async def allocate(
     return BudgetAllocationResponse(id=allocation.id, budget_line_id=line.id, target=data.target, amount=float(requested))
 
 
-async def _check_in_year(session: AsyncSession, budget: Budget, occurred_on: date) -> None:
-    year = await session.get(FiscalYear, budget.fiscal_year_id)
-    if not year.start_date <= occurred_on <= year.end_date:
-        raise ValidationFailedError("occurred_on", f"must fall inside fiscal year {year.code}")
-
-
 async def list_actuals(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID) -> list[BudgetActualResponse]:
     line, _ = await _get_line(session, org_id, line_id)
     rows = (
@@ -388,50 +480,6 @@ async def list_budget_actuals(
         query = query.where(BudgetActual.source_type == source_type)
     rows = (await session.execute(query.order_by(BudgetActual.occurred_on.desc(), BudgetActual.id))).scalars().all()
     return [_actual_response(row) for row in rows]
-
-
-async def record_actual(session: AsyncSession, org_id: uuid.UUID, line_id: uuid.UUID, data: BudgetActualCreate) -> BudgetActualResponse:
-    line, budget = await _get_line(session, org_id, line_id)
-    await _check_in_year(session, budget, data.occurred_on)
-    actual = BudgetActual(budget_line_id=line.id, amount=data.amount, occurred_on=data.occurred_on, source_type="manual")
-    session.add(actual)
-    await session.flush()
-    return _actual_response(actual)
-
-
-async def mirror_actual(session: AsyncSession, data: InternalBudgetActualCreate) -> tuple[BudgetActualResponse, bool]:
-    """An actual from another service: the same `source_event_id` posted twice is one actual. Returns (actual, created)."""
-    if data.budget_line_id is not None:
-        line, budget = await _get_line(session, data.organization_id, data.budget_line_id)
-    else:
-        row = (
-            await session.execute(
-                select(BudgetLine, Budget).join(Budget, Budget.id == BudgetLine.budget_id).where(
-                    Budget.organization_id == data.organization_id, Budget.code == data.budget_code,
-                    BudgetLine.category == data.category,
-                ).limit(1)
-            )
-        ).first()
-        if row is None:
-            raise BudgetLineNotFoundError(f"{data.budget_code}/{data.category}")
-        line, budget = row
-    existing = (
-        await session.execute(
-            select(BudgetActual).where(
-                BudgetActual.budget_line_id == line.id, BudgetActual.source_event_id == data.source_event_id
-            )
-        )
-    ).scalars().first()
-    if existing is not None:
-        return _actual_response(existing), False
-    await _check_in_year(session, budget, data.occurred_on)
-    actual = BudgetActual(
-        budget_line_id=line.id, amount=data.amount, occurred_on=data.occurred_on, source_type=data.source_type,
-        source_event_id=data.source_event_id,
-    )
-    session.add(actual)
-    await session.flush()
-    return _actual_response(actual), True
 
 
 # --- Variance -----------------------------------------------------------------
@@ -471,7 +519,12 @@ async def _initiative_commitments(
     return commitments, unpriced
 
 
-async def _last_year_actuals(session: AsyncSession, budget: Budget) -> Optional[dict[str, Decimal]]:
+async def _last_year_actuals(
+    session: AsyncSession, budget: Budget, books: Optional[LedgerActualsClient] = None,
+    lines: Optional[list[BudgetLine]] = None,
+) -> tuple[Optional[dict[str, Decimal]], BooksRead]:
+    """Last fiscal year: what was recorded per category for the same scope, and the books for this budget's
+    lines that name accounts. (None, empty) when there was no earlier year."""
     year = await session.get(FiscalYear, budget.fiscal_year_id)
     previous_year = (
         await session.execute(
@@ -480,7 +533,7 @@ async def _last_year_actuals(session: AsyncSession, budget: Budget) -> Optional[
         )
     ).scalars().first()
     if previous_year is None:
-        return None
+        return None, BooksRead()
     same_scope = [
         Budget.scope_unit_id == budget.scope_unit_id if budget.scope_unit_id else Budget.scope_unit_id.is_(None),
         Budget.scope_vertical_id == budget.scope_vertical_id if budget.scope_vertical_id else Budget.scope_vertical_id.is_(None),
@@ -494,7 +547,8 @@ async def _last_year_actuals(session: AsyncSession, budget: Budget) -> Optional[
             .group_by(BudgetLine.category)
         )
     ).all()
-    return {category: Decimal(total or 0) for category, total in rows}
+    read = await _read_books(books, budget, lines or [], previous_year.start_date, previous_year.end_date)
+    return {category: Decimal(total or 0) for category, total in rows}, read
 
 
 def _variance_line(line_id: uuid.UUID, category: str, planned: Decimal, approved: Decimal, actual: Decimal,
@@ -509,12 +563,16 @@ def _variance_line(line_id: uuid.UUID, category: str, planned: Decimal, approved
     )
 
 
-async def variance(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, as_of: date) -> VarianceResponse:
+async def variance(
+    session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUID, as_of: date,
+    books: Optional[LedgerActualsClient] = None,
+) -> VarianceResponse:
     """Budget vs actual (accountability), vs committed (what is already promised) and vs last year (the trend)."""
     budget = await get_budget(session, org_id, budget_id)
     lines = await _lines(session, budget.id)
     line_ids = [line.id for line in lines]
-    actual_sums, _ = await _line_sums(session, line_ids)
+    read = await _year_books(session, books, budget, lines)
+    actual_sums = await _actual_by_line(session, lines, read)
 
     funding = (
         await session.execute(select(BudgetAllocation).where(BudgetAllocation.budget_line_id.in_(line_ids)))
@@ -528,12 +586,19 @@ async def variance(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUI
         if funded_total[row.target_id] > 0:
             committed[row.budget_line_id] += commitments.get(row.target_id, ZERO) * Decimal(row.amount) / funded_total[row.target_id]
 
-    last_year = await _last_year_actuals(session, budget)
+    last_year, last_year_books = await _last_year_actuals(session, budget, books, lines)
+
+    def before(line: BudgetLine) -> Optional[Decimal]:
+        if last_year is None:
+            return None
+        if line.id in last_year_books.by_line:
+            return last_year_books.by_line[line.id]
+        return last_year.get(line.category, ZERO)
+
     items = [
         _variance_line(
             line.id, line.category, Decimal(line.planned_amount), Decimal(line.approved_amount),
-            Decimal(actual_sums.get(line.id) or 0), committed.get(line.id, ZERO),
-            last_year.get(line.category, ZERO) if last_year is not None else None,
+            actual_sums[line.id], committed.get(line.id, ZERO), before(line),
         )
         for line in lines
     ]
@@ -541,10 +606,11 @@ async def variance(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUI
         uuid.UUID(int=0), "total",
         sum((Decimal(str(i.planned)) for i in items), ZERO), sum((Decimal(str(i.approved)) for i in items), ZERO),
         sum((Decimal(str(i.actual)) for i in items), ZERO), sum((Decimal(str(i.committed)) for i in items), ZERO),
-        sum(last_year.values(), ZERO) if last_year is not None else None,
+        sum(last_year.values(), ZERO) + sum(last_year_books.by_line.values(), ZERO) if last_year is not None else None,
     )
     return VarianceResponse(
-        budget_id=budget.id, currency=budget.currency, as_of=as_of, unpriced_bookings=unpriced, lines=items, totals=totals
+        budget_id=budget.id, currency=budget.currency, as_of=as_of, unpriced_bookings=unpriced, lines=items, totals=totals,
+        books_unavailable=read.unavailable or last_year_books.unavailable,
     )
 
 
@@ -552,7 +618,8 @@ async def variance(session: AsyncSession, org_id: uuid.UUID, budget_id: uuid.UUI
 
 
 async def budget_summary(
-    session: AsyncSession, org_id: uuid.UUID, fiscal_year_id: Optional[uuid.UUID], today: Optional[date] = None
+    session: AsyncSession, org_id: uuid.UUID, fiscal_year_id: Optional[uuid.UUID], today: Optional[date] = None,
+    books: Optional[LedgerActualsClient] = None,
 ) -> BudgetSummaryResponse:
     """Planned, approved and spent per budget, per category and per month of one fiscal year: the given
     one, else the one today falls in, else the latest. Rejected budgets count nothing approved."""
@@ -561,13 +628,20 @@ async def budget_summary(
         await session.execute(select(Budget).where(Budget.organization_id == org_id, Budget.fiscal_year_id == year.id))
     ).scalars().all()
     by_id = {b.id: b for b in budgets}
-    line_rows = (
-        await session.execute(
-            select(BudgetLine.id, BudgetLine.budget_id, BudgetLine.category, BudgetLine.planned_amount, BudgetLine.approved_amount)
-            .where(BudgetLine.budget_id.in_(list(by_id)))
-        )
-    ).all() if by_id else []
-    actual_by_line, _ = await _line_sums(session, [row.id for row in line_rows])
+    lines = list((await session.execute(
+        select(BudgetLine).where(BudgetLine.budget_id.in_(list(by_id))).order_by(BudgetLine.id)
+    )).scalars()) if by_id else []
+    line_rows = [
+        (line.id, line.budget_id, line.category, line.planned_amount, line.approved_amount) for line in lines
+    ]
+    read = BooksRead()
+    for budget in budgets:  # one read of the books per budget whose lines name accounts
+        own = [line for line in lines if line.budget_id == budget.id]
+        part = await _read_books(books, budget, own, year.start_date, year.end_date)
+        read.by_line.update(part.by_line)
+        read.by_line_month.update(part.by_line_month)
+        read.unavailable = read.unavailable or part.unavailable
+    actual_by_line = await _actual_by_line(session, lines, read)
 
     per_budget: dict[uuid.UUID, list[Decimal]] = {b.id: [ZERO, ZERO, ZERO] for b in budgets}
     per_category: dict[str, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
@@ -578,13 +652,14 @@ async def budget_summary(
             for i, value in enumerate(values):
                 bucket[i] += value
 
+    recorded_ids = [line_id for line_id, *_ in line_rows if line_id not in read.by_line]
     month_rows = (
         await session.execute(
             select(BudgetActual.occurred_on, func.sum(BudgetActual.amount))
-            .where(BudgetActual.budget_line_id.in_([row.id for row in line_rows]))
+            .where(BudgetActual.budget_line_id.in_(recorded_ids))
             .group_by(BudgetActual.occurred_on)
         )
-    ).all() if line_rows else []
+    ).all() if recorded_ids else []
     months: dict[str, Decimal] = {}
     cursor = date(year.start_date.year, year.start_date.month, 1)
     while cursor <= year.end_date:
@@ -594,6 +669,10 @@ async def budget_summary(
         key = f"{day.year:04d}-{day.month:02d}"
         if key in months:
             months[key] += Decimal(amount or 0)
+    for per_month in read.by_line_month.values():
+        for key, amount in per_month.items():
+            if key in months:
+                months[key] += amount
 
     currencies = Counter(b.currency for b in budgets)
     currency = currencies.most_common(1)[0][0] if currencies else "INR"
@@ -618,7 +697,8 @@ async def budget_summary(
             (BudgetCategoryRow(category=c, planned=float(p), approved=float(a), actual=float(s)) for c, (p, a, s) in per_category.items()),
             key=lambda r: (-r.actual, -r.approved, r.category),
         ),
-        actual_by_month=[BudgetMonth(month=k, actual=float(v)) for k, v in months.items()],
+        actual_by_month=[BudgetMonth(month=k, actual=float(round(v, 2))) for k, v in months.items()],
+        books_unavailable=read.unavailable,
     )
 
 

@@ -45,6 +45,10 @@ CEO_METRICS: dict[str, CeoMetric] = {
     "ceo.procurement": CeoMetric("flow", financial=True),
     "ceo.operating_expenses": CeoMetric("flow", financial=True),
     "ceo.other_income": CeoMetric("flow", financial=True),
+    # Money plan phase 6, step 6.4.
+    "ceo.cash": CeoMetric("stock", financial=True),
+    "ceo.payables": CeoMetric("stock", financial=True),
+    "ceo.net_profit": CeoMetric("flow", financial=True),
 }
 
 CEO_METRIC_PREFIX = "ceo."

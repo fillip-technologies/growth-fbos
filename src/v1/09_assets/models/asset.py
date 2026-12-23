@@ -74,6 +74,7 @@ class Vendor(Base):
     vendor_type: Mapped[str] = mapped_column(String(50), nullable=False)
     gstin: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
 
 class VendorAccount(Base):

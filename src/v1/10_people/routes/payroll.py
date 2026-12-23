@@ -3,10 +3,11 @@
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_identity_client
 from permissions import COMPENSATION_MANAGE, COMPENSATION_READ
+from services.identity_client import IdentityClient
 from services.audit_client import stage as audit_stage
 from services.access_scope import (
     own_or_managed_worker,
@@ -192,10 +193,11 @@ async def disburse_payroll_run_endpoint(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    identity: IdentityClient = Depends(get_identity_client),
 ):
     actor.require_permission(COMPENSATION_MANAGE)
     require_organization_wide(actor, COMPENSATION_MANAGE)
-    result = await disburse_payroll_run(session, org_id, id)
+    result = await disburse_payroll_run(session, org_id, id, identity=identity)
     _audit_run(session, actor, result, "payroll_run.disbursed", "disburse")
     await session.commit()
     return result

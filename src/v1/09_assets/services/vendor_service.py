@@ -12,6 +12,7 @@ from exceptions import (
 from models.asset import Vendor, VendorAccount
 from schemas.common import PageResponse
 from schemas.vendors import (
+    InternalVendorUpsert,
     VendorAccountCreate,
     VendorAccountResponse,
     VendorAccountUpdate,
@@ -108,6 +109,35 @@ async def update_vendor(
 
     await session.flush()
     return VendorResponse.model_validate(v)
+
+
+async def upsert_vendor(session: AsyncSession, data: InternalVendorUpsert) -> VendorResponse:
+    """Upsert Money's copy of a vendor by id (Money plan step 4.2)."""
+    vendor = await session.get(Vendor, data.id)
+    if vendor is not None and vendor.organization_id != data.organization_id:
+        raise VendorNotFoundError(str(data.id))
+    if vendor is None:
+        vendor = Vendor(
+            id=data.id,
+            organization_id=data.organization_id,
+            code=data.code,
+            name=data.name,
+            vendor_type=data.vendor_type,
+            gstin=data.gstin,
+            status=data.status,
+            version=data.version or 1,
+        )
+        session.add(vendor)
+    elif data.version is None or data.version >= vendor.version:
+        vendor.code = data.code
+        vendor.name = data.name
+        vendor.vendor_type = data.vendor_type
+        vendor.gstin = data.gstin
+        vendor.status = data.status
+        if data.version is not None:
+            vendor.version = data.version
+    await session.flush()
+    return VendorResponse.model_validate(vendor)
 
 
 # --- Vendor Accounts ---------------------------------------------------------

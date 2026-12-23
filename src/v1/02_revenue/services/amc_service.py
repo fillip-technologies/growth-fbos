@@ -27,7 +27,6 @@ from models.amc import Amc, AmcCoveredItem, AmcDecline, AmcPlan, AmcPlanVersion,
 from models.billing import BillingSchedule, BillingScheduleLine
 from models.client import Client
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
-from models.invoice import Invoice
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.quotation import Quotation, QuotationItem
@@ -50,9 +49,11 @@ from schemas.amc import (
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.contract import ContractAmcOf, ContractAmcSummary
 from schemas.opportunity import ClientRef
+from services.finance_client import billed_invoice_id
 from services.amc_plans import PERIOD_MONTHS, add_months_preserving_day, quote_amc
 from services.amc_usage import usage_warning_map
 from services.billing_schedule_service import replan_schedule, skipped_periods
+from services.contract_term_sync import queue_contract_terms
 
 NextContractNoFn = Callable[[AsyncSession, uuid.UUID], Awaitable[str]]
 LogTimelineFn = Callable[[AsyncSession, Contract, Optional[uuid.UUID], str, str], Awaitable[None]]
@@ -293,6 +294,7 @@ async def _create_amc_records(
     )
     session.add(amc)
     await session.flush()
+    await queue_contract_terms(session, amc_contract)
 
     today = date.today()
     if terms.covers in ("devices", "other"):
@@ -747,16 +749,7 @@ async def get_amc_in_org(session: AsyncSession, org_id: uuid.UUID, amc_id: uuid.
 
 
 async def _ensure_amc_not_billed(session: AsyncSession, org_id: uuid.UUID, amc_contract_id: uuid.UUID) -> None:
-    invoice_id = await session.scalar(
-        select(Invoice.id)
-        .where(
-            Invoice.organization_id == org_id,
-            Invoice.contract_id == amc_contract_id,
-            Invoice.doc_type.in_(("tax_invoice", "debit_note")),
-            Invoice.status != "cancelled",
-        )
-        .limit(1)
-    )
+    invoice_id = await billed_invoice_id(org_id, amc_contract_id, ("tax_invoice", "debit_note"))
     if invoice_id is None:
         billed_line = (
             await session.execute(
@@ -946,6 +939,7 @@ async def update_amc(
             amc.status = "scheduled" if amc.start_date > date.today() else "active"
 
         await session.flush()
+        await queue_contract_terms(session, amc_contract, terms=list(payment_terms))
         if schedule is not None:
             schedule.basis_amount = amc.price
             skipped = await skipped_periods(session, schedule)

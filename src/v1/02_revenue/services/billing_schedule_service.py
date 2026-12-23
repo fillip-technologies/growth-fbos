@@ -45,12 +45,39 @@ from schemas.common import Money
 from schemas.invoice import InvoiceResponse
 from services import campaign_service
 from services.delivery_client import DeliveryClient
-from services.invoice_service import DraftLine, create_draft
+from services import finance_client
+from services.customer_sync import billing_view
 from services.tax_service import DocumentLineSpec, legacy_rate
 from services.versioning import check_version
 
 
 logger = logging.getLogger("revenue.billing_schedules")
+
+
+@dataclass(frozen=True)
+class DraftLine:
+    """A line for the invoice Money drafts: what it says, plus what the tax engine needs."""
+
+    description: str
+    offering_id: Optional[uuid.UUID]
+    spec: DocumentLineSpec
+
+
+def _plan_line(line: DraftLine, subscription_id: Optional[uuid.UUID] = None) -> dict:
+    spec = line.spec
+    payload = {
+        "description": line.description,
+        "offering_id": str(line.offering_id) if line.offering_id else None,
+        "quantity": str(spec.quantity),
+        "unit_price": str(spec.unit_price),
+        "discount_amount": str(spec.discount_amount),
+        "category_code": spec.category_code,
+        "legacy_rate": str(spec.legacy_rate) if spec.legacy_rate is not None else None,
+        "classification_code": spec.classification_code,
+    }
+    if subscription_id is not None:
+        payload["subscription_id"] = str(subscription_id)
+    return payload
 
 
 class NoSpendToBillError(FinanceConflictError):
@@ -497,12 +524,33 @@ class BillingScheduleService:
                 raise NoSpendToBillError()
             line.amount = amount
         drafted = await _draft_lines_for(session, org_id, contract, line, schedule.currency, term)
+        subscription_id: Optional[uuid.UUID] = None
+        if term is not None and term.trigger_type == "recurring":
+            subscription_id = term.id
+        elif contract.contract_type == "amc":
+            subscription_id = await session.scalar(
+                select(ContractPaymentTerm.id)
+                .where(ContractPaymentTerm.contract_id == contract.id, ContractPaymentTerm.trigger_type == "recurring")
+                .order_by(ContractPaymentTerm.seq)
+                .limit(1)
+            )
         due_date = date.today() + timedelta(days=term.due_offset_days) if term and term.due_offset_days is not None else None
-        invoice = await create_draft(
-            session, org_id, user_id, client, drafted, contract_id=contract.id, schedule_line_id=line.id,
-            currency=schedule.currency, due_date=due_date,
-            service_period=(line.period_start, line.period_end) if line.period_start and line.period_end else None,
-        )
+        # Money drafts it (one invoice per schedule line, so a retry answers the same draft).
+        body = await finance_client.current().draft_plan_invoice({
+            "organization_id": str(org_id),
+            "user_id": str(user_id),
+            "customer": billing_view(client),
+            "contract_id": str(contract.id),
+            "schedule_line_id": str(line.id),
+            "currency": schedule.currency,
+            "due_date": due_date.isoformat() if due_date else None,
+            "service_period_start": line.period_start.isoformat() if line.period_start and line.period_end else None,
+            "service_period_end": line.period_end.isoformat() if line.period_start and line.period_end else None,
+            "customer_po_number": contract.customer_po_number,
+            "customer_po_date": contract.customer_po_date.isoformat() if contract.customer_po_date else None,
+            "lines": [_plan_line(drafted_line, subscription_id) for drafted_line in drafted],
+        })
+        invoice = InvoiceResponse.model_validate(body)
         line.invoice_id, line.status = invoice.id, "invoiced"
         line.version += 1
         await session.flush()

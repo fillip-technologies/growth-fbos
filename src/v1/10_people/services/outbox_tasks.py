@@ -23,8 +23,10 @@ from models.worker import Worker
 logger = logging.getLogger("people.outbox_tasks")
 
 DELIVERY_API = "/api/delivery/v1"
+FINANCE_PAYROLL_PATH = "/api/finance/v1/internal/payroll-postings"
 UPSERT_EVENT = "delivery.linked_task.upsert.v1"
 CLOSE_EVENT = "delivery.linked_task.close.v1"
+PAYROLL_DISBURSED_EVENT = "PayrollDisbursed"
 BATCH_SIZE = 50
 BACKOFF_BASE_SECONDS = 30
 MAX_BACKOFF_SECONDS = 1800
@@ -229,17 +231,32 @@ async def close_onboarding_if_complete(
     return True
 
 
-async def _deliver_row(http: httpx.AsyncClient, internal_token: str, row: Outbox) -> Optional[str]:
-    path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
+async def _deliver_row(
+    http: httpx.AsyncClient,
+    internal_token: str,
+    row: Outbox,
+    finance_http: Optional[httpx.AsyncClient] = None,
+) -> Optional[str]:
     headers = {"X-FBOS-Internal-Token": internal_token} if internal_token else {}
     try:
-        resp = await http.post(path, json=row.payload, headers=headers)
+        if row.event_type == PAYROLL_DISBURSED_EVENT:
+            if finance_http is None:
+                return "Money service is not configured"
+            resp = await finance_http.post(FINANCE_PAYROLL_PATH, json=row.payload, headers=headers)
+        else:
+            path = f"{DELIVERY_API}/internal/linked-tasks" if row.event_type == UPSERT_EVENT else f"{DELIVERY_API}/internal/linked-tasks/close"
+            resp = await http.post(path, json=row.payload, headers=headers)
     except httpx.HTTPError as exc:
         return f"{type(exc).__name__}: {exc}"[:500]
     if resp.status_code < 300:
         return None
     if resp.status_code == 429 or resp.status_code >= 500 or resp.status_code == 404:
         return f"HTTP {resp.status_code}: {resp.text[:300]}"
+    err = f"HTTP {resp.status_code}: {resp.text[:300]}"
+    if row.event_type == PAYROLL_DISBURSED_EVENT:
+        # Keep refused payroll postings unpublished and visible so operators can fix closed periods or balances (R4.1).
+        logger.warning("People payroll outbox event %s refused (%s): %s", row.id, resp.status_code, resp.text[:300])
+        return err
     logger.warning("People outbox event %s permanently refused (%s): %s", row.id, resp.status_code, resp.text[:300])
     return None
 
@@ -250,7 +267,9 @@ async def relay_pending(
     internal_token: str,
     *,
     now: Optional[datetime] = None,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> dict[str, int]:
+    event_types = (UPSERT_EVENT, CLOSE_EVENT) + ((PAYROLL_DISBURSED_EVENT,) if finance_http is not None else ())
     now = now or datetime.now(timezone.utc)
     async with session_factory() as session:
         rows = list(
@@ -259,7 +278,7 @@ async def relay_pending(
                     select(Outbox)
                     .where(
                         Outbox.published_at.is_(None),
-                        Outbox.event_type.in_((UPSERT_EVENT, CLOSE_EVENT)),
+                        Outbox.event_type.in_(event_types),
                         or_(Outbox.next_attempt_at.is_(None), Outbox.next_attempt_at <= now),
                     )
                     .order_by(Outbox.created_at.asc(), Outbox.id.asc())
@@ -272,7 +291,7 @@ async def relay_pending(
     sent = 0
     deferred = 0
     for row in rows:
-        err = await _deliver_row(delivery_http, internal_token, row)
+        err = await _deliver_row(delivery_http, internal_token, row, finance_http=finance_http)
         attempts = row.attempts + 1
         async with session_factory() as session:
             if err is None:
@@ -283,10 +302,17 @@ async def relay_pending(
                 )
                 sent += 1
             else:
+                # Retry refused 4xx payroll postings slowly (1h) while keeping them visible as unpublished.
+                is_payroll_refusal = (
+                    row.event_type == PAYROLL_DISBURSED_EVENT
+                    and err.startswith("HTTP 4")
+                    and not err.startswith(("HTTP 404", "HTTP 429"))
+                )
+                delay = timedelta(hours=1) if is_payroll_refusal else _retry_delay(attempts)
                 await session.execute(
                     update(Outbox)
                     .where(Outbox.id == row.id)
-                    .values(attempts=attempts, last_error=err, next_attempt_at=now + _retry_delay(attempts))
+                    .values(attempts=attempts, last_error=err, next_attempt_at=now + delay)
                 )
                 deferred += 1
             await session.commit()
@@ -297,10 +323,11 @@ async def run_forever(
     delivery_http: httpx.AsyncClient,
     internal_token: str,
     interval_seconds: float = 5.0,
+    finance_http: Optional[httpx.AsyncClient] = None,
 ) -> None:
     while True:
         try:
-            await relay_pending(AsyncSessionLocal, delivery_http, internal_token)
+            await relay_pending(AsyncSessionLocal, delivery_http, internal_token, finance_http=finance_http)
         except (SQLAlchemyError, httpx.HTTPError) as exc:
             logger.warning("People linked-task outbox relay error: %s", exc)
         await asyncio.sleep(max(1.0, interval_seconds))

@@ -5,10 +5,12 @@ Shared by the seed script, org bootstrap and tests so the catalog has one defini
 """
 
 from datetime import datetime, timezone
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.organization import Organization
 from models.rbac import Permission, Role, RoleAssignment, RolePermission
 from models.user_permission import UserPermission
 
@@ -292,7 +294,31 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.investment.read", "finance", "View company investments (FDs, funds, equity, property) and income from them"),
     ("finance.investment.write", "finance", "Record and update investments and income such as interest, dividends and rent"),
     ("finance.setup.manage", "finance", "Manage expense categories and the expense approval threshold"),
-    ("finance.summary.read", "finance", "View company-wide expenses, other income and investments (CEO Command Center)"),
+    ("finance.summary.read", "finance", "View company-wide expenses, other income, investments, cash, payables and profit (CEO Command Center)"),
+    # Finance: the company's books (Money plan phase 1).
+    ("finance.ledger.read", "finance", "View the chart of accounts, journal entries, account balances, the trial balance and opening balances"),
+    ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),
+    ("finance.journal.write", "finance", "Make and reverse manual journal entries (an accountant's corrections)"),
+    ("finance.journal.approve", "finance", "Approve or reject manual journal entries that wait for approval (never one's own)"),
+    ("finance.period.close", "finance", "Close an accounting month so nothing dated in it can change, and open it again with a reason"),
+    ("finance.period.lock", "finance", "Lock the books up to a day, or move that day back with a reason"),
+    # Finance: banking and reconciliation (Money plan phase 3).
+    ("finance.bank.read", "finance", "View bank, cash, card and payment gateway accounts, statement lines, rules and reconciliations"),
+    ("finance.bank.write", "finance", "Import statements, categorize or match lines, record transfers and manage banking rules"),
+    ("finance.bank.reconcile", "finance", "Start, finish and undo bank reconciliations"),
+    # Finance: payables (Money plan phase 4).
+    ("finance.vendor.read", "finance", "View vendors, their tax details, balances owed and advances"),
+    ("finance.vendor.write", "finance", "Add, edit and deactivate vendors"),
+    ("finance.bill.read", "finance", "View vendor bills, their taxes, TDS, approval status and aging"),
+    ("finance.bill.write", "finance", "Create, edit, submit and void vendor bills"),
+    ("finance.bill.approve", "finance", "Approve or reject vendor bills above the approval threshold that someone else recorded"),
+    ("finance.bill.pay", "finance", "Record bill payments, vendor advances and vendor credits"),
+    ("finance.statutory.write", "finance", "Record and delete statutory tax and payroll payments (TDS, PF, ESI, PT)"),
+    # Finance: recurring engine (Money plan phase 5).
+    ("finance.subscription.read", "finance", "View subscriptions, renewals, MRR and recurring schedules"),
+    ("finance.subscription.write", "finance", "Add, edit, pause, cancel, renew and add charges to subscriptions"),
+    # Finance: online payment gateways (Money plan phase 7).
+    ("finance.gateway.manage", "finance", "Connect and test online payment gateways and manage their webhook secrets"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -347,6 +373,35 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
 
 ADMIN_ROLE_CODE = "admin"
 MEMBER_ROLE_CODE = "member"
+# A preset for the company's accountant or CA: all of finance, and reading the sales side's money
+# (invoices, payments, collections, tax, TDS), with no HR or other areas. An ordinary role the
+# administrator may change or delete; made once per organization.
+ACCOUNTANT_ROLE_CODE = "accountant"
+ACCOUNTANT_ROLE_NAME = "Accountant"
+ACCOUNTANT_EXTRA_CODES = (
+    "revenue.invoice.read",
+    "revenue.payment.read",
+    "revenue.collection.read",
+    "revenue.tax.read",
+    "revenue.billing_schedule.read",
+    "revenue.tds_receivable.read",
+)
+# Admin-only, never in the Accountant preset: live payment gateway credentials, and the books lock
+# date (the accountant closes months; the company decides what is locked for good).
+ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage", "finance.period.lock"}
+# When this code first enters the catalog, every existing organization gets the accountant preset.
+ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
+# Codes added after the preset: each joins existing accountant roles, and their holders, when it first arrives.
+ACCOUNTANT_LATER_CODES = ("finance.subscription.read", "finance.journal.approve")
+
+
+def accountant_permission_codes(catalog_codes) -> list[str]:
+    return sorted(
+        code
+        for code in catalog_codes
+        if (code.startswith("finance.") and code not in ACCOUNTANT_EXCLUDED_CODES)
+        or code in ACCOUNTANT_EXTRA_CODES
+    )
 
 
 # Reads the `member` preset leaves out: other people's security data (sign-in places, IP
@@ -395,6 +450,14 @@ SENSITIVE_READ_CODES = {
     # Finance: every operating expense and the company's investments are company-wide money.
     "finance.expense.read",
     "finance.investment.read",
+    # Finance: the company's books and banking.
+    "finance.ledger.read",
+    "finance.bank.read",
+    # Finance: payables.
+    "finance.vendor.read",
+    "finance.bill.read",
+    # Finance: recurring engine.
+    "finance.subscription.read",
     # People: every pay run, payslip and salary structure. Everyone reads their own pay through
     # /workers/me/payslips and /workers/me/salary-structure without it.
     "people.compensation.read",
@@ -431,6 +494,18 @@ GRANTED_WITH = {
     "delivery.knowledge.manage": "delivery.support.write",
     "management.committee.manage": "management.meeting.manage",
     "revenue.key_account.manage": "revenue.lead.assign",
+    "finance.bank.read": "finance.ledger.read",
+    "finance.bank.write": "finance.ledger.manage",
+    "finance.bank.reconcile": "finance.period.close",
+    "finance.vendor.read": "finance.ledger.read",
+    "finance.vendor.write": "finance.ledger.manage",
+    "finance.bill.read": "finance.ledger.read",
+    "finance.bill.write": "finance.ledger.manage",
+    "finance.bill.approve": "finance.expense.approve",
+    "finance.bill.pay": "finance.ledger.manage",
+    "finance.statutory.write": "finance.ledger.manage",
+    "finance.subscription.read": "revenue.client_service.read",
+    "finance.subscription.write": "revenue.client_service.write",
 }
 
 
@@ -505,7 +580,31 @@ async def ensure_permission_catalog(session: AsyncSession) -> list[str]:
 
     await _top_up_member_presets(session, member_permission_codes(added))
     await _top_up_granted_with(session, added)
+    await _top_up_preset(session, ACCOUNTANT_ROLE_CODE, [code for code in ACCOUNTANT_LATER_CODES if code in added])
+    if ACCOUNTANT_ARRIVES_WITH in added:
+        await _add_accountant_presets(session, catalog_codes)
     return added
+
+
+async def _add_accountant_presets(session: AsyncSession, catalog_codes: set[str]) -> None:
+    """Every organization without an `accountant` role gets one (only when the ledger codes first arrive)."""
+    organization_ids = (await session.execute(select(Organization.id))).scalars().all()
+    having = set(
+        (await session.execute(select(Role.organization_id).where(Role.code == ACCOUNTANT_ROLE_CODE))).scalars().all()
+    )
+    codes = accountant_permission_codes(catalog_codes)
+    for organization_id in organization_ids:
+        if organization_id in having:
+            continue
+        role = Role(
+            id=uuid.uuid4(), organization_id=organization_id, code=ACCOUNTANT_ROLE_CODE, name=ACCOUNTANT_ROLE_NAME,
+            is_system=False, version=1,
+        )
+        session.add(role)
+        await session.flush()
+        for code in codes:
+            session.add(RolePermission(role_id=role.id, permission_code=code))
+    await session.flush()
 
 
 async def _top_up_granted_with(session: AsyncSession, added: list[str]) -> None:
@@ -561,21 +660,29 @@ async def _top_up_granted_with(session: AsyncSession, added: list[str]) -> None:
 
 async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[str]) -> None:
     """
-    New member codes (`member_permission_codes`) join every org's `member` preset and reach
-    the users holding it, in the scope (and with the self-only limit and expiry) each was
-    given it. Organizations get their `member` preset when they are created, so without this
-    a service whose permissions arrive later would stay closed to every existing member.
+    New member codes (`member_permission_codes`) join every org's `member` preset and its holders.
+    Organizations get their `member` preset when they are created, so without this a service whose
+    permissions arrive later would stay closed to every existing member.
     """
-    if not new_member_codes:
+    await _top_up_preset(session, MEMBER_ROLE_CODE, new_member_codes)
+
+
+async def _top_up_preset(session: AsyncSession, role_code: str, new_codes: list[str]) -> None:
+    """
+    New codes join every org's `role_code` preset and reach the users holding it, in the scope (and
+    with the self-only limit and expiry) each was given it. A role change alone would not reach them:
+    permissions are read from each user's own grants.
+    """
+    if not new_codes:
         return
-    member_role_ids = (
-        await session.execute(select(Role.id).where(Role.code == MEMBER_ROLE_CODE))
+    role_ids = (
+        await session.execute(select(Role.id).where(Role.code == role_code))
     ).scalars().all()
-    if not member_role_ids:
+    if not role_ids:
         return
 
-    for role_id in member_role_ids:
-        for code in new_member_codes:
+    for role_id in role_ids:
+        for code in new_codes:
             session.add(RolePermission(role_id=role_id, permission_code=code))
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, like the column
@@ -589,7 +696,7 @@ async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[s
                 RoleAssignment.self_only,
                 RoleAssignment.valid_to,
             ).where(
-                RoleAssignment.role_id.in_(member_role_ids),
+                RoleAssignment.role_id.in_(role_ids),
                 RoleAssignment.valid_to.is_(None) | (RoleAssignment.valid_to > now),
             )
         )
@@ -601,13 +708,13 @@ async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[s
         (
             await session.execute(
                 select(UserPermission.user_id, UserPermission.permission_code, UserPermission.scope_unit_id).where(
-                    UserPermission.permission_code.in_(new_member_codes)
+                    UserPermission.permission_code.in_(new_codes)
                 )
             )
         ).all()
     )
     for assignment in current_assignments:
-        for code in new_member_codes:
+        for code in new_codes:
             grant_key = (assignment.user_id, code, assignment.scope_unit_id)
             if grant_key in granted:
                 continue

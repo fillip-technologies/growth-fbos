@@ -21,10 +21,11 @@ from exceptions import ContractNotFoundError, RevenueServiceError
 from finance.money import ZERO, as_float, to_decimal
 from models.billing import BillingScheduleLine
 from models.contract import Contract, ContractPaymentTerm
-from models.invoice import Invoice
 from schemas.contract_months import ContractMonth, ContractMonthsResponse
 from services.campaign_service import MAX_SPEND_MONTHS, month_end, parse_month
+from services import finance_client
 from services.delivery_client import DeliveryClient
+from services.finance_client import InvoiceFacts
 
 # Issued and still standing (a write-off is billed money that was not paid).
 BILLED = ("issued", "partially_paid", "paid", "overdue", "written_off")
@@ -56,8 +57,8 @@ def month_range(from_month: str, to_month: str) -> tuple[date, date, list[str]]:
     return start, end, months
 
 
-def _month_of(invoice: Invoice) -> Optional[str]:
-    day = invoice.service_period_start or invoice.issue_date or (invoice.created_at.date() if invoice.created_at else None)
+def _month_of(invoice: InvoiceFacts) -> Optional[str]:
+    day = invoice.service_period_start or invoice.issue_date or invoice.created_on
     return day.strftime("%Y-%m") if day else None
 
 
@@ -74,24 +75,12 @@ async def contract_months(
         raise ContractNotFoundError(str(contract_id))
     _, _, months = month_range(from_month, to_month)
 
-    invoices = (await session.execute(
-        select(Invoice).where(
-            Invoice.organization_id == org_id,
-            Invoice.contract_id == contract_id,
-            Invoice.doc_type.in_(BILLED_DOCUMENTS),
-        )
-    )).scalars().all()
-    # Notes may be raised without the contract on them: take every note of these invoices too.
-    by_id = {invoice.id: invoice for invoice in invoices}
-    notes = (await session.execute(
-        select(Invoice).where(
-            Invoice.organization_id == org_id,
-            Invoice.original_invoice_id.in_(list(by_id)),
-            Invoice.doc_type.in_(("credit_note", "debit_note")),
-        )
-    )).scalars().all() if by_id else []
-    for note in notes:
-        by_id.setdefault(note.id, note)
+    # Money answers the contract's invoices and every note of them (notes may lack the contract).
+    by_id = {
+        invoice.id: invoice
+        for invoice in await finance_client.current().contract_invoices(org_id, [contract_id])
+        if invoice.doc_type in BILLED_DOCUMENTS
+    }
 
     spend_rebill_lines = await _spend_rebill_lines(session, [i.schedule_line_id for i in by_id.values() if i.schedule_line_id])
 

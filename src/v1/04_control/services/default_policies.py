@@ -77,6 +77,14 @@ DEFAULTS: dict[tuple[str, str], tuple[str, list[tuple[str, dict, dict | None]]]]
             ("Finance", _pool("finance.expense.approve", allow_self_approval=True), _up_to("amount", EXPENSE_UNIT_HEAD_LIMIT)),
         ],
     ),
+    ("finance.bill", "bill"): (
+        "Bill",
+        [
+            ("Unit head", {"kind": "unit_head", "fallback": _pool("finance.bill.approve"), "allow_self_approval": True},
+             _above("amount", EXPENSE_UNIT_HEAD_LIMIT)),
+            ("Finance", _pool("finance.bill.approve", allow_self_approval=True), _up_to("amount", EXPENSE_UNIT_HEAD_LIMIT)),
+        ],
+    ),
     ("revenue.quotation", "discount"): (
         "Quotation discount",
         [

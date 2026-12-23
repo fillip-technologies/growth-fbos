@@ -8,7 +8,7 @@ import permissions
 import services.kpi_service as kpi_service
 import services.plan_service as plan_service
 import services.planning_service as service
-from dependencies import CurrentActor, DatabaseSession, Names, OrgId, require_permission
+from dependencies import CurrentActor, DatabaseSession, Identity, Names, OrgId, require_permission
 from schemas.common import ListResponse, PageResponse
 from schemas.plan import PlanResponse
 from schemas.planning import (
@@ -65,9 +65,11 @@ async def list_fiscal_years(
 
 
 @router.post("/fiscal-years", response_model=FiscalYearResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE_YEARS])
-async def create_fiscal_year(payload: FiscalYearCreate, session: DatabaseSession, org_id: OrgId) -> FiscalYearResponse:
-    """Create a fiscal year, optionally with its quarters and months."""
-    year = await service.create_fiscal_year(session, org_id, payload)
+async def create_fiscal_year(
+    payload: FiscalYearCreate, session: DatabaseSession, identity: Identity, org_id: OrgId
+) -> FiscalYearResponse:
+    """Create a fiscal year, optionally with its quarters and months; it ends the day before the company's year starts."""
+    year = await service.create_fiscal_year(session, identity, org_id, payload)
     await session.commit()
     return year
 
@@ -79,9 +81,9 @@ async def get_fiscal_year(year_id: uuid.UUID, session: DatabaseSession, org_id: 
 
 @router.patch("/fiscal-years/{year_id}", response_model=FiscalYearResponse, dependencies=[CAN_MANAGE_YEARS])
 async def update_fiscal_year(
-    year_id: uuid.UUID, payload: FiscalYearUpdate, session: DatabaseSession, org_id: OrgId
+    year_id: uuid.UUID, payload: FiscalYearUpdate, session: DatabaseSession, identity: Identity, org_id: OrgId
 ) -> FiscalYearResponse:
-    year = await service.update_fiscal_year(session, org_id, year_id, payload)
+    year = await service.update_fiscal_year(session, identity, org_id, year_id, payload)
     await session.commit()
     return year
 

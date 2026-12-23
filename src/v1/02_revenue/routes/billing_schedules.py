@@ -108,5 +108,5 @@ async def bill_schedule_line(
     invoice = await BillingScheduleService.bill_line(session, org_id, user_id, schedule_id, line_id, delivery=delivery)
     await session.commit()
     response.headers["ETag"] = f'"{invoice.version}"'
-    response.headers["Location"] = f"/api/revenue/v1/invoices/{invoice.id}"
+    response.headers["Location"] = f"/api/finance/v1/invoices/{invoice.id}"
     return invoice

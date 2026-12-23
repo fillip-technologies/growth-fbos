@@ -195,7 +195,14 @@ async def test_delete(admin):
 
 
 async def test_settings_default_and_clearing_threshold(admin):
-    assert (await admin.get(f"{BASE}/settings")).json() == {"expense_approval_threshold": None, "default_currency": "INR"}
+    assert (await admin.get(f"{BASE}/settings")).json() == {
+        "expense_approval_threshold": None,
+        "bill_approval_threshold": None,
+        "default_currency": "INR",
+        "default_money_account_id": None,
+        "payroll_money_account_id": None,
+        "journal_approval_required": False, "auto_depreciation": False, "recognise_advance_billing_monthly": False,
+    }
     set_ = await admin.patch(f"{BASE}/settings", json={"expense_approval_threshold": "25000"})
     assert set_.json()["expense_approval_threshold"] == "25000.00"
     cleared = await admin.patch(f"{BASE}/settings", json={"expense_approval_threshold": None})

@@ -27,13 +27,20 @@ async def test_infra_resource_lifecycle_alerts_renew_and_summary(async_client: h
     expired = today - timedelta(days=2)
     healthy = today + timedelta(days=180)
 
-    # Create vendor + vendor account to verify cross-table FK check
+    # Create vendor (internal upsert) + vendor account to verify cross-table FK check
     vendor = await _ok(
         await async_client.post(
-            f"{BASE}/vendors",
-            json={"name": "Cloudflare", "vendor_type": "cloud"},
+            f"{BASE}/internal/vendors",
+            json={
+                "id": str(uuid.uuid4()),
+                "organization_id": str(TEST_ORG_ID),
+                "code": "VND-CF",
+                "name": "Cloudflare",
+                "vendor_type": "cloud",
+                "status": "active",
+            },
         ),
-        201,
+        200,
     )
     account = await _ok(
         await async_client.post(

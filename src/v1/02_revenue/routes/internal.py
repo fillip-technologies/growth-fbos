@@ -6,21 +6,18 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 
-from dependencies import CurrentActor, DatabaseSession, Delivery, Identity, verify_internal_caller
-from exceptions import InvalidDateRangeError, SubjectNotFoundError
+from dependencies import CurrentActor, DatabaseSession, Identity, verify_internal_caller
 from models.client import Client
 from models.contract import Contract
-from models.invoice import Invoice
-from schemas.revenue_feed import ReportRowsResponse, RevenueActualListResponse, RevenueActualRow
 from schemas.activity import ActivityResponse, InternalActivityCreate
 from schemas.amc import AmcCoverageResponse, AmcUsageEntryResponse, InternalAmcUsageCreate
 from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
 from schemas.subject_access import SubjectAccessResponse
+from schemas.client_service import InternalServiceProviderUpsert, ServiceProviderResponse
 from services import amc_usage, notifications, subject_cleanup
+from services.service_providers import ServiceProviderService as ClientServiceService
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
-from services.invoice_service import InvoiceService
-from services.revenue_rules import REVENUE_DOC_TYPES, UNISSUED_STATUSES
 from services.subject_access_service import check_subject_access
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -44,6 +41,20 @@ async def get_subject_access(
     action: Literal["read", "attach"] = Query("read"),
 ) -> SubjectAccessResponse:
     return await check_subject_access(session, actor, subject_type, subject_id, action)
+
+
+@router.post(
+    "/service-providers",
+    response_model=ServiceProviderResponse,
+    summary="Receive a vendor copy from Money (internal, category-less upsert by id)",
+)
+async def upsert_service_provider(
+    payload: InternalServiceProviderUpsert,
+    session: DatabaseSession,
+) -> ServiceProviderResponse:
+    provider = await ClientServiceService.upsert_provider(session, payload)
+    await session.commit()
+    return provider
 
 
 @router.post(
@@ -83,52 +94,6 @@ async def billing_milestone_reached(
     await session.commit()
     await notifications.payments_ready_to_bill(session, identity, payload, lines)
     return BillingMilestoneReachedResponse(data=lines)
-
-
-@router.get(
-    "/revenue-actuals",
-    response_model=RevenueActualListResponse,
-    summary="Revenue earned in a window: issued documents net of tax (internal)",
-    description=(
-        "Read by the management service to mirror revenue against its budgets. One row per issued tax "
-        "invoice or debit note (positive) and credit note (negative), dated by its issue date, at its "
-        "taxable value: GST collected is owed to the government, not earned. Issued documents never "
-        "change, and the document id is stable, so the same window can be asked for again."
-    ),
-)
-async def list_revenue_actuals(
-    session: DatabaseSession,
-    organization_id: uuid.UUID = Query(...),
-    from_date: date = Query(..., alias="from"),
-    to_date: date = Query(..., alias="to"),
-) -> RevenueActualListResponse:
-    if to_date < from_date:
-        raise InvalidDateRangeError("'to' must be on or after 'from'")
-    documents = (
-        await session.execute(
-            select(Invoice)
-            .where(
-                Invoice.organization_id == organization_id,
-                Invoice.doc_type.in_(REVENUE_DOC_TYPES),
-                Invoice.status.not_in(UNISSUED_STATUSES),
-                Invoice.issue_date >= from_date,
-                Invoice.issue_date <= to_date,
-            )
-            .order_by(Invoice.issue_date, Invoice.id)
-        )
-    ).scalars().all()
-    return RevenueActualListResponse(
-        data=[
-            RevenueActualRow(
-                id=doc.id,
-                doc_type=doc.doc_type,
-                occurred_on=doc.issue_date,
-                amount=float(-doc.taxable_total if doc.doc_type == "credit_note" else doc.taxable_total),
-                currency=doc.currency,
-            )
-            for doc in documents
-        ]
-    )
 
 
 class InternalClientRef(BaseModel):
@@ -262,45 +227,6 @@ async def list_client_refs(
     )
 
 
-@router.get(
-    "/report-rows/{source}",
-    response_model=ReportRowsResponse,
-    summary="Sales report rows filtered by the requesting user's invoice visibility (internal, RB-4a)",
-)
-async def list_report_rows(
-    source: str,
-    session: DatabaseSession,
-    identity: Identity,
-    delivery: Delivery,
-    organization_id: uuid.UUID = Query(...),
-    user_id: uuid.UUID = Query(...),
-    issue_from: Optional[date] = Query(None),
-    issue_to: Optional[date] = Query(None),
-    status: Optional[str] = Query(None),
-    customer: Optional[str] = Query(None),
-    client_id: Optional[uuid.UUID] = Query(None),
-    after: Optional[str] = Query(None),
-    limit: int = Query(500, ge=1, le=1000),
-) -> ReportRowsResponse:
-    if source != "sales":
-        raise SubjectNotFoundError(source)
-    actor = await identity.resolve_user_grants(user_id, organization_id)
-    rows, next_after = await InvoiceService.list_sales_report_rows(
-        session,
-        organization_id,
-        actor,
-        delivery=delivery,
-        issue_from=issue_from,
-        issue_to=issue_to,
-        status=status,
-        customer=customer,
-        client_id=client_id,
-        after=after,
-        limit=limit,
-    )
-    return ReportRowsResponse(rows=rows, next_after=next_after)
-
-
 class RecordOwnerResponse(BaseModel):
     owner_user_id: Optional[uuid.UUID] = None
 
@@ -317,7 +243,6 @@ async def get_record_owner(
     subject_id: uuid.UUID = Query(...),
 ) -> RecordOwnerResponse:
     """Delivery asks Revenue who owns a lead, opportunity, client, quotation, contract, deal or client subscription."""
-    from models.collection import CollectionCase
     from models.contract import Contract
     from models.deal import Deal
     from models.campaign import AdCampaign
@@ -347,12 +272,6 @@ async def get_record_owner(
         owner_id = await session.scalar(
             select(Deal.owner_user_id).where(Deal.id == subject_id, Deal.organization_id == organization_id)
         )
-    elif kind == "collection":
-        owner_id = await session.scalar(
-            select(CollectionCase.owner_user_id).where(
-                CollectionCase.id == subject_id, CollectionCase.organization_id == organization_id
-            )
-        )
     elif kind == "renewal":
         owner_id = await session.scalar(
             select(Renewal.owner_user_id).where(Renewal.id == subject_id, Renewal.organization_id == organization_id)
@@ -379,14 +298,6 @@ async def get_record_owner(
         ).first()
         if row is not None:
             owner_id = row[0] or row[1]
-    elif kind == "client_service":
-        from models.client_service import ClientServiceRecord
-
-        owner_id = await session.scalar(
-            select(Client.owner_user_id)
-            .join(ClientServiceRecord, ClientServiceRecord.client_id == Client.id)
-            .where(ClientServiceRecord.id == subject_id, ClientServiceRecord.organization_id == organization_id)
-        )
     elif kind == "contract":
         row = (
             await session.execute(

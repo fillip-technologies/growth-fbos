@@ -9,7 +9,7 @@ profit.
 - Delivery's `/work-units/months` gives the month of the contracts' ongoing projects that the
   caller may see.
 - Profit: the month's fees billed and ad spend billed back, less the costs of those projects:
-  their cost entries (Delivery's internal feed, asked only for projects the caller can see),
+  what Money's books charge to them (for a caller who may see expenses),
   approved expenses linked to them (Finance) and the ad spend we paid on them (Revenue). Shown
   only when every part was read; a part that wasn't is unknown, not zero.
 """
@@ -30,7 +30,7 @@ from schemas.retainers import (
 from services.ceo_screen import money
 from services.ceo_sources import SourceResult
 from services.project_profit import (
-    DELIVERY_COSTS_PATH, REVENUE_SPEND_PATH, ScreenReader, month_list, month_end,
+    REVENUE_SPEND_PATH, ScreenReader, month_list, month_end,
 )
 
 REVENUE_RETAINERS_PATH = "/api/revenue/v1/retainers"
@@ -46,10 +46,11 @@ async def load_retainers(
     month: Optional[str],
     with_profit: bool,
     today: date,
+    see_costs: bool = False,
 ) -> RetainersScreen:
     month = month_list(month, month, today)[0] if month else today.strftime("%Y-%m")
     first, last = date.fromisoformat(f"{month}-01"), month_end(month)
-    reader = ScreenReader(http, authorization, organization_id)
+    reader = ScreenReader(http, authorization, organization_id, see_costs)
     retainers = await reader.required(
         settings.revenue_service_url, REVENUE_RETAINERS_PATH, {"month": month},
         "RETAINERS_UNAVAILABLE", "Retainers can't be read right now. Try again shortly.",
@@ -64,12 +65,7 @@ async def load_retainers(
 
     costs: Optional[dict[str, SourceResult]] = None
     if with_profit and delivery.ok and contract_ids:
-        costs = dict(zip(("cost_entries", "expenses", "ad_spend"), await asyncio.gather(
-            reader.get(
-                settings.delivery_service_url, DELIVERY_COSTS_PATH,
-                {"organization_id": str(organization_id), "from": first.isoformat(), "to": last.isoformat()},
-                internal=True,
-            ),
+        costs = dict(zip(("expenses", "ad_spend"), await asyncio.gather(
             reader.expenses(None, first, last),
             reader.get(settings.revenue_service_url, REVENUE_SPEND_PATH, {"from": month, "to": month}),
         )))
@@ -141,10 +137,8 @@ def _costs_by_project(costs: Optional[dict[str, SourceResult]], currency: str) -
         if project and (not row_currency or str(row_currency).upper() == currency.upper()):
             totals[str(project)] += Decimal(str(amount or 0))
 
-    for row in (costs["cost_entries"].data or {}).get("data", []):
-        add(row.get("work_unit_id") or row.get("project_id"), row.get("amount"), row.get("currency"))
     for row in (costs["expenses"].data or {}).get("data", []):
-        add(row.get("work_unit_id") or row.get("project_id"), row.get("amount"), row.get("currency"))
+        add(row.get("work_unit_id"), row.get("amount"), row.get("currency"))
     for row in (costs["ad_spend"].data or {}).get("months", []):
         add(row.get("project_id"), row.get("spend_paid_by_agency"), row.get("currency"))
     return totals

@@ -103,3 +103,14 @@ def _parse_cursor_value(sort_column: InstrumentedAttribute, raw_key: str) -> Any
     except ValueError:
         raise ValidationFailedError("cursor", "Unknown cursor: start again from the first page") from None
     return raw_key
+
+
+async def count_rows(session: AsyncSession, query: Select) -> int:
+    """How many rows `query` matches (its filters only: order, limit and offset are ignored)."""
+    counted = query.order_by(None).limit(None).offset(None).subquery()
+    return (await session.execute(select(func.count()).select_from(counted))).scalar_one()
+
+
+def page_offset(page: int, limit: int) -> int:
+    """Rows before page `page` (from 1) of `limit` rows."""
+    return (page - 1) * limit

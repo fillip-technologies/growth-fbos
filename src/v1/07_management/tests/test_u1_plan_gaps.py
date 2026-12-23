@@ -5,7 +5,7 @@ import pytest
 
 import permissions
 from tests.conftest import BASE, TEST_USER_ID
-from tests.helpers import approved_target, fiscal_year, kpi, measure, ok, rebuild, resource
+from tests.helpers import approved_target, fiscal_year, kpi, measure, ok, rebuild, recorded_actual, resource
 from tests.test_budgets_and_scenarios import _approve, _line
 
 pytestmark = pytest.mark.asyncio
@@ -157,7 +157,7 @@ async def test_corrective_actions_filter_by_period_kpi_code_and_result(async_cli
     assert [x["id"] for x in by_result["data"]] == [a1["id"]]
 
 
-async def test_org_wide_capacity_without_unit_id_and_budget_level_actuals(async_client, control):
+async def test_org_wide_capacity_without_unit_id_and_budget_level_actuals(async_client, control, db_session):
     # Org-wide /capacity works without unit_id.
     unit_a, unit_b = uuid.uuid4(), uuid.uuid4()
     await resource(async_client, unit_id=str(unit_a))
@@ -193,20 +193,8 @@ async def test_org_wide_capacity_without_unit_id_and_budget_level_actuals(async_
     travel_line = _line(budget, "travel")
     sw_line = _line(budget, "software")
 
-    await ok(
-        await async_client.post(
-            f"{BASE}/budget-lines/{travel_line['id']}/actuals",
-            json={"amount": 1200, "occurred_on": "2030-01-10", "source_type": "manual"},
-        ),
-        201,
-    )
-    await ok(
-        await async_client.post(
-            f"{BASE}/budget-lines/{sw_line['id']}/actuals",
-            json={"amount": 800, "occurred_on": "2030-01-12", "source_type": "manual"},
-        ),
-        201,
-    )
+    await recorded_actual(db_session, travel_line["id"], 1200, "2030-01-10")
+    await recorded_actual(db_session, sw_line["id"], 800, "2030-01-12")
 
     all_actuals = await ok(await async_client.get(f"{BASE}/budgets/{budget['id']}/actuals"))
     assert len(all_actuals["data"]) == 2

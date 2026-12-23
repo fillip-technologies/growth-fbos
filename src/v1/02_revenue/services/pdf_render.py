@@ -15,15 +15,14 @@ from typing import Optional, Sequence
 import uuid
 
 from anyio import to_thread
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.client import Client
 from models.proposal import Proposal
-from models.tax_registration import OrgTaxRegistration
 from schemas.invoice import InvoiceResponse
 from schemas.proposal import ProposalItemResponse
 from schemas.quotation import QuotationResponse
+from services import finance_client
 from services.letterhead_service import LetterheadImages, LetterheadService
 from services.tax_service import parse_address
 from services.selling_terms import inclusions_text, terms_text
@@ -51,14 +50,14 @@ def _address_lines(raw: object) -> tuple[str, ...]:
 
 async def letterhead(session: AsyncSession, org_id: uuid.UUID, registration_id: Optional[uuid.UUID] = None) -> Optional[Party]:
     """The document's registration (a quotation's), else the default one active today; None if there is none."""
-    chosen = await session.get(OrgTaxRegistration, registration_id) if registration_id else None
-    if chosen is None or chosen.organization_id != org_id:
-        rows = await session.execute(select(OrgTaxRegistration).where(OrgTaxRegistration.organization_id == org_id))
-        active = [r for r in rows.scalars() if r.active_on(date.today())]
-        chosen = next((r for r in active if r.is_default), active[0] if len(active) == 1 else None)
+    registrations = await finance_client.current().registrations(org_id)
+    chosen = next((r for r in registrations if str(r.get("id")) == str(registration_id)), None) if registration_id else None
+    if chosen is None:
+        active = [r for r in registrations if r.get("active_today")]
+        chosen = next((r for r in active if r.get("is_default")), active[0] if len(active) == 1 else None)
     if chosen is None:
         return None
-    return Party(name=chosen.legal_name, lines=_address_lines(chosen.address), gstin=chosen.registration_no)
+    return Party(name=chosen["legal_name"], lines=_address_lines(chosen.get("address")), gstin=chosen.get("registration_no"))
 
 
 async def letterhead_images(session: AsyncSession, org_id: uuid.UUID) -> Optional[LetterheadImages]:

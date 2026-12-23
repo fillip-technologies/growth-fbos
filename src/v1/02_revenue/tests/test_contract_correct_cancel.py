@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from exceptions import DeliveryServiceUnavailableError
 from models.activity import Activity
-from tests.test_finance_flow import BASE, TODAY, accepted_contract, key
+from tests.helpers import BASE, TODAY, accepted_contract, key
 from tests.test_retainer_changes_b7 import FEE
 from tests.test_sales_flow import _act, _qualified_lead, _quotation
 from tests.test_spend_fees_b4 import LAST_MONTH, THIS_MONTH, _lines

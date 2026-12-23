@@ -4,6 +4,7 @@ each invoice in the month of the service period it bills; credit notes count aga
 """
 
 from datetime import timedelta
+from decimal import Decimal
 import uuid
 
 import httpx
@@ -11,7 +12,7 @@ import pytest
 
 from exceptions import DeliveryServiceUnavailableError
 from services.billing_schedule_service import draft_due_fees
-from tests.test_finance_flow import TODAY, accepted_contract, issue, key, pay
+from tests.helpers import TODAY, accepted_contract, key
 from tests.test_sales_flow import BASE
 from tests.test_spend_fees_b4 import LAST_MONTH, THIS_MONTH, _campaign_with_spend, _lines, _spend_contract
 
@@ -30,7 +31,7 @@ async def _months(client: httpx.AsyncClient, contract_id: str, first, last) -> h
     )
 
 
-async def test_fees_billed_paid_and_drafted_per_month(async_client, fake_documents, fake_delivery):
+async def test_fees_billed_paid_and_drafted_per_month(async_client, fake_documents, fake_delivery, fake_finance):
     contract = await accepted_contract(async_client, fake_documents, [
         {"seq": 1, "trigger_type": "recurring", "amount": {"amount": 40000, "currency": "INR"}},
     ], start=THIS_MONTH)
@@ -41,15 +42,23 @@ async def test_fees_billed_paid_and_drafted_per_month(async_client, fake_documen
         f"{BASE}/billing-schedules/{this_month['schedule_id']}/lines/{this_month['id']}/invoices", headers=key()
     )
     assert billed.status_code == 201, billed.json()
-    invoice = await issue(async_client, billed.json())
-    paid = await pay(async_client, invoice["client"]["id"], 20000, invoice["id"])
-    assert paid.status_code == 201, paid.json()
-    credit = await async_client.post(
-        f"{BASE}/invoices/{invoice['id']}/credit-notes",
-        json={"reason": "service_deficiency", "lines": [{"description": "Two posts missed", "unit_price": {"amount": 5000, "currency": "INR"}}]},
-        headers=key(),
+    inv_id = uuid.UUID(billed.json()["id"])
+    row = fake_finance.invoices[inv_id]
+    row["status"] = "partially_paid"
+    row["issue_date"] = THIS_MONTH
+    row["grand_total"] = Decimal("47200")
+    row["amount_settled"] = Decimal("20000")
+    row["balance_due"] = Decimal("27200")
+    fake_finance.add_invoice(
+        client_id=uuid.UUID(billed.json()["client"]["id"]),
+        doc_type="credit_note",
+        status="issued",
+        grand_total=5900,
+        taxable_total=5000,
+        issue_date=THIS_MONTH,
+        original_invoice_id=inv_id,
     )
-    assert credit.status_code == 201, credit.json()
+
     drafted = await async_client.patch(
         f"{BASE}/billing-schedules/{next_month['schedule_id']}/lines/{next_month['id']}",
         json={"status": "ready"}, headers={"If-Match": f'"{next_month["version"]}"'},
@@ -75,14 +84,13 @@ async def test_fees_billed_paid_and_drafted_per_month(async_client, fake_documen
     assert later["drafted"] == 40000 and later["fees_billed"] == 0
 
 
-async def test_spend_billed_back_is_its_own_figure(async_client, fake_documents, fake_delivery, db_session):
+async def test_spend_billed_back_is_its_own_figure(async_client, fake_documents, fake_delivery, fake_finance, db_session):
     contract, project_id = await _spend_contract(async_client, fake_documents, fake_delivery, {"fee_type": "spend_rebill"})
     await _campaign_with_spend(async_client, db_session, project_id, "agency", 12000)
     assert await draft_due_fees(db_session, THIS_MONTH + timedelta(days=3), fake_delivery) == 1
     await db_session.commit()
     line = (await _lines(async_client, contract))[0]
-    invoice = (await async_client.get(f"{BASE}/invoices/{line['invoice_id']}")).json()
-    await issue(async_client, invoice)
+    fake_finance.issue_invoice(uuid.UUID(line["invoice_id"]), issue_date=THIS_MONTH)
 
     body = (await _months(async_client, contract["id"], LAST_MONTH, LAST_MONTH)).json()
     assert body["project_ids"] == [str(project_id)]

@@ -143,6 +143,14 @@ def _ok(results: Iterable[SourceResult]) -> list[dict[str, Any]]:
     return [r.data for r in results if r.ok and r.data is not None]
 
 
+def _billing_source(result: SourceResult) -> SourceResult:
+    """Revenue's billing figures as their own source: unavailable when Money was unreachable
+    (`billing_available: false`), while Revenue's CRM figures stay ok."""
+    if result.ok and result.data is not None and result.data.get("billing_available") is False:
+        return SourceResult("unavailable")
+    return result
+
+
 def _sum(rows: Iterable[dict[str, Any]], *path: str) -> float:
     total = 0.0
     for row in rows:
@@ -238,17 +246,26 @@ def _merge_counts(lists: Iterable[Optional[list[dict[str, Any]]]]) -> list[Count
 
 def _revenue_section(sources: list[CompanySources], financials: bool) -> RevenueSection:
     results = [s.revenue for s in sources]
-    rows = _ok(results)
+    billing_results = [_billing_source(s.revenue) for s in sources]
+    crm_rows = _ok(results)
+    rows = _ok(billing_results)
     projects_by_state = _projects_by_state(sources)
     if not rows:
-        return RevenueSection(**section_state(results), projects_by_state=projects_by_state)
+        return RevenueSection(
+            **section_state(billing_results),
+            clients_by_segment=_merge_segment_counts(crm_rows),
+            clients_by_state=_merge_counts(r.get("clients_by_state") for r in crm_rows),
+            retainers=_retainers(crm_rows),
+            projects_by_state=projects_by_state,
+        )
     months: dict[str, float] = defaultdict(float)
     for row in rows:
         for month in row.get("revenue_by_month", []):
             months[month["month"]] += money(month["amount"])
-    amc = [row.get("amc") or {} for row in rows]
+    amc_crm = [row.get("amc") or {} for row in crm_rows]
+    amc_billing = [row.get("amc") or {} for row in rows]
     return RevenueSection(
-        **section_state(results),
+        **section_state(billing_results),
         by_month=[MonthAmount(month=m, amount=round(v, 2)) for m, v in sorted(months.items())],
         by_vertical=merge_buckets((r.get("revenue_by_vertical") for r in rows), "key", "amount"),
         by_state=merge_buckets((r.get("revenue_by_state") for r in rows), "key", "amount"),
@@ -256,17 +273,17 @@ def _revenue_section(sources: list[CompanySources], financials: bool) -> Revenue
         by_contract_type=merge_buckets((r.get("revenue_by_contract_type") for r in rows), "key", "amount"),
         by_segment=_merge_segments(rows, "revenue_by_segment"),
         by_product_line=merge_buckets((r.get("revenue_by_product_line") for r in rows), "key", "amount"),
-        clients_by_segment=_merge_segment_counts(rows),
-        clients_by_state=_merge_counts(r.get("clients_by_state") for r in rows),
+        clients_by_segment=_merge_segment_counts(crm_rows),
+        clients_by_state=_merge_counts(r.get("clients_by_state") for r in crm_rows),
         amc=AmcCard(
-            active_contracts=int(_sum(amc, "active_contracts")),
-            active_value=_sum(amc, "active_value"),
-            clients=int(_sum(amc, "clients")),
-            renewals_due=int(_sum(amc, "renewals_due")),
-            revenue=_sum(amc, "revenue"),
-            revenue_previous=_optional_sum(amc, "revenue_previous"),
+            active_contracts=int(_sum(amc_crm, "active_contracts")),
+            active_value=_sum(amc_crm, "active_value"),
+            clients=int(_sum(amc_crm, "clients")),
+            renewals_due=int(_sum(amc_crm, "renewals_due")),
+            revenue=_sum(amc_billing, "revenue"),
+            revenue_previous=_optional_sum(amc_billing, "revenue_previous"),
         ),
-        retainers=_retainers(rows),
+        retainers=_retainers(crm_rows),
         hardware_units=_hardware_units(rows),
         top_products=_top_products(rows, financials),
         by_business_segment=_business_segments(sources),
@@ -318,9 +335,10 @@ def _business_segments(sources: list[CompanySources]) -> list[Bucket]:
     partners) moved into "associate", the first segment in the order."""
     lists: list[list[dict[str, Any]]] = []
     for s in sources:
-        if not s.revenue.ok:
+        billing = _billing_source(s.revenue)
+        if not billing.ok:
             continue
-        revenue = s.revenue.data or {}
+        revenue = billing.data or {}
         associate_projects = {
             str(work_unit) for partner in (s.delivery.data or {}).get("partners", []) for work_unit in partner["work_unit_ids"]
         } if s.delivery.ok else set()
@@ -529,6 +547,8 @@ def _finance_section(sources: list[CompanySources]) -> FinanceSection:
             entry = categories.setdefault(bucket["key"], [bucket.get("name") or bucket["key"], 0.0])
             entry[1] += money(bucket["amount"])
     investments = [row.get("investments") or {} for row in rows]
+    net_profit = _optional_sum(rows, "net_profit")
+    net_profit_previous = _optional_sum(rows, "net_profit_previous")
     return FinanceSection(
         **section_state(results),
         operating_expenses=_amount(rows, ("expenses",), ("expenses_previous",)),
@@ -548,6 +568,10 @@ def _finance_section(sources: list[CompanySources]) -> FinanceSection:
             by_type=merge_buckets((i.get("by_type") for i in investments), "key", "principal"),
             maturing_soon=int(_sum(investments, "maturing_soon")),
         ),
+        cash_balance=_optional_sum(rows, "cash_balance"),
+        payables_outstanding=_optional_sum(rows, "payables_outstanding"),
+        payables_overdue=_optional_sum(rows, "payables_overdue"),
+        net_profit=Amount(amount=net_profit, previous=net_profit_previous) if net_profit is not None else None,
     )
 
 
@@ -634,6 +658,7 @@ def _technicians_today(technicians: dict[str, Any], presence: SourceResult) -> T
 def _companies_section(organizations: list[Organization], sources: list[CompanySources]) -> CompaniesSection:
     rows: list[CompanyRow] = []
     for org, s in zip(organizations, sources):
+        billing_ok = _billing_source(s.revenue).ok
         revenue, delivery, people = s.revenue.data or {}, s.delivery.data or {}, s.people.data or {}
         rows.append(
             CompanyRow(
@@ -641,9 +666,9 @@ def _companies_section(organizations: list[Organization], sources: list[CompanyS
                 name=org.name,
                 relationship=org.relationship,
                 revenue=Amount(amount=money(revenue.get("revenue")), previous=money(revenue.get("revenue_previous")))
-                if s.revenue.ok
+                if billing_ok
                 else None,
-                receivables=money(revenue.get("receivables")) if s.revenue.ok else None,
+                receivables=money(revenue.get("receivables")) if billing_ok else None,
                 active_projects=int((delivery.get("projects") or {}).get("running") or 0) if s.delivery.ok else None,
                 at_risk_projects=int((delivery.get("projects") or {}).get("at_risk") or 0) if s.delivery.ok else None,
                 headcount=int(people.get("headcount") or 0) if s.people.ok else None,
@@ -679,7 +704,7 @@ def _associates_section(
         return AssociatesSection(**section_state(delivery_results))
     names = {org.id: org.name for org in organizations}
     totals: dict[str, dict[str, float]] = {}
-    revenue_known = all(s.revenue.ok for s in sources if s.delivery.ok and (s.delivery.data or {}).get("partners"))
+    revenue_known = all(_billing_source(s.revenue).ok for s in sources if s.delivery.ok and (s.delivery.data or {}).get("partners"))
     for s in sources:
         if not s.delivery.ok:
             continue
@@ -724,13 +749,15 @@ def _kpis(
 ) -> Kpis:
     revenue_results = [s.revenue for s in sources]
     revenue_rows = _ok(revenue_results)
+    billing_results = [_billing_source(s.revenue) for s in sources]
+    billing_rows = _ok(billing_results)
     delivery_results = [s.delivery for s in sources]
     people_results = [s.people for s in sources]
-    revenue = _amount(revenue_rows, ("revenue",), ("revenue_previous",))
+    revenue = _amount(billing_rows, ("revenue",), ("revenue_previous",))
     return Kpis(
-        total_revenue=_metric(revenue_results, revenue),
+        total_revenue=_metric(billing_results, revenue),
         sales_pipeline=_metric(revenue_results, Amount(amount=_sum(revenue_rows, "pipeline"))),
-        receivables=_metric(revenue_results, Amount(amount=_sum(revenue_rows, "receivables"))),
+        receivables=_metric(billing_results, Amount(amount=_sum(billing_rows, "receivables"))),
         total_clients=_metric(revenue_results, Amount(amount=_sum(revenue_rows, "clients", "total"))),
         active_work_units=_metric(delivery_results, Amount(amount=_sum(_ok(delivery_results), "projects", "running"))),
         total_employees=_metric(people_results, Amount(amount=_sum(_ok(people_results), "headcount"))),
@@ -744,7 +771,7 @@ def _kpis(
         total_expenses=Metric(
             available=expenses.available, reason=expenses.reason, value=expenses.total
         ) if financials else Metric(**NO_ACCESS),
-        total_profit=_profit(revenue_results, revenue, expenses) if financials else Metric(**NO_ACCESS),
+        total_profit=_profit(billing_results, revenue, expenses) if financials else Metric(**NO_ACCESS),
     )
 
 
@@ -768,11 +795,12 @@ def _alerts(sources: list[CompanySources], inventory: SourceResult, financials: 
     finance_rows = _ok(s.finance for s in sources) if financials else []
     approval_rows = _ok(approvals)
     revenue_rows = _ok(s.revenue for s in sources)
+    billing_rows = _ok(_billing_source(s.revenue) for s in sources)
     delivery_rows = _ok(s.delivery for s in sources)
     return AlertsSection(
         approvals_pending=sum(len(row.get("data", [])) for row in approval_rows) if approval_rows else None,
         approvals_more=any((row.get("page") or {}).get("has_more") for row in approval_rows),
-        overdue_receivables=_sum(revenue_rows, "overdue") if revenue_rows else None,
+        overdue_receivables=_sum(billing_rows, "overdue") if billing_rows else None,
         at_risk_projects=int(_sum(delivery_rows, "projects", "at_risk")) if delivery_rows else None,
         renewals_due=int(_sum(revenue_rows, "amc", "renewals_due")) if revenue_rows else None,
         open_repairs=int((inventory.data or {}).get("open_repairs") or 0) if inventory.ok else None,

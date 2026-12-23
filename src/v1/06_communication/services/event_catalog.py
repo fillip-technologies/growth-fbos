@@ -124,8 +124,6 @@ CATALOG: tuple[EventDef, ...] = (
        default_recipients=("owner", "admins"), variables=("customer_name", "amount", "actor_name", "link")),
     _e("revenue.billing_schedule.ready_to_bill.v1", "revenue", "Ready to bill", "A billing schedule line is due.",
        default_recipients=("owner",), variables=("customer_name", "amount", "due_date", "link")),
-    _e("revenue.client_service.renewal_due.v1", "revenue", "Renewal due", "A customer's service nears its renewal date.",
-       default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),
     _e("revenue.proposal.sent.v1", "revenue", "Proposal emailed to customer",
        "Raised once a proposal has been emailed from the Send email window, which sends the email itself with its files. "
        "Switch on a customer channel (WhatsApp, SMS) to also tell the customer there; write its words in Edit the message. "
@@ -234,6 +232,8 @@ CATALOG: tuple[EventDef, ...] = (
     _e("assets.maintenance.scheduled.v1", "assets", "Maintenance scheduled", "Maintenance is booked for an asset.",
        default_channels=(), default_recipients=("admins",), variables=("asset_name", "asset_code", "due_date", "link")),
     # ── Finance ────────────────────────────────────────────────────────────────────
+    _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
+       default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),
     _e("finance.invoice.issued.v1", "finance", "Invoice issued", "An invoice was issued.",
        audience="both", default_channels=(), default_customer_channels=("email",), default_recipients=("owner", "customer"),
        variables=("customer_name", "invoice_number", "amount", "due_date", "invoice_link")),

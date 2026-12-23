@@ -5,9 +5,22 @@ import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 
 import services.subject_cleanup as subject_cleanup
+import services.vendor_service as vendor_service
 from dependencies import DatabaseSession, verify_internal_caller
+from schemas.vendors import InternalVendorUpsert, VendorResponse
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
+
+
+@router.post("/vendors", response_model=VendorResponse)
+async def upsert_vendor(
+    payload: InternalVendorUpsert,
+    session: DatabaseSession,
+) -> VendorResponse:
+    """Receive a vendor copy from Money (idempotent upsert by id)."""
+    vendor = await vendor_service.upsert_vendor(session, payload)
+    await session.commit()
+    return vendor
 
 
 @router.get("/subjects/{subject_type}/{subject_id}/impact")

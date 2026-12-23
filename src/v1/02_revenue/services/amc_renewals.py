@@ -39,6 +39,7 @@ from services.amc_service import (
     next_amc_no,
 )
 from services.contract_service import _next_contract_no
+from services.contract_term_sync import queue_contract_terms
 from services.opportunity_service import OpportunityService
 from services.outbox_tasks import UPSERT_EVENT, queue_linked_task, queue_linked_task_close
 from services.quotation_service import WITHDRAWABLE, QuotationService
@@ -396,6 +397,7 @@ async def renew_amc(
 
     old_amc.status = "renewed"
     old_amc.version += 1
+    await queue_contract_terms(session, new_contract)
 
     new_amc = Amc(
         organization_id=org_id,

@@ -8,7 +8,7 @@ import pytest
 from models.client import Client
 from services.client_service import has_billing_address
 from tests.conftest import TEST_USER_ID
-from tests.test_finance_flow import KARNATAKA_ADDRESS, draft, key
+from tests.helpers import KARNATAKA_ADDRESS
 from tests.test_sales_flow import BASE, _accepted_proposal, _act, _offering, _worked_lead
 
 pytestmark = pytest.mark.asyncio
@@ -59,21 +59,6 @@ async def test_a_lead_qualifies_without_an_address_and_quotes_once_it_has_one(as
     sent = await _act(async_client, quote, "send")
     assert sent.status_code == 200, sent.text
     assert sent.json()["status"] == "sent"
-
-
-async def test_a_customer_without_an_address_is_not_invoiced(async_client: httpx.AsyncClient):
-    qualified = await qualified_without_address(async_client)
-    body = {"client_id": qualified["client"]["id"],
-            "lines": [{"description": "Consulting", "unit_price": {"amount": 100.0, "currency": "INR"}}]}
-    res = await async_client.post(f"{BASE}/invoices", json=body)
-    assert res.status_code == 422 and res.json()["detail"]["code"] == "CLIENT_ADDRESS_REQUIRED"
-
-    await add_address(async_client, qualified["client"]["id"])
-    invoice = await draft(async_client, qualified["client"]["id"])
-    issued = await async_client.post(
-        f"{BASE}/invoices/{invoice['id']}/issue", headers={"If-Match": f'"{invoice["version"]}"', **key()}
-    )
-    assert issued.status_code == 200, issued.text
 
 
 async def test_a_gstin_without_an_address_is_still_checked(async_client: httpx.AsyncClient):

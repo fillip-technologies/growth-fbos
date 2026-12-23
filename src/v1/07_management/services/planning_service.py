@@ -10,6 +10,7 @@ manages goals or initiatives.
 """
 
 from datetime import date, timedelta
+import logging
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 import uuid
@@ -26,6 +27,7 @@ from exceptions import (
     InitiativeNotFoundError,
     InvalidStateTransitionError,
     KPINotFoundError,
+    ManagementServiceError,
     MilestoneNotFoundError,
     OverlapError,
     PermissionDeniedError,
@@ -73,7 +75,7 @@ from schemas.planning import (
     RoadmapItemUpdate,
 )
 from services.common import Directory, check_date_range, check_if_match, get_in_org
-from services.identity_client import Actor
+from services.identity_client import Actor, IdentityClient
 from services.pagination import paginate_by_id
 
 CLOSED = "closed"
@@ -248,6 +250,42 @@ async def _get_milestone(session: AsyncSession, org_id: uuid.UUID, milestone_id:
 
 # --- Fiscal years -------------------------------------------------------------
 
+logger = logging.getLogger("management.planning")
+
+
+async def _company_year_start(identity: IdentityClient, org_id: uuid.UUID) -> Optional[tuple[int, int]]:
+    """
+    The company's fiscal year start as (month, day), from identity's DD-MM. None when identity cannot
+    answer or has no valid value: the check is then skipped rather than blocking the year.
+    """
+    try:
+        raw = (await identity.organization_fiscal_year_starts()).get(org_id)
+    except ManagementServiceError as exc:
+        logger.warning("Fiscal year start lookup failed for %s (%s): year not checked", org_id, exc.detail)
+        return None
+    try:
+        day, month = (int(part) for part in (raw or "").split("-"))
+        date(2000, month, day)  # a leap year, so 29 February is a valid start
+    except ValueError:
+        if raw:
+            logger.warning("Organization %s has an invalid fiscal year start %r: year not checked", org_id, raw)
+        return None
+    return month, day
+
+
+def _check_company_year_end(end: date, company_start: Optional[tuple[int, int]]) -> None:
+    """A fiscal year ends the day before the company's start day; its start may be later (a short first year)."""
+    if company_start is None:
+        return
+    month, day = company_start
+    next_day = end + timedelta(days=1)
+    if (next_day.month, next_day.day) == (month, day):
+        return
+    if (month, day) == (2, 29) and (next_day.month, next_day.day) == (3, 1):
+        return  # a 29 February start, in a common year
+    starts = date(2000, month, day).strftime("%-d %B")
+    raise ValidationFailedError("end_date", f"a fiscal year ends the day before the company's year starts ({starts})")
+
 
 async def _check_fiscal_year(
     session: AsyncSession, org_id: uuid.UUID, code: str, start: date, end: date, exclude_id: Optional[uuid.UUID] = None
@@ -318,8 +356,11 @@ async def list_fiscal_years(
     return PageResponse(data=[fiscal_year_response(row) for row in rows], page=page)
 
 
-async def create_fiscal_year(session: AsyncSession, org_id: uuid.UUID, data: FiscalYearCreate) -> FiscalYearResponse:
+async def create_fiscal_year(
+    session: AsyncSession, identity: IdentityClient, org_id: uuid.UUID, data: FiscalYearCreate
+) -> FiscalYearResponse:
     await _check_fiscal_year(session, org_id, data.code, data.start_date, data.end_date)
+    _check_company_year_end(data.end_date, await _company_year_start(identity, org_id))
     year = FiscalYear(
         id=uuid.uuid4(), organization_id=org_id, code=data.code,
         start_date=data.start_date, end_date=data.end_date, status="active",
@@ -336,7 +377,7 @@ async def get_fiscal_year_response(session: AsyncSession, org_id: uuid.UUID, yea
 
 
 async def update_fiscal_year(
-    session: AsyncSession, org_id: uuid.UUID, year_id: uuid.UUID, data: FiscalYearUpdate
+    session: AsyncSession, identity: IdentityClient, org_id: uuid.UUID, year_id: uuid.UUID, data: FiscalYearUpdate
 ) -> FiscalYearResponse:
     year = await get_fiscal_year(session, org_id, year_id)
     if year.status == CLOSED:
@@ -345,6 +386,8 @@ async def update_fiscal_year(
     start = data.start_date or year.start_date
     end = data.end_date or year.end_date
     await _check_fiscal_year(session, org_id, code, start, end, exclude_id=year.id)
+    if data.end_date is not None:  # years made before this check keep working until their end changes
+        _check_company_year_end(end, await _company_year_start(identity, org_id))
     outside = (
         await session.execute(
             select(func.count()).select_from(PlanningPeriod).where(

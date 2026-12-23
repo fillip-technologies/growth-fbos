@@ -18,6 +18,7 @@ from schemas.business_summary import (
     PendingApproval,
 )
 from schemas.common import Period
+from services import financial_statements, money_dashboard
 from services.settings_service import DEFAULT_CURRENCY
 
 APPROVED, PENDING = "approved", "pending_approval"
@@ -49,6 +50,11 @@ async def finance_summary(
     for day, amount, _tax, _unpaid in by_day:
         months[day.strftime("%Y-%m")] += amount
     currency, mixed = await _main_currency(session, org_id)
+    cash = await money_dashboard.cash_tile(session, org_id, to_date, currency)
+    payables = await money_dashboard.payables_tile(session, org_id, to_date, currency)
+    pnl = await financial_statements.profit_and_loss(
+        session, org_id, from_date, to_date, compare="previous_period"
+    )
     return FinanceBusinessSummary(
         currency=currency,
         mixed_currencies=mixed,
@@ -68,6 +74,11 @@ async def finance_summary(
             await _income_by_type(session, org_id, previous_from, previous_to),
         ),
         investments=await _investments(session, org_id, to_date),
+        cash_balance=cash.total,
+        payables_outstanding=payables.outstanding,
+        payables_overdue=payables.overdue,
+        net_profit=pnl.net_profit,
+        net_profit_previous=pnl.compare_net_profit,
     )
 
 

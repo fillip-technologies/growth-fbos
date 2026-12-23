@@ -20,6 +20,7 @@ from models.rbac import Role
 from models.user import User
 from models.user_permission import UserPermission
 from schemas.token import TokenPayload
+from services.organization_service import organization_service
 from tests.conftest import TEST_CLIENT_ID, TEST_ORG_ID, TEST_USER_ID
 
 API = "/api/identity/v1"
@@ -810,3 +811,39 @@ async def test_the_same_role_cant_be_applied_twice_in_one_scope(async_client, db
     )
     assert res.status_code == 200
     assert [a["role"]["code"] for a in await _assignments(async_client, user["id"])] == ["broad"]
+
+
+@pytest.mark.asyncio
+async def test_the_accountant_access_page_calls(async_client, db_session):
+    """Money's accountant access page: invite with the preset, give it to someone here, take it away."""
+    admin = await make_user(db_session, "owner-books@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=admin.id)
+    await db_session.commit()
+    roles = (await async_client.get(f"{API}/roles", params={"limit": 100})).json()["data"]
+    role_id = next(r["id"] for r in roles if r["code"] == "accountant")
+
+    invited = await async_client.post(f"{API}/users", json={
+        "name": "Asha", "email": "asha.ca@example.com", "user_type": "contractor",
+        "role_assignments": [{"role_id": role_id}],
+    })
+    assert invited.status_code == 201, invited.text
+    colleague = await make_user(db_session, "colleague-books@example.com")
+    given = await async_client.post(f"{API}/role-assignments", json={
+        "user_id": str(colleague.id), "role_id": role_id, "reason": "Accountant access given",
+    })
+    assert given.status_code == 201, given.text
+
+    async def holders() -> set[str]:
+        res = await async_client.get(f"{API}/users", params={"role_code": "accountant", "limit": 100})
+        return {u["email"] for u in res.json()["data"]}
+
+    assert await holders() == {"asha.ca@example.com", "colleague-books@example.com"}
+    gone = await async_client.delete(
+        f"{API}/role-assignments/{given.json()['id']}", params={"reason": "Accountant access removed"}
+    )
+    assert gone.status_code == 204, gone.text
+    assert await holders() == {"asha.ca@example.com"}
+    left = (await db_session.execute(
+        select(UserPermission.permission_code).where(UserPermission.user_id == colleague.id)
+    )).scalars().all()
+    assert not [code for code in left if code.startswith("finance.")]

@@ -7,8 +7,9 @@ the profit, in one answer.
 - Fees and ad spend billed back: Revenue's `/contracts/{id}/monthly-billing`, for the contract the
   project was made from. When several projects were made from it, each counts an equal share.
 - Ad spend we paid: Revenue's `/campaigns/monthly-spend` for the project.
-- Costs: Delivery's cost entries for the project (its internal feed: only after the project read
-  above succeeded) and Finance's approved expenses linked to it (the caller's own token).
+- Costs: what Money's books charge to the project (expenses, bills and vendor credits; its internal
+  feed, only after the project read above succeeded and for a caller who may see expenses). Delivery's
+  old cost entries are no longer read; `cost_entries` stays in the answer as zero.
 
 Each part says whether it was read. Profit is shown only when every part was: a missing part
 is unknown, not zero.
@@ -31,14 +32,11 @@ from schemas.project_profit import (
 from services.ceo_sources import SourceResult, classify_response
 
 DELIVERY_PROJECT_PATH = "/api/delivery/v1/work-units/{id}"
-DELIVERY_COSTS_PATH = "/api/delivery/v1/internal/cost-entries"
 REVENUE_MONTHS_PATH = "/api/revenue/v1/contracts/{id}/monthly-billing"
 REVENUE_SPEND_PATH = "/api/revenue/v1/campaigns/monthly-spend"
-FINANCE_EXPENSES_PATH = "/api/finance/v1/expenses"
+FINANCE_ACTUALS_PATH = "/api/finance/v1/internal/ledger-actuals"
 MAX_MONTHS = 24
 DEFAULT_MONTHS = 6
-EXPENSE_PAGE = 100
-MAX_EXPENSE_PAGES = 50
 DEFAULT_CURRENCY = "INR"
 CENT = Decimal("0.01")
 NOT_APPLICABLE = SourceResult("ok")  # stands for a part with nothing to read
@@ -81,8 +79,11 @@ def month_end(month: str) -> date:
 
 
 class ScreenReader:
-    def __init__(self, http: httpx.AsyncClient, authorization: str, organization_id: uuid.UUID) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, authorization: str, organization_id: uuid.UUID, see_costs: bool = False,
+    ) -> None:
         self._http = http
+        self._see_costs = see_costs
         self._caller = {"Authorization": authorization, "X-Organization-Id": str(organization_id)}
         self.organization_id = organization_id
 
@@ -132,22 +133,16 @@ class ScreenReader:
         )
 
     async def expenses(self, project_id: Optional[uuid.UUID], first: date, last: date) -> SourceResult:
-        """Approved expenses dated in [first, last]: one project's, or (None) every one linked to a project."""
-        rows: list[dict[str, Any]] = []
-        for page in range(1, MAX_EXPENSE_PAGES + 1):
-            params = {
-                "from": first.isoformat(), "to": last.isoformat(),
-                "approval_status": "approved", "limit": str(EXPENSE_PAGE), "page": str(page),
-            }
-            if project_id is not None:
-                params["project_id"] = str(project_id)
-            result = await self.get(settings.finance_service_url, FINANCE_EXPENSES_PATH, params)
-            if not result.ok:
-                return result
-            rows.extend((result.data or {}).get("data", []))
-            if not (result.data or {}).get("page", {}).get("has_more"):
-                return SourceResult("ok", {"data": rows})
-        return SourceResult("unavailable")  # more than the screen reads: better none than part
+        """What the books charge in [first, last] to one project, or (None) to every project and unit."""
+        if not self._see_costs:
+            return SourceResult("no_access")
+        params = {
+            "organization_id": str(self.organization_id), "from": first.isoformat(), "to": last.isoformat(),
+            "account_type": "expense",
+        }
+        if project_id is not None:
+            params["work_unit_id"] = str(project_id)
+        return await self.get(settings.finance_service_url, FINANCE_ACTUALS_PATH, params, internal=True)
 
 
 def _problem(response: httpx.Response) -> dict[str, Any]:
@@ -192,10 +187,11 @@ async def load_project_profit(
     from_month: Optional[str],
     to_month: Optional[str],
     today: date,
+    see_costs: bool = False,
 ) -> ProjectProfit:
     months = month_list(from_month, to_month, today)
     first, last = date.fromisoformat(f"{months[0]}-01"), month_end(months[-1])
-    reader = ScreenReader(http, authorization, organization_id)
+    reader = ScreenReader(http, authorization, organization_id, see_costs)
     project = await reader.project(project_id)
     contract_id = _uuid((project.get("contract") or {}).get("id"))
     window = {"from": months[0], "to": months[-1]}
@@ -203,19 +199,13 @@ async def load_project_profit(
     async def no_contract() -> SourceResult:
         return NOT_APPLICABLE
 
-    fees, spend, costs, expenses = await asyncio.gather(
+    fees, spend, expenses = await asyncio.gather(
         reader.get(settings.revenue_service_url, REVENUE_MONTHS_PATH.format(id=contract_id), window)
         if contract_id else no_contract(),
         reader.get(settings.revenue_service_url, REVENUE_SPEND_PATH, {**window, "project_id": str(project_id)}),
-        reader.get(
-            settings.delivery_service_url, DELIVERY_COSTS_PATH,
-            {"organization_id": str(organization_id), "project_id": str(project_id),
-             "from": first.isoformat(), "to": last.isoformat()},
-            internal=True,
-        ),
         reader.expenses(project_id, first, last),
     )
-    return build_profit(project, months, fees if contract_id else None, spend, costs, expenses)
+    return build_profit(project, months, fees if contract_id else None, spend, expenses)
 
 
 def build_profit(
@@ -223,7 +213,6 @@ def build_profit(
     months: list[str],
     fees: Optional[SourceResult],
     spend: SourceResult,
-    costs: SourceResult,
     expenses: SourceResult,
 ) -> ProjectProfit:
     """Pure: the screen from what each service answered (`fees` is None without a contract)."""
@@ -256,23 +245,19 @@ def build_profit(
             if str(row.get("project_id")) == str(project_id):
                 agency_spend.add(row.get("month"), row.get("spend_paid_by_agency"), row.get("currency"))
 
-    cost_entries = _Sums(months, currency)
-    if costs.ok:
-        for row in (costs.data or {}).get("data", []):
-            cost_entries.add(str(row.get("occurred_on", ""))[:7], row.get("amount"), row.get("currency"))
+    cost_entries = _Sums(months, currency)  # no longer read: the books are the one source of costs
 
     expense_sums = _Sums(months, currency)
     if expenses.ok:
         for row in (expenses.data or {}).get("data", []):
-            expense_sums.add(str(row.get("expense_date", ""))[:7], row.get("amount"), row.get("currency"))
+            expense_sums.add(row.get("month"), row.get("amount"), row.get("currency"))
 
     sources = ProfitSources(
-        fees=fee_status, ad_spend=spend.status, cost_entries=costs.status, expenses=expenses.status,  # type: ignore[arg-type]
+        fees=fee_status, ad_spend=spend.status, cost_entries="not_applicable", expenses=expenses.status,  # type: ignore[arg-type]
     )
     known = {
         "fees": fee_status in ("ok", "not_applicable"),
         "ad_spend": spend.ok,
-        "cost_entries": costs.ok,
         "expenses": expenses.ok,
     }
 
@@ -280,7 +265,7 @@ def build_profit(
         fees_billed = pick(fee_parts["fees_billed"]) if known["fees"] else None
         rebilled = pick(fee_parts["spend_rebilled"]) if known["fees"] else None
         revenue = _add(fees_billed, rebilled)
-        entry_cost = pick(cost_entries) if known["cost_entries"] else None
+        entry_cost = pick(cost_entries)
         expense_cost = pick(expense_sums) if known["expenses"] else None
         ad_cost = pick(agency_spend) if known["ad_spend"] else None
         total_cost = _add(entry_cost, expense_cost, ad_cost)

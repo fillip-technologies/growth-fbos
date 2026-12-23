@@ -24,8 +24,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as http, httpx.AsyncClient(
         base_url=settings.documents_service_url, timeout=settings.service_timeout_seconds
     ) as documents_http, httpx.AsyncClient(
-        base_url=settings.revenue_service_url, timeout=settings.service_timeout_seconds
-    ) as revenue_http, httpx.AsyncClient(
         base_url=settings.delivery_service_url, timeout=settings.service_timeout_seconds
     ) as delivery_http, httpx.AsyncClient(
         base_url=settings.people_service_url, timeout=settings.service_timeout_seconds
@@ -36,7 +34,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         clients = ReportClients(
             documents_http=documents_http,
             source_clients={
-                "sales": revenue_http,
+                "sales": finance_http,
                 "tasks": delivery_http,
                 "leave": people_http,
                 "expenses": finance_http,

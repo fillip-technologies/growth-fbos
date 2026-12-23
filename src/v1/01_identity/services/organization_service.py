@@ -32,7 +32,10 @@ from schemas.organization import (
 from services.event_publisher import event_publisher
 from services.outbox_tasks import queue_org_initialization
 from services.pagination import count_rows, page_offset
-from services.permission_catalog import ADMIN_ROLE_CODE, MEMBER_ROLE_CODE, member_permission_codes
+from services.permission_catalog import (
+    ACCOUNTANT_ROLE_CODE, ACCOUNTANT_ROLE_NAME, ADMIN_ROLE_CODE, MEMBER_ROLE_CODE, accountant_permission_codes,
+    member_permission_codes,
+)
 
 logger = logging.getLogger("identity.organization_service")
 
@@ -70,7 +73,8 @@ class OrganizationService:
 
         A new org has no roles, so without this its first admin would hold zero
         permissions and could not manage anything. Creates a system `admin` role
-        (wired to the whole permission catalog) and a `member` role (read-only),
+        (wired to the whole permission catalog), a `member` role (read-only) and an
+        `accountant` role (finance, plus reading the sales side's money),
         then optionally grants `admin` to the org's first user.
 
         Only permission codes that already exist in the catalog are wired up, so
@@ -95,13 +99,28 @@ class OrganizationService:
             is_system=False,
             version=1,
         )
-        session.add_all([admin_role, member_role])
+        # The catalog seed may have given this organization its accountant preset already.
+        has_accountant = await session.scalar(
+            select(Role.id).where(Role.organization_id == organization_id, Role.code == ACCOUNTANT_ROLE_CODE)
+        )
+        accountant_role = None if has_accountant else Role(
+            id=uuid.uuid4(),
+            organization_id=organization_id,
+            code=ACCOUNTANT_ROLE_CODE,
+            name=ACCOUNTANT_ROLE_NAME,
+            is_system=False,
+            version=1,
+        )
+        session.add_all([role for role in (admin_role, member_role, accountant_role) if role is not None])
         await session.flush()
 
         for code in catalog_codes:
             session.add(RolePermission(role_id=admin_role.id, permission_code=code))
         for code in member_codes:
             session.add(RolePermission(role_id=member_role.id, permission_code=code))
+        if accountant_role is not None:
+            for code in accountant_permission_codes(catalog_codes):
+                session.add(RolePermission(role_id=accountant_role.id, permission_code=code))
 
         if admin_user_id is not None:
             # Access is user-based: the first admin receives the admin preset's

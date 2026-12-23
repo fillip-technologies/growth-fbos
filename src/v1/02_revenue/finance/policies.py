@@ -33,9 +33,13 @@ async def load_settings(session: AsyncSession, org_id: uuid.UUID) -> BillingSett
     return saved if saved is not None else defaults(org_id)
 
 
-def fiscal_year_start(settings: BillingSettings, regime: Optional[RegimeData]) -> str:
-    if settings.fiscal_year_start:
-        return settings.fiscal_year_start
+def fiscal_year_start(company_start: Optional[str], regime: Optional[RegimeData]) -> str:
+    """
+    The fiscal year start (MM-DD): the company's own (from identity), else the tax regime's, else
+    the calendar year. The old `finance_settings.fiscal_year_start` override is no longer read.
+    """
+    if company_start:
+        return company_start
     if regime is not None:
         return regime.fiscal_year_start
     return CALENDAR_YEAR_START

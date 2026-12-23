@@ -20,8 +20,8 @@ from services.identity_client import Actor
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 BASE = "/api/revenue/v1"
-# Open by design: the health probe, and the payment gateway's webhook (checked by its signature).
-OPEN_ENDPOINTS = {"health_check", "razorpay_webhook"}
+# Open by design: the health probe (payment webhooks moved to Money).
+OPEN_ENDPOINTS = {"health_check"}
 GUARD_NAMES = ("require_", "verify_internal_caller")
 
 
@@ -84,17 +84,6 @@ async def client_as(db_session: AsyncSession) -> AsyncGenerator[ClientAs, None]:
 
 SOME_ID = str(uuid.uuid4())
 TAX_ROUTES = [
-    ("GET", "/tax/config-entries", permissions.TAX_READ),
-    ("POST", "/tax/config-entries", permissions.TAX_MANAGE),
-    ("PATCH", f"/tax/config-entries/{SOME_ID}", permissions.TAX_MANAGE),
-    ("DELETE", f"/tax/config-entries/{SOME_ID}", permissions.TAX_MANAGE),
-    ("GET", "/tax/config-revisions", permissions.TAX_READ),
-    ("GET", "/tax/packs", permissions.TAX_READ),
-    ("POST", "/tax/pack-applications", permissions.TAX_MANAGE),
-    ("POST", "/tax/calculations", permissions.TAX_READ),
-    ("GET", "/tax-registrations", permissions.TAX_READ),
-    ("POST", "/tax-registrations", permissions.TAX_MANAGE),
-    ("PATCH", f"/tax-registrations/{SOME_ID}", permissions.TAX_MANAGE),
     ("GET", "/finance-settings", permissions.TAX_READ),
     ("PATCH", "/finance-settings", permissions.TAX_MANAGE),
     ("GET", "/letterhead", permissions.TAX_READ),
@@ -105,20 +94,11 @@ TAX_ROUTES = [
     ("GET", "/billing-schedule-lines", permissions.BILLING_SCHEDULE_READ),
     ("PATCH", f"/billing-schedules/{SOME_ID}/lines/{SOME_ID}", permissions.BILLING_SCHEDULE_WRITE),
     ("POST", f"/billing-schedules/{SOME_ID}/lines/{SOME_ID}/invoices", permissions.BILLING_SCHEDULE_WRITE),
-    ("POST", f"/invoices/{SOME_ID}/write-offs", permissions.INVOICE_WRITE_OFF),
-    ("POST", f"/invoices/{SOME_ID}/send", "revenue.invoice.write"),
-    ("POST", f"/invoices/{SOME_ID}/cancel", "revenue.invoice.write"),
-    ("POST", f"/invoices/{SOME_ID}/convert", "revenue.invoice.write"),
-    ("GET", "/tds-receivables", permissions.TDS_RECEIVABLE_READ),
-    ("PATCH", f"/tds-receivables/{SOME_ID}", permissions.TDS_RECEIVABLE_WRITE),
-    ("GET", "/reports/gst-vs-cash?period=2026-09", permissions.TAX_READ),
-    ("PUT", f"/clients/{SOME_ID}/tax-profile", permissions.CLIENT_WRITE),
     ("GET", "/client-imports/format", permissions.CLIENT_IMPORT),
     ("POST", "/client-imports", permissions.CLIENT_IMPORT),
     ("GET", f"/activities/history?client_id={SOME_ID}", "revenue.activity.read"),
     ("PATCH", f"/contracts/{SOME_ID}", "revenue.contract.write"),
     ("POST", f"/contracts/{SOME_ID}/cancel", "revenue.contract.write"),
-    ("PATCH", f"/invoices/{SOME_ID}", "revenue.invoice.write"),
     ("GET", "/amc-settings", permissions.AMC_READ),
     ("PUT", "/amc-settings/exclusions", permissions.AMC_PLAN_MANAGE),
     ("POST", "/amc-plans", permissions.AMC_PLAN_MANAGE),

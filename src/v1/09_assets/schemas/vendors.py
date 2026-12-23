@@ -18,6 +18,17 @@ class VendorUpdate(BaseModel):
     status: Optional[str] = Field(None, max_length=50)
 
 
+class InternalVendorUpsert(BaseModel):
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    code: str = Field(..., max_length=100)
+    name: str = Field(..., max_length=255)
+    vendor_type: str = Field("supplier", max_length=50)
+    gstin: Optional[str] = Field(None, max_length=50)
+    status: str = Field("active", max_length=50)
+    version: Optional[int] = Field(None, ge=1)
+
+
 class VendorResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

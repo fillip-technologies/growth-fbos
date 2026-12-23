@@ -77,7 +77,8 @@ async def get_project_profit(
     null unless all were.
     """
     return await load_project_profit(
-        http, authorization, x_organization_id or actor.organization_id, project_id, from_month, to_month, date.today()
+        http, authorization, x_organization_id or actor.organization_id, project_id, from_month, to_month, date.today(),
+        actor.has(permissions.FINANCE_EXPENSE_READ),
     )
 
 
@@ -97,7 +98,7 @@ async def get_retainers_screen(
     """
     return await load_retainers(
         http, authorization, x_organization_id or actor.organization_id, month,
-        actor.has(permissions.PROJECT_PROFIT_READ), date.today(),
+        actor.has(permissions.PROJECT_PROFIT_READ), date.today(), actor.has(permissions.FINANCE_EXPENSE_READ),
     )
 
 

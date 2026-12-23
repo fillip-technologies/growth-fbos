@@ -13,7 +13,7 @@ from dependencies import DatabaseSession, OrgId, require_permission, verify_inte
 from exceptions import InvalidDateRangeError
 import permissions
 from schemas.business_summary import ClientStates, ClientStatesQuery, RevenueBusinessSummary
-from schemas.summary import ContractSummary, InvoiceSummary, LeadSummary, OpportunitySummary, PaymentSummary
+from schemas.summary import ContractSummary, LeadSummary, OpportunitySummary
 from services.business_summary import BusinessSummaryService
 from services.summary_service import SummaryService
 
@@ -53,22 +53,6 @@ async def opportunity_summary(session: DatabaseSession, org_id: OrgId) -> Opport
 async def contract_summary(session: DatabaseSession, org_id: OrgId) -> ContractSummary:
     """Contracts and their value per status."""
     return await SummaryService.contracts(session, org_id)
-
-
-@router.get(
-    "/invoices/summary", response_model=InvoiceSummary, dependencies=[Depends(require_permission("revenue.invoice.read"))]
-)
-async def invoice_summary(session: DatabaseSession, org_id: OrgId, months: int = MONTHS) -> InvoiceSummary:
-    """Invoices per status, money outstanding and overdue, its age, invoicing per month, largest balances."""
-    return await SummaryService.invoices(session, org_id, months)
-
-
-@router.get(
-    "/payments/summary", response_model=PaymentSummary, dependencies=[Depends(require_permission("revenue.payment.read"))]
-)
-async def payment_summary(session: DatabaseSession, org_id: OrgId, months: int = MONTHS) -> PaymentSummary:
-    """Money collected per month and payments per method."""
-    return await SummaryService.payments(session, org_id, months)
 
 
 @router.get(

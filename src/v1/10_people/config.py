@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     # Appraisal cycles read people's approved KPI targets from Management (gaps plan AP2).
     management_service_url: str = "http://localhost:8007"
     management_timeout_seconds: float = 5.0
+    # Disbursed payroll runs are posted to Money's /internal/payroll-postings (Money plan step 4.11).
+    finance_service_url: str = "http://localhost:8011"
+    finance_timeout_seconds: float = 5.0
 
 
 @lru_cache

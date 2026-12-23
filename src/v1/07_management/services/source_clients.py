@@ -6,9 +6,10 @@ push, so any window can simply be asked for again).
   -> {"data": [{"user_id", "starts_on", "ends_on", "half_day": bool}]}  (approved absences only)
 - Delivery `GET /api/delivery/v1/internal/effort?organization_id&from&to`
   -> {"data": [{"user_id", "day", "minutes", "billable": bool, "productive": bool}]}
-- Revenue `GET /api/revenue/v1/internal/revenue-actuals?organization_id&from&to`
-  -> {"data": [{"id", "doc_type", "occurred_on", "amount", "currency"}]}  (issued documents at their
-  taxable value, credit notes negative; `id` never changes)
+- Money (finance) `GET /api/finance/v1/internal/ledger-actuals?organization_id&from&to[&work_unit_id]
+  [&org_unit_id][&vertical_id][&include_untagged]` (Money plan phase 8, P8-g: budgets read the books)
+  -> {"data": [{"work_unit_id", "org_unit_id", "account_id", "account_code", "account_name", "account_type",
+  "month", "amount", "currency"}]}  (income credit-positive, expense debit-positive)
 
 All three are read-only endpoints in the services that own the data. Until they exist (404), or when the service can't be
 reached, the answer is None: "not known", which callers report as such instead of as zero.
@@ -16,6 +17,7 @@ reached, the answer is None: "not known", which callers report as such instead o
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 import logging
 from typing import Any, Optional
 import uuid
@@ -26,8 +28,7 @@ logger = logging.getLogger("management.sources")
 
 ABSENCES_PATH = "/api/people/v1/internal/absences"
 EFFORT_PATH = "/api/delivery/v1/internal/effort"
-DELIVERY_COSTS_PATH = "/api/delivery/v1/internal/cost-entries"
-REVENUE_ACTUALS_PATH = "/api/revenue/v1/internal/revenue-actuals"
+LEDGER_ACTUALS_PATH = "/api/finance/v1/internal/ledger-actuals"
 
 
 @dataclass(frozen=True)
@@ -48,24 +49,11 @@ class Effort:
 
 
 @dataclass(frozen=True)
-class RevenueActual:
-    id: uuid.UUID
-    doc_type: str
-    occurred_on: date
-    amount: float
+class LedgerActual:
+    account_id: str
+    month: str  # YYYY-MM
+    amount: Decimal
     currency: str
-
-
-@dataclass(frozen=True)
-class DeliveryCostEntry:
-    id: uuid.UUID
-    project_id: uuid.UUID
-    category: str
-    occurred_on: date
-    amount: float
-    currency: str
-    source_type: str
-    source_event_id: Optional[uuid.UUID] = None
 
 
 class SourceClient:
@@ -75,9 +63,12 @@ class SourceClient:
         self._path = path
         self._service = service
 
-    async def _rows(self, organization_id: uuid.UUID, from_date: date, to_date: date) -> Optional[list[dict[str, Any]]]:
+    async def _rows(
+        self, organization_id: uuid.UUID, from_date: date, to_date: date, extra: Optional[dict[str, str]] = None,
+    ) -> Optional[list[dict[str, Any]]]:
         headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
         params = {"organization_id": str(organization_id), "from": from_date.isoformat(), "to": to_date.isoformat()}
+        params.update(extra or {})
         try:
             response = await self._http.get(self._path, headers=headers, params=params)
         except httpx.HTTPError as exc:
@@ -132,46 +123,38 @@ class EffortClient(SourceClient):
         ]
 
 
-class RevenueClient(SourceClient):
-    def __init__(self, http: httpx.AsyncClient, internal_token: str) -> None:
-        super().__init__(http, internal_token, REVENUE_ACTUALS_PATH, "revenue")
+class LedgerActualsClient(SourceClient):
+    """What Money's books say a budget's scope earned and spent, per account and month."""
 
-    async def revenue_actuals(self, organization_id: uuid.UUID, from_date: date, to_date: date) -> Optional[list[RevenueActual]]:
-        rows = await self._rows(organization_id, from_date, to_date)
+    def __init__(self, http: Optional[httpx.AsyncClient], internal_token: str) -> None:
+        super().__init__(http, internal_token, LEDGER_ACTUALS_PATH, "finance")
+
+    async def actuals(
+        self, organization_id: uuid.UUID, from_date: date, to_date: date, *,
+        work_unit_id: Optional[uuid.UUID] = None, org_unit_id: Optional[uuid.UUID] = None,
+        vertical_id: Optional[uuid.UUID] = None,
+    ) -> Optional[list[LedgerActual]]:
+        """None when Money can't be read. With no scope at all, every entry of the company counts."""
+        extra = {
+            name: str(value)
+            for name, value in (("work_unit_id", work_unit_id), ("org_unit_id", org_unit_id), ("vertical_id", vertical_id))
+            if value is not None
+        }
+        if not extra:
+            extra["include_untagged"] = "true"
+        if self._http is None:
+            return None
+        rows = await self._rows(organization_id, from_date, to_date, extra)
         if rows is None:
             return None
-        return [
-            RevenueActual(
-                id=uuid.UUID(row["id"]),
-                doc_type=str(row.get("doc_type") or "document"),
-                occurred_on=date.fromisoformat(row["occurred_on"]),
-                amount=float(row["amount"]),
-                currency=str(row["currency"]).upper(),
-            )
-            for row in rows
-        ]
-
-
-class DeliveryCostClient(SourceClient):
-    def __init__(self, http: httpx.AsyncClient, internal_token: str) -> None:
-        super().__init__(http, internal_token, DELIVERY_COSTS_PATH, "delivery")
-
-    async def cost_entries(
-        self, organization_id: uuid.UUID, from_date: date, to_date: date
-    ) -> Optional[list[DeliveryCostEntry]]:
-        rows = await self._rows(organization_id, from_date, to_date)
-        if rows is None:
+        try:
+            return [
+                LedgerActual(
+                    account_id=str(row["account_id"]), month=str(row["month"]),
+                    amount=Decimal(str(row["amount"])), currency=str(row.get("currency") or "INR").upper(),
+                )
+                for row in rows
+            ]
+        except (KeyError, TypeError, ArithmeticError):
+            logger.warning("finance answered ledger actuals in an unexpected shape")
             return None
-        return [
-            DeliveryCostEntry(
-                id=uuid.UUID(row["id"]),
-                project_id=uuid.UUID(row.get("project_id") or row["work_unit_id"]),
-                category=str(row["category"]),
-                occurred_on=date.fromisoformat(row["occurred_on"]),
-                amount=float(row["amount"]),
-                currency=str(row["currency"]).upper(),
-                source_type=str(row.get("source_type") or "cost"),
-                source_event_id=uuid.UUID(row["source_event_id"]) if row.get("source_event_id") else None,
-            )
-            for row in rows
-        ]

@@ -132,6 +132,15 @@ class IdentityClient:
             if row.get("timezone")
         }
 
+    async def organization_fiscal_year_starts(self) -> dict[uuid.UUID, str]:
+        """Every active organization's fiscal year start as identity stores it: DD-MM ("01-04" = 1 April)."""
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=self._internal_headers())
+        return {
+            uuid.UUID(row["id"]): row["fiscal_year_start"]
+            for row in body.get("data", [])
+            if row.get("fiscal_year_start")
+        }
+
     async def _get_json(
         self, path: str, *, headers: dict[str, str], params: Optional[dict[str, Any]] = None
     ) -> Any:

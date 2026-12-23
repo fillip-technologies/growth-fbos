@@ -14,8 +14,8 @@ BASE = "/api/revenue/v1"
 
 
 @pytest.mark.asyncio
-async def test_finds_every_kind_by_name_or_number(db_session: AsyncSession, client_as):
-    await _sale(db_session)
+async def test_finds_every_kind_by_name_or_number(db_session: AsyncSession, client_as, fake_finance):
+    await _sale(db_session, fake_finance)
     me = client_as(*EVERYTHING, "revenue.client.read")
 
     by_name = (await me.get(f"{BASE}/search", params={"q": "acme"})).json()
@@ -29,8 +29,8 @@ async def test_finds_every_kind_by_name_or_number(db_session: AsyncSession, clie
 
 
 @pytest.mark.asyncio
-async def test_searches_only_what_the_caller_may_read(db_session: AsyncSession, client_as):
-    await _sale(db_session)
+async def test_searches_only_what_the_caller_may_read(db_session: AsyncSession, client_as, fake_finance):
+    await _sale(db_session, fake_finance)
 
     body = (await client_as("revenue.lead.read").get(f"{BASE}/search", params={"q": "LD-2026"})).json()
 
@@ -45,8 +45,8 @@ async def test_needs_at_least_one_read(client_as):
 
 
 @pytest.mark.asyncio
-async def test_never_shows_another_organizations_records(db_session: AsyncSession, client_as):
-    await _sale(db_session, org=OTHER_ORG)
+async def test_never_shows_another_organizations_records(db_session: AsyncSession, client_as, fake_finance):
+    await _sale(db_session, fake_finance, org=OTHER_ORG)
     body = (await client_as(*EVERYTHING, "revenue.client.read").get(f"{BASE}/search", params={"q": "acme"})).json()
     assert body["data"] == []
 
