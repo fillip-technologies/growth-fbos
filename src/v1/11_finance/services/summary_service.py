@@ -187,8 +187,13 @@ class SummaryService:
         session: AsyncSession, org_id: uuid.UUID, months: int, today: Optional[date] = None
     ) -> PaymentSummary:
         today = today or date.today()
-        collected = (Payment.organization_id == org_id, Payment.status.in_(COLLECTED_PAYMENT_STATUSES))
-        currency, mixed = await _main_currency(session, Payment, org_id, Payment.status.in_(COLLECTED_PAYMENT_STATUSES))
+        # History payments (before the books start date) are not money collected in these books.
+        collected = (
+            Payment.organization_id == org_id, Payment.status.in_(COLLECTED_PAYMENT_STATUSES), Payment.history_only.is_(False)
+        )
+        currency, mixed = await _main_currency(
+            session, Payment, org_id, Payment.status.in_(COLLECTED_PAYMENT_STATUSES), Payment.history_only.is_(False)
+        )
         start = datetime.combine(_window_start(months, today), datetime.min.time())
         # The window ends with today; a receipt dated later (a clock ahead) still counts in its month.
         end = datetime.combine(today + timedelta(days=1), datetime.min.time())

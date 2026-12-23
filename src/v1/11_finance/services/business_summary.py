@@ -85,6 +85,7 @@ async def finance_summary(
 def _approved_in(org_id: uuid.UUID, from_date: date, to_date: date):
     return (
         Expense.organization_id == org_id,
+        Expense.history_only.is_(False),
         Expense.approval_status == APPROVED,
         Expense.expense_date >= from_date,
         Expense.expense_date <= to_date,
@@ -141,7 +142,7 @@ async def _pending(session: AsyncSession, org_id: uuid.UUID) -> PendingApproval:
     count, total = (
         await session.execute(
             select(func.count(), func.coalesce(func.sum(Expense.amount + Expense.tax_amount), 0)).where(
-                Expense.organization_id == org_id, Expense.approval_status == PENDING
+                Expense.organization_id == org_id, Expense.history_only.is_(False), Expense.approval_status == PENDING
             )
         )
     ).one()

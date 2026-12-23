@@ -43,6 +43,10 @@ class FinanceSettings(Base):
     # Books locked up to this day (inclusive): nothing dated on or before it posts, changes or reverses.
     # Changed only through `services/books_lock.py`, which keeps the history.
     books_locked_through: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # The day the books begin. A payment or expense dated before it is `history_only`: kept for the
+    # customer and project, never posted. NULL: every record is posted as before.
+    # Changed only through `services/books_start.py`, which checks nothing posted lies before it.
+    books_start_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     # A manual journal by someone without `finance.journal.approve` waits for approval (P8-b).
     journal_approval_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     # Advance billing for more than a month is income month by month, not on the invoice date (D5).
@@ -146,6 +150,9 @@ class Expense(Base):
     # is (the request's subject version: an edit that needs approving again moves it on).
     approval_request_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     approval_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Dated before the books start date: counts on its project, but posts nothing and stays out of
+    # the books, bank matching and summaries. Worked out on the server from `expense_date`.
+    history_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

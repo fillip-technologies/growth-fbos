@@ -150,17 +150,26 @@ async def sync_payment(session: AsyncSession, payment: Payment, *, created_by: O
     org = payment.organization_id
     desired: dict[str, Desired] = {}
     amount = to_decimal(payment.amount)
-    if payment.status in ("confirmed", "partially_refunded") and payment.currency == BOOKS_CURRENCY and amount > ZERO:
+    # A history payment (dated before the books start date) posts nothing.
+    if (
+        not payment.history_only
+        and payment.status in ("confirmed", "partially_refunded")
+        and payment.currency == BOOKS_CURRENCY
+        and amount > ZERO
+    ):
         party = _party(payment.client_id)
+        # The project tags only the balance-sheet lines (the bank, TDS receivable, the customer's advance), which
+        # never count as project income or cost; the bank charge, an expense, stays untagged.
+        tagged = {**party, "work_unit_id": payment.work_unit_id} if payment.work_unit_id is not None else party
         charges = to_decimal(payment.charges)
         legacy_tds = to_decimal(payment.tds_amount)
         received_in = await money_account_id(session, org, payment.received_in_account_id)
-        lines = [LineSpec(received_in, debit=amount - charges, dimensions=party)]
+        lines = [LineSpec(received_in, debit=amount - charges, dimensions=tagged)]
         if charges > ZERO:
             lines.append(LineSpec(await _key(session, org, "expense_bank_charges"), debit=charges, dimensions=party))
         if legacy_tds > ZERO:
-            lines.append(LineSpec(await _key(session, org, "tds_receivable"), debit=legacy_tds, dimensions=party))
-        lines.append(LineSpec(await _key(session, org, "customer_advances"), credit=amount + legacy_tds, dimensions=party))
+            lines.append(LineSpec(await _key(session, org, "tds_receivable"), debit=legacy_tds, dimensions=tagged))
+        lines.append(LineSpec(await _key(session, org, "customer_advances"), credit=amount + legacy_tds, dimensions=tagged))
         desired["received"] = Desired(payment.received_at.date(), lines, f"Payment {payment.receipt_no}"[:500])
     await sync_source(session, _source(org, PAYMENT, payment.id), desired, created_by=created_by)
 
@@ -171,7 +180,7 @@ async def sync_allocation(
     """Part of a payment (plus what the customer withheld) settling an invoice."""
     org = payment.organization_id
     desired: dict[str, Desired] = {}
-    if payment.currency == BOOKS_CURRENCY:
+    if payment.currency == BOOKS_CURRENCY and not payment.history_only:
         party = _party(payment.client_id)
         cash, tds, gst_tds = (to_decimal(v) for v in (allocation.amount, allocation.tds_amount, allocation.gst_tds_amount))
         lines: list[LineSpec] = []

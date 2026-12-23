@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, func, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, func, Numeric, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -21,6 +21,7 @@ class Payment(Base):
     __table_args__ = (
         UniqueConstraint("organization_id", "receipt_no", name="uq_payments_org_receipt_no"),
         UniqueConstraint("organization_id", "gateway", "gateway_payment_id", name="uq_payments_org_gateway_payment_id"),
+        UniqueConstraint("organization_id", "external_ref", name="uq_payments_org_external_ref"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -40,6 +41,13 @@ class Payment(Base):
     unapplied_amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
     # The bank or cash ledger account the money came into; None: the organization's default (P1-e).
     received_in_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    # The project (one of this customer's, kept by Delivery: no DB FK) the money was received for.
+    work_unit_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # The payment's number in the earlier system (set by the payment import): one payment per reference.
+    external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Dated before the books start date: counts on its customer and project, but posts nothing, is
+    # never allocated and stays out of the books, statements and bank matching. Worked out on the server.
+    history_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="pending", index=True)
     recorded_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)

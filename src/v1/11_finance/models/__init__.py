@@ -35,6 +35,7 @@ from models.invoice_series import InvoiceSeries
 from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, JournalLine, LedgerAccount
 from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
+from models.payment_import import PaymentImport, PaymentImportRow
 from models.payment_link import PaymentLink
 from models.portal import CustomerPortalLink
 from models.document_email import DocumentEmail
@@ -95,6 +96,8 @@ __all__ = [
     "OrgTaxRegistration",
     "Outbox",
     "Payment",
+    "PaymentImport",
+    "PaymentImportRow",
     "PaymentAllocation",
     "PaymentGatewaySettings",
     "PaymentLink",

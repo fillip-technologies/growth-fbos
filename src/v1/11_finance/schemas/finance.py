@@ -170,6 +170,8 @@ class ExpenseResponse(BaseModel):
     decided_at: Optional[datetime]
     decision_comment: Optional[str]
     approval_request_id: Optional[uuid.UUID] = None
+    # Dated before the books start date: counts on its project, not in the books.
+    history_only: bool = False
     notes: Optional[str]
     ledger_entries: list[LedgerEntryRef] = Field(default_factory=list, description="Entries it posted to the accounts")
     created_by: uuid.UUID

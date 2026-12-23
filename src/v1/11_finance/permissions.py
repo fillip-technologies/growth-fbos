@@ -56,6 +56,9 @@ SUBSCRIPTION_WRITE = "finance.subscription.write"
 # Online payment gateways (Money plan phase 7): Razorpay keys, webhook secret, test connection.
 GATEWAY_MANAGE = "finance.gateway.manage"
 
+# Bringing payments in from a file of an earlier system (data import).
+PAYMENT_IMPORT = "finance.payment.import"
+
 # --- Billing, moved from the CRM (Money plan phase 2). The codes keep their `revenue.*` names (P2-d):
 # roles on live already hold them, and users never see code names.
 INVOICE_READ = "revenue.invoice.read"
@@ -120,4 +123,5 @@ ALL = frozenset([
     SUBSCRIPTION_READ,
     SUBSCRIPTION_WRITE,
     GATEWAY_MANAGE,
+    PAYMENT_IMPORT,
 ]) | BILLING

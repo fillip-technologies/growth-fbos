@@ -40,6 +40,7 @@ from schemas.finance import ExpenseCreate, IncomeCreate
 from schemas.payment import PaymentCreate
 from services import (
     bank_transactions,
+    books_start,
     categories,
     expense_service,
     investment_service,
@@ -296,6 +297,7 @@ async def suggestions_for_txn(
             .where(
                 Payment.organization_id == organization_id,
                 Payment.status.in_(("confirmed", "partially_refunded")),
+                Payment.history_only.is_(False),
             )
         )
         if not search_q:
@@ -373,6 +375,7 @@ async def suggestions_for_txn(
             Expense.organization_id == organization_id,
             Expense.payment_status == "paid",
             Expense.approval_status != "rejected",
+            Expense.history_only.is_(False),
         )
         if not search_q:
             exp_date = func.coalesce(Expense.paid_on, Expense.expense_date)
@@ -567,6 +570,8 @@ async def _resolve_and_sync_record(
             raise ValidationFailedError("matches", "payment not found in this organization")
         if payment.status not in ("confirmed", "partially_refunded"):
             raise ValidationFailedError("matches", "only confirmed payments can be matched")
+        if payment.history_only:
+            raise ValidationFailedError("matches", "a payment from before the books start date cannot be matched")
         full_amount = to_decimal(payment.amount) - to_decimal(payment.charges)
         current_acct = await ledger_postings.money_account_id(session, organization_id, payment.received_in_account_id)
         if current_acct != target_ledger_id:
@@ -581,6 +586,8 @@ async def _resolve_and_sync_record(
             raise ValidationFailedError("matches", "expense not found in this organization")
         if expense.payment_status != "paid":
             raise ValidationFailedError("matches", "only paid expenses can be matched")
+        if expense.history_only:
+            raise ValidationFailedError("matches", "an expense from before the books start date cannot be matched")
         full_amount = to_decimal(expense.amount) + to_decimal(expense.tax_amount)
         current_acct = await ledger_postings.money_account_id(session, organization_id, expense.paid_from_account_id)
         if current_acct != target_ledger_id:
@@ -795,6 +802,7 @@ async def record_payment_from_txn(
     body: BankTransactionPaymentCreate,
 ) -> BankTransactionResponse:
     txn, money_acct = await _prepare_line_for_new_record(session, organization_id, user_id, txn_id, if_match, "in")
+    await books_start.refuse_before(session, organization_id, txn.txn_date, "txn_date", "This statement line")
     payload = PaymentCreate(
         client_id=body.client_id,
         received_on=txn.txn_date,
@@ -834,6 +842,7 @@ async def record_expense_from_txn(
     org_id = approvals.actor.organization_id
     user_id = approvals.actor.user_id
     txn, money_acct = await _prepare_line_for_new_record(session, org_id, user_id, txn_id, if_match, "out")
+    await books_start.refuse_before(session, org_id, body.expense_date or txn.txn_date, "expense_date", "This expense")
     total = to_decimal(body.amount) + to_decimal(body.tax_amount)
     if total != to_decimal(txn.amount):
         raise ValidationFailedError(

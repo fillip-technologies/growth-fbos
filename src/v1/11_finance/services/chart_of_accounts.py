@@ -166,6 +166,9 @@ def category_account_key(category_code: str) -> str:
 
 
 async def ensure_chart(session: AsyncSession, organization_id: uuid.UUID) -> None:
+    # A bulk write (the payment import) seeds once and says so here, rather than seeding once per account lookup.
+    if session.info.get("chart_seeded") == organization_id:
+        return
     rows = [
         {
             "id": template_id(organization_id, account.key),
