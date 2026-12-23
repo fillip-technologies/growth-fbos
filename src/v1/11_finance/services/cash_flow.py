@@ -23,6 +23,7 @@ from services import chart_of_accounts as chart
 from services import org_fiscal, settings_service
 from services.financial_statements import _change, _compare_window
 from services.ledger_service import OPENING
+from services.books_lock import india_today
 from services.posting import IN_BOOKS
 
 CASH_SUB_TYPES = ("bank", "cash", "gateway")
@@ -118,7 +119,7 @@ async def cash_flow(
     session: AsyncSession, org_id: uuid.UUID, from_date: Optional[date] = None, to_date: Optional[date] = None,
     *, compare: CompareMode = "none",
 ) -> CashFlow:
-    to_date = to_date or date.today()
+    to_date = to_date or india_today()
     if from_date is None:
         from_date = fiscal_year_start_on(to_date, await org_fiscal.fiscal_year_start(org_id))
     if to_date < from_date:

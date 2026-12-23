@@ -28,7 +28,9 @@ async def run_month_end(session_factory: async_sessionmaker[AsyncSession]) -> in
             select(FinanceSettings.organization_id).where(FinanceSettings.auto_depreciation.is_(True))
         )).scalars().all()
         deferring = (await session.execute(
-            select(Invoice.organization_id).where(Invoice.deferred_amount > 0).distinct()
+            select(Invoice.organization_id).where(
+                Invoice.doc_type == "tax_invoice", Invoice.deferred_amount > 0, deferred_income.still_deferred(),
+            ).distinct()
         )).scalars().all()
     jobs = [(fixed_assets.run_month, org) for org in depreciating] + [(deferred_income.run_month, org) for org in deferring]
     total = 0

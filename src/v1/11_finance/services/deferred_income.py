@@ -13,6 +13,7 @@ from decimal import Decimal
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ValidationFailedError
@@ -50,6 +51,20 @@ async def _advance_lines(session: AsyncSession, invoice: Invoice) -> list[Invoic
         .where(InvoiceLine.invoice_id == invoice.id, Subscription.bill_timing == "advance")
         .order_by(InvoiceLine.line_no)
     )).scalars())
+
+
+def still_deferred():
+    """SQL condition: the invoice has deferred income not yet released or taken back by a credit note."""
+    released_sum = (
+        select(func.coalesce(func.sum(DeferredRelease.amount), 0))
+        .where(DeferredRelease.invoice_id == Invoice.id).scalar_subquery()
+    )
+    note = aliased(Invoice)
+    credited_sum = (
+        select(func.coalesce(func.sum(note.deferred_amount), 0))
+        .where(note.original_invoice_id == Invoice.id, note.doc_type == "credit_note").scalar_subquery()
+    )
+    return Invoice.deferred_amount > released_sum + credited_sum
 
 
 async def released(session: AsyncSession, invoice_id: uuid.UUID) -> Decimal:
@@ -132,7 +147,9 @@ async def run_month(session: AsyncSession, org_id: uuid.UUID, month: str, user_i
     if month_end(month) >= india_today():
         raise ValidationFailedError("month", "the month is not over yet")
     invoices = list((await session.execute(
-        select(Invoice).where(Invoice.organization_id == org_id, Invoice.doc_type == "tax_invoice", Invoice.deferred_amount > 0)
+        select(Invoice).where(
+            Invoice.organization_id == org_id, Invoice.doc_type == "tax_invoice", Invoice.deferred_amount > 0, still_deferred(),
+        )
         .order_by(Invoice.issue_date, Invoice.id).with_for_update()
     )).scalars())
     posted, total = 0, ZERO

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from models.invoice import Invoice, InvoiceLine
 from models.recurring import Subscription
-from services.deferred_income import month_weights
+from services.deferred_income import month_weights, still_deferred
 from tests.conftest import TEST_ORG_ID
 from tests.test_finance_flow import BASE, TODAY, customer, draft, issue, key
 from tests.test_fixed_assets import _balance
@@ -58,10 +58,14 @@ async def test_the_value_waits_and_arrives_month_by_month(async_client, crm, db_
     await _quarterly_invoice(async_client, crm, db_session)
     assert await _balance(async_client, "2310") == -900 and await _balance(async_client, "4000") == 0
 
+    waiting = select(Invoice.id).where(Invoice.organization_id == TEST_ORG_ID, still_deferred())
+    assert len((await db_session.execute(waiting)).all()) == 1
     assert await _run(async_client) == {"month": LAST, "posted": 3, "total": "900.00"}
     assert (await _run(async_client))["posted"] == 0
 
     assert await _balance(async_client, "2310") == 0 and await _balance(async_client, "4000") == -900
+    # Fully released: the month-end run no longer reads it.
+    assert (await db_session.execute(waiting)).all() == []
 
 
 @pytest.mark.asyncio
@@ -74,6 +78,8 @@ async def test_a_credit_note_takes_from_what_is_still_deferred(async_client, crm
     assert note.status_code == 201, note.text
     assert await _balance(async_client, "2310") == 0 and await _balance(async_client, "4000") == 0
     assert (await _run(async_client))["posted"] == 0
+    # Taken back in full by the note: nothing left to release, so it is not read again.
+    assert (await db_session.execute(select(Invoice.id).where(Invoice.doc_type == "tax_invoice", still_deferred()))).all() == []
 
 
 @pytest.mark.asyncio
