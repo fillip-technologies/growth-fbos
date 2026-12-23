@@ -1,10 +1,11 @@
 """The books lock date (Money plan phase 8, step 8.1)."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 import permissions
 from services import webhook_worker
+from services.books_lock import india_today
 from exceptions import BooksLockedError
 from tests.conftest import BASE
 
@@ -82,7 +83,7 @@ async def test_moving_the_date_back_needs_a_reason_and_is_recorded(admin):
 
 
 async def test_the_lock_date_cannot_be_in_the_future(admin):
-    res = await admin.put(LOCK, json={"locked_through": (date.today() + timedelta(days=1)).isoformat()})
+    res = await admin.put(LOCK, json={"locked_through": (india_today() + timedelta(days=1)).isoformat()})
     assert res.status_code == 422, res.text
 
 
@@ -94,3 +95,8 @@ async def test_only_the_lock_permission_moves_the_date(client_as):
 
 async def test_a_payment_webhook_waits_while_the_books_are_locked():
     assert webhook_worker._is_retryable(BooksLockedError(date(2026, 6, 30)))
+
+
+async def test_today_is_indias_day():
+    just_after_midnight_in_india = datetime(2026, 6, 30, 19, 0, tzinfo=timezone.utc)
+    assert india_today(just_after_midnight_in_india) == date(2026, 7, 1)

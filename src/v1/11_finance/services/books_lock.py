@@ -2,7 +2,7 @@
 The books lock date (Money plan phase 8, P8-a), on top of closing months: nothing dated on or before
 it can post, change or reverse. `periods.open_period_on` enforces it; this module moves it.
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 import uuid
 
@@ -14,6 +14,13 @@ from models.finance import FinanceSettings
 from models.ledger import BooksLockChange
 from schemas.ledger import BooksLockChangeResponse, BooksLockResponse, BooksLockUpdate
 from services import periods, settings_service
+
+# The books are Indian (INR): "today" is India's day, which starts 5½ hours before the server's UTC one.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def india_today(now: Optional[datetime] = None) -> date:
+    return (now or datetime.now(timezone.utc)).astimezone(IST).date()
 
 
 async def read(session: AsyncSession, organization_id: uuid.UUID) -> BooksLockResponse:
@@ -36,7 +43,7 @@ async def update(
     session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: BooksLockUpdate
 ) -> BooksLockResponse:
     new = body.locked_through
-    if new is not None and new > date.today():
+    if new is not None and new > india_today():
         raise ValidationFailedError("locked_through", "the lock date cannot be in the future")
     row = await settings_service.load(session, organization_id)
     if row is None:
