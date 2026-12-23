@@ -11,9 +11,11 @@ from finance.reminders import dunning_level, stage_due
 from models.collection import CollectionCase, CollectionFollowup
 from models.document_email import DocumentEmail
 from models.invoice import Invoice
+from services import customer_emails
+from services.collection_service import CollectionService
 from services.razorpay_client import RazorpayClient
 from services.reminder_runner import send_due_reminders
-from tests.conftest import BASE, OTHER_ORG_ID, FakeCrm
+from tests.conftest import BASE, OTHER_ORG_ID, TEST_ORG_ID, FakeCrm
 from tests.test_customer_emails import FakeMail, _contacts, mail  # noqa: F401 (fixture)
 from tests.test_finance_flow import customer, draft, issue
 from tests.test_payment_links import _enable_rzp, enc_key, fake_rzp  # noqa: F401 (fixtures)
@@ -43,6 +45,22 @@ async def _issued(client, crm: FakeCrm, name: str = "Late Co") -> tuple[str, dic
     _contacts(crm, cust_id)
     invoice = await issue(client, await draft(client, cust_id))
     return cust_id, invoice, date.fromisoformat(invoice["due_date"])
+
+
+async def _open_cases(factory, today: date) -> None:
+    """What staff do with the collections refresh; the runner never opens cases."""
+    async with factory() as session:
+        await CollectionService.refresh(session, TEST_ORG_ID, today, uuid.uuid4())
+        await session.commit()
+
+
+async def _log_call(client, **body) -> None:
+    case = (await client.get(f"{BASE}/collection-cases")).json()["data"][0]
+    res = await client.post(
+        f"{BASE}/collection-cases/{case['id']}/follow-ups",
+        json={"channel": "call", "notes": "Spoke to them", **body},
+    )
+    assert res.status_code == 201, res.text
 
 
 async def _row(db_session, model, ident):
@@ -82,8 +100,7 @@ async def test_each_stage_goes_once_and_overdue_ones_are_logged_on_the_case(
     assert "in 3 days" in first["text"] and "Amount to pay: INR 1,180.00" in first["text"]
     assert "View your invoices and statement online:" in first["text"]
     assert first["attachments"][0]["mime_type"] == "application/pdf"
-    assert await _all(db_session, CollectionCase) == []  # nothing overdue yet
-
+    await _open_cases(factory, due + timedelta(days=1))
     assert (await send_due_reminders(factory, today=due + timedelta(days=3)))["sent"] == 1
     assert (await send_due_reminders(factory, today=due + timedelta(days=7)))["sent"] == 1
     assert "7 days overdue" in mail.sent[-1]["text"]
@@ -133,19 +150,67 @@ async def test_opted_out_customers_are_left_alone(async_client, factory, crm: Fa
     assert (await async_client.get(url)).json() == {"opted_out": True}
 
 
-@pytest.mark.parametrize("outcome", ["promised", "disputed"])
-async def test_promised_and_disputed_cases_are_not_chased(async_client, factory, crm: FakeCrm, enc_key, mail, outcome):
+async def test_an_overdue_customer_without_an_owner_is_reminded_and_gets_no_case(
+    async_client, db_session, factory, crm: FakeCrm, enc_key, mail
+):
     _, _, due = await _issued(async_client, crm)
     await _turn_on(async_client)
     assert (await send_due_reminders(factory, today=due + timedelta(days=3)))["sent"] == 1
-    case = (await async_client.get(f"{BASE}/collection-cases")).json()["data"][0]
-    logged = await async_client.post(
-        f"{BASE}/collection-cases/{case['id']}/follow-ups",
-        json={"channel": "call", "notes": "Spoke to them", "outcome": outcome},
-    )
-    assert logged.status_code == 201, logged.text
+    assert await _all(db_session, CollectionCase) == []
+    assert await _all(db_session, CollectionFollowup) == []
+
+
+@pytest.mark.parametrize("body", [{"outcome": "promised"}, {"outcome": "disputed"}])
+async def test_promised_and_disputed_cases_are_not_chased(async_client, factory, crm: FakeCrm, enc_key, mail, body):
+    _, _, due = await _issued(async_client, crm)
+    await _turn_on(async_client)
+    await _open_cases(factory, due + timedelta(days=1))
+    await _log_call(async_client, **body)
     counts = await send_due_reminders(factory, today=due + timedelta(days=7))
     assert counts["sent"] == 0 and counts["held"] == 1
+
+
+@pytest.mark.parametrize("promised_after", [5, 30])  # inside the schedule, and well past its last stage
+async def test_reminders_start_again_the_day_after_a_broken_promise(
+    async_client, factory, crm: FakeCrm, enc_key, mail, promised_after
+):
+    _, _, due = await _issued(async_client, crm)
+    await _turn_on(async_client)
+    await _open_cases(factory, due + timedelta(days=1))
+    promised = due + timedelta(days=promised_after)
+    await _log_call(async_client, outcome="promised", promised_date=promised.isoformat())
+
+    assert (await send_due_reminders(factory, today=promised))["sent"] == 0
+    assert (await send_due_reminders(factory, today=promised + timedelta(days=1)))["sent"] == 1
+    assert (await send_due_reminders(factory, today=promised + timedelta(days=1)))["sent"] == 0
+
+
+async def test_a_new_promise_without_a_date_holds_again(async_client, factory, crm: FakeCrm, enc_key, mail):
+    _, _, due = await _issued(async_client, crm)
+    await _turn_on(async_client)
+    await _open_cases(factory, due + timedelta(days=1))
+    await _log_call(async_client, outcome="promised", promised_date=(due + timedelta(days=2)).isoformat())
+    await _log_call(async_client, outcome="promised")
+    assert (await send_due_reminders(factory, today=due + timedelta(days=7)))["held"] == 1
+
+
+async def test_one_invoice_that_breaks_does_not_stop_the_others(
+    async_client, factory, crm: FakeCrm, enc_key, mail, monkeypatch
+):
+    _, broken, due = await _issued(async_client, crm, name="Broken Co")
+    _, fine, _ = await _issued(async_client, crm, name="Fine Co")
+    await _turn_on(async_client)
+    real = customer_emails.InvoiceService.get_invoice_pdf
+
+    async def render(session, invoice_id, org_id):
+        if str(invoice_id) == broken["id"]:
+            raise RuntimeError("the PDF would not render")
+        return await real(session, invoice_id, org_id)
+
+    monkeypatch.setattr(customer_emails.InvoiceService, "get_invoice_pdf", render)
+    counts = await send_due_reminders(factory, today=due)
+    assert counts["sent"] == 1 and counts["failed"] == 1
+    assert fine["invoice_no"] in mail.sent[0]["subject"]
 
 
 async def test_paid_invoices_and_customers_without_an_email_get_nothing(

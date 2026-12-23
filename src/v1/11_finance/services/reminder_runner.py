@@ -8,8 +8,10 @@ until it switches `invoice_reminders_enabled` on.
   runners never send it twice and an earlier stage is never sent after a later one.
 - The claim is given back only when the email certainly did not leave; when that is unknown the
   stage counts as sent, because a missed reminder is better than the same one over and over.
-- Not reminded: customers who opted out, and customers whose live collection case is `promised` or
-  whose last follow-up by a person on it says `disputed`.
+- Not reminded: customers who opted out, customers whose live collection case is `promised` and the
+  promised date (if any) has not passed, and those whose last follow-up by a person on it says
+  `disputed`.
+- The runner never opens or resolves collection cases; it only logs on a case staff already opened.
 """
 import asyncio
 from datetime import date, timedelta
@@ -32,7 +34,7 @@ from models.document_email import DocumentEmail
 from models.finance import FinanceSettings
 from models.invoice import Invoice
 from services import customer_emails, mail_client, payment_links
-from services.collection_service import LIVE_CASE_STATUSES, CollectionService
+from services.collection_service import LIVE_CASE_STATUSES
 from services.razorpay_client import RazorpayClient
 
 logger = logging.getLogger("finance.reminder_runner")
@@ -49,27 +51,47 @@ async def _enabled_schedules(session: AsyncSession) -> list[tuple[uuid.UUID, lis
     return [(org_id, days or list(reminders.DEFAULT_REMINDER_DAYS)) for org_id, days in rows.all()]
 
 
+async def _resumed_after_promise(session: AsyncSession, org_id: uuid.UUID, today: date) -> dict[uuid.UUID, date]:
+    """Customers whose promised date passed recently: the day their reminders started again."""
+    rows = await session.execute(
+        select(CollectionCase.client_id, CollectionCase.promised_date).where(
+            CollectionCase.organization_id == org_id,
+            CollectionCase.status == "promised",
+            CollectionCase.promised_date < today,
+            CollectionCase.promised_date >= today - timedelta(days=reminders.CATCH_UP_DAYS + 1),
+        )
+    )
+    return {customer_id: promised + timedelta(days=1) for customer_id, promised in rows.all()}
+
+
 async def _due_invoices(
     session: AsyncSession, org_id: uuid.UUID, schedule: list[int], today: date
 ) -> list[tuple[uuid.UUID, int]]:
     """(invoice, stage) for every open invoice with a reminder stage due and not yet claimed."""
+    resumed = await _resumed_after_promise(session, org_id, today)
     rows = await session.execute(
-        select(Invoice.id, Invoice.due_date, Invoice.reminder_offset)
+        select(Invoice.id, Invoice.client_id, Invoice.due_date, Invoice.reminder_offset)
         .join(Customer, Customer.id == Invoice.client_id)
         .where(
             Invoice.organization_id == org_id,
             Invoice.doc_type.in_(payment_links.PAYABLE_DOC_TYPES),
             Invoice.status.in_(settlement.OPEN_STATUSES),
             Invoice.balance_due > 0,
-            Invoice.due_date >= today - timedelta(days=max(schedule) + reminders.CATCH_UP_DAYS),
+            or_(
+                Invoice.due_date >= today - timedelta(days=max(schedule) + reminders.CATCH_UP_DAYS),
+                Invoice.client_id.in_(resumed),
+            ),
             Invoice.due_date <= today - timedelta(days=min(schedule)),
             Customer.reminders_opted_out.is_(False),
         )
         .order_by(Invoice.due_date, Invoice.id)
     )
     due = []
-    for invoice_id, due_date, claimed in rows.all():
-        stage = reminders.stage_due((today - due_date).days, schedule)
+    for invoice_id, customer_id, due_date, claimed in rows.all():
+        resumed_on = resumed.get(customer_id)
+        stage = reminders.stage_due(
+            (today - due_date).days, schedule, None if resumed_on is None else (resumed_on - due_date).days
+        )
         if stage is not None and (claimed is None or claimed < stage):
             due.append((invoice_id, stage))
     return due
@@ -87,11 +109,11 @@ async def _live_case(session: AsyncSession, org_id: uuid.UUID, customer_id: uuid
     ).scalars().first()
 
 
-async def _held(session: AsyncSession, case: Optional[CollectionCase]) -> bool:
+async def _held(session: AsyncSession, case: Optional[CollectionCase], today: date) -> bool:
     """Promised to pay, or disputing: a person is dealing with it."""
     if case is None:
         return False
-    if case.status == "promised":
+    if case.status == "promised" and (case.promised_date is None or today <= case.promised_date):
         return True
     last_outcome = await session.scalar(
         select(CollectionFollowup.outcome)
@@ -118,7 +140,7 @@ async def remind_one(
             return "skipped"
         customer_id, previous_stage = invoice.client_id, invoice.reminder_offset
         case = await _live_case(session, org_id, customer_id)
-        if await _held(session, case):
+        if await _held(session, case, today):
             return "held"
         try:
             email = await customer_emails.reminder_email(session, invoice, today)
@@ -148,7 +170,7 @@ async def remind_one(
                 by_user_id=SYSTEM_USER_ID,
                 notes=f"Payment reminder for invoice {invoice.invoice_no} emailed to {', '.join(email.to)}.",
             )
-        key = f"reminder:{invoice_id}:{stage}"
+        key = f"{customer_emails.REMINDER_KEY_PREFIX}{invoice_id}:{stage}"
         try:
             await customer_emails.send_reminder(
                 session, org_id, invoice_id, email, key, rzp_client,
@@ -197,20 +219,17 @@ async def send_due_reminders(
     for org_id, schedule in schedules:
         try:
             async with session_factory() as session:
-                # Overdue invoices get their collection case first, so the reminder is logged on it.
-                await CollectionService.refresh(session, org_id, run_date, SYSTEM_USER_ID)
-                await session.commit()
                 due = await _due_invoices(session, org_id, schedule, run_date)
-        except (FinanceServiceError, SQLAlchemyError) as error:
-            logger.warning("Reminders for organization %s skipped: %s", org_id, error)
+        except Exception:  # one company's bad data must not stop the others
+            logger.exception("Reminders for organization %s skipped", org_id)
             continue
         for invoice_id, stage in due:
             try:
                 outcome = await remind_one(
                     session_factory, org_id, invoice_id, stage, schedule, run_date, rzp_client
                 )
-            except (FinanceServiceError, SQLAlchemyError, ValueError) as error:
-                logger.warning("Reminder for invoice %s failed: %s", invoice_id, error)
+            except Exception:  # a PDF that won't render, odd contact data: skip this invoice only
+                logger.exception("Reminder for invoice %s failed", invoice_id)
                 outcome = "failed"
             counts[outcome] += 1
     if counts["sent"] or counts["failed"]:
@@ -222,8 +241,8 @@ async def run_forever(interval_seconds: int, rzp_client: Optional[RazorpayClient
     while True:
         try:
             await send_due_reminders(AsyncSessionLocal, rzp_client=rzp_client)
-        except (FinanceServiceError, SQLAlchemyError, ValueError) as error:
-            logger.warning("Payment reminder sweep failed: %s", error)
+        except Exception:  # the loop must survive to the next sweep
+            logger.exception("Payment reminder sweep failed")
         await asyncio.sleep(max(60, interval_seconds))
 
 

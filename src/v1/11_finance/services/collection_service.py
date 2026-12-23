@@ -264,7 +264,8 @@ class CollectionService:
         elif payload.outcome == "escalate":
             case.status = "escalated"
             case.dunning_level += 1
-        if payload.promised_date:
+        # A new promise replaces the old date, even with none: a passed date must not cancel it.
+        if payload.outcome == "promised" or payload.promised_date:
             case.promised_date = payload.promised_date
         if payload.promised_amount:
             case.promised_amount = payload.promised_amount.amount

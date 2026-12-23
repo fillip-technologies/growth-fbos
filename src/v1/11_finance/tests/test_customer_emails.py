@@ -302,3 +302,28 @@ async def test_second_click_losing_the_insert_race_sends_nothing(async_client, c
     lost = await async_client.post(url, json=_body(), headers=key)
     assert lost.status_code == 409 and lost.json()["detail"]["code"] == "EMAIL_ALREADY_SENDING"
     assert len(mail.sent) == 1
+
+
+@pytest.mark.parametrize("key", ["reminder:abc:3", "Reminder:abc:3"])
+async def test_staff_cannot_take_a_reminders_key(async_client, db_session, crm: FakeCrm, enc_key, mail, key):
+    cust_id = customer(crm, name="Reserved Co")
+    invoice = await issue(async_client, await draft(async_client, cust_id))
+    for path in (f"/invoices/{invoice['id']}/emails", f"/customers/{cust_id}/statement/emails"):
+        res = await async_client.post(f"{BASE}{path}", json=_body(), headers=_key(key))
+        assert res.status_code == 422, res.text
+    assert mail.sent == [] and (await db_session.execute(select(DocumentEmail))).scalars().all() == []
+
+
+@pytest.mark.parametrize("changed", [
+    {"period_from": "2026-01-01"}, {"period_to": "2026-02-27"}, {"currency": "USD"},
+])
+async def test_a_statement_key_is_tied_to_its_period(async_client, crm: FakeCrm, enc_key, mail, changed):
+    cust_id = customer(crm, name="Period Co")
+    url = f"{BASE}/customers/{cust_id}/statement/emails"
+    body = {"period_from": "2026-02-01", "period_to": "2026-02-28", "currency": "INR"}
+    headers = _key()
+    assert (await async_client.post(url, json=_body(**body), headers=headers)).status_code == 201
+    assert (await async_client.post(url, json=_body(**body), headers=headers)).status_code == 200
+    other = await async_client.post(url, json=_body(**(body | changed)), headers=headers)
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert len(mail.sent) == 1

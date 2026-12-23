@@ -31,6 +31,7 @@ from exceptions import (
     InvoiceNotFoundError,
     MailUnavailableError,
     NotEmailableError,
+    ValidationFailedError,
 )
 from finance import policies
 from finance.money import ZERO, round_money, to_decimal
@@ -71,6 +72,8 @@ NOT_EMAILABLE_STATUSES = ("draft", "pending_approval", "cancelled")
 DOC_LABELS = {"tax_invoice": "Invoice", "debit_note": "Debit note", "credit_note": "Credit note"}
 PORTAL_LINE = "View your invoices and statement online:"
 PAY_LINE = "Pay this invoice online:"
+# Keys starting like this are the reminder runner's own.
+REMINDER_KEY_PREFIX = "reminder:"
 
 
 def _money(amount: Decimal, currency: str) -> str:
@@ -258,9 +261,15 @@ def _to_response(row: DocumentEmail) -> DocumentEmailResponse:
     )
 
 
+def _refuse_reserved_key(key: str) -> None:
+    """A staff send must never take a reminder's key. Case-blind, as the database's unique key may be."""
+    if key.lower().startswith(REMINDER_KEY_PREFIX):
+        raise ValidationFailedError("Idempotency-Key", f"must not start with '{REMINDER_KEY_PREFIX}'")
+
+
 async def _previous(
     session: AsyncSession, org_id: uuid.UUID, key: str, *, kind: str, customer_id: uuid.UUID,
-    invoice_id: Optional[uuid.UUID] = None,
+    invoice_id: Optional[uuid.UUID] = None, period: Optional[tuple[date, date, str]] = None,
 ) -> Optional[DocumentEmail]:
     """The email already recorded under this key, which must be about the same document."""
     row = (
@@ -270,7 +279,10 @@ async def _previous(
             )
         )
     ).scalar_one_or_none()
-    if row is not None and (row.kind, row.customer_id, row.invoice_id) != (kind, customer_id, invoice_id):
+    if row is not None and (
+        (row.kind, row.customer_id, row.invoice_id) != (kind, customer_id, invoice_id)
+        or (row.period_from, row.period_to, row.currency) != (period or (None, None, None))
+    ):
         raise IdempotencyKeyReusedError()
     return row
 
@@ -387,6 +399,7 @@ async def send_invoice(
     rzp_client: Optional[RazorpayClient],
 ) -> tuple[DocumentEmailResponse, bool]:
     """The email's record, and whether it is an earlier send being repeated (nothing sent now)."""
+    _refuse_reserved_key(key)
     org_id = actor.organization_id
     invoice = await _invoice(session, org_id, invoice_id)
     customer_id = invoice.client_id
@@ -582,19 +595,20 @@ async def statement_draft(
 async def send_statement(
     session: AsyncSession, actor: Actor, customer_id: uuid.UUID, data: StatementEmailCreate, key: str
 ) -> tuple[DocumentEmailResponse, bool]:
+    _refuse_reserved_key(key)
     org_id = actor.organization_id
-    await customers.get(session, org_id, customer_id)
-    previous = await _previous(session, org_id, key, kind="statement", customer_id=customer_id)
+    statement = await customer_statements.build_statement(
+        session, org_id, customer_id, data.period_from, data.period_to, data.currency
+    )
+    period = (statement.from_date, statement.to_date, statement.currency)
+    previous = await _previous(session, org_id, key, kind="statement", customer_id=customer_id, period=period)
     if previous is not None and previous.status == "sent":
         return _to_response(previous), True
     if mail_client.current() is None:
         raise MailUnavailableError()
-    statement = await customer_statements.build_statement(
-        session, org_id, customer_id, data.period_from, data.period_to, data.currency
-    )
     email_id = await _claim(
         session, org_id, actor.user_id, data, key, previous, kind="statement", customer_id=customer_id,
-        period=(statement.from_date, statement.to_date, statement.currency),
+        period=period,
     )
 
     async with _failed_unless_sent(session, email_id):

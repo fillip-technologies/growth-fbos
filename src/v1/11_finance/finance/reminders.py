@@ -10,12 +10,17 @@ DEFAULT_REMINDER_DAYS = (-3, 0, 3, 7, 14)
 CATCH_UP_DAYS = 7
 
 
-def stage_due(days_from_due: int, schedule: Sequence[int]) -> Optional[int]:
-    """The latest stage reached, if it was reached recently enough; earlier ones are never sent late."""
+def stage_due(days_from_due: int, schedule: Sequence[int], resumed_at: Optional[int] = None) -> Optional[int]:
+    """
+    The latest stage reached, if it was reached recently enough; earlier ones are never sent late.
+    `resumed_at` is the day reminders started again after a broken promise to pay: a stage held back
+    until then counts as reached on that day.
+    """
     stage = max((day for day in schedule if day <= days_from_due), default=None)
-    if stage is None or days_from_due - stage > CATCH_UP_DAYS:
+    if stage is None:
         return None
-    return stage
+    reached = stage if resumed_at is None else max(stage, resumed_at)
+    return None if days_from_due - reached > CATCH_UP_DAYS else stage
 
 
 def dunning_level(stage: int, schedule: Sequence[int]) -> int:
