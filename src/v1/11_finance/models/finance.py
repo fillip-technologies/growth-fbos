@@ -45,6 +45,8 @@ class FinanceSettings(Base):
     books_locked_through: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     # A manual journal by someone without `finance.journal.approve` waits for approval (P8-b).
     journal_approval_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # The background runner posts last month's depreciation by itself.
+    auto_depreciation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     # The bank or cash ledger account money is paid from / received into unless a record names one.
     default_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # Dedicated bank account for payroll disbursements; falls back to default_money_account_id (step 4.11).

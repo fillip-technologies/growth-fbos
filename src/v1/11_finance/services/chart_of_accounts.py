@@ -125,6 +125,8 @@ TEMPLATE: tuple[TemplateAccount, ...] = (
     TemplateAccount("gst_rcm_payable_igst", "2106", "GST payable on reverse charge: IGST", "liability", "tax"),
     TemplateAccount("gst_payable", "2108", "GST payable", "liability", "tax",
                     description="GST due in cash after a month's input tax credit is set off"),
+    TemplateAccount("gain_on_disposal", "4140", "Gain on sale of fixed assets", "income", "income"),
+    TemplateAccount("loss_on_disposal", "5310", "Loss on sale of fixed assets", "expense", "expense"),
 )
 
 # Short section code (<=10 chars for ledger_accounts.tds_section) and display label for TDS sub-accounts (P4-d).

@@ -192,6 +192,7 @@ class SettingsResponse(BaseModel):
     default_money_account_id: Optional[uuid.UUID] = None
     payroll_money_account_id: Optional[uuid.UUID] = None
     journal_approval_required: bool = False
+    auto_depreciation: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -203,6 +204,7 @@ class SettingsUpdate(BaseModel):
     journal_approval_required: Optional[bool] = Field(
         None, description="Manual journals by someone who cannot approve them wait for approval"
     )
+    auto_depreciation: Optional[bool] = Field(None, description="Post last month's depreciation automatically")
     default_money_account_id: Optional[uuid.UUID] = Field(
         None, description="Bank or cash account money is paid from and received into unless a record names one; null for 'Bank accounts'"
     )

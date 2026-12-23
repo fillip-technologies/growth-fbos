@@ -329,6 +329,7 @@ async def run_once(today: Optional[date] = None) -> dict[str, int]:
 async def run_forever(
     interval_seconds: int,
 ) -> None:
+    from services.depreciation_runner import run_depreciation
     from services.recurring_bills import run_recurring_bills
     from services.subscription_reminders import remind_due_subscriptions
 
@@ -338,6 +339,10 @@ async def run_forever(
             await run_recurring_bills(AsyncSessionLocal, date.today())
         except SQLAlchemyError as exc:
             logger.warning("Recurring bills sweep failed: %s", exc)
+        try:
+            await run_depreciation(AsyncSessionLocal)
+        except SQLAlchemyError as exc:
+            logger.warning("Depreciation sweep failed: %s", exc)
         try:
             await remind_due_subscriptions(
                 AsyncSessionLocal

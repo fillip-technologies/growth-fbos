@@ -1,5 +1,6 @@
 from database.base import Base
 from models.accounting import AccountingExport
+from models.fixed_asset import DepreciationRun, FixedAsset
 from models.bill import (
     Bill,
     BillCounter,
@@ -55,6 +56,8 @@ from models.webhook import WebhookInbox
 
 __all__ = [
     "AccountingExport",
+    "DepreciationRun",
+    "FixedAsset",
     "AccountingPeriod",
     "BankImport",
     "BankImportRow",
