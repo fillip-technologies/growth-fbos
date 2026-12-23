@@ -102,6 +102,12 @@ async def test_a_bill_line_becomes_an_asset_once(async_client):
     assert bill.status_code == 201, bill.text
     body = {"bill_line_id": bill.json()["lines"][0]["id"], "name": "Server", "method": "slm", "life_months": 36}
 
+    paid = await async_client.post(f"{BASE}/vendor-payments", json={
+        "vendor_id": vendor.json()["id"], "amount": "100", "payment_date": START.isoformat(), "mode": "bank_transfer",
+        "allocations": [{"bill_id": bill.json()["id"], "amount": "100"}],
+    }, headers={"Idempotency-Key": "asset-part-paid"})
+    assert paid.status_code == 201, paid.text  # a part-paid bill is still in the books
+
     made = await async_client.post(f"{BASE}/fixed-assets/from-bill-line", json=body)
 
     assert made.status_code == 201, made.text
@@ -129,3 +135,20 @@ async def test_actuals_by_project_read_the_books(async_client):
     assert res.status_code == 200, res.text
     [row] = res.json()["data"]
     assert (row["account_code"], row["month"], row["amount"]) == ("5160", START.strftime("%Y-%m"), "100.00")
+
+
+async def test_the_bill_is_held_until_the_asset_is_removed(async_client):
+    vendor = await async_client.post(f"{BASE}/vendors", json={"name": "Dealer"})
+    accounts = (await async_client.get(f"{BASE}/ledger-accounts")).json()["data"]
+    supplies = next(a["id"] for a in accounts if a["code"] == "5160")
+    bill = (await async_client.post(f"{BASE}/bills", json={
+        "vendor_id": vendor.json()["id"], "bill_number": "D-1", "bill_date": START.isoformat(),
+        "lines": [{"description": "Desk", "quantity": 1, "unit_price": "500", "ledger_account_id": supplies}],
+    })).json()
+    asset = (await async_client.post(f"{BASE}/fixed-assets/from-bill-line", json={
+        "bill_line_id": bill["lines"][0]["id"], "name": "Desk", "method": "slm", "life_months": 60,
+    })).json()
+
+    assert (await async_client.post(f"{BASE}/bills/{bill['id']}/void", json={})).status_code == 409
+    assert (await async_client.delete(f"{BASE}/fixed-assets/{asset['id']}")).status_code == 204
+    assert await _balance(async_client, "5160") == 500 and await _balance(async_client, "1500") == 0

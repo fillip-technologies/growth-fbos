@@ -39,6 +39,7 @@ from finance.tax.registrations import jurisdiction_from_registration
 from finance.tax.result import TaxLine
 from finance.tax.store import load_snapshot
 from models.bill import Bill, BillCounter, BillLine
+from models.fixed_asset import FixedAsset
 from models.document_tax import DocumentTaxLine
 from models.finance import ExpenseCategory, FinanceSettings
 from models.ledger import LedgerAccount
@@ -887,6 +888,15 @@ async def _sync_posting(session: AsyncSession, bill: Bill, *, created_by=None) -
     await payables_postings.sync_bill(session, bill, created_by=created_by)
 
 
+async def _refuse_if_capitalised(session: AsyncSession, bill: Bill) -> None:
+    """The asset register moved a line's cost, so the bill can't change under it."""
+    held = await session.scalar(
+        select(FixedAsset.name).join(BillLine, BillLine.id == FixedAsset.bill_line_id).where(BillLine.bill_id == bill.id)
+    )
+    if held is not None:
+        raise BillStateError(f"'{held}' from this bill is in the fixed-asset register. Remove or dispose of it first")
+
+
 async def update_bill(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -908,6 +918,7 @@ async def update_bill(
         await _check_vendor_invoice_unique(session, org_id, vendor.id, changes["vendor_invoice_no"], exclude_bill_id=bill.id)
 
     if payload.lines is not None:
+        await _refuse_if_capitalised(session, bill)
         await _check_line_refs(session, org_id, payload.lines)
         line_inputs = payload.lines
     else:
@@ -1020,6 +1031,7 @@ async def void_bill(
         return await get_bill(session, org_id, bill.id)
     if Decimal(bill.paid_amount or 0) > ZERO or Decimal(bill.credit_applied or 0) > ZERO:
         raise BillHasAllocationsError()
+    await _refuse_if_capitalised(session, bill)
     if bill.status == "open":
         await periods.open_period_on(session, org_id, bill.bill_date)
     await _withdraw_bill_request(approvals, bill, reason or "The bill was voided")

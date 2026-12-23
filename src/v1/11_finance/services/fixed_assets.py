@@ -23,6 +23,7 @@ from models.fixed_asset import DepreciationRun, FixedAsset
 from models.ledger import LedgerAccount
 from services import chart_of_accounts, periods
 from services.books_lock import india_today
+from services.payables_postings import POSTABLE_BILL_STATUSES
 from services.posting import BOOKS_CURRENCY, LineSpec, Source, post_entry
 
 SOURCE = "depreciation"
@@ -117,24 +118,14 @@ async def cost_from_bill(session: AsyncSession, org_id: uuid.UUID, bill_line_id:
     if row is None:
         raise ValidationFailedError("bill_line_id", "no such bill line")
     line, bill = row
-    if bill.status not in ("open", "partly_paid", "paid"):
+    if bill.status not in POSTABLE_BILL_STATUSES:
         raise ValidationFailedError("bill_line_id", "the bill is not in the books")
     if await session.scalar(select(FixedAsset.id).where(FixedAsset.bill_line_id == line.id)):
         raise FinanceConflictError("BILL_LINE_ALREADY_AN_ASSET", "This bill line is already in the asset register.")
-    value = to_decimal(line.quantity) * to_decimal(line.unit_price) - to_decimal(line.discount_amount)
+    value = to_decimal(line.taxable_amount)  # what the bill's own entry booked for the line
     if not line.itc_claimable:
-        value += await _line_tax(session, bill.id, line.line_no)
+        value += to_decimal(line.cgst_amount) + to_decimal(line.sgst_amount) + to_decimal(line.igst_amount)
     return line, bill, round_money(value, BOOKS_CURRENCY)
-
-
-async def _line_tax(session: AsyncSession, bill_id: uuid.UUID, line_no: int) -> Decimal:
-    from models.document_tax import DocumentTaxLine
-
-    total = await session.scalar(select(func.sum(DocumentTaxLine.tax_amount)).where(
-        DocumentTaxLine.document_type == "bill", DocumentTaxLine.document_id == bill_id,
-        DocumentTaxLine.line_no == line_no, DocumentTaxLine.behaviour.in_(("added", "included")),
-    ))
-    return to_decimal(total or 0)
 
 
 async def move_to_asset_account(

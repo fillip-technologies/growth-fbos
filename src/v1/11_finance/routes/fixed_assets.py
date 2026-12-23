@@ -16,6 +16,7 @@ from schemas.fixed_assets import (
 )
 from services import fixed_assets
 from services.pagination import paginate
+from services.posting import Source, sync_source
 
 router = APIRouter(prefix="/fixed-assets", tags=["fixed assets"])
 
@@ -121,10 +122,12 @@ async def update_asset(fixed_asset_id: uuid.UUID, body: FixedAssetUpdate, sessio
                summary="Remove an asset added by mistake, before anything was posted for it")
 async def delete_asset(fixed_asset_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> Response:
     asset = await fixed_assets.get(session, org_id, fixed_asset_id, lock=True)
-    if asset.status != "in_use" or asset.bill_line_id or await fixed_assets.charged(session, [asset.id]):
+    if asset.status != "in_use" or await fixed_assets.charged(session, [asset.id]):
         raise FinanceConflictError(
             "ASSET_IN_BOOKS", "This asset has entries in the books, so dispose of it instead of deleting it.",
         )
+    # One made from a bill line: its cost goes back to where the bill had booked it.
+    await sync_source(session, Source(org_id, "finance", "fixed_asset", asset.id), {})
     await session.delete(asset)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
