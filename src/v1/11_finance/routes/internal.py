@@ -10,7 +10,9 @@ from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedErro
 import permissions
 from schemas.finance import LedgerEntryRef, ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
-from services import bill_service, expense_service, investment_service, ledger_service, payroll_postings, subject_cleanup
+from services import (
+    bill_service, expense_service, investment_service, ledger_actuals, ledger_service, payroll_postings, subject_cleanup,
+)
 from services.delivery_client import DeliveryClient
 from services.invoice_service import InvoiceService
 from services.identity_client import IdentityClient
@@ -237,3 +239,22 @@ async def get_asset_bills(
         }
         for r in rows
     ]
+
+
+@router.get(
+    "/ledger-actuals",
+    summary="Income and expense by project and unit, per account and month (internal, P8-g)",
+)
+async def get_ledger_actuals(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    from_date: date = Query(..., alias="from"),
+    to_date: date = Query(..., alias="to"),
+    account_type: Optional[Literal["income", "expense"]] = Query(None),
+    work_unit_id: Optional[uuid.UUID] = Query(None),
+    org_unit_id: Optional[uuid.UUID] = Query(None),
+) -> dict[str, list[dict]]:
+    return {"data": await ledger_actuals.actuals(
+        session, organization_id, from_date, to_date,
+        account_type=account_type, work_unit_id=work_unit_id, org_unit_id=org_unit_id,
+    )}

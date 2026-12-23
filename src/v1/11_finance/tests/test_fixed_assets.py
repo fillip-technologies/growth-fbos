@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from services.fixed_assets import next_month
+from tests.conftest import TEST_ORG_ID
 from tests.test_finance_flow import BASE, TODAY
 
 pytestmark = pytest.mark.asyncio
@@ -107,3 +108,24 @@ async def test_a_bill_line_becomes_an_asset_once(async_client):
     assert made.json()["cost"] == "900.00"
     assert await _balance(async_client, "1500") == 900 and await _balance(async_client, "5160") == 0
     assert (await async_client.post(f"{BASE}/fixed-assets/from-bill-line", json=body)).status_code == 409
+
+
+async def test_actuals_by_project_read_the_books(async_client):
+    vendor = await async_client.post(f"{BASE}/vendors", json={"name": "Printer"})
+    accounts = (await async_client.get(f"{BASE}/ledger-accounts")).json()["data"]
+    supplies = next(a["id"] for a in accounts if a["code"] == "5160")
+    project = "0191f3a2-0000-7000-8000-000000000001"
+    bill = await async_client.post(f"{BASE}/bills", json={
+        "vendor_id": vendor.json()["id"], "bill_number": "P-1", "bill_date": START.isoformat(),
+        "lines": [{"description": "Flyers", "quantity": 2, "unit_price": "50", "ledger_account_id": supplies,
+                   "work_unit_id": project}],
+    })
+    assert bill.status_code == 201, bill.text
+
+    res = await async_client.get(f"{BASE}/internal/ledger-actuals", params={
+        "organization_id": str(TEST_ORG_ID), "from": START.isoformat(), "to": TODAY.isoformat(), "work_unit_id": project,
+    })
+
+    assert res.status_code == 200, res.text
+    [row] = res.json()["data"]
+    assert (row["account_code"], row["month"], row["amount"]) == ("5160", START.strftime("%Y-%m"), "100.00")

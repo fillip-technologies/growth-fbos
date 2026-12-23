@@ -95,6 +95,7 @@ async def _invoice_lines(
             **party,
             **({"offering_id": line.offering_id} if line.offering_id else {}),
             **({"subscription_id": line.subscription_id} if line.subscription_id else {}),
+            **({"work_unit_id": invoice.work_unit_id} if invoice.work_unit_id else {}),
         }
         later = ZERO
         if to_defer > ZERO and taxable > ZERO and (line.id in advance or invoice.doc_type == "credit_note"):

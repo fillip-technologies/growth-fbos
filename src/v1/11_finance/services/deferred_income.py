@@ -116,7 +116,7 @@ async def _release(session: AsyncSession, invoice: Invoice, month: str, amount: 
         share = left if index == len(held) - 1 else round_money(amount * to_decimal(line.credit) / total, BOOKS_CURRENCY)
         left -= share
         dimensions = {
-            name: getattr(line, name) for name in ("party_type", "party_id", "offering_id", "subscription_id")
+            name: getattr(line, name) for name in ("party_type", "party_id", "offering_id", "subscription_id", "work_unit_id")
             if getattr(line, name) is not None
         }
         lines.append(LineSpec(line.account_id, debit=share, memo=memo, dimensions=dimensions))

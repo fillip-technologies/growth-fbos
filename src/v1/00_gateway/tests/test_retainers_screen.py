@@ -46,8 +46,8 @@ DELIVERY = SourceResult("ok", [  # type: ignore[arg-type]
      "period": None},
 ])
 COSTS = {
-    "cost_entries": SourceResult("ok", {"data": [{"work_unit_id": PROJECT, "amount": 10000, "currency": "INR"}]}),
     "expenses": SourceResult("ok", {"data": [
+        {"work_unit_id": PROJECT, "amount": "10000.00", "currency": "INR"},
         {"work_unit_id": PROJECT, "amount": "2000.00", "currency": "INR"},
         {"work_unit_id": None, "amount": "999.00", "currency": "INR"},  # not a project's
     ]}),
@@ -94,10 +94,8 @@ class Downstream:
             return httpx.Response(200, json=RETAINERS)
         if path.endswith("/work-units/months"):
             return httpx.Response(200, json=DELIVERY.data)
-        if path.endswith("/internal/cost-entries"):
-            return httpx.Response(200, json=COSTS["cost_entries"].data)
-        if path.endswith("/finance/v1/expenses"):
-            return httpx.Response(200, json={**COSTS["expenses"].data, "page": {"has_more": False}})
+        if path.endswith("/finance/v1/internal/ledger-actuals"):
+            return httpx.Response(200, json=COSTS["expenses"].data)
         if path.endswith("/campaigns/monthly-spend"):
             return httpx.Response(200, json=COSTS["ad_spend"].data)
         return httpx.Response(503)
@@ -125,7 +123,7 @@ async def get(path: str) -> httpx.Response:
 
 @pytest.mark.asyncio
 async def test_the_screen(downstream):
-    fake = downstream(codes=(permissions.RETAINERS_READ, permissions.PROJECT_PROFIT_READ))
+    fake = downstream(codes=(permissions.RETAINERS_READ, permissions.PROJECT_PROFIT_READ, permissions.FINANCE_EXPENSE_READ))
     res = await get("/screens/retainers?month=2027-01")
     assert res.status_code == 200, res.json()
     assert res.json()["rows"][0]["profit"] == 28000
@@ -136,7 +134,7 @@ async def test_the_screen(downstream):
     fake = downstream(codes=(permissions.RETAINERS_READ,))
     res = await get("/screens/retainers?month=2027-01")
     assert res.json()["sources"]["profit"] == "no_access" and res.json()["rows"][0]["profit"] is None
-    assert not fake.asked("/internal/cost-entries")  # costs aren't read without the permission
+    assert not fake.asked("/internal/ledger-actuals")  # costs aren't read without the permission
 
 
 @pytest.mark.asyncio
