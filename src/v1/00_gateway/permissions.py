@@ -14,3 +14,6 @@ FINANCE_EXPENSE_READ = "finance.expense.read"
 PROJECT_PROFIT_READ = "insight.project_profit.read"
 # The Retainers screen (B6): every ongoing contract's fee, MRR and how it moved, billing and delivery.
 RETAINERS_READ = "insight.retainers.read"
+# A project's team cost person by person (project money view, data import plan D). Without it only the team total
+# and the number of people are shown. People's code, as Identity's catalog names it.
+PEOPLE_COMPENSATION_READ = "people.compensation.read"

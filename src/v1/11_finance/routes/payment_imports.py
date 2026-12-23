@@ -1,0 +1,107 @@
+"""Payment file import: check a file of payments from an earlier system row by row, then bring them in together."""
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, Query, status
+
+from dependencies import CurrentActor, DatabaseSession, get_delivery_client, require_permission
+import permissions
+from schemas.payment_import import (
+    PaymentImportCheckResponse,
+    PaymentImportCreate,
+    PaymentImportFormat,
+    PaymentImportResponse,
+    PaymentImportRowsBatch,
+    PaymentImportRowsPage,
+    PaymentImportRun,
+)
+from services import payment_import
+from services.delivery_client import DeliveryClient
+
+router = APIRouter(
+    prefix="/payment-imports",
+    tags=["payments"],
+    dependencies=[Depends(require_permission(permissions.PAYMENT_IMPORT))],
+)
+
+
+def _started_by_name(actor: CurrentActor, started_by: uuid.UUID) -> Optional[str]:
+    return actor.name if started_by == actor.user_id else None
+
+
+@router.get("/format", response_model=PaymentImportFormat)
+async def get_payment_import_format(session: DatabaseSession, actor: CurrentActor) -> PaymentImportFormat:
+    return await payment_import.format_for(session, actor.organization_id)
+
+
+@router.get("", response_model=list[PaymentImportResponse])
+async def list_payment_imports(
+    session: DatabaseSession, actor: CurrentActor, limit: int = Query(20, ge=1, le=100)
+) -> list[PaymentImportResponse]:
+    jobs = await payment_import.list_imports(session, actor.organization_id, limit)
+    return [await payment_import.to_response(session, job, _started_by_name(actor, job.started_by)) for job in jobs]
+
+
+@router.post("", response_model=PaymentImportResponse, status_code=status.HTTP_201_CREATED)
+async def start_payment_import(
+    payload: PaymentImportCreate, session: DatabaseSession, actor: CurrentActor
+) -> PaymentImportResponse:
+    """Refused (409 BOOKS_START_NOT_SET) until the books start date is set."""
+    job = await payment_import.start(session, actor, payload)
+    await session.commit()
+    return await payment_import.to_response(session, job, actor.name)
+
+
+@router.get("/{import_id}", response_model=PaymentImportResponse)
+async def get_payment_import(import_id: uuid.UUID, session: DatabaseSession, actor: CurrentActor) -> PaymentImportResponse:
+    job = await payment_import.get(session, actor.organization_id, import_id)
+    return await payment_import.to_response(session, job, _started_by_name(actor, job.started_by))
+
+
+@router.post("/{import_id}/rows", response_model=PaymentImportCheckResponse)
+async def check_payment_import_rows(
+    import_id: uuid.UUID,
+    payload: PaymentImportRowsBatch,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> PaymentImportCheckResponse:
+    """Check up to 500 rows (replacing earlier checks of the same row numbers); nothing is recorded."""
+    job, checked_rows = await payment_import.check_rows(session, delivery, actor.organization_id, import_id, payload.rows)
+    await session.commit()
+    return PaymentImportCheckResponse(
+        payment_import=await payment_import.to_response(session, job, _started_by_name(actor, job.started_by)),
+        rows=[payment_import.row_response(row) for row in checked_rows],
+    )
+
+
+@router.get("/{import_id}/rows", response_model=PaymentImportRowsPage)
+async def list_payment_import_rows(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    problems_only: bool = Query(False),
+    after_row: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+) -> PaymentImportRowsPage:
+    return await payment_import.list_rows(session, actor.organization_id, import_id, problems_only, after_row, limit)
+
+
+@router.post("/{import_id}/run", response_model=PaymentImportResponse)
+async def run_payment_import(
+    import_id: uuid.UUID,
+    payload: PaymentImportRun,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> PaymentImportResponse:
+    """
+    Record every checked row in one transaction. Things are checked again first: if the project, customer, books
+    start date or an open month changed since the file was checked, the import stops with nothing written
+    (409 PAYMENT_IMPORT_FAILED with the reason; the job is then failed and the file is checked again in a new import); a reference that has appeared since is skipped.
+    """
+    job = await payment_import.run(session, delivery, actor, import_id, payload.skip_errors)
+    await session.commit()
+    if job.status == "failed":
+        raise payment_import.PaymentImportFailedError(job.id, (job.failure or "").replace("The import stopped and nothing was imported. ", ""))
+    return await payment_import.to_response(session, job, _started_by_name(actor, job.started_by))

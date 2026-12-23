@@ -376,6 +376,77 @@ def fake_people_hr() -> Iterator[FakePeopleHrDirectory]:
     del app.state.people_hr_client
 
 
+class FakePeopleCost:
+    """
+    Stands in for people's /internal/workers/by-code and /internal/team-costs. `uncovered[worker_id]` lists the days
+    with no salary; every answer's total is `total` (a recognisable figure, so a test can look for it in responses).
+    """
+
+    TOTAL = "777777.00"
+
+    def __init__(self) -> None:
+        from datetime import date as _date  # noqa: F401
+
+        self.workers: dict[str, "WorkerRef"] = {}
+        self.uncovered: dict[uuid.UUID, list[tuple]] = {}
+        self.other_currency: dict[uuid.UUID, list[tuple]] = {}
+        self.down = False
+        self.lookup_calls = 0
+        self.cost_calls = 0
+        self.asked: list = []
+
+    def add(
+        self, code: str, name: str = "Asha Rao", *, has_login: bool = False, left: bool = False, last_working_date=None
+    ) -> "WorkerRef":
+        from services.people_cost_client import WorkerRef
+
+        ref = WorkerRef(code=code, worker_id=uuid.uuid4(), name=name, has_login=has_login, left=left, last_working_date=last_working_date)
+        self.workers[code.lower()] = ref
+        return ref
+
+    async def workers_by_code(self, organization_id, codes):
+        from exceptions import PeopleCostUnavailableError
+
+        self.lookup_calls += 1
+        if self.down:
+            raise PeopleCostUnavailableError()
+        wanted = {c.strip().lower() for c in codes}
+        return {k: v for k, v in self.workers.items() if k in wanted}
+
+    @staticmethod
+    def _within(ranges, start, end):
+        from datetime import date as _date
+
+        end = end or _date(2100, 1, 1)
+        return [(max(a, start), min(b, end)) for a, b in ranges if a <= end and b >= start]
+
+    async def team_costs(self, organization_id, queries):
+        from decimal import Decimal
+        from exceptions import PeopleCostUnavailableError
+        from services.people_cost_client import CostAnswer
+
+        self.cost_calls += 1
+        if self.down:
+            raise PeopleCostUnavailableError()
+        self.asked.extend(queries)
+        return {
+            q.key: CostAnswer(
+                key=q.key, total=Decimal(self.TOTAL), currency=q.currency,
+                no_salary=self._within(self.uncovered.get(q.worker_id, []), q.start, q.end),
+                other_currency=self._within(self.other_currency.get(q.worker_id, []), q.start, q.end),
+            )
+            for q in queries
+        }
+
+
+@pytest.fixture(autouse=True)
+def fake_people_cost() -> Iterator[FakePeopleCost]:
+    fake = FakePeopleCost()
+    app.state.people_cost_client = fake
+    yield fake
+    del app.state.people_cost_client
+
+
 class FakeSubjectCleanupClient:
     """Stands in for SubjectCleanupClient in delivery tests: records calls and can simulate failures."""
 

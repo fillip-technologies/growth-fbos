@@ -9,6 +9,7 @@ Rules:
 """
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import re
 from typing import Optional
 import uuid
@@ -38,6 +39,7 @@ from schemas.project_import import (
 )
 from services.codes import next_work_unit_code, reserve_work_unit_codes
 from services.identity_client import Actor, IdentityClient, OrgUnit
+from services.people_cost_client import PeopleCostClient
 from services.revenue_client import ContractRef, CustomerRef, RevenueClient
 from services.work_units import LINKABLE_CONTRACT_STATUSES
 
@@ -152,6 +154,11 @@ PROJECT_COLUMNS: list[ColumnFormat] = [
                  description="3-letter currency code; defaults to INR."),
     ColumnFormat(key="progress_pct", label="Progress %", required="no", example="35",
                  description="Completion percentage (0 to 100)."),
+    ColumnFormat(key="agreed_price", label="Agreed price (before GST)", required="no", example="1,50,000",
+                 description="What the customer agreed to pay, before GST, in the project's currency. Needs the "
+                             "permission to see project profit. A blank cell never clears a saved price."),
+    ColumnFormat(key="agreed_gst_pct", label="GST % on the price", required="no", example="18",
+                 description="GST on the agreed price, 0 to 100. Blank means no GST (a warning when there is a price)."),
 ]
 PROJECT_KNOWN_COLUMNS = {c.key for c in PROJECT_COLUMNS}
 
@@ -197,6 +204,8 @@ PROJECT_FORMAT = ProjectImportFormat(
         "Other columns are saved under attributes.imported.",
         "Import customers before client projects; use GET /project-imports/format?kind=milestones for milestones.",
         "contract_no links the project to the customer's contract once; a project already linked keeps its contract.",
+        "agreed_price is before GST and agreed_gst_pct is the GST on it; numbers may be written 1,50,000 or 150000.50 "
+        "(at most two decimals). Only someone who may see project profit can import them.",
     ],
     template_csv="\n".join([
         "external_ref,code,name,type_code,customer_code,contract_no,owning_unit_code,manager_email,planned_start,planned_end,status,priority,billable,currency,progress_pct",
@@ -224,6 +233,10 @@ MILESTONE_FORMAT = ProjectImportFormat(
 
 
 def format_for(kind: ProjectImportKind) -> ProjectImportFormat:
+    if kind == "team":
+        from services.team_cost_import import TEAM_FORMAT  # it builds on this module
+
+        return TEAM_FORMAT
     return MILESTONE_FORMAT if kind == "milestones" else PROJECT_FORMAT
 
 
@@ -313,7 +326,29 @@ def _float_pct(row: CheckedRow, cells: dict[str, str], key: str, default: Option
     return val
 
 
-def check_project_values(values: dict[str, Optional[str]], today: date) -> CheckedRow:
+_MONEY_TEXT = re.compile(r"^\d+(\.\d{1,2})?$")
+PRICE_PERMISSION_MESSAGE = "Only someone who may see project profit can import an agreed price or GST %."
+
+
+def _decimal(
+    row: CheckedRow, cells: dict[str, str], key: str, *, upper: Optional[Decimal] = None, digits: int = 15
+) -> Optional[str]:
+    """A non-negative number with at most two decimals ("1,50,000" is fine), as text, or None when blank or wrong."""
+    raw = cells.get(key)
+    if raw is None:
+        return None
+    text = raw.replace(",", "")
+    if not _MONEY_TEXT.match(text) or len(text.replace(".", "")) > digits:
+        row.error(key, f"'{raw}' is not an amount: use digits with at most two decimals, like 1,50,000 or 1500.50.")
+        return None
+    value = Decimal(text)
+    if upper is not None and value > upper:
+        row.error(key, f"{key} must be between 0 and {upper}.")
+        return None
+    return f"{value:.2f}"
+
+
+def check_project_values(values: dict[str, Optional[str]], today: date, can_set_price: bool = False) -> CheckedRow:
     row = CheckedRow()
     cells = _cells(values)
     data = row.data
@@ -385,6 +420,16 @@ def check_project_values(values: dict[str, Optional[str]], today: date) -> Check
 
     default_pct = 100.0 if status_val in ("completed", "closed") else 0.0
     data["progress_pct"] = _float_pct(row, cells, "progress_pct", default_pct)
+
+    data["agreed_price"] = _decimal(row, cells, "agreed_price")
+    data["agreed_gst_pct"] = _decimal(row, cells, "agreed_gst_pct", upper=Decimal(100), digits=5)
+    if (cells.get("agreed_price") or cells.get("agreed_gst_pct")) and not can_set_price:
+        row.error("agreed_price" if cells.get("agreed_price") else "agreed_gst_pct", PRICE_PERMISSION_MESSAGE)
+        data["agreed_price"] = data["agreed_gst_pct"] = None
+    elif data["agreed_price"] is not None and data["agreed_gst_pct"] is None and "agreed_gst_pct" not in cells:
+        row.warn("agreed_gst_pct", "No GST % with the price: the price is saved without GST.")
+    elif data["agreed_gst_pct"] is not None and data["agreed_price"] is None:
+        row.warn("agreed_price", "A GST % without a price: nothing is priced.")
 
     data["imported"] = {k: v[:_DETAIL_LENGTH] for k, v in cells.items() if k not in PROJECT_KNOWN_COLUMNS}
     return row
@@ -510,6 +555,13 @@ def row_response(row: ProjectImportRow) -> ProjectImportRowResponse:
         outcome=row.outcome,
         work_unit_id=row.work_unit_id,
         milestone_id=row.milestone_id,
+        project_code=data.get("project_code"),
+        project_name=data.get("project_name"),
+        employee_code=data.get("employee_code"),
+        employee_name=data.get("employee_name"),
+        starts_on=data.get("starts_on"),
+        ends_on=data.get("ends_on"),
+        share_pct=data.get("share_pct"),
     )
 
 
@@ -686,6 +738,8 @@ async def check_rows(
     org_id: uuid.UUID,
     import_id: uuid.UUID,
     rows: list[ProjectImportRowInput],
+    can_set_price: bool = False,
+    people_cost: Optional[PeopleCostClient] = None,
 ) -> tuple[ProjectImport, list[ProjectImportRow]]:
     job = await _import_in_org(session, org_id, import_id, lock=True)
     if job.status != "checking":
@@ -701,10 +755,14 @@ async def check_rows(
     if others + len(by_row_no) > job.total_rows:
         raise ProjectImportTooManyRowsError(job.total_rows)
 
-    if job.kind == "milestones":
+    if job.kind == "team":
+        from services import team_cost_import  # it builds on this module
+
+        kept = await team_cost_import.check_rows(session, people_cost, org_id, job, by_row_no, row_nos)
+    elif job.kind == "milestones":
         kept = await _check_milestone_rows(session, org_id, job, by_row_no, row_nos)
     else:
-        kept = await _check_project_rows(session, identity, revenue, org_id, job, by_row_no, row_nos)
+        kept = await _check_project_rows(session, identity, revenue, org_id, job, by_row_no, row_nos, can_set_price)
 
     await session.execute(
         delete(ProjectImportRow).where(ProjectImportRow.import_id == job.id, ProjectImportRow.row_no.in_(row_nos))
@@ -723,9 +781,10 @@ async def _check_project_rows(
     job: ProjectImport,
     by_row_no: dict[int, ProjectImportRowInput],
     row_nos: set[int],
+    can_set_price: bool = False,
 ) -> list[ProjectImportRow]:
     today = _now().date()
-    checked = {row_no: check_project_values(r.values, today) for row_no, r in by_row_no.items()}
+    checked = {row_no: check_project_values(r.values, today, can_set_price) for row_no, r in by_row_no.items()}
 
     types_by_code = await _work_unit_types(session, org_id)
     customers = await _lookup_customers(
@@ -973,7 +1032,13 @@ async def _check_milestone_rows(
 # --- Importing -----------------------------------------------------------------------------
 
 
-async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_errors: bool) -> ProjectImport:
+async def run(
+    session: AsyncSession,
+    actor: Actor,
+    import_id: uuid.UUID,
+    skip_errors: bool,
+    people_cost: Optional[PeopleCostClient] = None,
+) -> ProjectImport:
     job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
     if job.status != "checking":
         raise ProjectImportClosedError(job.status)
@@ -982,6 +1047,11 @@ async def run(session: AsyncSession, actor: Actor, import_id: uuid.UUID, skip_er
         raise ProjectImportNotCheckedError(summary.checked_rows, job.total_rows)
     if summary.error_rows and not skip_errors:
         raise ProjectImportHasErrorsError(summary.error_rows)
+
+    if job.kind == "team":
+        from services import team_cost_import  # it builds on this module
+
+        return await team_cost_import.run(session, people_cost, actor, job)
 
     try:
         async with session.begin_nested():
@@ -1086,6 +1156,11 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
             unit.priority = data["priority"]
             if data.get("billable") is not None:
                 unit.billable = bool(data["billable"])
+            # A blank cell never clears what is saved.
+            if data.get("agreed_price") is not None:
+                unit.agreed_price = Decimal(data["agreed_price"])
+            if data.get("agreed_gst_pct") is not None:
+                unit.agreed_gst_pct = Decimal(data["agreed_gst_pct"])
             unit.attributes = {**(unit.attributes or {}), "imported": {"file": job.file_name, "row": row.row_no, **(data.get("imported") or {})}}
             linked = await _link_contract(session, unit, data)
             unit.version += 1
@@ -1132,6 +1207,8 @@ async def _write_projects(session: AsyncSession, actor: Actor, job: ProjectImpor
             billable=True if data.get("billable") is None else bool(data["billable"]),
             currency=data["currency"],
             progress_pct=float(data.get("progress_pct") or 0.0),
+            agreed_price=Decimal(data["agreed_price"]) if data.get("agreed_price") is not None else None,
+            agreed_gst_pct=Decimal(data["agreed_gst_pct"]) if data.get("agreed_gst_pct") is not None else None,
             health="green",
             attributes={"imported": {"file": job.file_name, "row": row.row_no, **(data.get("imported") or {})}},
             version=1,

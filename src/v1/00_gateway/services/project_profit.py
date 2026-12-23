@@ -106,6 +106,20 @@ class ScreenReader:
             return SourceResult("unavailable")
         return result
 
+    async def post_internal(self, base_url: str, path: str, body: Any) -> SourceResult:
+        """An internal lookup that needs a body, with the gateway's internal token (never the caller's). Asked only
+        after the caller's access to the projects in it was checked. The answer is never logged here."""
+        token = settings.internal_service_token
+        try:
+            response = await self._http.post(
+                f"{base_url.rstrip('/')}{path}", json=body, headers={"X-FBOS-Internal-Token": token} if token else {},
+                timeout=settings.project_profit_timeout_seconds,
+            )
+        except httpx.HTTPError:
+            return SourceResult("unavailable")
+        result = classify_response(response)
+        return SourceResult("unavailable") if result.status == "no_access" else result
+
     async def required(self, base_url: str, path: str, params: Any, code: str, message: str) -> Any:
         """A read the screen can't do without, with the caller's token. The service's own 401, 403
         or 404 is relayed; anything else is a 503 `code`."""

@@ -10,6 +10,7 @@ import services.template_deletion as template_deletion
 import services.template_installs as installs
 import services.work_unit_deletion as work_unit_deletion
 import services.work_units as service
+from services import project_price
 from services.project_categories import prefetch_category_context
 from services.revenue_client import CONTRACT_UNAVAILABLE, RevenueUnavailableError
 from services.views import project_view
@@ -21,6 +22,7 @@ from dependencies import (
     OrgId,
     People,
     Revenue,
+    SHOW_PRICE,
     SubjectCleanup,
     UserId,
     require_permission,
@@ -156,7 +158,7 @@ async def publish_template_version(
 # --- Work units --------------------------------------------------------
 
 
-@router.get("/work-units", response_model=PageResponse[WorkUnitResponse], dependencies=[CAN_READ])
+@router.get("/work-units", response_model=PageResponse[WorkUnitResponse], dependencies=[CAN_READ, SHOW_PRICE])
 async def list_work_units(
     names: NameUsers,
     session: DatabaseSession,
@@ -188,7 +190,7 @@ async def list_work_units(
     ))
 
 
-@router.post("/work-units", response_model=WorkUnitResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE])
+@router.post("/work-units", response_model=WorkUnitResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_WRITE, SHOW_PRICE])
 async def create_work_unit(
     names: NameUsers,
     payload: WorkUnitCreate,
@@ -203,6 +205,7 @@ async def create_work_unit(
     Create a work unit, from a template or of a given type: a project, with `workstreams` (one per
     department or team, each with its own manager), or a workstream of a project (`parent_work_unit_id`).
     """
+    project_price.require_rights(actor, payload, nulls_count=False)
     category_ctx = await prefetch_category_context(people, org_id) if payload.parent_work_unit_id is None else None
     work_unit = await service.create_work_unit(
         session, org_id, actor.user_id, payload, category_ctx=category_ctx
@@ -234,7 +237,7 @@ async def list_project_months(
     )
 
 
-@router.get("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_READ, IN_VIEW])
+@router.get("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_READ, IN_VIEW, SHOW_PRICE])
 async def get_work_unit(
     names: NameUsers,
     work_unit_id: uuid.UUID,
@@ -271,7 +274,7 @@ async def delete_work_unit(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.patch("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
+@router.patch("/work-units/{work_unit_id}", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW, SHOW_PRICE])
 async def update_work_unit(
     names: NameUsers,
     work_unit_id: uuid.UUID,
@@ -284,6 +287,7 @@ async def update_work_unit(
     if_match: Optional[str] = Header(None, alias="If-Match"),
 ) -> WorkUnitResponse:
     """Update a work unit."""
+    project_price.require_rights(actor, payload, nulls_count=True)
     category_ctx = await prefetch_category_context(people, org_id) if payload.attributes is not None else None
     work_unit = await service.update_work_unit(
         session,
@@ -299,7 +303,7 @@ async def update_work_unit(
     return await names(work_unit)
 
 
-@router.put("/work-units/{work_unit_id}/contract", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
+@router.put("/work-units/{work_unit_id}/contract", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW, SHOW_PRICE])
 async def link_work_unit_contract(
     names: NameUsers,
     work_unit_id: uuid.UUID,
@@ -331,7 +335,7 @@ async def link_work_unit_contract(
 @router.patch(
     "/work-units/{work_unit_id}/attribute-categories/{category_key}",
     response_model=WorkUnitResponse,
-    dependencies=[CAN_WRITE, IN_VIEW],
+    dependencies=[CAN_WRITE, IN_VIEW, SHOW_PRICE],
 )
 async def update_work_unit_category_attributes(
     names: NameUsers,
@@ -363,7 +367,7 @@ async def update_work_unit_category_attributes(
     return await names(work_unit)
 
 
-@router.post("/work-units/{work_unit_id}/status", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
+@router.post("/work-units/{work_unit_id}/status", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW, SHOW_PRICE])
 async def change_work_unit_status(
     names: NameUsers,
     work_unit_id: uuid.UUID,
@@ -381,7 +385,7 @@ async def change_work_unit_status(
     return await names(work_unit)
 
 
-@router.get("/work-units/{work_unit_id}/summary", response_model=WorkUnitSummaryResponse, dependencies=[CAN_READ, IN_VIEW])
+@router.get("/work-units/{work_unit_id}/summary", response_model=WorkUnitSummaryResponse, dependencies=[CAN_READ, IN_VIEW, SHOW_PRICE])
 async def get_work_unit_summary(
     names: NameUsers,
     work_unit_id: uuid.UUID,
@@ -538,7 +542,7 @@ async def submit_change_request(
 # --- Members & progress ------------------------------------------------------
 
 
-@router.put("/work-units/{work_unit_id}/members", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW])
+@router.put("/work-units/{work_unit_id}/members", response_model=WorkUnitResponse, dependencies=[CAN_WRITE, IN_VIEW, SHOW_PRICE])
 async def replace_members(
     names: NameUsers,
     work_unit_id: uuid.UUID,

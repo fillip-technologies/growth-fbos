@@ -23,10 +23,11 @@ from exceptions import (
     PermissionDeniedError, SelfApprovalError, ValidationFailedError,
 )
 import permissions
+from models.banking import BankTransactionMatch
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate, LedgerEntryRef
-from services import bank_transactions, categories, chart_of_accounts, expense_notices, ledger_postings, settings_service
+from services import bank_transactions, books_start, categories, chart_of_accounts, expense_notices, ledger_postings, settings_service
 from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate
@@ -75,6 +76,36 @@ def _settle_payment(expense: Expense) -> None:
         return
     expense.paid_on = None
     expense.payment_reference = None
+
+
+async def _apply_history(session: AsyncSession, expense: Expense) -> None:
+    """
+    History is decided by the expense's own date against the books start date, every time the date may
+    have moved. A matched expense cannot become history: history stays out of bank matching. (An unpaid
+    expense dated before the start but paid after it stays history: what is still owed belongs to the
+    opening balances.)
+    """
+    was_history = bool(expense.history_only)
+    start = await books_start.start_date(session, expense.organization_id)
+    expense.history_only = books_start.is_history(start, expense.expense_date)
+    if expense.history_only and not was_history and expense.id is not None:
+        matched = await session.scalar(
+            select(func.count()).select_from(BankTransactionMatch).where(
+                BankTransactionMatch.organization_id == expense.organization_id,
+                BankTransactionMatch.record_type == "expense",
+                BankTransactionMatch.record_id == expense.id,
+            )
+        )
+        if matched:
+            raise ValidationFailedError(
+                "expense_date",
+                f"This expense is matched to a bank statement line, so it cannot be dated before the books start date ({start.isoformat()})",
+            )
+
+
+def _dates_to_post(expense: Expense) -> tuple[Optional[date], Optional[date]]:
+    """The days an expense will post on: none for history (the entries it already has are checked on their own)."""
+    return (None, None) if expense.history_only else (expense.expense_date, expense.paid_on)
 
 
 SUBJECT_TYPE, REQUEST_TYPE = "finance.expense", "expense"
@@ -132,7 +163,8 @@ async def _apply_approval_rule(
 ) -> None:
     """Over the threshold: a new control request (the previous one withdrawn). Control first, so a 503 changes nothing."""
     threshold = await settings_service.approval_threshold(session, expense.organization_id)
-    waits = needs_approval(total_of(expense), threshold)
+    # Old costs from before the books start are history: nothing is paid or posted, so nobody approves them.
+    waits = not expense.history_only and needs_approval(total_of(expense), threshold)
     await _withdraw(approvals, expense, "The expense changed; it is approved afresh")
     expense.approval_request_id = None
     if waits:
@@ -170,9 +202,10 @@ async def create_expense(
         id=uuid.uuid4(), organization_id=organization_id, created_by=approvals.actor.user_id, approval_version=0, **values
     )
     _settle_payment(expense)
+    await _apply_history(session, expense)
     await _check_paid_from(session, expense)
     await ledger_postings.check_changeable(
-        session, organization_id, ledger_postings.EXPENSE, None, expense.expense_date, expense.paid_on
+        session, organization_id, ledger_postings.EXPENSE, None, *_dates_to_post(expense)
     )
     await _apply_approval_rule(session, expense, approvals, category)
     session.add(expense)
@@ -206,9 +239,10 @@ async def update_expense(
     for field, value in changes.items():
         setattr(expense, field, value)
     _settle_payment(expense)
+    await _apply_history(session, expense)
     await _check_paid_from(session, expense)
     await ledger_postings.check_changeable(
-        session, organization_id, ledger_postings.EXPENSE, expense.id, expense.expense_date, expense.paid_on
+        session, organization_id, ledger_postings.EXPENSE, expense.id, *_dates_to_post(expense)
     )
     category = await categories.get_category(session, organization_id, expense.category_id)
     if approved_terms_changed or expense.approval_status == REJECTED:
@@ -237,7 +271,7 @@ async def decide_expense(
         raise ApprovalsUnavailableError()
     if body.decision == "approve":
         await ledger_postings.check_changeable(
-            session, actor.organization_id, ledger_postings.EXPENSE, expense.id, expense.expense_date, expense.paid_on
+            session, actor.organization_id, ledger_postings.EXPENSE, expense.id, *_dates_to_post(expense)
         )
 
     outcome = await _decide_in_control(session, approvals, expense, body)
@@ -408,7 +442,7 @@ async def list_expense_report_rows(
     query = _apply_expense_filters(
         select(Expense, ExpenseCategory.name.label("category_name"))
         .join(ExpenseCategory, ExpenseCategory.id == Expense.category_id)
-        .where(Expense.organization_id == organization_id),
+        .where(Expense.organization_id == organization_id, Expense.history_only.is_(False)),
         visibility=visibility,
         from_date=from_date,
         to_date=to_date,

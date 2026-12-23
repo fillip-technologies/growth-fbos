@@ -10,7 +10,9 @@ from schemas.inbox import Inbox
 from schemas.my_work import MyWorkResponse, MyWorkSource
 from services.approvals_inbox import load_inbox
 from services.my_work import load_my_work
+from schemas.project_money import CustomerMoney, ProjectMoney
 from schemas.project_profit import ProjectProfit
+from services.project_money import Flags, load_customer_money, load_project_money
 from services.project_profit import load_project_profit
 from schemas.retainers import RetainersScreen
 from services.retainers_screen import load_retainers
@@ -80,6 +82,47 @@ async def get_project_profit(
         http, authorization, x_organization_id or actor.organization_id, project_id, from_month, to_month, date.today(),
         actor.has(permissions.FINANCE_EXPENSE_READ),
     )
+
+
+def _money_flags(actor: Actor) -> Flags:
+    """What the caller may see, from the permissions Identity gave the gateway for them."""
+    return Flags(
+        see_expenses=actor.has(permissions.FINANCE_EXPENSE_READ), see_pay=actor.has(permissions.PEOPLE_COMPENSATION_READ),
+    )
+
+
+@router.get("/screens/projects/{project_id}/money", response_model=ProjectMoney, tags=["aggregated-screens"])
+async def get_project_money(
+    project_id: uuid.UUID,
+    authorization: Authorization,
+    actor: Annotated[Actor, Depends(require_permission(permissions.PROJECT_PROFIT_READ))],
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+) -> ProjectMoney:
+    """
+    A project's money over its whole life: income before GST and the GST on it, what was received and is due (with GST,
+    TDS counted as received), costs split into books, history-only expenses, ad spend we paid and team cost, then profit
+    and margin. Needs insight.project_profit.read and the caller's own access to the project. Expenses need
+    finance.expense.read; each person's team cost needs people.compensation.read, otherwise only the team total and the
+    number of people. A part that can't be read is null and hides the profit; `problems` says why in plain words.
+    """
+    return await load_project_money(http, authorization, x_organization_id or actor.organization_id, project_id, _money_flags(actor))
+
+
+@router.get("/screens/customers/{client_id}/project-money", response_model=CustomerMoney, tags=["aggregated-screens"])
+async def get_customer_project_money(
+    client_id: uuid.UUID,
+    authorization: Authorization,
+    actor: Annotated[Actor, Depends(require_permission(permissions.PROJECT_PROFIT_READ))],
+    http: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+) -> CustomerMoney:
+    """
+    The customer's projects (the ones the caller may see, at most 200) with the same figures as a project's money, a
+    total only when every project is fully known and in one currency, and the customer's payments that belong to no
+    project. A fixed number of calls whatever the number of projects. Never shows a person's team cost.
+    """
+    return await load_customer_money(http, authorization, x_organization_id or actor.organization_id, client_id, _money_flags(actor))
 
 
 @router.get("/screens/retainers", response_model=RetainersScreen, tags=["aggregated-screens"])

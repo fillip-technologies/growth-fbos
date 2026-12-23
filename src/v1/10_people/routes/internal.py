@@ -5,7 +5,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 
 from dependencies import CurrentActor, DatabaseSession, get_identity_client, verify_internal_caller
 from exceptions import PeopleServiceError, PermissionDeniedError, ValidationFailedError, WorkerNotFoundError
@@ -15,6 +15,18 @@ import permissions
 from schemas.absence_feed import AbsenceListResponse, AbsenceRow
 from schemas.report_rows import ReportRowsResponse
 from schemas.subject_access import SubjectAccessResponse
+from schemas.team_cost import (
+    DateRange,
+    TeamCostItemOut,
+    TeamCostRequest,
+    TeamCostResponse,
+    WorkerCodeRef,
+    WorkerNameRef,
+    WorkerNamesResponse,
+    WorkersByCodeRequest,
+    WorkersByCodeResponse,
+)
+from services import team_cost
 from services.access_scope import worker_in_scope
 from services.identity_client import IdentityClient
 from services.report_rows import list_leave_report_rows
@@ -192,4 +204,100 @@ async def get_position_holders(
             for wid, uid, unit_id, post_type in rows
             if uid is not None
         ],
+    )
+
+
+@router.post(
+    "/workers/by-code",
+    response_model=WorkersByCodeResponse,
+    summary="Employees by employee code (internal)",
+    description=(
+        "Delivery reads a project team file's employee column with it. Codes match ignoring capitals and spaces; "
+        "people without a login and people who have left are included. Codes nobody has are left out."
+    ),
+)
+async def workers_by_code(body: WorkersByCodeRequest, session: DatabaseSession) -> WorkersByCodeResponse:
+    wanted = list(dict.fromkeys(c.strip().lower() for c in body.codes if c.strip()))
+    if not wanted:
+        return WorkersByCodeResponse(data=[])
+    rows = (
+        await session.execute(
+            select(
+                Worker.id, Worker.worker_code, Worker.first_name, Worker.last_name, Worker.user_id, Worker.status,
+                Worker.last_working_date,
+            ).where(
+                Worker.organization_id == body.organization_id,
+                func.lower(func.trim(Worker.worker_code)).in_(wanted),
+            )
+        )
+    ).all()
+    return WorkersByCodeResponse(
+        data=[
+            WorkerCodeRef(
+                code=code, worker_id=wid, name=f"{first} {last}".strip(), has_login=user_id is not None,
+                left=status in ("exited", "terminated"), last_working_date=last_day,
+            )
+            for wid, code, first, last, user_id, status, last_day in rows
+        ]
+    )
+
+
+@router.get(
+    "/workers/names",
+    response_model=WorkerNamesResponse,
+    summary="Employees' names and codes by id (internal)",
+    description=(
+        "The project money view names the people whose cost it lists, only to a caller who may see pay. `worker_id` "
+        "is repeated for several (at most 200). No pay is in this answer."
+    ),
+)
+async def workers_names(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    worker_id: list[uuid.UUID] = Query(...),
+) -> WorkerNamesResponse:
+    wanted = list(dict.fromkeys(worker_id))
+    if len(wanted) > 200:
+        raise ValidationFailedError("worker_id", "Ask for at most 200 employees at a time.")
+    rows = (
+        await session.execute(
+            select(Worker.id, Worker.worker_code, Worker.first_name, Worker.last_name).where(
+                Worker.organization_id == organization_id, Worker.id.in_(wanted)
+            )
+        )
+    ).all()
+    return WorkerNamesResponse(
+        data=[WorkerNameRef(worker_id=wid, name=f"{first} {last}".strip(), code=code) for wid, code, first, last in rows]
+    )
+
+
+@router.post(
+    "/team-costs",
+    response_model=TeamCostResponse,
+    summary="What people on projects cost over periods (internal)",
+    description=(
+        "Delivery asks for the cost of each item (worker, period, share of their time): annual CTC / 12 x share, by "
+        "calendar month and days, using the salary in force each day. Answers per item: total, and the date ranges "
+        "with no salary or a salary in another currency than the item's. At most 500 items; no end date means "
+        "up to today in India. The answer is pay: only the internal token reaches it."
+    ),
+)
+async def team_costs(body: TeamCostRequest, session: DatabaseSession) -> TeamCostResponse:
+    items = []
+    for item in body.items:
+        if item.to_date is not None and item.to_date < item.from_date:
+            raise ValidationFailedError("to", f"Item '{item.key}': 'to' must not be before 'from'.")
+        items.append(team_cost.Item(item.key, item.worker_id, item.from_date, item.to_date, item.share_pct, item.currency))
+    if len({i.key for i in items}) != len(items):
+        raise ValidationFailedError("items", "Each item needs its own key.")
+    answers = await team_cost.costs(session, body.organization_id, items)
+    return TeamCostResponse(
+        data=[
+            TeamCostItemOut(
+                key=a.key, total=str(a.total), currency=a.currency, complete=a.complete,
+                no_salary=[DateRange(from_date=s, to_date=e) for s, e in a.no_salary],
+                other_currency=[DateRange(from_date=s, to_date=e) for s, e in a.other_currency],
+            )
+            for a in answers
+        ]
     )

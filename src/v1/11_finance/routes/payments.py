@@ -4,14 +4,24 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_idempotency_key, require_permission
+from dependencies import (
+    DatabaseSession,
+    OrgId,
+    UserId,
+    get_delivery_client,
+    require_idempotency_key,
+    require_permission,
+)
 import permissions
 from schemas.common import PageResponse
 from schemas.payment import (
     AllocationBatch,
     PaymentCreate,
     PaymentResponse,
+    PaymentUpdate,
 )
+from services import payment_projects
+from services.delivery_client import DeliveryClient
 from services.payment_service import PaymentService
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -37,9 +47,10 @@ async def list_payments(
     page: Optional[int] = Query(
         None, ge=1, description="Page number (from 1). Pages by number instead of cursor and answers page.total"
     ),
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
 ) -> PageResponse[PaymentResponse]:
     """List inbound client payments with keyset pagination."""
-    return await PaymentService.list_payments(
+    result = await PaymentService.list_payments(
         session=session,
         org_id=org_id,
         client_id=client_id,
@@ -51,6 +62,8 @@ async def list_payments(
         page=page,
         q=q,
     )
+    await payment_projects.name_projects(delivery, org_id, result.data)
+    return result
 
 
 @router.post(
@@ -64,9 +77,12 @@ async def record_payment(
     user_id: UserId,
     response: Response,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
 ) -> PaymentResponse:
     """Record a received payment and optionally allocate funds immediately."""
     require_idempotency_key(idempotency_key)
+    if payload.work_unit_id is not None:
+        await payment_projects.check_project(delivery, org_id, payload.client_id, payload.work_unit_id)
 
     payment = await PaymentService.record_payment(
         session=session,
@@ -75,6 +91,7 @@ async def record_payment(
         payload=payload,
     )
     await session.commit()
+    await payment_projects.name_projects(delivery, org_id, [payment])
     response.headers["ETag"] = f'"{payment.version}"'
     response.headers["Location"] = f"/api/revenue/v1/payments/{payment.id}"
     return payment
@@ -113,8 +130,44 @@ async def allocate_payment(
     response_model=PaymentResponse,
     dependencies=[CAN_READ],
 )
-async def get_payment(payment_id: uuid.UUID, session: DatabaseSession, org_id: OrgId, response: Response) -> PaymentResponse:
+async def get_payment(
+    payment_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    response: Response,
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> PaymentResponse:
     """Retrieve one payment with its allocations."""
     payment = await PaymentService.get_payment(session=session, payment_id=payment_id, org_id=org_id)
+    await payment_projects.name_projects(delivery, org_id, [payment])
+    response.headers["ETag"] = f'"{payment.version}"'
+    return payment
+
+
+@router.patch(
+    "/{payment_id}",
+    response_model=PaymentResponse,
+    dependencies=[CAN_WRITE],
+)
+async def update_payment(
+    payment_id: uuid.UUID,
+    payload: PaymentUpdate,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    response: Response,
+    if_match: Optional[str] = Header(None, alias="If-Match"),
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> PaymentResponse:
+    """
+    Set, change or clear the project a payment was received for (`work_unit_id`, null clears it). The project must
+    be one of the payment's customer's (any status). The books follow the change; a payment in a closed or locked
+    month, or matched to a reconciled bank line, is refused. Needs `If-Match` with the payment's version.
+    """
+    payment = await PaymentService.update_payment(
+        session, payment_id, org_id, user_id, payload, if_match, delivery
+    )
+    await session.commit()
+    await payment_projects.name_projects(delivery, org_id, [payment])
     response.headers["ETag"] = f'"{payment.version}"'
     return payment

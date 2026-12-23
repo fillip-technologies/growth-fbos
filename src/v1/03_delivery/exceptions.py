@@ -253,6 +253,18 @@ class TemplateTeamInvalidError(DeliveryServiceError):
         )
 
 
+class PeopleCostUnavailableError(DeliveryServiceError):
+    """503: employees and their pay records could not be read, so a team cost file is neither checked nor imported."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "PEOPLE_COST_UNAVAILABLE",
+            "Employees and their salary records could not be read right now, so nothing was checked or saved. "
+            "Try again shortly.",
+        )
+
+
 class DocumentsUnavailableError(DeliveryServiceError):
     """503: The documents service couldn't say which documents a task has (B6): its stage isn't left unchecked."""
 

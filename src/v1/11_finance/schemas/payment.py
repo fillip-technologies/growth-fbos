@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.common import Money, PastDate
 from schemas.common import ClientRef
@@ -47,7 +47,21 @@ class PaymentCreate(BaseModel):
     tds_amount: Optional[Money] = None
     # The bank or cash account it came into (a ledger account); without one, the organization's default.
     received_in_account_id: Optional[uuid.UUID] = None
+    # The project the money was received for: one of this customer's projects.
+    work_unit_id: Optional[uuid.UUID] = None
     allocations: Optional[List[PaymentAllocationInput]] = None
+
+
+class PaymentUpdate(BaseModel):
+    """What can change on a payment already recorded: the project it was received for (null clears it)."""
+
+    work_unit_id: Optional[uuid.UUID] = None
+
+    @model_validator(mode="after")
+    def _says_something(self) -> "PaymentUpdate":
+        if "work_unit_id" not in self.model_fields_set:
+            raise ValueError("work_unit_id is required (null clears the project)")
+        return self
 
 
 class AllocationBatch(BaseModel):
@@ -71,6 +85,10 @@ class PaymentResponse(BaseModel):
     status: Literal["pending", "confirmed", "failed", "refunded", "partially_refunded"]
     allocations: List[PaymentAllocationResponse]
     received_in_account_id: Optional[uuid.UUID] = None
+    work_unit_id: Optional[uuid.UUID] = None
+    project_name: Optional[str] = None
+    # Dated before the books start date: kept for its customer and project, not in the books.
+    history_only: bool = False
     # The entries it posted to the accounts (filled on a single payment's read).
     ledger_entries: List[LedgerEntryRef] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)

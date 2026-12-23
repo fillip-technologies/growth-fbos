@@ -3,7 +3,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 import httpx
 
 from config import settings
@@ -14,6 +18,7 @@ from services import documents_client
 from services.audit_client import audit_client
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.people_cost_client import PeopleCostClient
 from services.people_hr_client import PeopleHrClient
 from services.revenue_client import RevenueClient
 from services.subject_cleanup_client import SubjectCleanupClient
@@ -56,6 +61,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.people_hr_client = PeopleHrClient(
             people_http if settings.people_service_url else None, settings.internal_service_token
         )
+        app.state.people_cost_client = PeopleCostClient(
+            people_http if settings.people_service_url else None, settings.internal_service_token
+        )
         app.state.subject_cleanup_client = SubjectCleanupClient(
             cleanup_http,
             {
@@ -94,6 +102,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Delivery Service", version="1.0.0", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """
+    The usual 422, except for a file's rows being checked: those carry pay (agreed prices, team cost amounts), and the
+    usual answer repeats the value that was wrong. There the error says where and why, never what.
+    """
+    if request.method == "POST" and "/project-imports/" in request.url.path and request.url.path.endswith("/rows"):
+        errors = [{k: v for k, v in error.items() if k not in ("input", "ctx", "url")} for error in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+    return await request_validation_exception_handler(request, exc)
+
+
 app.include_router(router)
 app.add_middleware(ServerTimingMiddleware)
 

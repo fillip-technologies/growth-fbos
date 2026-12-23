@@ -192,6 +192,9 @@ FORMAT = ClientImportFormat(
         "A CSV file in UTF-8 (Excel: Save as CSV UTF-8), with the column names in the first row.",
         "Column names are matched without regard to case, spaces, - or _; their order does not matter.",
         "One customer per row (repeat external_ref or code with additional contact columns to import multiple contacts).",
+        "A customer already in the system is left out (or updated, if you choose) when its external_ref, code, GSTIN or exact name matches. Capitals and extra spaces do not count.",
+        "A row that matches two different customers is an error; add the customer code or external_ref to say which one.",
+        "The same customer on several rows is added once; repeat it only to add contacts.",
         "At most 10,000 rows per file.",
         "Other columns are kept with the customer's imported details.",
         "The whole file is checked first; nothing is imported until every row is checked.",
@@ -297,8 +300,6 @@ def check_values(values: dict[str, Optional[str]], today: Optional[date] = None)
     data = row.data
 
     data["external_ref"] = _text(row, cells, "external_ref", _LENGTHS["external_ref"])
-    if data["external_ref"] is None:
-        row.warn("external_ref", "No external_ref: importing this file again would add this customer a second time.")
 
     code = _text(row, cells, "code", _LENGTHS["code"])
     if code is not None and not _CODE.match(code):
@@ -535,50 +536,246 @@ async def _owners(identity: IdentityClient, org_id: uuid.UUID, emails: set[str])
     return found
 
 
-async def _existing_by_refs_and_codes(
-    session: AsyncSession, org_id: uuid.UUID, refs: set[str], codes_lower: set[str]
-) -> tuple[dict[str, Client], dict[str, Client]]:
-    by_ref: dict[str, Client] = {}
-    if refs:
-        rows = await session.execute(
-            select(Client).where(Client.organization_id == org_id, Client.external_ref.in_(refs))
-        )
-        by_ref = {c.external_ref: c for c in rows.scalars() if c.external_ref}
-    by_code: dict[str, Client] = {}
-    if codes_lower:
-        rows = await session.execute(
-            select(Client).where(Client.organization_id == org_id, func.lower(Client.code).in_(codes_lower))
-        )
-        by_code = {c.code.lower(): c for c in rows.scalars()}
-    return by_ref, by_code
+def _ref_key(ref: Optional[str]) -> Optional[str]:
+    """External references are the same when they differ only in capitals or surrounding spaces, as the database sees them."""
+    return ref.strip().lower() if ref else None
 
 
-async def _seen_elsewhere_in_file(
-    session: AsyncSession, import_id: uuid.UUID, refs: set[str], codes_lower: set[str], excluding: set[int]
-) -> tuple[dict[str, tuple[int, str]], dict[str, tuple[int, str]]]:
-    """Already-checked rows in this file: ref -> (row_no, name), code_lower -> (row_no, name)."""
-    seen_refs: dict[str, tuple[int, str]] = {}
-    seen_codes: dict[str, tuple[int, str]] = {}
-    if not refs and not codes_lower:
-        return seen_refs, seen_codes
+def _name_key(name: Optional[str]) -> Optional[str]:
+    """Exact-name key: capitals and extra spaces ignored, nothing else (the fuzzy matcher is a warning only)."""
+    key = " ".join((name or "").lower().split())
+    return key or None
+
+
+@dataclass
+class _Known:
+    """An existing customer, reduced to the fields the match needs."""
+
+    id: uuid.UUID
+    code: str
+    name: str
+    external_ref: Optional[str]
+    gstin: Optional[str]
+    name_key: Optional[str]
+
+    def label(self) -> str:
+        return f"{self.code} ({self.name})"
+
+
+@dataclass
+class _KnownIndex:
+    by_ref: dict[str, _Known] = field(default_factory=dict)
+    by_code: dict[str, _Known] = field(default_factory=dict)
+    by_gstin: dict[str, list[_Known]] = field(default_factory=dict)
+    by_name: dict[str, list[_Known]] = field(default_factory=dict)
+
+
+def _build_known(rows) -> _KnownIndex:
+    """Index (id, code, name, external_ref, gstin) tuples by the four match keys."""
+    index = _KnownIndex()
+    for client_id, code, name, ref, gstin in rows:
+        gstin_key = gstin.strip().upper() if gstin else None
+        known = _Known(client_id, code, name, ref, gstin_key, _name_key(name))
+        if ref:
+            index.by_ref[_ref_key(ref)] = known
+        index.by_code[code.lower()] = known
+        if gstin_key:
+            index.by_gstin.setdefault(gstin_key, []).append(known)
+        if known.name_key:
+            index.by_name.setdefault(known.name_key, []).append(known)
+    return index
+
+
+async def _load_known(session: AsyncSession, org_id: uuid.UUID) -> _KnownIndex:
+    """Every customer of this organization (and no other), indexed by the four match keys."""
     rows = await session.execute(
-        select(ClientImportRow)
-        .where(ClientImportRow.import_id == import_id, ClientImportRow.row_no.not_in(excluding))
-        .order_by(ClientImportRow.row_no)
+        select(Client.id, Client.code, Client.name, Client.external_ref, Client.gstin)
+        .where(Client.organization_id == org_id)
+        .order_by(Client.code)
     )
-    for row in rows.scalars():
-        data = row.data or {}
-        cname = data.get("name") or ""
-        if row.external_ref and row.external_ref in refs:
-            seen_refs.setdefault(row.external_ref, (row.row_no, cname))
-        code = (data.get("code") or "").lower()
-        if code and code in codes_lower:
-            seen_codes.setdefault(code, (row.row_no, cname))
-    return seen_refs, seen_codes
+    return _build_known(rows.all())
 
 
-def _same_customer_name(left: Optional[str], right: Optional[str]) -> bool:
-    return bool(left and right and left.strip().lower() == right.strip().lower())
+def _pick_weak(gstin_hits: list, name_hits: list) -> tuple[Optional[object], Optional[str], list]:
+    """Which one customer a GSTIN and a name point to, or why they do not agree.
+
+    Returns (match, problem, candidates); problem is "split" (GSTIN and name point to different
+    customers), "several_gstin" or "several_name". A GSTIN that matches exactly one customer wins
+    unless the name matches only other customers.
+    """
+    name_ids = {id(x) for x in name_hits}
+    if len(gstin_hits) == 1:
+        if not name_hits or id(gstin_hits[0]) in name_ids:
+            return gstin_hits[0], None, []
+        return None, "split", [gstin_hits[0], *name_hits]
+    if len(gstin_hits) > 1:
+        both = [x for x in gstin_hits if id(x) in name_ids]
+        if len(both) == 1:
+            return both[0], None, []
+        return None, "several_gstin", gstin_hits
+    if len(name_hits) > 1:
+        return None, "several_name", name_hits
+    if name_hits:
+        return name_hits[0], None, []
+    return None, None, []
+
+
+def _find_existing(
+    index: _KnownIndex, ref: Optional[str], code: Optional[str], gstin: Optional[str], name_key: Optional[str]
+) -> tuple[Optional[_Known], Optional[RowProblem], str]:
+    """The one existing customer this row is, by external_ref, code, GSTIN, then exact name.
+
+    A reference or code names a customer outright, but only when the GSTIN or name does not point
+    to somebody else. With no reference or code, GSTIN then name must lead to exactly one customer:
+    several are an error, never an arbitrary pick.
+    """
+    by_ref = index.by_ref.get(_ref_key(ref)) if ref else None
+    by_code = index.by_code.get(code.lower()) if code else None
+    if by_ref and by_code and by_ref.id != by_code.id:
+        return None, RowProblem(
+            column="code",
+            message=f"External reference '{ref}' belongs to {by_ref.label()}, but code '{code}' belongs to {by_code.label()}.",
+        ), ""
+
+    by_gstin = index.by_gstin.get(gstin, []) if gstin else []
+    by_name = index.by_name.get(name_key, []) if name_key else []
+    weak = by_gstin or by_name
+    weak_ids = {k.id for k in weak}
+
+    strong = by_ref or by_code
+    if strong is not None:
+        if by_ref is not None:
+            consistent = not weak or strong.id in weak_ids
+            column, via = "external_ref", "external reference"
+        else:
+            consistent = strong.id in weak_ids or (name_key is not None and strong.name_key == name_key)
+            column, via = "code", "code"
+            if consistent and ref and strong.external_ref and _ref_key(strong.external_ref) != _ref_key(ref):
+                return None, RowProblem(
+                    column="external_ref",
+                    message=f"Code '{code}' belongs to {strong.label()}, which has another external reference ('{strong.external_ref}').",
+                ), ""
+        if not consistent:
+            others = ", ".join(k.label() for k in weak) or "none"
+            return None, RowProblem(
+                column=column,
+                message=f"The {via} points to {strong.label()}, but this row's GSTIN or name matches a different customer ({others}).",
+            ), ""
+        return strong, None, via
+
+    match, problem, candidates = _pick_weak(by_gstin, by_name)
+    if problem == "split":
+        gstin_customer, *name_customers = candidates
+        return None, RowProblem(
+            column="gstin",
+            message=(
+                f"The GSTIN is {gstin_customer.label()}'s, but the name belongs to {', '.join(k.label() for k in name_customers)}. "
+                "Add the customer code or external reference to say which one."
+            ),
+        ), ""
+    if problem:
+        via = "GSTIN" if problem == "several_gstin" else "name"
+        return None, RowProblem(
+            column="gstin" if problem == "several_gstin" else "name",
+            message=(
+                f"Several customers already have this {via}: {', '.join(k.label() for k in candidates[:5])}. "
+                "Add the customer code or external reference to say which one."
+            ),
+        ), ""
+    if match is None:
+        return None, None, ""
+    return match, None, "GSTIN" if match.id in {k.id for k in by_gstin} else "name"
+
+
+def _gstin_differs(row_gstin: Optional[str], other_gstin: Optional[str]) -> bool:
+    return bool(row_gstin and other_gstin and row_gstin != other_gstin)
+
+
+@dataclass
+class _FileCustomer:
+    """The first row of a customer in this file; later rows for the same customer attach to it."""
+
+    row_no: int
+    ref: Optional[str]
+    code: Optional[str]
+    gstin: Optional[str]
+    name: str
+    name_key: Optional[str]
+    action: str
+    client_id: Optional[uuid.UUID]
+
+
+class _FileIndex:
+    """Customers seen so far in this file, across every batch, found by the same four keys."""
+
+    def __init__(self) -> None:
+        self.by_ref: dict[str, list[_FileCustomer]] = {}
+        self.by_code: dict[str, list[_FileCustomer]] = {}
+        self.by_gstin: dict[str, list[_FileCustomer]] = {}
+        self.by_name: dict[str, list[_FileCustomer]] = {}
+
+    def add(self, customer: _FileCustomer) -> None:
+        for table, key in (
+            (self.by_ref, _ref_key(customer.ref)),
+            (self.by_code, customer.code.lower() if customer.code else None),
+            (self.by_gstin, customer.gstin),
+            (self.by_name, customer.name_key),
+        ):
+            if key:
+                table.setdefault(key, []).append(customer)
+
+    def find(
+        self, ref: Optional[str], code: Optional[str], gstin: Optional[str], name_key: Optional[str]
+    ) -> tuple[Optional[_FileCustomer], Optional[RowProblem]]:
+        strong = {c.row_no: c for c in (self.by_ref.get(_ref_key(ref), []) if ref else [])}
+        strong.update({c.row_no: c for c in (self.by_code.get(code.lower(), []) if code else [])})
+        if len(strong) > 1:
+            rows = " and ".join(str(n) for n in sorted(strong))
+            return None, RowProblem(column="external_ref" if ref else "code", message=f"Rows {rows} are different customers, but this row's external reference and code point to both.")
+        if strong:
+            (found,) = strong.values()
+            return found, None
+
+        by_gstin = list({c.row_no: c for c in (self.by_gstin.get(gstin, []) if gstin else [])}.values())
+        by_name = list({c.row_no: c for c in (self.by_name.get(name_key, []) if name_key else [])}.values())
+        match, problem, candidates = _pick_weak(by_gstin, by_name)
+        if problem:
+            rows = " and ".join(str(c.row_no) for c in sorted(candidates, key=lambda c: c.row_no))
+            return None, RowProblem(
+                column="gstin" if problem != "several_name" else "name",
+                message=f"Rows {rows} look like different customers, and this row matches them. Add the customer code or external_ref to say which one.",
+            )
+        return match, None
+
+
+def _file_conflict(
+    first: _FileCustomer, ref: Optional[str], code: Optional[str], gstin: Optional[str], name_key: Optional[str]
+) -> Optional[RowProblem]:
+    """A later row that shares a customer's key is the same customer only if it says nothing different."""
+    shared_ref = bool(ref and _ref_key(ref) == _ref_key(first.ref))
+    shared_code = bool(code and first.code and code.lower() == first.code.lower())
+    two = "If they are two customers, give each its own name and its own external_ref and code."
+    if name_key is not None and first.name_key is not None and name_key != first.name_key:
+        if shared_ref:
+            return RowProblem(column="external_ref", message=f"Row {first.row_no} already used external_ref '{ref}' for '{first.name}'.")
+        if shared_code:
+            return RowProblem(column="code", message=f"Row {first.row_no} already uses code '{code}' for '{first.name}'.")
+        return RowProblem(column="name", message=f"Same GSTIN as row {first.row_no} ('{first.name}') but a different name. {two}")
+    if _gstin_differs(gstin, first.gstin):
+        return RowProblem(
+            column="gstin",
+            message=(
+                f"Same name as row {first.row_no} ('{first.name}') but a different GSTIN ({first.gstin} there, {gstin} here). "
+                "If this is a separate customer (for example a branch in another state), give it a distinct name."
+            ),
+        )
+    if ref and not shared_ref:
+        there = f"external_ref '{first.ref}'" if first.ref else "no external_ref"
+        return RowProblem(column="external_ref", message=f"Same customer as row {first.row_no}, but that row has {there}. {two}")
+    if code and not shared_code:
+        there = f"code '{first.code}'" if first.code else "no code"
+        return RowProblem(column="code", message=f"Same customer as row {first.row_no}, but that row has {there}. {two}")
+    return None
 
 
 async def check_rows(
@@ -607,11 +804,21 @@ async def check_rows(
     checked = {row_no: check_values(row.values) for row_no, row in by_row_no.items()}
     owner_emails = {c.data["owner_email"] for c in checked.values() if c.data["owner_email"]}
     owners = await _owners(identity, org_id, owner_emails)
-    refs = {c.data["external_ref"] for c in checked.values() if c.data["external_ref"]}
-    codes_lower = {c.data["code"].lower() for c in checked.values() if c.data["code"]}
+    known = await _load_known(session, org_id)
+    prior = (
+        await session.execute(
+            select(ClientImportRow.row_no, ClientImportRow.external_ref, ClientImportRow.data, ClientImportRow.action, ClientImportRow.client_id)
+            .where(ClientImportRow.import_id == job.id, ClientImportRow.row_no.not_in(row_nos))
+            .order_by(ClientImportRow.row_no)
+        )
+    ).all()
+    # Rows from other batches that begin a customer; a row only sees the ones above it in the file.
+    # A row with an error still starts its customer (later rows wait for it to be fixed), unless the
+    # error is that it clashes with an earlier customer: then it is no customer of its own.
+    prior_firsts = [r for r in prior if not (r.data or {}).get("continuation") and not (r.data or {}).get("clash")]
+    in_file = _FileIndex()
+    next_prior = 0
 
-    existing_by_ref, existing_by_code = await _existing_by_refs_and_codes(session, org_id, refs, codes_lower)
-    prior_refs, prior_codes = await _seen_elsewhere_in_file(session, job.id, refs, codes_lower, row_nos)
     matcher = await client_matches.ClientMatcher.load(session, org_id)
     segments = list(
         (await session.execute(select(MarketSegment).where(MarketSegment.organization_id == org_id))).scalars().all()
@@ -619,8 +826,6 @@ async def check_rows(
     seg_by_code = {s.code.strip().lower(): s for s in segments}
     seg_by_name = {s.name.strip().lower(): s for s in segments}
 
-    first_ref_in_batch: dict[str, tuple[int, str]] = {}
-    first_code_in_batch: dict[str, tuple[int, str]] = {}
     kept: list[ClientImportRow] = []
 
     for row_no in sorted(checked):
@@ -648,48 +853,70 @@ async def check_rows(
             else:
                 data["market_segment_id"] = str(matched_seg.id)
 
+        while next_prior < len(prior_firsts) and prior_firsts[next_prior].row_no < row_no:
+            earlier = prior_firsts[next_prior]
+            next_prior += 1
+            earlier_data = earlier.data or {}
+            gstin_earlier = earlier_data.get("gstin")
+            customer = _FileCustomer(
+                row_no=earlier.row_no,
+                ref=earlier.external_ref,
+                code=earlier_data.get("code"),
+                gstin=gstin_earlier.upper() if gstin_earlier else None,
+                name=earlier_data.get("name") or "",
+                name_key=_name_key(earlier_data.get("name")),
+                action=earlier.action,
+                client_id=earlier.client_id,
+            )
+            in_file.add(customer)
+
         ref = data["external_ref"]
-        code_lower = data["code"].lower() if data["code"] else None
+        code = data["code"]
+        name_key = _name_key(data["name"])
+        first, clash = in_file.find(ref, code, data["gstin"], name_key)
         action = "create"
-        is_continuation = False
+        client_id: Optional[uuid.UUID] = None
 
-        if ref:
-            other = prior_refs.get(ref) or first_ref_in_batch.get(ref)
-            if other is not None:
-                other_row, other_name = other
-                if data["has_contact"] and _same_customer_name(data["name"], other_name):
-                    is_continuation = True
-                    action = "update"
-                    row.warn("external_ref", f"Additional contact row for customer on row {other_row} ('{other_name}').")
-                elif not _same_customer_name(data["name"], other_name):
-                    row.error("external_ref", f"Row {other_row} already used external_ref '{ref}' for '{other_name}'.")
+        data["clash"] = False
+        if clash is not None:
+            row.errors.append(clash)
+            data["continuation"] = False
+            data["clash"] = True
+        elif first is not None:
+            data["continuation"] = True
+            data["group"] = first.row_no
+            client_id = first.client_id
+            problem = _file_conflict(first, ref, code, data["gstin"], name_key)
+            if problem is not None:
+                row.errors.append(problem)  # the error says it all: no "added once" next to it
+            elif data["has_contact"] and first.action in ("create", "update"):
+                action = "update"
+                row.warn(None, f"Additional contact row for customer on row {first.row_no} ('{first.name}').")
+            else:
+                action = "skip"
+                if first.action == "error":
+                    row.warn(None, f"Left out: this is the customer on row {first.row_no}, which has an error. Fix row {first.row_no} first, then check the file again.")
+                elif first.action == "skip" and data["has_contact"]:
+                    row.warn(None, f"Left out: customer on row {first.row_no} is already there and 'update existing' is not ticked.")
                 else:
-                    row.error("external_ref", f"Row {other_row} has the same external_ref; repeat only to add contacts.")
-            first_ref_in_batch.setdefault(ref, (row_no, data["name"] or ""))
-
-        if code_lower and not is_continuation:
-            other_code = prior_codes.get(code_lower) or first_code_in_batch.get(code_lower)
-            if other_code is not None:
-                other_row, other_name = other_code
-                if data["has_contact"] and _same_customer_name(data["name"], other_name) and not ref:
-                    is_continuation = True
-                    action = "update"
-                    row.warn("code", f"Additional contact row for customer on row {other_row} ('{other_name}').")
-                else:
-                    row.error("code", f"Row {other_row} already uses code '{data['code']}'.")
-            first_code_in_batch.setdefault(code_lower, (row_no, data["name"] or ""))
-
-        data["continuation"] = is_continuation
-
-        if not is_continuation:
-            existing_ref = existing_by_ref.get(ref) if ref else None
-            existing_code = existing_by_code.get(code_lower) if code_lower else None
-            if existing_code and (not existing_ref or existing_code.id != existing_ref.id):
-                row.error("code", f"Code '{data['code']}' already belongs to '{existing_code.name}'.")
-            if existing_ref is not None:
+                    row.warn(None, f"Same customer as row {first.row_no} ('{first.name}'): added once.")
+        else:
+            data["continuation"] = False
+            match, problem, via = _find_existing(known, ref, code, data["gstin"], name_key)
+            if problem is not None:
+                row.errors.append(problem)
+                data["clash"] = True
+            elif match is not None:
+                client_id = match.id
                 action = "update" if job.update_existing else "skip"
-                verb = "updated (details and contacts)" if job.update_existing else "skipped"
-                row.warn("external_ref", f"Already imported as {existing_ref.code} ({existing_ref.name}): it will be {verb}.")
+                verb = "it will be updated (details and contacts)" if job.update_existing else "skipped"
+                message = f"Already there as {match.label()}: {verb}. Matched on {via}."
+                if via == "name" and _gstin_differs(data["gstin"], match.gstin):
+                    message += (
+                        f" Its GSTIN is {match.gstin}, this row's is {data['gstin']}. "
+                        "If this is a separate customer (for example a branch in another state), give it a distinct name to add it."
+                    )
+                row.warn(None, message)
             elif not row.errors:
                 matches = matcher.match(
                     gstin=data["gstin"],
@@ -702,8 +929,22 @@ async def check_rows(
                     row.warn(None, f"Possible duplicate of {top.code} ({top.name}) by {', '.join(top.reasons)}.")
                 if not data["billing_address"]:
                     row.warn("billing_address", "No billing address: one will be needed before issuing invoices.")
-        elif ref and ref in existing_by_ref and not job.update_existing:
-            action = "skip"
+
+        final_action = "error" if row.errors else action
+        if not data["continuation"]:
+            data["group"] = row_no
+        if not data["continuation"] and not data["clash"]:
+            customer = _FileCustomer(
+                row_no=row_no,
+                ref=ref,
+                code=code,
+                gstin=data["gstin"],
+                name=data["name"] or "",
+                name_key=name_key,
+                action=final_action,
+                client_id=client_id,
+            )
+            in_file.add(customer)
 
         kept.append(
             ClientImportRow(
@@ -713,7 +954,8 @@ async def check_rows(
                 data=data,
                 errors=[p.model_dump() for p in row.errors],
                 warnings=[p.model_dump() for p in row.warnings],
-                action="error" if row.errors else action,
+                action=final_action,
+                client_id=client_id if final_action in ("update", "skip") else None,
             )
         )
 
@@ -823,8 +1065,16 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
     existing_clients = list(
         (await session.execute(select(Client).where(Client.organization_id == actor.organization_id))).scalars()
     )
-    by_ref: dict[str, Client] = {c.external_ref: c for c in existing_clients if c.external_ref}
+    by_id: dict[uuid.UUID, Client] = {c.id: c for c in existing_clients}
+    by_ref: dict[str, Client] = {_ref_key(c.external_ref): c for c in existing_clients if c.external_ref}
     used_codes: set[str] = {c.code.lower() for c in existing_clients}
+    # Codes the file itself names for customers it adds: generated codes must never take one of these.
+    reserved_codes: set[str] = {
+        (r.data or {})["code"].lower()
+        for r in rows
+        if r.action == "create" and not (r.data or {}).get("continuation") and (r.data or {}).get("code")
+    }
+    known_now = _build_known([(c.id, c.code, c.name, c.external_ref, c.gstin) for c in existing_clients])
     by_code: dict[str, Client] = {c.code.lower(): c for c in existing_clients}
     contacts_cache: dict[uuid.UUID, list[ClientContact]] = {c.id: [] for c in existing_clients}
     if existing_clients:
@@ -836,6 +1086,8 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             contacts_cache.setdefault(contact.client_id, []).append(contact)
     next_seq = max([len(existing_clients), *(_code_sequence(c.code) for c in existing_clients if c.code.startswith("CL-"))]) + 1
 
+    # The customer each customer's first row ended as, so later rows for it add contacts to the same one.
+    customer_of_row: dict[int, Client] = {}
     created = updated = skipped = 0
     for row in rows:
         data = row.data or {}
@@ -845,9 +1097,12 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             continue
 
         if data.get("continuation"):
-            parent = (row.external_ref and by_ref.get(row.external_ref)) or (
-                data.get("code") and by_code.get(data["code"].lower())
-            )
+            if "group" in data:
+                parent = customer_of_row.get(data["group"])
+            else:  # checked before rows were grouped
+                parent = (row.external_ref and by_ref.get(_ref_key(row.external_ref))) or (
+                    data.get("code") and by_code.get(data["code"].lower())
+                )
             if parent is None:
                 row.outcome = "skipped"
                 skipped += 1
@@ -859,7 +1114,8 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             continue
 
         if row.action == "update":
-            existing = by_ref.get(row.external_ref) if row.external_ref else None
+            # The customer found at check time. If it was deleted since, leave the row out.
+            existing = by_id.get(row.client_id) if row.client_id else None
             if existing is None:
                 row.outcome = "skipped"
                 skipped += 1
@@ -898,16 +1154,34 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             )
             row.client_id = existing.id
             row.outcome = "updated"
+            customer_of_row[row.row_no] = existing
             updated += 1
             continue
 
-        # action == "create"
+        # action == "create": the customer may have been added since the check (by hand, or by another
+        # file checked at the same time). If it is there now, leave the row out; if it now clashes, fail cleanly.
+        match, problem, via = _find_existing(
+            known_now, row.external_ref, data.get("code"), data.get("gstin"), _name_key(data.get("name"))
+        )
+        if problem is not None:
+            raise ValueError(f"row {row.row_no} clashes with a customer added after the check")
+        if match is not None:
+            row.warnings = [
+                *(row.warnings or []),
+                RowProblem(
+                    column=None, message=f"Already there as {match.label()} (matched on {via}) since the check: left out."
+                ).model_dump(),
+            ]
+            row.client_id = match.id
+            row.outcome = "skipped"
+            skipped += 1
+            continue
         code = data.get("code")
         if not code:
             while True:
                 candidate = f"CL-{next_seq:04d}"
                 next_seq += 1
-                if candidate.lower() not in used_codes:
+                if candidate.lower() not in used_codes and candidate.lower() not in reserved_codes:
                     code = candidate
                     break
         used_codes.add(code.lower())
@@ -936,7 +1210,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
         )
         session.add(client)
         if row.external_ref:
-            by_ref[row.external_ref] = client
+            by_ref[_ref_key(row.external_ref)] = client
         by_code[code.lower()] = client
         await _add_contact_if_new(session, client.id, data, contacts_cache)
         session.add(
@@ -950,6 +1224,8 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
                 summary=f"Imported from {job.file_name} (row {row.row_no}{', old ref ' + row.external_ref if row.external_ref else ''}).",
             )
         )
+        by_id[client.id] = client
+        customer_of_row[row.row_no] = client
         row.client_id = client.id
         row.outcome = "created"
         created += 1
