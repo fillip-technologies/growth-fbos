@@ -3,6 +3,7 @@ from decimal import Decimal
 import uuid
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 
 import permissions
@@ -452,3 +453,19 @@ async def test_setting_the_default_account_needs_ledger_manage(client_as, admin)
     ok = await client_as(*permissions.ALL).patch(f"{BASE}/settings", json={"default_money_account_id": bank["id"]})
     assert ok.status_code == 200 and ok.json()["default_money_account_id"] == bank["id"]
     assert uuid.UUID(ok.json()["default_money_account_id"])
+
+
+async def test_changing_a_code_taken_meanwhile_is_a_conflict(admin, monkeypatch):
+    """The code is taken between the check and the write, so the unique index is what refuses it."""
+    made = []
+    for code in ("5901", "5902"):  # no parent: the test session autoflushes on a parent lookup, live does not
+        res = await admin.post(f"{BASE}/ledger-accounts", json={"code": code, "name": code, "account_type": "expense"})
+        assert res.status_code == 201, res.text
+        made.append(res.json())
+
+    async def nothing_taken(self, statement, *args, **kwargs):
+        return None
+
+    monkeypatch.setattr(AsyncSession, "scalar", nothing_taken)
+    res = await admin.patch(f"{BASE}/ledger-accounts/{made[1]['id']}", json={"code": "5901"})
+    assert res.status_code == 409, res.text

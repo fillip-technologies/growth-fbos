@@ -296,11 +296,12 @@ async def update_vendor(
         vendor.pan = _derive_pan(vendor.gstin, None)
     vendor.version += 1
     vendor.updated_at = datetime.now(timezone.utc)
+    name = vendor.name  # read now: a rollback expires the object, and async code cannot reload it
     try:
         await session.flush()
     except IntegrityError as exc:
         await session.rollback()
-        raise VendorNameTakenError(changes.get("name", vendor.name)) from exc
+        raise VendorNameTakenError(name) from exc
     queue_vendor_sync(session, vendor)
     await session.commit()
     await session.refresh(vendor)

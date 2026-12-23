@@ -381,18 +381,20 @@ async def _execute_claim(
         status="created",
     )
     session.add(run)
+    # Read now: a rollback expires `rb`, and async code cannot reload it.
+    rb_id, rb_updated_at = rb.id, rb.updated_at
     try:
         await session.commit()
     except IntegrityError:
         await session.rollback()
         winner = await session.scalar(
             select(RecurringBillRun).where(
-                RecurringBillRun.recurring_bill_id == rb.id,
+                RecurringBillRun.recurring_bill_id == rb_id,
                 RecurringBillRun.period_start == period_start,
             )
         )
         return (RecurringBillRunOut.model_validate(winner), "skipped") if winner else (RecurringBillRunOut(
-            id=run_id, period_start=period_start, period_end=period_end, status="skipped", created_at=rb.updated_at
+            id=run_id, period_start=period_start, period_end=period_end, status="skipped", created_at=rb_updated_at
         ), "skipped")
 
     lines = list(

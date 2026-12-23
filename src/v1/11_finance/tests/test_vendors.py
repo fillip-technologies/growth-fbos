@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from models.outbox import Outbox
+from services import vendors
 from services.outbox_worker import VENDOR_ASSETS_UPSERT, VENDOR_REVENUE_UPSERT
 from tests.conftest import BASE, OTHER_ORG_ID, TEST_ORG_ID
 
@@ -97,3 +98,18 @@ async def test_vendor_org_isolation_and_permissions(client_as):
     reader = client_as("finance.vendor.read")
     assert (await reader.get(f"{BASE}/vendors")).status_code == 200
     assert (await reader.post(f"{BASE}/vendors", json={"name": "Nope"})).status_code == 403
+
+
+async def test_renaming_to_a_name_taken_meanwhile_is_a_conflict(client_as, monkeypatch):
+    """The name is taken between the check and the write, so the unique index is what refuses it."""
+    client = client_as("finance.vendor.read", "finance.vendor.write")
+    await client.post(f"{BASE}/vendors", json={"name": "First Vendor"})
+    second = (await client.post(f"{BASE}/vendors", json={"name": "Second Vendor"})).json()
+
+    async def nothing_taken(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(vendors, "_ensure_unique", nothing_taken)
+    res = await client.patch(f"{BASE}/vendors/{second['id']}", json={"name": "First Vendor"}, headers={"If-Match": '"1"'})
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"]["code"] == "VENDOR_NAME_TAKEN"

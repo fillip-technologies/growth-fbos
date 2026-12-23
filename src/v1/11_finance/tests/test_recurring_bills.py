@@ -15,7 +15,7 @@ from models.bill import Bill, BillLine
 from models.customer import Customer
 from models.invoice import Invoice, InvoiceLine
 from models.ledger import JournalEntry, JournalLine
-from models.recurring import RecurringBill, RecurringBillLine, Subscription
+from models.recurring import RecurringBill, RecurringBillLine, RecurringBillRun, Subscription
 from models.tax_registration import OrgTaxRegistration
 from models.vendor import Vendor
 from services import chart_of_accounts as chart, payables_postings, sales_postings
@@ -141,6 +141,35 @@ async def test_concurrent_recurring_bill_runner_claims_once(tmp_path):
             assert bills[0].status == "draft"
     finally:
         await engine.dispose()
+
+
+async def test_recurring_bill_run_that_loses_the_claim_is_skipped(test_engine, monkeypatch):
+    """The claim is taken between this run's check and its insert, so the insert is what fails."""
+    factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    _cid, vid, _sid, _acct_id = await _seed_refs(factory)
+    rb_id = uuid.uuid4()
+    async with factory() as session:
+        session.add(RecurringBill(
+            id=rb_id, organization_id=TEST_ORG_ID, vendor_id=vid, name="Monthly SaaS",
+            currency="INR", period="month", start_date=date(2026, 4, 1),
+            next_bill_date=date(2026, 4, 1), due_days=10, status="active", version=1,
+        ))
+        session.add(RecurringBillRun(
+            recurring_bill_id=rb_id, period_start=date(2026, 4, 1), period_end=date(2026, 4, 30), status="created",
+        ))
+        await session.commit()
+
+    real_scalar = AsyncSession.scalar
+    seen: list[bool] = []
+
+    async def blind_once(self, statement, *args, **kwargs):
+        if not seen:
+            seen.append(True)
+            return None
+        return await real_scalar(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "scalar", blind_once)
+    assert await run_one_recurring_bill(factory, rb_id, date(2026, 4, 1)) == "skipped"
 
 
 async def test_subscription_id_reaches_posted_bill_and_invoice_journal_lines(test_engine):

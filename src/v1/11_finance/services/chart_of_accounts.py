@@ -430,10 +430,11 @@ async def update_account(session: AsyncSession, organization_id: uuid.UUID, acco
     for field, value in changes.items():
         setattr(account, field, value)
     await _check_parent(session, account, account.parent_id)
+    code = account.code  # read now: a rollback expires the object, and async code cannot reload it
     try:
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise LedgerAccountCodeTakenError(changes.get("code", account.code)) from exc
+        raise LedgerAccountCodeTakenError(code) from exc
     await session.refresh(account)
     return account
