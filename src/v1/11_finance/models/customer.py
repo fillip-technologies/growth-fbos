@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import DateTime, String, Text
+from sqlalchemy import Boolean, DateTime, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -41,6 +41,8 @@ class Customer(Base):
     owner_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # The CRM's billing address as stored there (JSON text of an address).
     billing_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Money's own, not the CRM's (so never in `customers.FIELDS`): no payment reminders (step 7.8).
+    reminders_opted_out: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     # The CRM record's version this copy was taken from: an older save never overwrites a newer one.
     source_version: Mapped[int] = mapped_column(nullable=False, default=0)
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)

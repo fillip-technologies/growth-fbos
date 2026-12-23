@@ -161,6 +161,8 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("get", f"/customers/{SOME_ID}/statement/email-draft", permissions.INVOICE_READ),
         ("post", f"/customers/{SOME_ID}/statement/emails", permissions.INVOICE_WRITE),
         ("get", f"/customers/{SOME_ID}/emails", permissions.INVOICE_READ),
+        ("get", f"/customers/{SOME_ID}/reminder-settings", permissions.COLLECTION_READ),
+        ("put", f"/customers/{SOME_ID}/reminder-settings", permissions.COLLECTION_WRITE),
         ("get", "/payments", permissions.PAYMENT_READ),
         ("post", "/payments", permissions.PAYMENT_WRITE),
         ("get", "/collection-cases", permissions.COLLECTION_READ),

@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 import html
+import logging
 from typing import AsyncIterator, Optional
 import uuid
 
@@ -25,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
     EmailAlreadySendingError,
+    FinanceServiceError,
     IdempotencyKeyReusedError,
     InvoiceNotFoundError,
     MailUnavailableError,
@@ -33,6 +35,7 @@ from exceptions import (
 from finance import policies
 from finance.money import ZERO, round_money, to_decimal
 from finance.receivables import settlement
+from models.collection import CollectionCase, CollectionFollowup
 from models.document_email import DocumentEmail, utcnow
 from models.invoice import Invoice
 from schemas.customer_email import (
@@ -58,6 +61,10 @@ from services.identity_client import Actor
 from services.invoice_service import InvoiceService
 from services.razorpay_client import RazorpayClient
 
+logger = logging.getLogger("finance.customer_emails")
+
+# Who a portal link made by the reminder runner is recorded as made by.
+SYSTEM_USER_ID = uuid.UUID(int=0)
 MAIL_ACCOUNT_MANAGE_PERMISSION = "communication.mail_account.manage"
 EMAILABLE_DOC_TYPES = ("tax_invoice", "debit_note", "credit_note")
 NOT_EMAILABLE_STATUSES = ("draft", "pending_approval", "cancelled")
@@ -194,7 +201,8 @@ async def _portal_url(
 
 
 async def _deliver(
-    actor: Actor, data: InvoiceEmailCreate | StatementEmailCreate, text: str, links: list[tuple[str, str]],
+    org_id: uuid.UUID, user_id: Optional[uuid.UUID], can_use_any: bool,
+    data: InvoiceEmailCreate | StatementEmailCreate, text: str, links: list[tuple[str, str]],
     attachment: tuple[bytes, str], source: str,
 ) -> dict:
     client = mail_client.current()
@@ -216,11 +224,11 @@ async def _deliver(
                     "content_base64": base64.b64encode(content).decode("ascii"),
                 }
             ],
-            "organization_id": str(actor.organization_id),
-            "user_id": str(actor.user_id),
+            "organization_id": str(org_id),
+            "user_id": str(user_id) if user_id else None,
             "mail_account_id": str(data.mail_account_id) if data.mail_account_id else None,
             "source": source,
-            "can_use_any": _can_use_any(actor),
+            "can_use_any": can_use_any,
         }
     )
 
@@ -268,8 +276,9 @@ async def _previous(
 
 
 async def _claim(
-    session: AsyncSession, actor: Actor, data: InvoiceEmailCreate | StatementEmailCreate, key: str,
-    previous: Optional[DocumentEmail], *, kind: str, customer_id: uuid.UUID,
+    session: AsyncSession, org_id: uuid.UUID, sent_by: Optional[uuid.UUID],
+    data: InvoiceEmailCreate | StatementEmailCreate, key: str,
+    previous: Optional[DocumentEmail], *, kind: str, customer_id: uuid.UUID, source: str = "staff",
     invoice_id: Optional[uuid.UUID] = None, period: Optional[tuple[date, date, str]] = None,
 ) -> uuid.UUID:
     """
@@ -285,13 +294,13 @@ async def _claim(
         "period_from": period[0] if period else None,
         "period_to": period[1] if period else None,
         "currency": period[2] if period else None,
-        "sent_by": actor.user_id,
+        "sent_by": sent_by,
         "status": "sending",
     }
     if previous is None:
         row = DocumentEmail(
-            organization_id=actor.organization_id, customer_id=customer_id, kind=kind, invoice_id=invoice_id,
-            idempotency_key=key, attachments=[], source="staff", **values,
+            organization_id=org_id, customer_id=customer_id, kind=kind, invoice_id=invoice_id,
+            idempotency_key=key, attachments=[], source=source, **values,
         )
         session.add(row)
         try:
@@ -389,7 +398,8 @@ async def send_invoice(
     if mail_client.current() is None:
         raise MailUnavailableError()
     email_id = await _claim(
-        session, actor, data, key, previous, kind="invoice", customer_id=customer_id, invoice_id=invoice_id
+        session, org_id, actor.user_id, data, key, previous,
+        kind="invoice", customer_id=customer_id, invoice_id=invoice_id,
     )
 
     async with _failed_unless_sent(session, email_id):
@@ -408,7 +418,9 @@ async def send_invoice(
 
         attachment = await InvoiceService.get_invoice_pdf(session, invoice_id, org_id)
         text, links = _with_links(data.message, portal_url, pay_url)
-        sent = await _deliver(actor, data, text, links, attachment, source="finance.invoice")
+        sent = await _deliver(
+            org_id, actor.user_id, _can_use_any(actor), data, text, links, attachment, source="finance.invoice"
+        )
     record = await _mark_sent(
         session, email_id, text=text, file_name=attachment[1], portal_url=portal_url, pay_url=pay_url, sent=sent
     )
@@ -429,6 +441,107 @@ async def invoice_emails(session: AsyncSession, org_id: uuid.UUID, invoice_id: u
         )
     ).scalars().all()
     return DocumentEmailList(items=[_to_response(row) for row in rows])
+
+
+# --------------------------------------------------------------------------- reminders
+
+
+def _days(count: int) -> str:
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+async def reminder_email(session: AsyncSession, invoice: Invoice, today: date) -> Optional[InvoiceEmailCreate]:
+    """
+    The reminder for an unpaid invoice, to the customer's primary contact; None when there is
+    nothing to pay or nobody to write to.
+    """
+    payable = await _payable_now(session, invoice)
+    if payable <= ZERO:
+        return None
+    contacts, _ = await _contacts(invoice.organization_id, invoice.client_id)
+    contact = _primary(contacts)
+    if contact is None:
+        return None
+    company = await _company_name(session, invoice.organization_id, invoice.tax_registration_id)
+    number = invoice.invoice_no or ""
+    overdue = (today - invoice.due_date).days
+    if overdue < 0:
+        when = f"is due on {_date(invoice.due_date)}, in {_days(-overdue)}"
+    elif overdue == 0:
+        when = f"is due today, {_date(invoice.due_date)}"
+    else:
+        when = f"was due on {_date(invoice.due_date)} and is now {_days(overdue)} overdue"
+    subject = f"Payment reminder: invoice {number}" + (f" from {company}" if company else "")
+    lines = [
+        _greeting(contact),
+        "",
+        f"This is a reminder that invoice {number} {when}.",
+        f"Amount to pay: {_money(payable, invoice.currency)}.",
+        "",
+        "If you have already paid, please ignore this message.",
+        "",
+        "Regards,",
+    ] + ([company] if company else [])
+    return InvoiceEmailCreate(
+        to=[contact.email], subject=" ".join(subject.split())[:255], message="\n".join(lines)
+    )
+
+
+async def _reminder_links(
+    session: AsyncSession, invoice: Invoice, rzp_client: Optional[RazorpayClient]
+) -> tuple[Optional[str], Optional[str]]:
+    """(pay link, portal link), each left out if it can't be made: the reminder still goes."""
+    org_id, invoice_id, customer_id = invoice.organization_id, invoice.id, invoice.client_id
+    pay_url: Optional[str] = None
+    portal_url: Optional[str] = None
+    if rzp_client is not None and await customer_portal.gateway_ready(session, org_id):
+        try:
+            pay_url = (await payment_links.create_or_replace_link(session, org_id, None, invoice_id, rzp_client)).short_url
+            await session.commit()
+        except FinanceServiceError as error:
+            await session.rollback()
+            logger.warning("No pay link in the reminder for invoice %s: %s", invoice_id, error.detail)
+    try:
+        portal_url = await customer_portal.active_link_url(session, org_id, customer_id)
+        if portal_url is None:
+            made = await customer_portal.create_link(session, org_id, SYSTEM_USER_ID, customer_id)
+            portal_url = made.url
+        await session.commit()
+    except FinanceServiceError as error:
+        await session.rollback()
+        logger.warning("No portal link in the reminder for invoice %s: %s", invoice_id, error.detail)
+    return pay_url, portal_url
+
+
+async def send_reminder(
+    session: AsyncSession, org_id: uuid.UUID, invoice_id: uuid.UUID, data: InvoiceEmailCreate, key: str,
+    rzp_client: Optional[RazorpayClient], *, follow_up: Optional[CollectionFollowup], level: int,
+) -> None:
+    """
+    Send one reminder stage. The caller's claim on the invoice is committed with the `sending`
+    row; the follow-up and the case's dunning level are committed with `sent`.
+    """
+    invoice = await _invoice(session, org_id, invoice_id)
+    customer_id = invoice.client_id
+    previous = await _previous(session, org_id, key, kind="invoice", customer_id=customer_id, invoice_id=invoice_id)
+    email_id = await _claim(
+        session, org_id, None, data, key, previous, kind="invoice", customer_id=customer_id,
+        invoice_id=invoice_id, source="reminder",
+    )
+
+    async with _failed_unless_sent(session, email_id):
+        pay_url, portal_url = await _reminder_links(session, await _invoice(session, org_id, invoice_id), rzp_client)
+        attachment = await InvoiceService.get_invoice_pdf(session, invoice_id, org_id)
+        text, links = _with_links(data.message, portal_url, pay_url)
+        sent = await _deliver(org_id, None, False, data, text, links, attachment, source="finance.reminder")
+    if follow_up is not None:
+        session.add(follow_up)
+        live = await session.get(CollectionCase, follow_up.case_id, populate_existing=True)
+        if live is not None:
+            live.dunning_level = max(live.dunning_level, level)
+    await _mark_sent(
+        session, email_id, text=text, file_name=attachment[1], portal_url=portal_url, pay_url=pay_url, sent=sent
+    )
 
 
 # --------------------------------------------------------------------------- statements
@@ -480,7 +593,7 @@ async def send_statement(
         session, org_id, customer_id, data.period_from, data.period_to, data.currency
     )
     email_id = await _claim(
-        session, actor, data, key, previous, kind="statement", customer_id=customer_id,
+        session, org_id, actor.user_id, data, key, previous, kind="statement", customer_id=customer_id,
         period=(statement.from_date, statement.to_date, statement.currency),
     )
 
@@ -492,7 +605,9 @@ async def send_statement(
             session, org_id, customer_id, statement.from_date, statement.to_date, statement.currency
         )
         text, links = _with_links(data.message, portal_url, None)
-        sent = await _deliver(actor, data, text, links, attachment, source="finance.statement")
+        sent = await _deliver(
+            org_id, actor.user_id, _can_use_any(actor), data, text, links, attachment, source="finance.statement"
+        )
     record = await _mark_sent(
         session, email_id, text=text, file_name=attachment[1], portal_url=portal_url, pay_url=None, sent=sent
     )

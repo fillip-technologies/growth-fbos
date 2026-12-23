@@ -75,9 +75,11 @@ class MailClient:
             )
         except httpx.HTTPError as error:
             logger.warning("Mail service unreachable: %s", error)
-            raise MailUnavailableError() from error
+            never_left = isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            raise MailUnavailableError(maybe_sent=not never_left) from error
         if response.status_code >= 500:
-            raise MailUnavailableError()
+            # 502 and 503 are communication saying the mail server never took it.
+            raise MailUnavailableError(maybe_sent=response.status_code in (500, 504))
         if response.status_code >= 400:
             raise _relayed_error(response) or MailUnavailableError()
         return response.json()

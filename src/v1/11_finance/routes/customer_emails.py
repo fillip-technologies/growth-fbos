@@ -3,7 +3,8 @@ Emailing invoices and statements to customers (Money plan step 7.7), draft-then-
 CRM's quotation emails:
 - `GET /invoices/{id}/email-draft`, `POST /invoices/{id}/emails`, `GET /invoices/{id}/emails`;
 - `GET /customers/{id}/statement/email-draft`, `POST /customers/{id}/statement/emails`;
-- `GET /customers/{id}/emails`: every invoice and statement email the customer was sent.
+- `GET /customers/{id}/emails`: every invoice and statement email the customer was sent;
+- `GET`/`PUT /customers/{id}/reminder-settings`: the customer's opt-out from payment reminders.
 Both POSTs need an `Idempotency-Key`: a repeat answers 200 with the first record and sends nothing.
 """
 from datetime import date
@@ -26,13 +27,16 @@ from schemas.customer_email import (
     DocumentEmailList,
     DocumentEmailResponse,
     InvoiceEmailCreate,
+    ReminderSettings,
     StatementEmailCreate,
 )
-from services import customer_emails
+from services import customer_emails, customers
 from services.razorpay_client import RazorpayClient
 
 CAN_READ = Depends(require_permission(permissions.INVOICE_READ))
 CAN_WRITE = Depends(require_permission(permissions.INVOICE_WRITE))
+CAN_READ_COLLECTIONS = Depends(require_permission(permissions.COLLECTION_READ))
+CAN_WRITE_COLLECTIONS = Depends(require_permission(permissions.COLLECTION_WRITE))
 RzpClient = Annotated[Optional[RazorpayClient], Depends(get_razorpay_client)]
 # One key per opening of the send form: repeating it never sends twice (200 with the first record).
 IdempotencyKey = Annotated[Optional[str], Header(alias="Idempotency-Key", max_length=100)]
@@ -130,3 +134,29 @@ async def email_statement(
 )
 async def list_customer_emails(customer_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> DocumentEmailList:
     return await customer_emails.customer_emails(session, org_id, customer_id)
+
+
+@router.get(
+    "/customers/{customer_id}/reminder-settings",
+    response_model=ReminderSettings,
+    dependencies=[CAN_READ_COLLECTIONS],
+    summary="Whether the customer gets payment reminders",
+)
+async def get_reminder_settings(customer_id: uuid.UUID, session: DatabaseSession, org_id: OrgId) -> ReminderSettings:
+    customer = await customers.get(session, org_id, customer_id)
+    return ReminderSettings(opted_out=customer.reminders_opted_out)
+
+
+@router.put(
+    "/customers/{customer_id}/reminder-settings",
+    response_model=ReminderSettings,
+    dependencies=[CAN_WRITE_COLLECTIONS],
+    summary="Stop or resume payment reminders to the customer",
+)
+async def update_reminder_settings(
+    customer_id: uuid.UUID, payload: ReminderSettings, session: DatabaseSession, org_id: OrgId
+) -> ReminderSettings:
+    customer = await customers.get(session, org_id, customer_id)
+    customer.reminders_opted_out = payload.opted_out
+    await session.commit()
+    return payload

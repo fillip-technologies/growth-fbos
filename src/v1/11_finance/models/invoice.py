@@ -100,6 +100,8 @@ class Invoice(Base):
     customer_po_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # The latest payment reminder stage claimed, in days from the due date (step 7.8).
+    reminder_offset: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class InvoiceLine(Base):

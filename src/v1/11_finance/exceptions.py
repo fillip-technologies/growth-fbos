@@ -559,7 +559,9 @@ class PortalLinkNotFoundError(NotFoundError):
 class MailUnavailableError(FinanceServiceError):
     """503: email can't be sent (not set up, or the mail service can't be reached); nothing was sent."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, maybe_sent: bool = False) -> None:
+        # The request left but no clear answer came back: the reminder runner must not send it again.
+        self.maybe_sent = maybe_sent
         super().__init__(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "MAIL_SERVICE_UNAVAILABLE",

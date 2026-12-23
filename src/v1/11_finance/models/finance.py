@@ -15,7 +15,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, true
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, false, true
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -72,6 +72,10 @@ class FinanceSettings(Base):
     # UPI payment QR on INR invoice and statement PDFs (Money plan phase 7, step 7.3).
     upi_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     upi_payee_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    # Payment reminders (Money plan step 7.8): off until the company switches them on; days are
+    # counted from the due date, NULL meaning finance/reminders.DEFAULT_REMINDER_DAYS.
+    invoice_reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    invoice_reminder_days: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)

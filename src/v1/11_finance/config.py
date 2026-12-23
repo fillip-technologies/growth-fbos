@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     # Razorpay webhook inbox worker (Money plan phase 7, step 7.5).
     # Off unless set (dev and live share databases).
     webhook_interval_seconds: Optional[int] = None
+    # Payment reminder emails (Money plan phase 7, step 7.8). Off unless set (dev and live share databases).
+    reminder_interval_seconds: Optional[int] = None
 
     # Tax packs (finance/packs) an organization's tax configuration starts from, applied the
     # first time it uses billing. Later pack versions are reviewed and applied by its admins.

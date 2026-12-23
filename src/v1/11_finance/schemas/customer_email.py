@@ -66,6 +66,14 @@ class StatementEmailCreate(_EmailBase):
     currency: Optional[str] = Field(None, min_length=3, max_length=3)
 
 
+class ReminderSettings(BaseModel):
+    """Whether payment reminders go to this customer (Money plan step 7.8)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    opted_out: bool
+
+
 class SenderAccount(BaseModel):
     id: uuid.UUID
     name: str

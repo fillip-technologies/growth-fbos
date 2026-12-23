@@ -19,6 +19,7 @@ from services.mail_client import MailClient
 from services.outbox_worker import start_outbox_loop
 from services.razorpay_client import RazorpayClient
 from services.recurring_runner import start_recurring_loop
+from services.reminder_runner import start_reminder_loop
 from services.revenue_client import RevenueClient
 from services.webhook_worker import start_webhook_loop
 
@@ -86,7 +87,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if settings.webhook_interval_seconds
             else None
         )
+        reminder_task = (
+            start_reminder_loop(settings.reminder_interval_seconds, app.state.razorpay_client)
+            if settings.reminder_interval_seconds
+            else None
+        )
         yield
+        if reminder_task is not None:
+            reminder_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reminder_task
         if webhook_task is not None:
             webhook_task.cancel()
             with suppress(asyncio.CancelledError):

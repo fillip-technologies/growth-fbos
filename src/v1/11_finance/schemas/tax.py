@@ -1,9 +1,10 @@
 import uuid
 from datetime import date, datetime
-from typing import Any, List, Literal, Optional
+from typing import Annotated, Any, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from finance.reminders import DEFAULT_REMINDER_DAYS
 from schemas.common import Money
 
 # ------------------------------------------------------------------ shared tax output
@@ -221,7 +222,15 @@ class BillingSettingsResponse(BaseModel):
     subscription_reminder_days: int = 30
     upi_id: Optional[str] = None
     upi_payee_name: Optional[str] = None
+    invoice_reminders_enabled: bool = False
+    # Days from the due date a reminder goes out: negative before it.
+    invoice_reminder_days: List[int] = list(DEFAULT_REMINDER_DAYS)
     version: int
+
+    @field_validator("invoice_reminder_days", mode="before")
+    @classmethod
+    def _default_schedule(cls, value: Optional[list]) -> list:
+        return value or list(DEFAULT_REMINDER_DAYS)
 
 
 class BillingSettingsUpdate(BaseModel):
@@ -235,6 +244,21 @@ class BillingSettingsUpdate(BaseModel):
     subscription_reminder_days: Optional[int] = Field(None, ge=0, le=365)
     upi_id: Optional[str] = Field(None, max_length=120)
     upi_payee_name: Optional[str] = Field(None, max_length=120)
+    invoice_reminders_enabled: Optional[bool] = None
+    # null goes back to the default schedule.
+    invoice_reminder_days: Optional[List[Annotated[int, Field(ge=-30, le=90)]]] = Field(None, min_length=1, max_length=10)
+
+    @field_validator("invoice_reminders_enabled")
+    @classmethod
+    def _on_or_off(cls, value: Optional[bool]) -> bool:
+        if value is None:
+            raise ValueError("must be true or false")
+        return value
+
+    @field_validator("invoice_reminder_days")
+    @classmethod
+    def _in_order(cls, value: Optional[list[int]]) -> Optional[list[int]]:
+        return None if value is None else sorted(set(value))
 
 
 # ------------------------------------------------------------------ customer tax profile
