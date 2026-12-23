@@ -28,6 +28,7 @@ from models.client_tax_profile import ClientTaxProfile
 from models.collection import CollectionCase, CollectionCaseInvoice, CollectionFollowup
 from models.customer import Customer
 from models.document_tax import DocumentTaxLine
+from models.expense_import import ExpenseImport, ExpenseImportRow
 from models.finance import Expense, ExpenseCategory, FinanceSettings, IncomeEntry, Investment
 from models.gateway import PaymentGatewaySettings
 from models.invoice import Invoice, InvoiceLine
@@ -35,6 +36,7 @@ from models.invoice_series import InvoiceSeries
 from models.ledger import AccountingPeriod, JournalCounter, JournalEntry, JournalLine, LedgerAccount
 from models.outbox import Outbox
 from models.payment import Payment, PaymentAllocation, Refund
+from models.payment_import import PaymentImport, PaymentImportRow
 from models.payment_link import PaymentLink
 from models.portal import CustomerPortalLink
 from models.document_email import DocumentEmail
@@ -95,6 +97,10 @@ __all__ = [
     "OrgTaxRegistration",
     "Outbox",
     "Payment",
+    "PaymentImport",
+    "PaymentImportRow",
+    "ExpenseImport",
+    "ExpenseImportRow",
     "PaymentAllocation",
     "PaymentGatewaySettings",
     "PaymentLink",

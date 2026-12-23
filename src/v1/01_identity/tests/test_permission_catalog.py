@@ -443,6 +443,24 @@ async def test_gateway_manage_is_admin_only():
 
 
 @pytest.mark.asyncio
+async def test_payment_import_is_admin_only():
+    catalog = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    assert "finance.payment.import" in catalog
+    assert "finance.payment.import" not in permission_catalog.accountant_permission_codes(catalog)
+    assert "finance.payment.import" not in permission_catalog.member_permission_codes(catalog)
+    assert "finance.payment.import" not in permission_catalog.GRANTED_WITH
+
+
+@pytest.mark.asyncio
+async def test_expense_import_is_admin_only():
+    catalog = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    assert "finance.expense.import" in catalog
+    assert "finance.expense.import" not in permission_catalog.accountant_permission_codes(catalog)
+    assert "finance.expense.import" not in permission_catalog.member_permission_codes(catalog)
+    assert "finance.expense.import" not in permission_catalog.GRANTED_WITH
+
+
+@pytest.mark.asyncio
 async def test_a_later_accountant_code_reaches_the_people_already_holding_the_preset(async_client, db_session):
     first_admin = await make_user(db_session, "first-admin-later@example.com")
     accountant = await make_user(db_session, "accountant-later@example.com")

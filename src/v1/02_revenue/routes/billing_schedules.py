@@ -15,10 +15,10 @@ from dependencies import (
 )
 import permissions
 from schemas.billing import BillingScheduleLineResponse, BillingScheduleLineUpdate, BillingScheduleResponse
-from schemas.contract_months import ContractMonthsResponse
+from schemas.contract_months import ContractMonthsResponse, ContractTotalsResponse
 from schemas.invoice import InvoiceResponse
 from services.billing_schedule_service import BillingScheduleService
-from services.contract_months import contract_months
+from services.contract_months import contract_months, contract_totals
 from services.delivery_client import DeliveryClient
 
 router = APIRouter(tags=["billing schedules"])
@@ -48,6 +48,17 @@ async def get_contract_monthly_billing(
 ) -> ContractMonthsResponse:
     """What the contract billed in each month: fees, ad spend billed back, drafts and payments (B5)."""
     return await contract_months(session, org_id, contract_id, from_month, to_month, delivery)
+
+
+@router.get("/contract-billing-totals", response_model=ContractTotalsResponse, dependencies=[CAN_READ])
+async def get_contract_billing_totals(
+    session: DatabaseSession,
+    org_id: OrgId,
+    contract_id: list[uuid.UUID] = Query(..., description="Repeat for several contracts (at most 200)"),
+) -> ContractTotalsResponse:
+    """What contracts billed over their whole life, with no month window: fees, ad spend billed back, GST, paid
+    (payments and TDS) and balance due, in the contract's currency. One read for any number of contracts."""
+    return ContractTotalsResponse(data=await contract_totals(session, org_id, contract_id))
 
 
 @router.get("/billing-schedules/{schedule_id}", response_model=BillingScheduleResponse, dependencies=[CAN_READ])

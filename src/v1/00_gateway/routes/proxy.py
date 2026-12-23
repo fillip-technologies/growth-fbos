@@ -190,6 +190,11 @@ async def proxy_service_api(service: str, request: Request, path: str = "") -> R
             detail=f"Service '{service}' is not routed by the gateway.",
         )
 
+    # `/internal` routes are for other services, behind the internal token. They are never reachable from outside,
+    # even in a setup where a service has no token set (development).
+    if "internal" in path.lower().split("/"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
+
     downstream_path = f"/api/{service}/{path}" if path else f"/api/{service}"
     return await _forward_request(
         request=request,

@@ -315,3 +315,51 @@ async def async_client(db_session: AsyncSession, control: FakeControl, crm: Fake
     ) as client:
         yield client
     app.dependency_overrides.clear()
+
+
+class FakeDelivery:
+    """Stands in for Delivery's internal project lookups (services/delivery_client.DeliveryClient). `down` makes it unreachable."""
+
+    def __init__(self) -> None:
+        from services.delivery_client import ProjectRef
+
+        self._ref = ProjectRef
+        self.projects: dict[uuid.UUID, object] = {}
+        self.down = False
+        self.calls = 0
+
+    def add_project(self, customer, name: str = "Website", code: str | None = None):
+        ref = self._ref(
+            id=uuid.uuid4(), name=name, client_id=uuid.UUID(str(customer)) if customer else None,
+            code=code or f"PRJ-{len(self.projects) + 1}",
+        )
+        self.projects[ref.id] = ref
+        return ref
+
+    def _check(self) -> None:
+        from exceptions import DeliveryUnavailableError
+
+        self.calls += 1
+        if self.down:
+            raise DeliveryUnavailableError()
+
+    async def project_refs(self, organization_id, ids):
+        self._check()
+        return {i: self.projects[i] for i in ids if i in self.projects}
+
+    async def projects_by_code(self, organization_id, codes):
+        self._check()
+        wanted = {c.strip().lower() for c in codes}
+        return {p.code.lower(): p for p in self.projects.values() if p.code and p.code.lower() in wanted}
+
+    async def work_unit_names(self, organization_id, ids):
+        return {i: self.projects[i].name for i in ids if i in self.projects}
+
+
+@pytest.fixture
+def delivery(async_client) -> FakeDelivery:
+    from dependencies import get_delivery_client
+
+    fake = FakeDelivery()
+    app.dependency_overrides[get_delivery_client] = lambda: fake
+    return fake

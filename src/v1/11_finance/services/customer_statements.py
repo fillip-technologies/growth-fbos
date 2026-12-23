@@ -90,6 +90,7 @@ async def _available_currencies(
                 Payment.organization_id == org_id,
                 Payment.client_id == customer_id,
                 Payment.status.in_(COLLECTED_PAYMENT_STATUSES),
+                Payment.history_only.is_(False),
             )
             .distinct()
         )
@@ -144,6 +145,7 @@ async def _collect_events(
                 Payment.organization_id == org_id,
                 Payment.client_id == customer_id,
                 Payment.status.in_(COLLECTED_PAYMENT_STATUSES),
+                Payment.history_only.is_(False),
                 func.upper(Payment.currency) == currency,
             )
         )).scalars().all()

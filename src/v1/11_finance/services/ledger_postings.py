@@ -79,7 +79,8 @@ async def sync_expense(
 ) -> None:
     org = expense.organization_id
     desired: dict[str, Desired] = {}
-    if expense.approval_status == APPROVED and expense.currency == BOOKS_CURRENCY:
+    # A history expense (dated before the books start date) posts nothing, and an old entry goes.
+    if expense.approval_status == APPROVED and expense.currency == BOOKS_CURRENCY and not expense.history_only:
         amount, tax = to_decimal(expense.amount), to_decimal(expense.tax_amount)
         total = amount + tax
         dims = {name: value for name, value in (("work_unit_id", expense.work_unit_id), ("org_unit_id", expense.org_unit_id)) if value}

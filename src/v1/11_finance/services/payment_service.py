@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
@@ -28,6 +28,7 @@ from models.invoice import Invoice
 from models.ledger import LedgerAccount
 from models.payment import Payment, PaymentAllocation
 from models.receivables import TdsReceivable
+from models.tax_config import TaxConfigEntry
 from models.tax_registration import OrgTaxRegistration
 from schemas.common import Money, PageMeta, PageResponse, decode_cursor, encode_cursor
 from schemas.common import ClientRef
@@ -37,8 +38,19 @@ from schemas.payment import (
     PaymentAllocationResponse,
     PaymentCreate,
     PaymentResponse,
+    PaymentUpdate,
 )
-from services import chart_of_accounts, customers, org_fiscal, sales_postings
+from services import (
+    bank_transactions,
+    books_start,
+    chart_of_accounts,
+    customers,
+    ledger_postings,
+    org_fiscal,
+    payment_projects,
+    sales_postings,
+)
+from services.delivery_client import DeliveryClient
 from schemas.finance import LedgerEntryRef
 from services.list_search import contains, customer_matches, search_term
 from services.pagination import count_rows, page_offset
@@ -81,6 +93,8 @@ def format_payment_response(
         status=payment.status if payment.status in ("pending", "confirmed", "failed", "refunded", "partially_refunded") else "confirmed",
         allocations=alloc_responses,
         received_in_account_id=payment.received_in_account_id,
+        work_unit_id=payment.work_unit_id,
+        history_only=bool(payment.history_only),
         version=payment.version,
     )
 
@@ -136,6 +150,19 @@ async def _with_entries(session: AsyncSession, payment: Payment, response: Payme
 PAYABLE_DOC_TYPES = ("tax_invoice", "debit_note")
 
 
+async def _check_allocatable(session: AsyncSession, org_id: uuid.UUID, payment: Payment, allocated_at: datetime) -> None:
+    """History payments settle nothing, and nothing may be settled on a day before the books start."""
+    if payment.history_only:
+        raise ValidationFailedError(
+            "allocations", "This payment is from before the books start date, so it cannot be allocated to invoices"
+        )
+    start = await books_start.start_date(session, org_id)
+    if books_start.is_history(start, allocated_at.date()):
+        raise ValidationFailedError(
+            "allocations", f"An allocation cannot be dated before the books start date ({start.isoformat()})"
+        )
+
+
 async def _apply_allocation(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -147,6 +174,7 @@ async def _apply_allocation(
     Settle an invoice with cash from the payment plus what the customer withheld for it.
     Withheld income tax becomes a TDS receivable: owed by the government until claimed.
     """
+    await _check_allocatable(session, org_id, payment, allocated_at)
     inv = await session.get(Invoice, allocation_input.invoice_id)
     if not inv or inv.organization_id != org_id:
         raise InvoiceNotFoundError(str(allocation_input.invoice_id))
@@ -213,15 +241,69 @@ async def _record_tds_receivable(
     ))
 
 
-async def _receipt_number(session: AsyncSession, org_id: uuid.UUID, received_on: date) -> str:
-    snapshot = await load_snapshot(session, org_id, received_on)
+class ReceiptNumbering:
+    """
+    For recording many payments in one go: the tax setup a receipt number is built from is read once per
+    date, and the fiscal year start once, instead of once per payment.
+    """
+
+    def __init__(self) -> None:
+        self.snapshots: dict[date, object] = {}
+        self.fiscal_year_start: Optional[str] = None
+        self.earliest_format: Optional[date] = None
+
+
+async def _history_snapshot(session: AsyncSession, org_id: uuid.UUID, snapshot, numbering: Optional[ReceiptNumbering]):
+    """
+    The receipt format starts on a date (the tax setup's first day). A history payment older than that is numbered
+    with the earliest format there is; the number still carries the payment's own year.
+    """
+    if snapshot.series_template("payment_receipt") is not None:
+        return snapshot
+    earliest = numbering.earliest_format if numbering is not None else None
+    if earliest is None:
+        earliest = await session.scalar(
+            select(func.min(TaxConfigEntry.effective_from)).where(
+                TaxConfigEntry.organization_id == org_id,
+                TaxConfigEntry.kind == "series_template",
+                TaxConfigEntry.code == "payment_receipt",
+            )
+        )
+        if numbering is not None:
+            numbering.earliest_format = earliest
+    return await load_snapshot(session, org_id, earliest) if earliest is not None else snapshot
+
+
+async def receipt_format_exists(session: AsyncSession, org_id: uuid.UUID, day: date) -> bool:
+    """Whether a payment dated `day` that is posted (not history) can be given a receipt number."""
+    return (await load_snapshot(session, org_id, day)).series_template("payment_receipt") is not None
+
+
+async def _receipt_number(
+    session: AsyncSession, org_id: uuid.UUID, received_on: date, numbering: Optional[ReceiptNumbering] = None,
+    history: bool = False,
+) -> str:
+    if numbering is not None and received_on in numbering.snapshots:
+        snapshot = numbering.snapshots[received_on]
+    else:
+        snapshot = await load_snapshot(session, org_id, received_on)
+        if history:
+            snapshot = await _history_snapshot(session, org_id, snapshot, numbering)
+        if numbering is not None:
+            numbering.snapshots[received_on] = snapshot
+    if numbering is not None and numbering.fiscal_year_start is not None:
+        fiscal_start = numbering.fiscal_year_start
+    else:
+        fiscal_start = await org_fiscal.document_fiscal_year_start(org_id, None)
+        if numbering is not None:
+            numbering.fiscal_year_start = fiscal_start
 
     async def numbers_used() -> list[str]:
         rows = await session.execute(select(Payment.receipt_no).where(Payment.organization_id == org_id))
         return list(rows.scalars().all())
 
     _, number = await next_document_number(
-        session, org_id, "payment_receipt", received_on, snapshot, await org_fiscal.document_fiscal_year_start(org_id, None), numbers_used
+        session, org_id, "payment_receipt", received_on, snapshot, fiscal_start, numbers_used
     )
     return number
 
@@ -315,7 +397,11 @@ class PaymentService:
         payload: PaymentCreate,
         *,
         refresh_customer: bool = True,
+        external_ref: Optional[str] = None,
+        numbering: Optional[ReceiptNumbering] = None,
+        respond: bool = True,
     ) -> PaymentResponse:
+        """`respond=False` (the payment import) returns the saved Payment, without building the response."""
         client = (
             await customers.fresh(session, org_id, payload.client_id)
             if refresh_customer
@@ -327,7 +413,14 @@ class PaymentService:
         elif payload.method == "gateway":
             received_in_id = await _single_active_gateway_account(session, org_id)
 
-        code = await _receipt_number(session, org_id, payload.received_on)
+        start = await books_start.start_date(session, org_id)
+        history = books_start.is_history(start, payload.received_on)
+        if history and payload.allocations:
+            raise ValidationFailedError(
+                "allocations",
+                f"This payment is dated before the books start date ({start.isoformat()}), so it cannot be allocated to invoices",
+            )
+        code = await _receipt_number(session, org_id, payload.received_on, numbering, history)
         legacy_tds = to_decimal(payload.tds_amount.amount) if payload.tds_amount else ZERO
         amount = to_decimal(payload.amount.amount)
         total_funds = amount + legacy_tds
@@ -353,11 +446,14 @@ class PaymentService:
             bank_reference=payload.bank_reference,
             charges=charges,
             tds_amount=legacy_tds,
-            unapplied_amount=total_funds,
+            unapplied_amount=ZERO if history else total_funds,
+            history_only=history,
             status="confirmed",
             recorded_by=user_id,
             received_at=datetime.combine(payload.received_on, datetime.min.time()),
             received_in_account_id=received_in_id,
+            work_unit_id=payload.work_unit_id,
+            external_ref=external_ref,
         )
         session.add(payment)
         await session.flush()
@@ -372,7 +468,59 @@ class PaymentService:
                 persisted_allocations.append(await _apply_allocation(session, org_id, payment, alloc_in, allocated_at))
 
         await session.flush()
+        if not respond:
+            return payment  # type: ignore[return-value]
         return await _with_entries(session, payment, format_payment_response(payment, client, persisted_allocations))
+
+    @staticmethod
+    async def update_payment(
+        session: AsyncSession,
+        payment_id: uuid.UUID,
+        org_id: uuid.UUID,
+        user_id: uuid.UUID,
+        payload: PaymentUpdate,
+        if_match: Optional[str],
+        delivery: Optional[DeliveryClient],
+    ) -> PaymentResponse:
+        """Set, change or clear the project a payment was received for (the books follow it)."""
+        payment = await session.get(Payment, payment_id)
+        if not payment or payment.organization_id != org_id:
+            raise PaymentNotFoundError(str(payment_id))
+        if if_match is None:
+            raise PreconditionRequiredError()
+        try:
+            expected_version = int(if_match.strip('"').replace("W/", ""))
+        except ValueError:
+            raise PreconditionRequiredError("If-Match must be the version from the last read") from None
+        if payment.version != expected_version:
+            raise VersionConflictError(payment.version)
+
+        client = await customers.get(session, org_id, payment.client_id)
+        new_project = payload.work_unit_id
+        if new_project != payment.work_unit_id:
+            if new_project is not None:
+                await payment_projects.check_project(delivery, org_id, payment.client_id, new_project)
+            if not payment.history_only:
+                # Posted money: not in a closed or locked month, and not once its bank line is reconciled.
+                await ledger_postings.check_changeable(
+                    session, org_id, sales_postings.PAYMENT, payment.id,
+                    payment.received_at.date() if payment.received_at else None,
+                )
+                await bank_transactions.ensure_record_not_reconciled(session, org_id, "payment", payment.id)
+            payment.work_unit_id = new_project
+            payment.version += 1
+            await session.flush()
+            await sales_postings.sync_payment(session, payment, created_by=user_id)
+        allocs = list(
+            (
+                await session.execute(
+                    select(PaymentAllocation, Invoice.invoice_no)
+                    .outerjoin(Invoice, Invoice.id == PaymentAllocation.invoice_id)
+                    .where(PaymentAllocation.payment_id == payment.id)
+                )
+            ).all()
+        )
+        return await _with_entries(session, payment, format_payment_response(payment, client, allocs))
 
     @staticmethod
     async def allocate_payment(

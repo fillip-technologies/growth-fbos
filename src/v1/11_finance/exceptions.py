@@ -622,6 +622,17 @@ class OnlinePaymentUnavailableError(ConflictError):
         )
 
 
+class DeliveryUnavailableError(FinanceServiceError):
+    """503: projects (kept by Delivery) could not be reached; nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DELIVERY_UNAVAILABLE",
+            "Project records could not be reached right now, so nothing was changed. Try again shortly.",
+        )
+
+
 class CrmUnavailableError(FinanceServiceError):
     """503: customer, contract or offering records (kept by the CRM) could not be reached; nothing was changed."""
 

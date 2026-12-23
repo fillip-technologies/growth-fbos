@@ -290,6 +290,18 @@ class BooksLockUpdate(BaseModel):
     reason: Optional[str] = Field(None, max_length=500, description="Required to move the date back or remove it")
 
 
+class BooksStartResponse(BaseModel):
+    start_date: Optional[date]
+    history_payments: int = Field(description="Payments dated before the start date: kept for their project, not in the books")
+    history_expenses: int
+
+
+class BooksStartUpdate(BaseModel):
+    start_date: Optional[date] = Field(
+        ..., description="The day the books begin (today or earlier); null removes it, only while nothing is kept as history"
+    )
+
+
 class PeriodUpdate(BaseModel):
     status: Literal["open", "closed"]
     reason: Optional[str] = Field(None, min_length=3, max_length=500, description="Required to open a closed month")

@@ -207,3 +207,21 @@ async def test_work_unit_refs_for_a_contract(async_client, db_session, monkeypat
     )
     assert res.status_code == 200, res.text
     assert {row["id"] for row in res.json()["data"]} == {str(first.id), str(second.id)}
+
+
+async def test_work_units_by_code_ignore_capitals_and_other_organizations(async_client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "internal_service_token", "s3cret")
+    customer = uuid.uuid4()
+    mine = _make_work_unit(TEST_ORG_ID, "PRJ-X1", "Website")
+    mine.client_id = customer
+    other = _make_work_unit(TEST_ORG_ID, "PRJ-X2", "App")
+    elsewhere = _make_work_unit(uuid.uuid4(), "PRJ-X1", "Same code, other organization")
+    db_session.add_all([mine, other, elsewhere])
+    await db_session.commit()
+
+    res = await async_client.get(
+        "/api/delivery/v1/internal/work-units/by-code", params={"organization_id": str(TEST_ORG_ID), "code": ["prj-x1", "NOPE"]},
+        headers={"X-FBOS-Internal-Token": "s3cret"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"] == [{"id": str(mine.id), "name": "Website", "client_id": str(customer), "code": "PRJ-X1"}]

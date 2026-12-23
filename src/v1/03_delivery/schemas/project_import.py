@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 import uuid
 
@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from schemas.common import UserRef
 
-ProjectImportKind = Literal["projects", "milestones"]
+ProjectImportKind = Literal["projects", "milestones", "team"]
 
 
 class ColumnFormat(BaseModel):
@@ -69,6 +69,14 @@ class ProjectImportRowResponse(BaseModel):
     outcome: Optional[Literal["created", "updated", "skipped"]] = None
     work_unit_id: Optional[uuid.UUID] = None
     milestone_id: Optional[uuid.UUID] = None
+    # Team cost rows only (kind "team"). Never any pay: an amount in the file is not returned.
+    project_code: Optional[str] = None
+    project_name: Optional[str] = None
+    employee_code: Optional[str] = None
+    employee_name: Optional[str] = None
+    starts_on: Optional[date] = None
+    ends_on: Optional[date] = None
+    share_pct: Optional[str] = None
 
 
 class ProjectImportResponse(BaseModel):

@@ -11,11 +11,11 @@ import permissions
 from schemas.common import PageResponse
 from schemas.ledger import (
     AccountCreate, AccountList, AccountRef, AccountResponse, AccountTransactions, AccountUpdate, BooksLockResponse,
-    BooksLockUpdate, EntryRejection, EntryReversalCreate,
+    BooksLockUpdate, BooksStartResponse, BooksStartUpdate, EntryRejection, EntryReversalCreate,
     JournalEntryResponse, JournalEntrySummary, ManualEntryCreate, MoneyAccountList, OpeningBalances,
     OpeningBalancesUpdate, PeriodList, PeriodResponse, PeriodUpdate, TrialBalance,
 )
-from services import books_lock, chart_of_accounts, ledger_service, periods
+from services import books_lock, books_start, chart_of_accounts, ledger_service, periods
 
 router = APIRouter(tags=["ledger"])
 
@@ -206,6 +206,19 @@ async def get_books_lock(session: DatabaseSession, org_id: OrgId) -> BooksLockRe
 @router.put("/books-lock", response_model=BooksLockResponse, dependencies=[CAN_LOCK], summary="Lock the books up to a day, or move that day")
 async def put_books_lock(body: BooksLockUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> BooksLockResponse:
     return await books_lock.update(session, org_id, user_id, body)
+
+
+@router.get("/books-start", response_model=BooksStartResponse, dependencies=[CAN_SEE_LOCK], summary="The books start date")
+async def get_books_start(session: DatabaseSession, org_id: OrgId) -> BooksStartResponse:
+    return await books_start.read(session, org_id)
+
+
+@router.put(
+    "/books-start", response_model=BooksStartResponse, dependencies=[CAN_LOCK],
+    summary="Set or move the day the books begin; payments and expenses before it are kept as history, not posted",
+)
+async def put_books_start(body: BooksStartUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> BooksStartResponse:
+    return await books_start.update_start_date(session, org_id, user_id, body)
 
 
 # --------------------------------------------------------------------------- opening balances
