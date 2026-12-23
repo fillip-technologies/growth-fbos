@@ -121,6 +121,18 @@ async def test_settings_encrypt_secrets_never_return_them_and_require_fields_to_
     assert cleared.json()["has_key_secret"] is False
 
 
+async def test_online_payments_status_for_invoice_readers(client_as, enc_key):
+    reader = client_as(permissions.INVOICE_READ)
+    url = f"{BASE}/billing-settings/online-payments"
+    assert (await reader.get(url)).json() == {"enabled": False}
+
+    keys = {"enabled": True, "key_id": "rzp_test_abc", "key_secret": "sec", "webhook_secret": "whsec"}
+    saved = await client_as(permissions.GATEWAY_MANAGE).put(f"{BASE}/billing-settings/razorpay", json=keys)
+    assert saved.status_code == 200
+    reader = client_as(permissions.INVOICE_READ)
+    assert (await reader.get(url)).json() == {"enabled": True}
+
+
 async def test_missing_encryption_key_returns_503(client_as, monkeypatch):
     monkeypatch.setattr(settings, "field_encryption_key", "")
     crypto._fernet_for.cache_clear()

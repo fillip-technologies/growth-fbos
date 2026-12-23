@@ -43,8 +43,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_payment_links_org_invoice_status", table_name="payment_links")
-    op.drop_index("ix_payment_links_provider_link_id", table_name="payment_links")
-    op.drop_index("ix_payment_links_invoice_id", table_name="payment_links")
-    op.drop_index("ix_payment_links_organization_id", table_name="payment_links")
+    # The indexes go with the table. Dropping them first fails on MariaDB: the foreign key needs one.
     op.drop_table("payment_links")

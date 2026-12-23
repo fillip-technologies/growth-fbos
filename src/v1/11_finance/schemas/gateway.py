@@ -6,6 +6,10 @@ import uuid
 from pydantic import BaseModel, Field
 
 
+class OnlinePaymentsStatus(BaseModel):
+    enabled: bool
+
+
 class RazorpaySettingsResponse(BaseModel):
     enabled: bool = False
     key_id: Optional[str] = None

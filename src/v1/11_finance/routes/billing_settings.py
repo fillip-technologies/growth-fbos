@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from dependencies import DatabaseSession, OrgId, UserId, get_razorpay_client, require_permission
 import permissions
 from schemas.gateway import (
+    OnlinePaymentsStatus,
     RazorpaySettingsResponse,
     RazorpaySettingsUpdate,
     RazorpayTestResponse,
@@ -15,7 +16,7 @@ from schemas.gateway import (
     WebhookEventResponse,
 )
 from schemas.tax import BillingSettingsResponse, BillingSettingsUpdate
-from services import gateway_settings, webhook_worker
+from services import customer_portal, gateway_settings, webhook_worker
 from services.razorpay_client import RazorpayClient
 from services.tax_config_service import TaxConfigService
 
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/billing-settings", tags=["tax"])
 CAN_READ = Depends(require_permission(permissions.TAX_READ))
 CAN_MANAGE = Depends(require_permission(permissions.TAX_MANAGE))
 CAN_MANAGE_GATEWAY = Depends(require_permission(permissions.GATEWAY_MANAGE))
+CAN_READ_INVOICES = Depends(require_permission(permissions.INVOICE_READ))
 RzpClient = Annotated[RazorpayClient, Depends(get_razorpay_client)]
 
 
@@ -48,6 +50,12 @@ async def update_billing_settings(
     await session.commit()
     response.headers["ETag"] = f'"{settings.version}"'
     return settings
+
+
+@router.get("/online-payments", response_model=OnlinePaymentsStatus, dependencies=[CAN_READ_INVOICES])
+async def get_online_payments_status(session: DatabaseSession, org_id: OrgId) -> OnlinePaymentsStatus:
+    """Whether a pay link can be made, for staff who see invoices but not the Razorpay settings."""
+    return OnlinePaymentsStatus(enabled=await customer_portal.gateway_ready(session, org_id))
 
 
 @router.get("/razorpay", response_model=RazorpaySettingsResponse, dependencies=[CAN_MANAGE_GATEWAY])

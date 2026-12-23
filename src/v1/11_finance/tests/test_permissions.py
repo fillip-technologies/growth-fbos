@@ -170,6 +170,7 @@ async def test_every_route_is_guarded_unless_meant_to_be_open():
         ("post", "/tax-registrations", permissions.TAX_MANAGE),
         ("get", "/billing-settings", permissions.TAX_READ),
         ("patch", "/billing-settings", permissions.TAX_MANAGE),
+        ("get", "/billing-settings/online-payments", permissions.INVOICE_READ),
         ("get", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
         ("put", "/billing-settings/razorpay", permissions.GATEWAY_MANAGE),
         ("post", "/billing-settings/razorpay/test", permissions.GATEWAY_MANAGE),
