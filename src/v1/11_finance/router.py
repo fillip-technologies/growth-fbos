@@ -28,6 +28,7 @@ from routes.subscriptions import router as subscriptions_router
 from routes.summaries import router as summaries_router
 from routes.tax import router as tax_router
 from routes.tax_filing import router as tax_filing_router
+from routes.exports import router as exports_router
 from routes.tax_registrations import router as tax_registrations_router
 from routes.vendor_payments import router as vendor_payments_router
 from routes.vendors import router as vendors_router
@@ -62,6 +63,7 @@ core_router.include_router(customer_emails_router)
 core_router.include_router(portal_public_router)
 core_router.include_router(tax_router)
 core_router.include_router(tax_filing_router)
+core_router.include_router(exports_router)
 core_router.include_router(tax_registrations_router)
 core_router.include_router(billing_settings_router)
 core_router.include_router(client_tax_profiles_router)

@@ -1,0 +1,21 @@
+<!-- From https://help.tallysolutions.com/sample-xml/ (last updated 22 August 2025); quotes straightened. -->
+<ENVELOPE>
+<HEADER>
+       <TALLYREQUEST>Import Data</TALLYREQUEST>
+</HEADER>
+<BODY>
+<IMPORTDATA>
+          <REQUESTDESC>
+              <REPORTNAME>All Masters</REPORTNAME>
+          </REQUESTDESC>
+          <REQUESTDATA>
+              <TALLYMESSAGE xmlns:UDF="TallyUDF">
+                     <LEDGER Action="Create">
+                        <NAME>Customer ABC</NAME>
+                        <PARENT>Sundry Debtors</PARENT>
+                     </LEDGER>
+              </TALLYMESSAGE>
+          </REQUESTDATA>
+</IMPORTDATA>
+</BODY>
+</ENVELOPE>
