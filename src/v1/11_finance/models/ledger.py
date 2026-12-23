@@ -113,7 +113,8 @@ class JournalEntry(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
-    entry_no: Mapped[str] = mapped_column(String(30), nullable=False)
+    # Given when the entry posts: a pending or rejected one has no number.
+    entry_no: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     entry_date: Mapped[date] = mapped_column(Date, nullable=False)
     period_id: Mapped[uuid.UUID] = mapped_column(UUIDType, ForeignKey("accounting_periods.id"), nullable=False)
     # What made it: e.g. finance / expense / <expense id> / recorded; finance / manual_journal / null / <uuid>.
@@ -124,11 +125,15 @@ class JournalEntry(Base):
     memo: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     total: Mapped[Decimal] = mapped_column(MONEY, nullable=False)  # sum of the debits (= sum of the credits)
-    status: Mapped[str] = mapped_column(String(10), nullable=False, default="posted")  # posted | reversed
+    # posted | reversed | pending | rejected. Only posted and reversed entries are in the books.
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="posted")
     reversal_of_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, ForeignKey("journal_entries.id"), nullable=True)
     reversed_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     created_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    rejected_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    reject_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)  # approved or rejected
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 

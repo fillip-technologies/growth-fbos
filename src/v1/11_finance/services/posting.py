@@ -6,6 +6,9 @@ lines, each a debit or a credit, on active accounts of the organization, and tha
 then it numbers the entry (JV/<fiscal year>/00001, the counter row locked while the number is taken).
 Posting the same source key again returns the entry already made, or refuses when the lines differ.
 
+A manual entry may first be saved `pending` (`save_pending`): checked the same way, but without a
+number and outside every balance until `approve_pending` posts it.
+
 Posted entries are never edited. `reverse_entry` writes the mirror entry and marks the original
 reversed. `sync_source` keeps a document's entries in step with what the document says now: an
 entry that no longer matches is reversed and a new one posted (`recorded`, then `recorded#2`...).
@@ -13,7 +16,7 @@ entry that no longer matches is reversed and a new one posted (`recorded`, then 
 Nothing here commits: the caller commits the document and its entries in one transaction.
 """
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 import uuid
@@ -29,7 +32,8 @@ from finance.money import ZERO, round_money, to_decimal
 from models.ledger import DIMENSIONS, JournalCounter, JournalEntry, JournalLine, LedgerAccount
 from services import periods
 
-POSTED, REVERSED = "posted", "reversed"
+POSTED, REVERSED, PENDING, REJECTED = "posted", "reversed", "pending", "rejected"
+IN_BOOKS = (POSTED, REVERSED)  # what balances and reports read
 BOOKS_CURRENCY = "INR"
 
 
@@ -198,12 +202,58 @@ async def post_entry(
         approved_by=approved_by,
     )
     session.add(entry)
-    for number, line in enumerate(cleaned, start=1):
+    _add_lines(session, entry, cleaned)
+    await session.flush()
+    return entry
+
+
+def _add_lines(session: AsyncSession, entry: JournalEntry, lines: list[LineSpec]) -> None:
+    for number, line in enumerate(lines, start=1):
         session.add(JournalLine(
             id=uuid.uuid4(), entry_id=entry.id, line_no=number, account_id=line.account_id,
-            debit=line.debit, credit=line.credit, currency=currency, fx_rate=Decimal("1"),
+            debit=line.debit, credit=line.credit, currency=entry.currency, fx_rate=Decimal("1"),
             memo=line.memo[:500] if line.memo else None, **line.dimensions,
         ))
+
+
+async def save_pending(
+    session: AsyncSession,
+    source: Source,
+    event: str,
+    entry_date: date,
+    lines: list[LineSpec],
+    *,
+    memo: Optional[str] = None,
+    created_by: Optional[uuid.UUID] = None,
+    currency: str = BOOKS_CURRENCY,
+) -> JournalEntry:
+    """An entry waiting for approval. A day that could never post (closed, locked) is refused now."""
+    cleaned = _clean(lines, currency)
+    total = _check_balance(cleaned)
+    await _check_accounts(session, source.organization_id, cleaned)
+    period = await periods.open_period_on(session, source.organization_id, entry_date)
+    entry = JournalEntry(
+        id=uuid.uuid4(), organization_id=source.organization_id, entry_no=None, entry_date=entry_date,
+        period_id=period.id, source_service=source.service, source_type=source.type, source_id=source.id,
+        source_event=event, memo=memo[:500] if memo else None, currency=currency, total=total, status=PENDING,
+        created_by=created_by,
+    )
+    session.add(entry)
+    _add_lines(session, entry, cleaned)
+    await session.flush()
+    return entry
+
+
+async def approve_pending(session: AsyncSession, entry: JournalEntry, *, approved_by: uuid.UUID) -> JournalEntry:
+    """Post a pending entry: checked again (month, lock, accounts may have changed) and numbered now."""
+    lines = (await entry_lines(session, [entry.id]))[entry.id]
+    await _check_accounts(session, entry.organization_id, [_spec_of(line) for line in lines])
+    period = await periods.open_period_on(session, entry.organization_id, entry.entry_date)
+    entry.entry_no = await _next_number(session, entry.organization_id, period.fiscal_year)
+    entry.period_id = period.id
+    entry.status = POSTED
+    entry.approved_by = approved_by
+    entry.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
     await session.flush()
     return entry
 
@@ -214,6 +264,8 @@ async def reverse_entry(
     """The mirror entry, on the original's date (so a closed month refuses it). Reversing twice returns the first reversal."""
     if entry.reversal_of_id is not None:
         raise EntryNotReversibleError("A reversal cannot itself be reversed; post a new entry instead")
+    if entry.status not in IN_BOOKS:
+        raise EntryNotReversibleError("Only a posted entry can be reversed")
     if entry.status == REVERSED and entry.reversed_by_id is not None:
         reversal = await session.get(JournalEntry, entry.reversed_by_id)
         if reversal is not None:

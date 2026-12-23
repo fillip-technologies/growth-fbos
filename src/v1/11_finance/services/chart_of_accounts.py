@@ -24,6 +24,7 @@ from exceptions import (
 )
 from models.finance import FinanceSettings
 from models.ledger import DEBIT_NORMAL_TYPES, JournalEntry, JournalLine, LedgerAccount
+from services.posting import IN_BOOKS
 
 _TEMPLATE_NAMESPACE = uuid.UUID("7a4d2c1e-5b3f-4e8a-9c6d-11f1a2b3c0a1")
 
@@ -302,7 +303,7 @@ async def account_totals(
         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
         .where(
             JournalEntry.organization_id == organization_id,
-            JournalEntry.status.in_(("posted", "reversed")),
+            JournalEntry.status.in_(IN_BOOKS),
         )
         .group_by(JournalLine.account_id)
     )
@@ -343,7 +344,7 @@ async def other_currency_totals(
         .where(
             JournalEntry.organization_id == organization_id,
             LedgerAccount.organization_id == organization_id,
-            JournalEntry.status.in_(("posted", "reversed")),
+            JournalEntry.status.in_(IN_BOOKS),
             func.upper(JournalLine.currency) != main_currency.upper(),
         )
         .group_by(func.upper(JournalLine.currency))

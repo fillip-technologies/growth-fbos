@@ -109,11 +109,11 @@ class ExpenseNotPendingError(ConflictError):
 
 
 class SelfApprovalError(FinanceServiceError):
-    def __init__(self) -> None:
+    def __init__(self, what: str = "an expense") -> None:
         super().__init__(
             status.HTTP_403_FORBIDDEN,
             "SELF_APPROVAL_NOT_ALLOWED",
-            "Someone else must approve an expense you recorded",
+            f"Someone else must approve {what} you recorded",
         )
 
 
@@ -192,6 +192,11 @@ class BooksLockedError(ConflictError):
             f"The books are locked up to {locked_through:%d %b %Y}, so nothing dated on or before it can be "
             "recorded or changed. An administrator can move the lock date.",
         )
+
+
+class EntryNotPendingError(ConflictError):
+    def __init__(self, current: str) -> None:
+        super().__init__("ENTRY_NOT_PENDING", f"This entry is not waiting for approval (it is {current})")
 
 
 class PeriodStateError(ConflictError):

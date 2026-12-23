@@ -191,6 +191,7 @@ class SettingsResponse(BaseModel):
     default_currency: str
     default_money_account_id: Optional[uuid.UUID] = None
     payroll_money_account_id: Optional[uuid.UUID] = None
+    journal_approval_required: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -199,6 +200,9 @@ class SettingsUpdate(BaseModel):
     expense_approval_threshold: Optional[MoneyIn] = Field(None, ge=0)
     bill_approval_threshold: Optional[MoneyIn] = Field(None, ge=0)
     default_currency: Optional[Currency] = None
+    journal_approval_required: Optional[bool] = Field(
+        None, description="Manual journals by someone who cannot approve them wait for approval"
+    )
     default_money_account_id: Optional[uuid.UUID] = Field(
         None, description="Bank or cash account money is paid from and received into unless a record names one; null for 'Bank accounts'"
     )

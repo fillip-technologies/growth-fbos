@@ -26,6 +26,7 @@ async def read(session: AsyncSession, organization_id: uuid.UUID) -> SettingsRes
         default_currency=row.default_currency,
         default_money_account_id=row.default_money_account_id,
         payroll_money_account_id=row.payroll_money_account_id,
+        journal_approval_required=row.journal_approval_required,
     )
 
 
@@ -37,6 +38,11 @@ async def approval_threshold(session: AsyncSession, organization_id: uuid.UUID) 
 async def bill_approval_threshold(session: AsyncSession, organization_id: uuid.UUID) -> Optional[Decimal]:
     row = await load(session, organization_id)
     return row.bill_approval_threshold if row else None
+
+
+async def journal_approval_required(session: AsyncSession, organization_id: uuid.UUID) -> bool:
+    row = await load(session, organization_id)
+    return bool(row and row.journal_approval_required)
 
 
 async def default_money_account_id(session: AsyncSession, organization_id: uuid.UUID) -> Optional[uuid.UUID]:
@@ -70,6 +76,8 @@ async def update(
         row.bill_approval_threshold = changes["bill_approval_threshold"]
     if changes.get("default_currency"):
         row.default_currency = changes["default_currency"]
+    if changes.get("journal_approval_required") is not None:
+        row.journal_approval_required = changes["journal_approval_required"]
     if "default_money_account_id" in changes:
         account_id = changes["default_money_account_id"]
         if account_id is not None:

@@ -5,13 +5,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 
-from dependencies import DatabaseSession, OrgId, UserId, require_any_permission, require_permission
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, require_any_permission, require_permission
 from exceptions import ValidationFailedError
 import permissions
 from schemas.common import PageResponse
 from schemas.ledger import (
     AccountCreate, AccountList, AccountRef, AccountResponse, AccountTransactions, AccountUpdate, BooksLockResponse,
-    BooksLockUpdate, EntryReversalCreate,
+    BooksLockUpdate, EntryRejection, EntryReversalCreate,
     JournalEntryResponse, JournalEntrySummary, ManualEntryCreate, MoneyAccountList, OpeningBalances,
     OpeningBalancesUpdate, PeriodList, PeriodResponse, PeriodUpdate, TrialBalance,
 )
@@ -22,6 +22,7 @@ router = APIRouter(tags=["ledger"])
 CAN_READ = Depends(require_permission(permissions.LEDGER_READ))
 CAN_MANAGE = Depends(require_permission(permissions.LEDGER_MANAGE))
 CAN_JOURNAL = Depends(require_permission(permissions.JOURNAL_WRITE))
+CAN_APPROVE = Depends(require_permission(permissions.JOURNAL_APPROVE))
 CAN_CLOSE = Depends(require_permission(permissions.PERIOD_CLOSE))
 CAN_LOCK = Depends(require_permission(permissions.PERIOD_LOCK))
 CAN_SEE_LOCK = Depends(require_any_permission(permissions.LEDGER_READ, permissions.PERIOD_LOCK))
@@ -100,7 +101,9 @@ async def list_journal_entries(
     source_type: Optional[str] = Query(None, max_length=40, description="e.g. expense, investment, income_entry, manual_journal"),
     source_id: Optional[uuid.UUID] = None,
     account_id: Optional[uuid.UUID] = None,
-    status_filter: Optional[Literal["posted", "reversed"]] = Query(None, alias="status"),
+    status_filter: Optional[Literal["posted", "reversed", "pending", "rejected"]] = Query(
+        None, alias="status", description="Without it: the entries in the books (posted and reversed)"
+    ),
     q: Optional[str] = Query(None, max_length=100, description="Matches the memo or the entry number"),
     limit: int = Query(25, ge=1, le=100),
     cursor: Optional[str] = None,
@@ -119,8 +122,10 @@ async def list_journal_entries(
     "/journal-entries", response_model=JournalEntryResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_JOURNAL],
     summary="A manual journal entry (an accountant's correction)",
 )
-async def create_journal_entry(body: ManualEntryCreate, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> JournalEntryResponse:
-    return await ledger_service.create_manual_entry(session, org_id, user_id, body)
+async def create_journal_entry(body: ManualEntryCreate, session: DatabaseSession, org_id: OrgId, actor: CurrentActor) -> JournalEntryResponse:
+    return await ledger_service.create_manual_entry(
+        session, org_id, actor.user_id, body, can_approve=actor.has(permissions.JOURNAL_APPROVE)
+    )
 
 
 @router.get("/journal-entries/{entry_id}", response_model=JournalEntryResponse, dependencies=[CAN_READ])
@@ -133,9 +138,26 @@ async def get_journal_entry(entry_id: uuid.UUID, session: DatabaseSession, org_i
     dependencies=[CAN_JOURNAL], summary="Reverse a manual entry (entries made by records follow their record)",
 )
 async def reverse_journal_entry(
-    entry_id: uuid.UUID, body: EntryReversalCreate, session: DatabaseSession, org_id: OrgId, user_id: UserId
+    entry_id: uuid.UUID, body: EntryReversalCreate, session: DatabaseSession, org_id: OrgId, actor: CurrentActor
 ) -> JournalEntryResponse:
-    return await ledger_service.reverse_by_hand(session, org_id, user_id, entry_id, body.memo)
+    return await ledger_service.reverse_by_hand(
+        session, org_id, actor.user_id, entry_id, body.memo, can_approve=actor.has(permissions.JOURNAL_APPROVE)
+    )
+
+
+@router.post(
+    "/journal-entries/{entry_id}/approve", response_model=JournalEntryResponse, dependencies=[CAN_APPROVE],
+    summary="Post a waiting manual entry (not one's own)",
+)
+async def approve_journal_entry(entry_id: uuid.UUID, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> JournalEntryResponse:
+    return await ledger_service.approve_entry(session, org_id, user_id, entry_id)
+
+
+@router.post("/journal-entries/{entry_id}/reject", response_model=JournalEntryResponse, dependencies=[CAN_APPROVE])
+async def reject_journal_entry(
+    entry_id: uuid.UUID, body: EntryRejection, session: DatabaseSession, org_id: OrgId, user_id: UserId
+) -> JournalEntryResponse:
+    return await ledger_service.reject_entry(session, org_id, user_id, entry_id, body.reason.strip())
 
 
 # --------------------------------------------------------------------------- reports

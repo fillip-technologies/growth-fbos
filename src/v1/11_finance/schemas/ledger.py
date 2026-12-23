@@ -128,6 +128,10 @@ class EntryReversalCreate(BaseModel):
     memo: Optional[str] = Field(None, max_length=500)
 
 
+class EntryRejection(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class JournalLineResponse(BaseModel):
     line_no: int
     account: AccountRef
@@ -148,7 +152,7 @@ class JournalEntrySummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    entry_no: str
+    entry_no: Optional[str]  # none while pending, and for a rejected one
     entry_date: date
     source_service: str
     source_type: str
@@ -162,6 +166,10 @@ class JournalEntrySummary(BaseModel):
     reversed_by_id: Optional[uuid.UUID]
     created_by: Optional[uuid.UUID]
     created_at: datetime
+    approved_by: Optional[uuid.UUID] = None
+    rejected_by: Optional[uuid.UUID] = None
+    reject_reason: Optional[str] = None
+    decided_at: Optional[datetime] = None
 
 
 class JournalEntryResponse(JournalEntrySummary):

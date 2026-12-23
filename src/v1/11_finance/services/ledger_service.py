@@ -6,7 +6,7 @@ and the opening balances.
 Reports read posted lines only: a reversed entry and its reversal both stay in the books and net to
 zero, so every report adds up without filtering them out.
 """
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
 import uuid
@@ -14,9 +14,13 @@ import uuid
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from exceptions import EntryNotReversibleError, JournalEntryNotFoundError, ValidationFailedError
+from exceptions import (
+    EntryNotPendingError, EntryNotReversibleError, JournalEntryNotFoundError, PermissionDeniedError, SelfApprovalError,
+    ValidationFailedError,
+)
 from finance.money import ZERO
 from models.ledger import DIMENSIONS, JournalEntry, JournalLine, LedgerAccount
+import permissions
 from schemas.common import PageMeta
 from schemas.ledger import (
     AccountRef, AccountResponse, AccountTransaction, AccountTransactions, JournalEntryResponse, JournalEntrySummary,
@@ -24,10 +28,11 @@ from schemas.ledger import (
     PostingReversalCreate, TrialBalance, TrialBalanceRow,
 )
 from services import chart_of_accounts as chart
-from services import ledger_postings
+from services import ledger_postings, settings_service
 from services.pagination import paginate
 from services.posting import (
-    Desired, LineSpec, Source, current_entries, entry_lines, post_entry, reverse_entry, sync_source,
+    IN_BOOKS, PENDING, REJECTED, Desired, LineSpec, Source, approve_pending, current_entries, entry_lines, post_entry,
+    reverse_entry, save_pending, sync_source,
 )
 
 MANUAL = "manual_journal"
@@ -120,7 +125,7 @@ async def list_entries(
     status: Optional[str] = None,
     search: Optional[str] = None,
 ) -> tuple[list[JournalEntrySummary], PageMeta]:
-    """Latest entry date first."""
+    """Latest entry date first. Without a status: the entries in the books (not pending or rejected)."""
     query = select(JournalEntry).where(JournalEntry.organization_id == organization_id)
     if from_date:
         query = query.where(JournalEntry.entry_date >= from_date)
@@ -130,8 +135,7 @@ async def list_entries(
         query = query.where(JournalEntry.source_type == source_type)
     if source_id:
         query = query.where(JournalEntry.source_id == source_id)
-    if status:
-        query = query.where(JournalEntry.status == status)
+    query = query.where(JournalEntry.status == status if status else JournalEntry.status.in_(IN_BOOKS))
     if account_id:
         query = query.where(JournalEntry.id.in_(select(JournalLine.entry_id).where(JournalLine.account_id == account_id)))
     if search and search.strip():
@@ -144,11 +148,15 @@ async def list_entries(
 
 
 async def create_manual_entry(
-    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: ManualEntryCreate
+    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, body: ManualEntryCreate, *, can_approve: bool
 ) -> JournalEntryResponse:
+    """Posts at once, or waits as `pending` when the company requires approval and the maker cannot give it."""
+    write = post_entry
+    if not can_approve and await settings_service.journal_approval_required(session, organization_id):
+        write = save_pending
     entry_id = uuid.uuid4()
     lines = [LineSpec(line.account_id, line.debit, line.credit, line.memo, line.dimensions()) for line in body.lines]
-    entry = await post_entry(
+    entry = await write(
         session, Source(organization_id, ledger_postings.SERVICE, MANUAL, entry_id), "posted", body.entry_date, lines,
         memo=body.memo, created_by=user_id,
     )
@@ -157,9 +165,14 @@ async def create_manual_entry(
 
 
 async def reverse_by_hand(
-    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, entry_id: uuid.UUID, memo: Optional[str]
+    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, entry_id: uuid.UUID, memo: Optional[str],
+    *, can_approve: bool,
 ) -> JournalEntryResponse:
     from services import bank_transactions
+
+    # A reversal posts at once, so where journals need approval only an approver may make one.
+    if not can_approve and await settings_service.journal_approval_required(session, organization_id):
+        raise PermissionDeniedError(permissions.JOURNAL_APPROVE)
 
     entry = await get_entry(session, organization_id, entry_id)
     if entry.source_service != ledger_postings.SERVICE or entry.source_type not in HAND_REVERSIBLE:
@@ -170,6 +183,44 @@ async def reverse_by_hand(
     reversal = await reverse_entry(session, entry, created_by=user_id, memo=memo)
     await session.commit()
     return await entry_response(session, reversal)
+
+
+async def _pending_entry(session: AsyncSession, organization_id: uuid.UUID, entry_id: uuid.UUID) -> JournalEntry:
+    """Locked, so two approvers cannot both decide it."""
+    entry = await session.scalar(
+        select(JournalEntry)
+        .where(JournalEntry.id == entry_id, JournalEntry.organization_id == organization_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if entry is None:
+        raise JournalEntryNotFoundError()
+    if entry.status != PENDING:
+        raise EntryNotPendingError(entry.status)
+    return entry
+
+
+async def approve_entry(
+    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, entry_id: uuid.UUID
+) -> JournalEntryResponse:
+    entry = await _pending_entry(session, organization_id, entry_id)
+    if entry.created_by == user_id:
+        raise SelfApprovalError("journal entry")
+    await approve_pending(session, entry, approved_by=user_id)
+    await session.commit()
+    return await entry_response(session, entry)
+
+
+async def reject_entry(
+    session: AsyncSession, organization_id: uuid.UUID, user_id: uuid.UUID, entry_id: uuid.UUID, reason: str
+) -> JournalEntryResponse:
+    entry = await _pending_entry(session, organization_id, entry_id)
+    entry.status = REJECTED
+    entry.rejected_by = user_id
+    entry.reject_reason = reason
+    entry.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    await session.commit()
+    return await entry_response(session, entry)
 
 
 # --------------------------------------------------------------------------- postings from other services
@@ -244,14 +295,14 @@ async def account_transactions(
         before = await session.execute(
             select(func.coalesce(func.sum(JournalLine.debit), 0), func.coalesce(func.sum(JournalLine.credit), 0))
             .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-            .where(JournalLine.account_id == account.id, JournalEntry.entry_date < from_date)
+            .where(JournalLine.account_id == account.id, JournalEntry.status.in_(IN_BOOKS), JournalEntry.entry_date < from_date)
         )
         debit, credit = before.one()
         opening = chart.signed_balance(account.account_type, Decimal(str(debit)), Decimal(str(credit)))
     query = (
         select(JournalLine, JournalEntry)
         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(JournalLine.account_id == account.id)
+        .where(JournalLine.account_id == account.id, JournalEntry.status.in_(IN_BOOKS))
         .order_by(JournalEntry.entry_date, JournalEntry.entry_no, JournalLine.line_no)
         .limit(MAX_ACCOUNT_ROWS + 1)
     )

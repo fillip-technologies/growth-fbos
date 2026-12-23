@@ -299,6 +299,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.ledger.read", "finance", "View the chart of accounts, journal entries, account balances, the trial balance and opening balances"),
     ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),
     ("finance.journal.write", "finance", "Make and reverse manual journal entries (an accountant's corrections)"),
+    ("finance.journal.approve", "finance", "Approve or reject manual journal entries that wait for approval (never one's own)"),
     ("finance.period.close", "finance", "Close an accounting month so nothing dated in it can change, and open it again with a reason"),
     ("finance.period.lock", "finance", "Lock the books up to a day, or move that day back with a reason"),
     # Finance: banking and reconciliation (Money plan phase 3).
@@ -390,6 +391,8 @@ ACCOUNTANT_EXTRA_CODES = (
 ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage", "finance.period.lock"}
 # When this code first enters the catalog, every existing organization gets the accountant preset.
 ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
+# Codes added after the preset: each joins existing accountant roles, and their holders, when it first arrives.
+ACCOUNTANT_LATER_CODES = ("finance.subscription.read", "finance.journal.approve")
 
 
 def accountant_permission_codes(catalog_codes) -> list[str]:
@@ -577,35 +580,10 @@ async def ensure_permission_catalog(session: AsyncSession) -> list[str]:
 
     await _top_up_member_presets(session, member_permission_codes(added))
     await _top_up_granted_with(session, added)
-    if "finance.subscription.read" in added:
-        await _top_up_accountant_presets(session, ["finance.subscription.read"])
+    await _top_up_preset(session, ACCOUNTANT_ROLE_CODE, [code for code in ACCOUNTANT_LATER_CODES if code in added])
     if ACCOUNTANT_ARRIVES_WITH in added:
         await _add_accountant_presets(session, catalog_codes)
     return added
-
-
-async def _top_up_accountant_presets(session: AsyncSession, codes: list[str]) -> None:
-    """Grant newly added finance read codes to existing `accountant` roles that lack them."""
-    if not codes:
-        return
-    roles = (
-        await session.execute(select(Role.id).where(Role.code == ACCOUNTANT_ROLE_CODE))
-    ).scalars().all()
-    for role_id in roles:
-        existing = set(
-            (
-                await session.execute(
-                    select(RolePermission.permission_code).where(
-                        RolePermission.role_id == role_id,
-                        RolePermission.permission_code.in_(codes),
-                    )
-                )
-            ).scalars().all()
-        )
-        for code in codes:
-            if code not in existing:
-                session.add(RolePermission(role_id=role_id, permission_code=code))
-    await session.flush()
 
 
 async def _add_accountant_presets(session: AsyncSession, catalog_codes: set[str]) -> None:
@@ -682,21 +660,29 @@ async def _top_up_granted_with(session: AsyncSession, added: list[str]) -> None:
 
 async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[str]) -> None:
     """
-    New member codes (`member_permission_codes`) join every org's `member` preset and reach
-    the users holding it, in the scope (and with the self-only limit and expiry) each was
-    given it. Organizations get their `member` preset when they are created, so without this
-    a service whose permissions arrive later would stay closed to every existing member.
+    New member codes (`member_permission_codes`) join every org's `member` preset and its holders.
+    Organizations get their `member` preset when they are created, so without this a service whose
+    permissions arrive later would stay closed to every existing member.
     """
-    if not new_member_codes:
+    await _top_up_preset(session, MEMBER_ROLE_CODE, new_member_codes)
+
+
+async def _top_up_preset(session: AsyncSession, role_code: str, new_codes: list[str]) -> None:
+    """
+    New codes join every org's `role_code` preset and reach the users holding it, in the scope (and
+    with the self-only limit and expiry) each was given it. A role change alone would not reach them:
+    permissions are read from each user's own grants.
+    """
+    if not new_codes:
         return
-    member_role_ids = (
-        await session.execute(select(Role.id).where(Role.code == MEMBER_ROLE_CODE))
+    role_ids = (
+        await session.execute(select(Role.id).where(Role.code == role_code))
     ).scalars().all()
-    if not member_role_ids:
+    if not role_ids:
         return
 
-    for role_id in member_role_ids:
-        for code in new_member_codes:
+    for role_id in role_ids:
+        for code in new_codes:
             session.add(RolePermission(role_id=role_id, permission_code=code))
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, like the column
@@ -710,7 +696,7 @@ async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[s
                 RoleAssignment.self_only,
                 RoleAssignment.valid_to,
             ).where(
-                RoleAssignment.role_id.in_(member_role_ids),
+                RoleAssignment.role_id.in_(role_ids),
                 RoleAssignment.valid_to.is_(None) | (RoleAssignment.valid_to > now),
             )
         )
@@ -722,13 +708,13 @@ async def _top_up_member_presets(session: AsyncSession, new_member_codes: list[s
         (
             await session.execute(
                 select(UserPermission.user_id, UserPermission.permission_code, UserPermission.scope_unit_id).where(
-                    UserPermission.permission_code.in_(new_member_codes)
+                    UserPermission.permission_code.in_(new_codes)
                 )
             )
         ).all()
     )
     for assignment in current_assignments:
-        for code in new_member_codes:
+        for code in new_codes:
             grant_key = (assignment.user_id, code, assignment.scope_unit_id)
             if grant_key in granted:
                 continue

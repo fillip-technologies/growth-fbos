@@ -440,3 +440,21 @@ async def test_gateway_manage_is_admin_only():
     assert "finance.gateway.manage" not in permission_catalog.accountant_permission_codes(catalog)
     assert "finance.gateway.manage" not in permission_catalog.member_permission_codes(catalog)
     assert "finance.gateway.manage" not in permission_catalog.GRANTED_WITH
+
+
+@pytest.mark.asyncio
+async def test_a_later_accountant_code_reaches_the_people_already_holding_the_preset(async_client, db_session):
+    first_admin = await make_user(db_session, "first-admin-later@example.com")
+    accountant = await make_user(db_session, "accountant-later@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    role = await preset(db_session, "accountant")
+    db_session.add(RoleAssignment(
+        organization_id=TEST_ORG_ID, user_id=accountant.id, role_id=role.id, scope_unit_id=None, self_only=False,
+    ))
+    await db_session.commit()
+
+    await permission_catalog._top_up_preset(db_session, "accountant", ["finance.journal.approve_test"])
+    granted = set((await db_session.execute(
+        select(UserPermission.permission_code).where(UserPermission.user_id == accountant.id)
+    )).scalars())
+    assert "finance.journal.approve_test" in granted

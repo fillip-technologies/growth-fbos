@@ -28,6 +28,8 @@ LEDGER_READ = "finance.ledger.read"
 LEDGER_MANAGE = "finance.ledger.manage"
 # Make and reverse manual journal entries (an accountant's corrections).
 JOURNAL_WRITE = "finance.journal.write"
+# Approve or reject manual journals that wait (where the company requires approval).
+JOURNAL_APPROVE = "finance.journal.approve"
 # Close an accounting month (nothing dated in it can then change) and open it again with a reason.
 PERIOD_CLOSE = "finance.period.close"
 # Lock the books up to a day, or move that day back (with a reason). Administrators only.
@@ -102,6 +104,7 @@ ALL = frozenset([
     LEDGER_READ,
     LEDGER_MANAGE,
     JOURNAL_WRITE,
+    JOURNAL_APPROVE,
     PERIOD_CLOSE,
     PERIOD_LOCK,
     BANK_READ,
