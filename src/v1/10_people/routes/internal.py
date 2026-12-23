@@ -21,6 +21,8 @@ from schemas.team_cost import (
     TeamCostRequest,
     TeamCostResponse,
     WorkerCodeRef,
+    WorkerNameRef,
+    WorkerNamesResponse,
     WorkersByCodeRequest,
     WorkersByCodeResponse,
 )
@@ -237,6 +239,35 @@ async def workers_by_code(body: WorkersByCodeRequest, session: DatabaseSession) 
             )
             for wid, code, first, last, user_id, status, last_day in rows
         ]
+    )
+
+
+@router.get(
+    "/workers/names",
+    response_model=WorkerNamesResponse,
+    summary="Employees' names and codes by id (internal)",
+    description=(
+        "The project money view names the people whose cost it lists, only to a caller who may see pay. `worker_id` "
+        "is repeated for several (at most 200). No pay is in this answer."
+    ),
+)
+async def workers_names(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    worker_id: list[uuid.UUID] = Query(...),
+) -> WorkerNamesResponse:
+    wanted = list(dict.fromkeys(worker_id))
+    if len(wanted) > 200:
+        raise ValidationFailedError("worker_id", "Ask for at most 200 employees at a time.")
+    rows = (
+        await session.execute(
+            select(Worker.id, Worker.worker_code, Worker.first_name, Worker.last_name).where(
+                Worker.organization_id == organization_id, Worker.id.in_(wanted)
+            )
+        )
+    ).all()
+    return WorkerNamesResponse(
+        data=[WorkerNameRef(worker_id=wid, name=f"{first} {last}".strip(), code=code) for wid, code, first, last in rows]
     )
 
 

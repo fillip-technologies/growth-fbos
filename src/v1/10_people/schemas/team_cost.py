@@ -64,3 +64,13 @@ class TeamCostItemOut(BaseModel):
 
 class TeamCostResponse(BaseModel):
     data: list[TeamCostItemOut]
+
+
+class WorkerNameRef(BaseModel):
+    worker_id: uuid.UUID
+    name: str
+    code: str
+
+
+class WorkerNamesResponse(BaseModel):
+    data: list[WorkerNameRef]
