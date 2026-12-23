@@ -75,6 +75,20 @@ class AccountingPeriod(Base):
     reopened_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
 
 
+class BooksLockChange(Base):
+    """One move of the books lock date: who, when, from what to what, and why."""
+
+    __tablename__ = "books_lock_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    old_locked_through: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    new_locked_through: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    changed_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
 class JournalCounter(Base):
     """The last journal number used in a fiscal year (locked while the next is taken)."""
 

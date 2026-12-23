@@ -40,6 +40,9 @@ class FinanceSettings(Base):
     # A bill whose grand total is above this waits for someone with `finance.bill.approve` (P4-o).
     bill_approval_threshold: Mapped[Optional[Decimal]] = mapped_column(MONEY, nullable=True)
     default_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    # Books locked up to this day (inclusive): nothing dated on or before it posts, changes or reverses.
+    # Changed only through `services/books_lock.py`, which keeps the history.
+    books_locked_through: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     # The bank or cash ledger account money is paid from / received into unless a record names one.
     default_money_account_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     # Dedicated bank account for payroll disbursements; falls back to default_money_account_id (step 4.11).

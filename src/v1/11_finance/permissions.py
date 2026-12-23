@@ -30,6 +30,8 @@ LEDGER_MANAGE = "finance.ledger.manage"
 JOURNAL_WRITE = "finance.journal.write"
 # Close an accounting month (nothing dated in it can then change) and open it again with a reason.
 PERIOD_CLOSE = "finance.period.close"
+# Lock the books up to a day, or move that day back (with a reason). Administrators only.
+PERIOD_LOCK = "finance.period.lock"
 
 # Banking (Money plan phase 3): money accounts, statement imports, transactions, transfers, rules and reconciliation.
 BANK_READ = "finance.bank.read"
@@ -101,6 +103,7 @@ ALL = frozenset([
     LEDGER_MANAGE,
     JOURNAL_WRITE,
     PERIOD_CLOSE,
+    PERIOD_LOCK,
     BANK_READ,
     BANK_WRITE,
     BANK_RECONCILE,

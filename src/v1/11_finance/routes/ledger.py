@@ -10,11 +10,12 @@ from exceptions import ValidationFailedError
 import permissions
 from schemas.common import PageResponse
 from schemas.ledger import (
-    AccountCreate, AccountList, AccountRef, AccountResponse, AccountTransactions, AccountUpdate, EntryReversalCreate,
+    AccountCreate, AccountList, AccountRef, AccountResponse, AccountTransactions, AccountUpdate, BooksLockResponse,
+    BooksLockUpdate, EntryReversalCreate,
     JournalEntryResponse, JournalEntrySummary, ManualEntryCreate, MoneyAccountList, OpeningBalances,
     OpeningBalancesUpdate, PeriodList, PeriodResponse, PeriodUpdate, TrialBalance,
 )
-from services import chart_of_accounts, ledger_service, periods
+from services import books_lock, chart_of_accounts, ledger_service, periods
 
 router = APIRouter(tags=["ledger"])
 
@@ -22,6 +23,8 @@ CAN_READ = Depends(require_permission(permissions.LEDGER_READ))
 CAN_MANAGE = Depends(require_permission(permissions.LEDGER_MANAGE))
 CAN_JOURNAL = Depends(require_permission(permissions.JOURNAL_WRITE))
 CAN_CLOSE = Depends(require_permission(permissions.PERIOD_CLOSE))
+CAN_LOCK = Depends(require_permission(permissions.PERIOD_LOCK))
+CAN_SEE_LOCK = Depends(require_any_permission(permissions.LEDGER_READ, permissions.PERIOD_LOCK))
 # Picking where money was paid from: whoever records expenses, investments or income, or reads the books.
 CAN_PICK_MONEY_ACCOUNT = Depends(require_any_permission(
     permissions.LEDGER_READ, permissions.EXPENSE_WRITE, permissions.INVESTMENT_WRITE, permissions.LEDGER_MANAGE,
@@ -168,6 +171,19 @@ async def update_accounting_period(
     else:
         row = await periods.reopen_period(session, org_id, period_id, user_id, body.reason.strip())
     return PeriodResponse.model_validate(row)
+
+
+# --------------------------------------------------------------------------- books lock
+
+
+@router.get("/books-lock", response_model=BooksLockResponse, dependencies=[CAN_SEE_LOCK], summary="The books lock date and its history")
+async def get_books_lock(session: DatabaseSession, org_id: OrgId) -> BooksLockResponse:
+    return await books_lock.read(session, org_id)
+
+
+@router.put("/books-lock", response_model=BooksLockResponse, dependencies=[CAN_LOCK], summary="Lock the books up to a day, or move that day")
+async def put_books_lock(body: BooksLockUpdate, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> BooksLockResponse:
+    return await books_lock.update(session, org_id, user_id, body)
 
 
 # --------------------------------------------------------------------------- opening balances

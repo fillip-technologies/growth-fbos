@@ -1,5 +1,6 @@
 """Finance errors: each answers `{"detail": {code, message, status[, details][, meta]}}`."""
 import uuid
+from datetime import date
 from typing import Any, Optional
 
 from fastapi import HTTPException, status
@@ -181,6 +182,15 @@ class PeriodClosedError(ConflictError):
             "PERIOD_CLOSED",
             f"The books for {label} are closed, so nothing dated in it can be recorded or changed. "
             "An accountant can reopen the month.",
+        )
+
+
+class BooksLockedError(ConflictError):
+    def __init__(self, locked_through: date) -> None:
+        super().__init__(
+            "BOOKS_LOCKED",
+            f"The books are locked up to {locked_through:%d %b %Y}, so nothing dated on or before it can be "
+            "recorded or changed. An administrator can move the lock date.",
         )
 
 

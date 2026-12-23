@@ -262,6 +262,26 @@ class PeriodList(BaseModel):
     data: list[PeriodResponse]
 
 
+class BooksLockChangeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    old_locked_through: Optional[date]
+    new_locked_through: Optional[date]
+    reason: Optional[str]
+    changed_by: uuid.UUID
+    changed_at: datetime
+
+
+class BooksLockResponse(BaseModel):
+    locked_through: Optional[date]
+    history: list[BooksLockChangeResponse]  # newest first
+
+
+class BooksLockUpdate(BaseModel):
+    locked_through: Optional[date] = Field(..., description="Locked up to and including this day; null removes the lock")
+    reason: Optional[str] = Field(None, max_length=500, description="Required to move the date back or remove it")
+
+
 class PeriodUpdate(BaseModel):
     status: Literal["open", "closed"]
     reason: Optional[str] = Field(None, min_length=3, max_length=500, description="Required to open a closed month")

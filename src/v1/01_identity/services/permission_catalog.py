@@ -300,6 +300,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("finance.ledger.manage", "finance", "Add and change accounts, set opening balances and the default bank or cash account"),
     ("finance.journal.write", "finance", "Make and reverse manual journal entries (an accountant's corrections)"),
     ("finance.period.close", "finance", "Close an accounting month so nothing dated in it can change, and open it again with a reason"),
+    ("finance.period.lock", "finance", "Lock the books up to a day, or move that day back with a reason"),
     # Finance: banking and reconciliation (Money plan phase 3).
     ("finance.bank.read", "finance", "View bank, cash, card and payment gateway accounts, statement lines, rules and reconciliations"),
     ("finance.bank.write", "finance", "Import statements, categorize or match lines, record transfers and manage banking rules"),
@@ -384,8 +385,9 @@ ACCOUNTANT_EXTRA_CODES = (
     "revenue.billing_schedule.read",
     "revenue.tds_receivable.read",
 )
-# Live payment gateway credentials stay admin-only (never given to the Accountant preset).
-ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage"}
+# Admin-only, never in the Accountant preset: live payment gateway credentials, and the books lock
+# date (the accountant closes months; the company decides what is locked for good).
+ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage", "finance.period.lock"}
 # When this code first enters the catalog, every existing organization gets the accountant preset.
 ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
 

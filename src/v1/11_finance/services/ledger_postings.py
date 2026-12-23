@@ -192,7 +192,7 @@ async def check_changeable(
     session: AsyncSession, organization_id: uuid.UUID, source_type: str, source_id: Optional[uuid.UUID], *dates: Optional[date]
 ) -> None:
     """
-    Refuse (PERIOD_CLOSED) before anything else happens when the change would touch a closed month:
+    Refuse (PERIOD_CLOSED, BOOKS_LOCKED) before anything else happens when the change would touch a closed or locked day:
     one of the record's standing entries, or a new date. Lets callers check before calling other services.
     """
     days = {day for day in dates if day is not None}

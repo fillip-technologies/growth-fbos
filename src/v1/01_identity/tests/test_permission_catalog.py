@@ -363,6 +363,8 @@ async def test_a_new_organization_gets_the_accountant_preset(async_client, db_se
     assert LEDGER_CODES | {"finance.expense.approve", "revenue.invoice.read", "revenue.tds_receivable.read"} <= codes
     assert not {code for code in codes if code.startswith(("people.", "identity."))}
     assert "revenue.invoice.write" not in codes
+    assert "finance.period.lock" not in codes  # administrators only
+    assert "finance.period.lock" in await _role_codes(db_session, (await preset(db_session, "admin")).id)
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database.session import AsyncSessionLocal
 from exceptions import (
+    BooksLockedError,
     ConflictError,
     CrmUnavailableError,
     FinanceServiceError,
@@ -69,7 +70,7 @@ def _retry_delay(attempts: int) -> timedelta:
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, (SQLAlchemyError, PeriodClosedError, CrmUnavailableError)):
+    if isinstance(exc, (SQLAlchemyError, PeriodClosedError, BooksLockedError, CrmUnavailableError)):
         return True
     if isinstance(exc, FinanceServiceError) and exc.status_code >= 500:
         return True
