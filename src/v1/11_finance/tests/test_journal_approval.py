@@ -116,3 +116,21 @@ async def test_reversing_needs_an_approver_where_journals_need_approval(client_a
     refused = await maker(client_as).post(f"{ENTRIES}/{posted['id']}/reversals", json={})
     assert refused.status_code == 403, refused.text
     assert (await approver(client_as).post(f"{ENTRIES}/{posted['id']}/reversals", json={})).status_code == 201
+
+
+async def test_only_an_approver_switches_approval_on_or_off(client_as):
+    await require_approval(client_as)
+    setup_only = client_as(permissions.SETUP_MANAGE)
+    res = await setup_only.patch(f"{BASE}/settings", json={"journal_approval_required": False})
+    assert res.status_code == 403, res.text
+    assert res.json()["detail"]["code"] == "PERMISSION_DENIED"
+    # other settings, and the switch sent back unchanged, stay theirs to save
+    res = await setup_only.patch(
+        f"{BASE}/settings", json={"expense_approval_threshold": "5000", "journal_approval_required": True}
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["journal_approval_required"] is True
+
+    approver_too = client_as(permissions.SETUP_MANAGE, permissions.JOURNAL_APPROVE)
+    res = await approver_too.patch(f"{BASE}/settings", json={"journal_approval_required": False})
+    assert res.status_code == 200 and res.json()["journal_approval_required"] is False, res.text
