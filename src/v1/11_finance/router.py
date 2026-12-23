@@ -15,6 +15,7 @@ from routes.internal_billing import router as internal_billing_router
 from routes.investments import router as investments_router
 from routes.invoices import router as invoices_router
 from routes.ledger import router as ledger_router
+from routes.expense_imports import router as expense_imports_router
 from routes.payment_imports import router as payment_imports_router
 from routes.payments import router as payments_router
 from routes.portal import public_router as portal_public_router
@@ -57,6 +58,7 @@ core_router.include_router(subscriptions_router)
 # Billing (moved from the CRM, Money plan phase 2).
 core_router.include_router(invoices_router)
 core_router.include_router(payment_imports_router)
+core_router.include_router(expense_imports_router)
 core_router.include_router(payments_router)
 core_router.include_router(collections_router)
 core_router.include_router(receivables_router)

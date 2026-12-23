@@ -172,6 +172,8 @@ class ExpenseResponse(BaseModel):
     approval_request_id: Optional[uuid.UUID] = None
     # Dated before the books start date: counts on its project, not in the books.
     history_only: bool = False
+    # The cost's number in the earlier system, when it came in through the expense import.
+    external_ref: Optional[str] = None
     notes: Optional[str]
     ledger_entries: list[LedgerEntryRef] = Field(default_factory=list, description="Entries it posted to the accounts")
     created_by: uuid.UUID

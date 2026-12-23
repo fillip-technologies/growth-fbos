@@ -11,9 +11,8 @@ Rules:
 - Amounts are Decimals ("1,50,000" is fine). "Amount received" excludes TDS, which is the TDS the customer withheld.
 - Sends no emails or notifications. Receipt numbers come from the normal series, in the file's order.
 """
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 import re
 from typing import Optional
 import uuid
@@ -31,7 +30,6 @@ from exceptions import (
     NotFoundError,
     ValidationFailedError,
 )
-from models.ledger import LedgerAccount
 from models.payment import Payment
 from models.payment_import import PaymentImport, PaymentImportRow
 from schemas.common import Money, UserRef
@@ -46,23 +44,31 @@ from schemas.payment_import import (
     PaymentImportRowsPage,
     RowProblem,
 )
-from services import books_start, chart_of_accounts, customers, periods
+from services import books_start, chart_of_accounts, customers
+from services.import_common import (  # noqa: F401  (names the tests and callers know)
+    DATE_FORMATS,
+    CheckedRow,
+    _TWO_PLACES,
+    _cells,
+    _find_account,
+    _money_accounts,
+    _month_problem,
+    _now,
+    column_key,
+    norm_ref,
+    parse_amount,
+    parse_date,
+)
 from services.books_lock import india_today
 from services.delivery_client import DeliveryClient, ProjectRef
 from services.identity_client import Actor
 from services.payment_service import PaymentService, ReceiptNumbering, receipt_format_exists
 from services.posting import BOOKS_CURRENCY
 
+METHODS = ("bank_transfer", "upi", "cheque", "card", "cash")
 MAX_FILE_ROWS = 2_000
 MAX_BATCH_ROWS = 500
 LOOKUP_BATCH_SIZE = 200
-DATE_FORMATS = ["YYYY-MM-DD", "DD/MM/YYYY"]
-METHODS = ("bank_transfer", "upi", "cheque", "card", "cash")
-_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_INDIAN_DATE = re.compile(r"^\d{2}/\d{2}/\d{4}$")
-_AMOUNT = re.compile(r"^\d+(\.\d{1,2})?$")
-_MAX_DIGITS = 15  # Numeric(15, 2) and what a float carries exactly
-_TWO_PLACES = Decimal("0.01")
 
 
 class PaymentImportNotFoundError(NotFoundError):
@@ -175,53 +181,6 @@ async def format_for(session: AsyncSession, org_id: uuid.UUID) -> PaymentImportF
         ],
         template_csv=_TEMPLATE_CSV,
     )
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def column_key(header: str) -> str:
-    return re.sub(r"_+", "_", re.sub(r"[\s\-]+", "_", header.strip().lower())).strip("_")
-
-
-def parse_date(text: str) -> date:
-    if _ISO_DATE.match(text):
-        return date.fromisoformat(text)
-    if _INDIAN_DATE.match(text):
-        day, month, year = (int(p) for p in text.split("/"))
-        return date(year, month, day)
-    raise ValueError(text)
-
-
-def parse_amount(text: str) -> Decimal:
-    """"1,50,000" or "150000.50" as a Decimal with two places; ValueError when it is not an amount."""
-    cleaned = text.replace(",", "")
-    if not _AMOUNT.match(cleaned) or len(cleaned.replace(".", "")) > _MAX_DIGITS:
-        raise ValueError(text)
-    return Decimal(cleaned).quantize(_TWO_PLACES)
-
-
-@dataclass
-class CheckedRow:
-    data: dict = field(default_factory=dict)
-    errors: list[RowProblem] = field(default_factory=list)
-    warnings: list[RowProblem] = field(default_factory=list)
-
-    def error(self, column: Optional[str], message: str) -> None:
-        self.errors.append(RowProblem(column=column, message=message))
-
-    def warn(self, column: Optional[str], message: str) -> None:
-        self.warnings.append(RowProblem(column=column, message=message))
-
-
-def _cells(values: dict[str, Optional[str]]) -> dict[str, str]:
-    cells: dict[str, str] = {}
-    for header, value in values.items():
-        text = (value or "").strip()
-        if text:
-            cells[column_key(header)] = text
-    return cells
 
 
 def check_values(values: dict[str, Optional[str]], today: date, start: Optional[date]) -> CheckedRow:
@@ -418,40 +377,6 @@ async def list_rows(
 # --- Checking -----------------------------------------------------------------------------------
 
 
-async def _money_accounts(session: AsyncSession, org_id: uuid.UUID) -> list[LedgerAccount]:
-    await chart_of_accounts.ensure_chart(session, org_id)
-    return list(
-        (
-            await session.execute(
-                select(LedgerAccount)
-                .where(
-                    LedgerAccount.organization_id == org_id,
-                    LedgerAccount.is_active.is_(True),
-                    LedgerAccount.sub_type.in_(chart_of_accounts.MONEY_SUB_TYPES),
-                    LedgerAccount.account_type.in_(("asset", "liability")),
-                )
-                .order_by(LedgerAccount.code)
-            )
-        ).scalars()
-    )
-
-
-async def _month_problem(session: AsyncSession, org_id: uuid.UUID, day: date, cache: dict[date, Optional[str]]) -> Optional[str]:
-    """Why a payment dated `day` cannot be posted (closed month, locked books), or None."""
-    if day not in cache:
-        try:
-            await periods.open_period_on(session, org_id, day)
-            cache[day] = None
-        except FinanceServiceError as exc:
-            cache[day] = exc.detail["message"] if isinstance(exc.detail, dict) else str(exc.detail)
-    return cache[day]
-
-
-def norm_ref(reference: str) -> str:
-    """References are the same when they differ only in capitals or surrounding spaces (as the database sees them)."""
-    return reference.strip().lower()
-
-
 def _differences(existing: Payment, data: dict) -> str:
     """What the stored payment of a reference has other than the row says (amount, date, project), or ''."""
     diffs = []
@@ -462,24 +387,6 @@ def _differences(existing: Payment, data: dict) -> str:
     if existing.work_unit_id is None or str(existing.work_unit_id) != data.get("project_id"):
         diffs.append("project")
     return ", ".join(diffs)
-
-
-def _find_account(accounts: list[LedgerAccount], text: str) -> tuple[Optional[LedgerAccount], Optional[str]]:
-    """The account written as its code, its name or the listed "code name"; (None, why not) when it is not one."""
-    wanted = " ".join(text.lower().split())
-    by_code = [a for a in accounts if a.code.strip().lower() == wanted]
-    if by_code:
-        return by_code[0], None
-    listed = [a for a in accounts if " ".join(f"{a.code} {a.name}".lower().split()) == wanted]
-    if listed:
-        return listed[0], None
-    named = [a for a in accounts if " ".join(a.name.lower().split()) == wanted]
-    if len(named) == 1:
-        return named[0], None
-    if len(named) > 1:
-        codes = ", ".join(sorted(a.code for a in named))
-        return None, f"More than one account is called '{text}' (codes {codes}): write the code instead."
-    return None, f"'{text}' is not an active bank or cash account: use its code or name."
 
 
 def _fingerprint(project_id: str, day: str, amount: str) -> str:

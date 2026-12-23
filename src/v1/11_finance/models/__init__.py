@@ -28,6 +28,7 @@ from models.client_tax_profile import ClientTaxProfile
 from models.collection import CollectionCase, CollectionCaseInvoice, CollectionFollowup
 from models.customer import Customer
 from models.document_tax import DocumentTaxLine
+from models.expense_import import ExpenseImport, ExpenseImportRow
 from models.finance import Expense, ExpenseCategory, FinanceSettings, IncomeEntry, Investment
 from models.gateway import PaymentGatewaySettings
 from models.invoice import Invoice, InvoiceLine
@@ -98,6 +99,8 @@ __all__ = [
     "Payment",
     "PaymentImport",
     "PaymentImportRow",
+    "ExpenseImport",
+    "ExpenseImportRow",
     "PaymentAllocation",
     "PaymentGatewaySettings",
     "PaymentLink",

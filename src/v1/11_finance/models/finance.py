@@ -116,6 +116,7 @@ class Expense(Base):
     __table_args__ = (
         Index("ix_expenses_org_date", "organization_id", "expense_date"),
         Index("ix_expenses_org_status", "organization_id", "approval_status"),
+        UniqueConstraint("organization_id", "external_ref", name="uq_expenses_org_external_ref"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
@@ -153,6 +154,8 @@ class Expense(Base):
     # Dated before the books start date: counts on its project, but posts nothing and stays out of
     # the books, bank matching and summaries. Worked out on the server from `expense_date`.
     history_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    # The cost's number in the earlier system (set by the expense import): one expense per reference.
+    external_ref: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

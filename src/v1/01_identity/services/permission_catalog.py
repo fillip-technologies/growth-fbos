@@ -320,6 +320,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Finance: online payment gateways (Money plan phase 7).
     ("finance.gateway.manage", "finance", "Connect and test online payment gateways and manage their webhook secrets"),
     ("finance.payment.import", "finance", "Import received payments from a CSV file of an earlier system (administrators)"),
+    ("finance.expense.import", "finance", "Import other project costs from a CSV file of an earlier system (administrators)"),
     # The CEO Command Center screen (gateway). In no preset but admin: the administrator grants them.
     ("insight.ceo_dashboard.read", "insight", "Open the CEO Command Center and see its non-financial cards"),
     (
@@ -388,8 +389,8 @@ ACCOUNTANT_EXTRA_CODES = (
     "revenue.tds_receivable.read",
 )
 # Admin-only, never in the Accountant preset: live payment gateway credentials, the books lock
-# date (the accountant closes months; the company decides what is locked for good), and bulk payment imports.
-ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage", "finance.period.lock", "finance.payment.import"}
+# date (the accountant closes months; the company decides what is locked for good), and bulk payment and cost imports.
+ACCOUNTANT_EXCLUDED_CODES = {"finance.gateway.manage", "finance.period.lock", "finance.payment.import", "finance.expense.import"}
 # When this code first enters the catalog, every existing organization gets the accountant preset.
 ACCOUNTANT_ARRIVES_WITH = "finance.ledger.read"
 # Codes added after the preset: each joins existing accountant roles, and their holders, when it first arrives.
