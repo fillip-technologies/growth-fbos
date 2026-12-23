@@ -21,6 +21,9 @@ from models.invoice_series import ORGANIZATION_SCOPE, InvoiceSeries
 from models.prospect import ProspectCreditUse
 
 PROVIDER = "apollo"
+# A call counted against a provider that bills by the call (OpenCorporates); made by the system, not a person.
+CALL_KIND = "call"
+SYSTEM_USER_ID = uuid.UUID(int=0)
 EMAIL_CREDITS = 1
 MOBILE_CREDITS = 9  # 1 for the person's data + 8 for the mobile
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -46,14 +49,31 @@ async def lock_month(session: AsyncSession, org_id: uuid.UUID) -> None:
     await _lock_month(session, org_id, current_month())
 
 
-async def _lock_month(session: AsyncSession, org_id: uuid.UUID, month: str) -> None:
+async def lock_admin(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """
+    Serialises the first-time saves of country rules, do-not-contact entries, source settings and saved Apollo
+    people of the organization. Call it as the FIRST statement of the transaction. Without it, several first
+    saves of the same thing at once deadlock on MariaDB (each loser of the duplicate key keeps a shared lock
+    on it and then asks for an exclusive one) and the losers' requests fail; with it they run one after the
+    other and the later ones find the row the first made.
+    """
+    await _lock_month(session, org_id, "admin", provider="prospect_admin")
+
+
+def _lock_doc_type(provider: str) -> str:
+    """Apollo keeps the lock row it has always had; each other provider's calls are serialised on its own."""
+    return LOCK_DOC_TYPE if provider == PROVIDER else f"prospect_calls_{provider}"
+
+
+async def _lock_month(session: AsyncSession, org_id: uuid.UUID, month: str, provider: str = PROVIDER) -> None:
     """Takes the month's lock row (creating it the first time) until the transaction ends."""
+    doc_type = _lock_doc_type(provider)
     query = (
         select(InvoiceSeries)
         .where(
             InvoiceSeries.organization_id == org_id,
             InvoiceSeries.scope_key == ORGANIZATION_SCOPE,
-            InvoiceSeries.doc_type == LOCK_DOC_TYPE,
+            InvoiceSeries.doc_type == doc_type,
             InvoiceSeries.fiscal_year == month,
         )
         .with_for_update()
@@ -62,7 +82,7 @@ async def _lock_month(session: AsyncSession, org_id: uuid.UUID, month: str) -> N
     # UPDATE a missing row and then INSERT it deadlock on MariaDB (gap locks), and the loser's whole
     # transaction is rolled back. A no-op "insert or ignore" makes the second wait for the first instead.
     values = dict(
-        organization_id=org_id, scope_key=ORGANIZATION_SCOPE, doc_type=LOCK_DOC_TYPE,
+        organization_id=org_id, scope_key=ORGANIZATION_SCOPE, doc_type=doc_type,
         prefix="PC", fiscal_year=month, next_number=1,
     )
     dialect = session.get_bind().dialect.name
@@ -82,23 +102,32 @@ async def _lock_month(session: AsyncSession, org_id: uuid.UUID, month: str) -> N
 
 async def month_totals(session: AsyncSession, org_id: uuid.UUID, month: str, *, lock: bool = False) -> tuple[int, int]:
     """
-    (spent, held): credits settled, and credits held by reservations still open. `lock=True` reads the
-    latest committed rows and locks them (a current read): under MariaDB's default REPEATABLE READ a
+    (spent, held): Apollo credits settled, and credits held by reservations still open. `lock=True` reads
+    the latest committed rows and locks them (a current read): under MariaDB's default REPEATABLE READ a
     plain SELECT would answer from the snapshot the transaction took at its first read, and so miss a
     reservation committed while this one waited for the month's lock.
     """
-    base = select(func.coalesce(func.sum(ProspectCreditUse.spent), 0)).where(
+    return await provider_totals(session, org_id, PROVIDER, month=month, lock=lock)
+
+
+async def provider_totals(
+    session: AsyncSession, org_id: uuid.UUID, provider: str, *, month: str, since: Optional[datetime] = None,
+    lock: bool = False,
+) -> tuple[int, int]:
+    """`month_totals` for any provider; `since` (naive UTC) narrows it to what was started from then on (a day)."""
+    conditions = [
         ProspectCreditUse.organization_id == org_id,
-        ProspectCreditUse.provider == PROVIDER,
+        ProspectCreditUse.provider == provider,
         ProspectCreditUse.month == month,
+    ]
+    if since is not None:
+        conditions.append(ProspectCreditUse.created_at >= since)
+    settled_query = select(func.coalesce(func.sum(ProspectCreditUse.spent), 0)).where(
+        *conditions, ProspectCreditUse.status == "settled"
     )
     held_query = select(func.coalesce(func.sum(ProspectCreditUse.reserved), 0)).where(
-        ProspectCreditUse.organization_id == org_id,
-        ProspectCreditUse.provider == PROVIDER,
-        ProspectCreditUse.month == month,
-        ProspectCreditUse.status == "reserved",
+        *conditions, ProspectCreditUse.status == "reserved"
     )
-    settled_query = base.where(ProspectCreditUse.status == "settled")
     if lock:
         settled_query, held_query = settled_query.with_for_update(), held_query.with_for_update()
     spent = (await session.execute(settled_query)).scalar_one()
@@ -135,6 +164,63 @@ async def reserve(
     session.add(use)
     await session.commit()
     return use
+
+
+# ---------------------------------------------------------------- calls to a provider billed by the call
+
+
+class CallLimitReached(Exception):
+    """A provider's call limit (per month or per day) would be passed; `period` says which."""
+
+    def __init__(self, provider: str, period: str, limit: int) -> None:
+        super().__init__(f"{provider} {period} call limit {limit} reached")
+        self.provider, self.period, self.limit = provider, period, limit
+
+
+def day_start_utc(now: Optional[datetime] = None) -> datetime:
+    """Midnight of the Asia/Kolkata day, as a naive UTC time (what `created_at` holds)."""
+    local = (now or datetime.now(timezone.utc)).astimezone(IST)
+    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+async def reserve_call(
+    session: AsyncSession, org_id: uuid.UUID, provider: str, *, monthly_limit: int, daily_limit: int
+) -> ProspectCreditUse:
+    """
+    Counts one call BEFORE it is made and COMMITS, so a limit holds when several processes run at
+    once: serialised on the provider's lock row, then the month's and the day's totals are read with
+    locking reads. Call it on a session that has not read anything yet (see `lock_month`). Raises
+    CallLimitReached, after rolling back, when the call would pass either limit. Settle the use with
+    `finish_call` (or give it back when the call certainly did not reach the provider).
+    """
+    month = current_month()
+    await _lock_month(session, org_id, month, provider)
+    spent, held = await provider_totals(session, org_id, provider, month=month, lock=True)
+    if spent + held + 1 > monthly_limit:
+        await session.rollback()
+        raise CallLimitReached(provider, "monthly", monthly_limit)
+    day_spent, day_held = await provider_totals(
+        session, org_id, provider, month=month, since=day_start_utc(), lock=True
+    )
+    if day_spent + day_held + 1 > daily_limit:
+        await session.rollback()
+        raise CallLimitReached(provider, "daily", daily_limit)
+    use = ProspectCreditUse(
+        organization_id=org_id, provider=provider, month=month, kind=CALL_KIND, reserved=1, spent=0,
+        actor_user_id=SYSTEM_USER_ID, status="reserved",
+    )
+    session.add(use)
+    await session.commit()
+    return use
+
+
+async def finish_call(session: AsyncSession, use_id: uuid.UUID, *, made: bool) -> None:
+    """The call was made (it counts) or certainly never reached the provider (it is given back). Commits."""
+    if made:
+        await settle(session, use_id, 1)
+    else:
+        await release(session, use_id)
+    await session.commit()
 
 
 async def settle(session: AsyncSession, use_id: uuid.UUID, spent: int, *, request_id: Optional[str] = None) -> bool:

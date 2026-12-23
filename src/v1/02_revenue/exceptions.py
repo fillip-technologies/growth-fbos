@@ -1865,3 +1865,59 @@ class RevealStillPendingError(RevenueServiceError):
             status.HTTP_409_CONFLICT, "REVEAL_STILL_PENDING",
             "Apollo is still working on this mobile reveal. Poll it instead of resolving it.",
         )
+
+
+class RunAlreadyRunningError(RevenueServiceError):
+    """409: A run of this source and country is running (or was just started by someone else)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "RUN_ALREADY_RUNNING",
+            "A run of this source for this country is already running. Wait for it to finish.",
+        )
+
+
+class SourceNotConfiguredError(RevenueServiceError):
+    """409: This server has no key for the source, so it cannot be run."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SOURCE_NOT_CONFIGURED",
+            f"'{source}' has no key on this server, so it cannot run.",
+            meta={"source": source},
+        )
+
+
+class ProspectHasNoWebsiteError(RevenueServiceError):
+    """409: The prospect has no website or domain to read."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_HAS_NO_WEBSITE",
+            "This prospect has no website or domain. Add one first.",
+        )
+
+
+class ProspectNeedsDomainError(RevenueServiceError):
+    """409: People can be searched by a company's domain; this prospect has none."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_NEEDS_DOMAIN",
+            "This prospect has no domain. Add its website, or search companies by name (search_companies_by_name, 1 credit a page).",
+        )
+
+
+class ParentProspectInvalidError(RevenueServiceError):
+    """409: People can only be linked to a company or domain prospect."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PARENT_PROSPECT_INVALID",
+            "People can only be linked to a company or domain prospect.",
+        )

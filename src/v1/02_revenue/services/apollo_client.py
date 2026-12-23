@@ -18,6 +18,7 @@ logger = logging.getLogger("revenue.apollo")
 
 PEOPLE_SEARCH_PATH = "/api/v1/mixed_people/api_search"
 PEOPLE_MATCH_PATH = "/api/v1/people/match"
+COMPANY_SEARCH_PATH = "/api/v1/mixed_companies/search"
 ORGANIZATION_ENRICH_PATH = "/api/v1/organizations/enrich"
 WEBHOOK_RESULT_PATH = "/api/v1/webhook_result/{request_id}"
 
@@ -113,6 +114,23 @@ class PersonHit:
 class PeoplePage:
     total_entries: int
     people: list[PersonHit]
+
+
+@dataclass(frozen=True)
+class CompanyHit:
+    """One company from a search by name: what is needed to choose between them."""
+
+    apollo_id: str
+    name: str
+    primary_domain: Optional[str]
+    website_url: Optional[str]
+    linkedin_url: Optional[str]
+
+
+@dataclass(frozen=True)
+class CompaniesPage:
+    total_entries: int
+    companies: list[CompanyHit]
 
 
 @dataclass(frozen=True)
@@ -249,6 +267,28 @@ class ApolloClient:
             if isinstance(person, dict) and person.get("id")
         ]
         return PeoplePage(total_entries=int(body.get("total_entries") or 0), people=people)
+
+    async def search_companies(self, name: str, page: int, per_page: int) -> CompaniesPage:
+        """
+        Companies whose name contains `name` (mixed_companies/search, q_organization_name, parameters in the
+        query string as the reference shows). Costs 1 credit a page, so a failure after the request left
+        may have been charged.
+        """
+        params = [("q_organization_name", name), ("page", str(page)), ("per_page", str(min(per_page, MAX_PER_PAGE)))]
+        response = await self._send("POST", COMPANY_SEARCH_PATH, params=params, sent_unknown=True)
+        body = _json(response)
+        pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+        companies = [
+            CompanyHit(
+                apollo_id=str(item["id"]), name=_text(item.get("name")) or "",
+                primary_domain=_text(item.get("primary_domain")), website_url=_text(item.get("website_url")),
+                linkedin_url=_text(item.get("linkedin_url")),
+            )
+            for item in body.get("organizations") or []
+            if isinstance(item, dict) and item.get("id") and _text(item.get("name"))
+        ]
+        total = pagination.get("total_entries")
+        return CompaniesPage(total_entries=total if isinstance(total, int) else len(companies), companies=companies)
 
     async def match_person(
         self, *, apollo_id: Optional[str] = None, first_name: Optional[str] = None, last_name: Optional[str] = None,

@@ -17,6 +17,7 @@ from dependencies import (
     require_permission,
     require_signed_in,
 )
+from exceptions import ParentProspectInvalidError
 from schemas.common import PageResponse
 from schemas.prospect import (
     ApolloSaveRequest,
@@ -48,7 +49,7 @@ from schemas.prospect import (
     SavedSearchResponse,
     SavedSearchUpdate,
 )
-from services import notifications, prospect_admin, prospect_contact, prospect_service
+from services import notifications, prospect_admin, prospect_credits as credits, prospect_contact, prospect_service
 
 # The one route any signed-in person may ask, whatever their organization: the website uses it to
 # show or hide the Prospects page.
@@ -92,6 +93,7 @@ async def list_prospects(
     incorporated_from: Optional[date] = Query(None, description="Incorporated on or after this date"),
     incorporated_to: Optional[date] = Query(None, description="Incorporated on or before this date"),
     has_contact: Optional[bool] = Query(None, description="true: has an email or phone; false: has neither"),
+    parent_prospect_id: Optional[uuid.UUID] = Query(None, description="Only the people saved from this company or domain prospect"),
     limit: int = Query(25, ge=1, le=100),
     page: int = Query(1, ge=1, description="Page number, from 1; page.total says how many match"),
 ) -> PageResponse[ProspectResponse]:
@@ -99,7 +101,7 @@ async def list_prospects(
     return await prospect_service.list_prospects(
         session, org_id, status=status, source=source, country=country, owner_user_id=owner_user_id, q=q,
         incorporated_from=incorporated_from, incorporated_to=incorporated_to, has_contact=has_contact,
-        page=page, limit=limit,
+        parent_prospect_id=parent_prospect_id, page=page, limit=limit,
     )
 
 
@@ -119,7 +121,13 @@ async def save_apollo_results(
     payload: ApolloSaveRequest, session: DatabaseSession, org_id: OrgId
 ) -> ApolloSaveResult:
     """Save the picked search results as prospects. A person saved before comes back under `existing`."""
-    created, existing = await prospect_service.save_apollo_people(session, org_id, payload.people, payload.country)
+    await credits.lock_admin(session, org_id)  # first: see lock_admin
+    parent = None
+    if payload.parent_prospect_id is not None:
+        parent = await prospect_service.get_prospect_row(session, org_id, payload.parent_prospect_id)
+        if parent.kind not in ("company", "domain"):
+            raise ParentProspectInvalidError()
+    created, existing = await prospect_service.save_apollo_people(session, org_id, payload.people, payload.country, parent)
     await session.commit()
     return ApolloSaveResult(
         created=await prospect_service.prospect_responses(session, org_id, created),

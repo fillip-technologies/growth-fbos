@@ -5,7 +5,7 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from database.session import get_db_session
+from database.session import async_session_factory, get_db_session
 from exceptions import (
     ApolloNotConfiguredError,
     AuthenticationRequiredError,
@@ -15,11 +15,13 @@ from exceptions import (
     ProspectingNotAvailableError,
 )
 from services.apollo_client import ApolloClient
+from services.company_sources import CompanyConnectors
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
 from services.identity_client import Actor, IdentityClient
 from services.subject_cleanup_client import SubjectCleanupClient
+from services.website_reader import WebsiteReader
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -50,6 +52,19 @@ def get_apollo_client(request: Request) -> ApolloClient:
     return client
 
 
+def get_company_connectors(request: Request) -> CompanyConnectors:
+    return request.app.state.company_connectors
+
+
+def get_website_reader(request: Request) -> WebsiteReader:
+    return request.app.state.website_reader
+
+
+def get_run_session_factory():
+    """Opens the sessions a run started by a person uses in the background, after the request has ended."""
+    return async_session_factory
+
+
 def get_authorization(authorization: Optional[str] = Header(None)) -> str:
     """The caller's bearer token, forwarded as is when revenue calls another service for them."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -75,6 +90,8 @@ Authorization = Annotated[str, Depends(get_authorization)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
 Apollo = Annotated[ApolloClient, Depends(get_apollo_client)]
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
+Connectors = Annotated[CompanyConnectors, Depends(get_company_connectors)]
+SiteReader = Annotated[WebsiteReader, Depends(get_website_reader)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
 
@@ -182,6 +199,11 @@ __all__ = [
     "get_identity_client",
     "get_apollo_client",
     "Apollo",
+    "Connectors",
+    "SiteReader",
+    "get_company_connectors",
+    "get_website_reader",
+    "get_run_session_factory",
     "PROSPECTING_ONLY",
     "require_signed_in",
     "require_prospecting_organization",

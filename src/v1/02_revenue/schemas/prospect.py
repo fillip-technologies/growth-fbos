@@ -55,6 +55,8 @@ class ProspectResponse(BaseModel):
     status: ProspectStatus
     owner_user_id: Optional[uuid.UUID] = None
     lead_id: Optional[uuid.UUID] = None
+    # The company or domain prospect a person was found at (people-search); null otherwise.
+    parent_prospect_id: Optional[uuid.UUID] = None
     reject_reason: Optional[str] = None
     email_revealed_at: Optional[datetime] = None
     # None | pending | revealed | not_found | failed
@@ -227,6 +229,9 @@ class ApolloSaveRequest(BaseModel):
 
     # The country searched (ISO-2); blank saves them with an unknown country.
     country: Optional[str] = Field(None, max_length=2)
+    # Link the people to the company or domain prospect they were found at (people-search). They then
+    # take that company's facts (name, place, website, domain, industry, size); a blank country becomes its.
+    parent_prospect_id: Optional[uuid.UUID] = None
     people: list[ApolloPick] = Field(..., min_length=1, max_length=100)
 
 
@@ -264,8 +269,9 @@ class FindContactResult(BaseModel):
     credits_spent: int = 0
     # True when this lead was searched before: nothing was asked or spent.
     already_searched: bool = False
-    # Why nothing was written although Apollo answered (the credit is spent): do_not_contact | nothing_found.
-    not_filled_reason: Optional[Literal["do_not_contact", "nothing_found"]] = None
+    # Why nothing was written although Apollo answered (the credit is spent): do_not_contact | nothing_found
+    # | country_rule (Apollo says the person is in a country whose rule does not allow email).
+    not_filled_reason: Optional[Literal["do_not_contact", "nothing_found", "country_rule"]] = None
 
 
 # ---------------------------------------------------------------- saved searches, rules, do not contact, usage

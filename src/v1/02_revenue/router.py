@@ -20,6 +20,7 @@ from routes.leads import router as leads_router
 from routes.market_segments import router as market_segments_router
 from routes.offerings import router as offerings_router
 from routes.opportunities import router as opportunities_router
+from routes.prospect_runs import router as prospect_runs_router
 from routes.prospects import availability_router as prospects_availability_router
 from routes.prospects import router as prospects_router
 from routes.proposals import opportunity_router as opportunity_proposals_router
@@ -45,6 +46,7 @@ core_router.include_router(offerings_router)
 core_router.include_router(leads_router)
 core_router.include_router(lead_imports_router)
 core_router.include_router(prospects_availability_router)
+core_router.include_router(prospect_runs_router)
 core_router.include_router(prospects_router)
 core_router.include_router(opportunities_router)
 core_router.include_router(opportunity_proposals_router)

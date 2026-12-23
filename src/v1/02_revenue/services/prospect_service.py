@@ -137,10 +137,13 @@ async def list_prospects(
     incorporated_from=None,
     incorporated_to=None,
     has_contact: Optional[bool] = None,
+    parent_prospect_id: Optional[uuid.UUID] = None,
     page: int = 1,
     limit: int = 25,
 ) -> PageResponse[ProspectResponse]:
     query = select(Prospect).where(Prospect.organization_id == org_id)
+    if parent_prospect_id:
+        query = query.where(Prospect.parent_prospect_id == parent_prospect_id)
     if status:
         query = query.where(Prospect.status == status)
     if source:
@@ -193,14 +196,23 @@ def _clip(value: Optional[str], length: int) -> Optional[str]:
     return text[:length] or None
 
 
+COMPANY_FACTS = (
+    "company_name", "name_key", "region", "city", "address", "postal_code", "time_zone", "language", "website", "domain",
+    "industry", "employee_count",
+)
+
+
 async def save_apollo_people(
-    session: AsyncSession, org_id: uuid.UUID, picks: list[ApolloPick], country: Optional[str]
+    session: AsyncSession, org_id: uuid.UUID, picks: list[ApolloPick], country: Optional[str],
+    parent: Optional[Prospect] = None,
 ) -> tuple[list[Prospect], list[Prospect]]:
     """
     Saves the picked Apollo people that are not saved yet. Returns (created, existing); a person
-    picked twice, saved before, or saved by a request at the same moment is `existing`. The caller commits.
+    picked twice, saved before, or saved by a request at the same moment is `existing`. With a `parent`
+    (the company they were found at) new people are linked to it and take its facts (not its registry
+    number: that identifies the company alone). The caller commits.
     """
-    country = normalize_country(country)
+    country = normalize_country(country) or (parent.country if parent is not None else None)
     first_of_each: dict[str, ApolloPick] = {}
     for pick in picks:
         first_of_each.setdefault(pick.apollo_id, pick)
@@ -230,15 +242,21 @@ async def save_apollo_people(
             contact_title=fit("contact_title", _clip(pick.title, 255)), status="new", version=1,
             details={"has_email": pick.has_email, "has_direct_phone": pick.has_direct_phone},
         )
+        if parent is not None:
+            row.parent_prospect_id = parent.id
+            for fact in COMPANY_FACTS:
+                setattr(row, fact, getattr(parent, fact))
         try:
             async with session.begin_nested():
                 session.add(row)
         except IntegrityError:
+            # A locking (current) read: a plain one answers from this transaction's snapshot, which
+            # on MariaDB cannot see the row the other request committed meanwhile.
             winner = (
                 await session.execute(
                     select(Prospect).where(
                         Prospect.organization_id == org_id, Prospect.source == "apollo", Prospect.source_ref == pick.apollo_id
-                    )
+                    ).with_for_update().execution_options(populate_existing=True)
                 )
             ).scalars().first()
             if winner is not None:

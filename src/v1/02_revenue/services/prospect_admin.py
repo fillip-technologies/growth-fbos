@@ -125,12 +125,19 @@ async def set_country_rule(
     code = normalize_country(country)
     if code is None:
         raise InvalidFilterError("A country code is required.")
+    await credits.lock_admin(session, org_id)
     row = (await session.execute(select(ProspectCountryRule).where(
         ProspectCountryRule.organization_id == org_id, ProspectCountryRule.country == code
     ))).scalars().first()
     if row is None:
         row = ProspectCountryRule(organization_id=org_id, country=code, rule=payload.rule, reviewed_by=user_id, reviewed_at=_now())
-        session.add(row)
+        try:
+            async with session.begin_nested():
+                session.add(row)
+        except IntegrityError:  # first reviewed at the same moment by someone else: take their row, then overwrite it
+            row = (await session.execute(select(ProspectCountryRule).where(
+                ProspectCountryRule.organization_id == org_id, ProspectCountryRule.country == code
+            ).with_for_update().execution_options(populate_existing=True))).scalars().one()
     row.rule, row.note, row.reviewed_by, row.reviewed_at = payload.rule, payload.note, user_id, _now()
     await session.flush()
     return CountryRuleResponse(
@@ -157,6 +164,7 @@ async def add_do_not_contact(
     session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, payload: DoNotContactCreate
 ) -> list[ProspectDoNotContact]:
     """One entry for each of the email, phone and domain given; one already listed is returned as it is."""
+    await credits.lock_admin(session, org_id)
     given = {}
     if payload.email:
         email = normalize_email(payload.email)
@@ -200,7 +208,7 @@ async def add_do_not_contact(
                         select(ProspectDoNotContact).where(
                             ProspectDoNotContact.organization_id == org_id, ProspectDoNotContact.kind == kind,
                             ProspectDoNotContact.value == value,
-                        )
+                        ).with_for_update().execution_options(populate_existing=True)  # a current read sees the winner
                     )
                 ).scalars().one()
         entries.append(existing)

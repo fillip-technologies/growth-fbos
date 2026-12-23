@@ -28,7 +28,16 @@ from models.market_segment import MarketSegment
 from models.offering import Offering
 from models.opportunity import Opportunity
 from models.outbox import Outbox
-from models.prospect import Prospect, ProspectCountryRule, ProspectCreditUse, ProspectDoNotContact, ProspectSearch
+from models.prospect import (
+    Prospect,
+    ProspectCountryRule,
+    ProspectCreditUse,
+    ProspectDomainCandidate,
+    ProspectDoNotContact,
+    ProspectRun,
+    ProspectSearch,
+    ProspectSourceSetting,
+)
 from models.proposal import Proposal, ProposalEvent, ProposalItem
 from models.quotation import NegotiationNote, Quotation, QuotationEvent, QuotationItem
 from models.renewal import Renewal
@@ -61,6 +70,9 @@ __all__ = [
     "ProspectCountryRule",
     "ProspectDoNotContact",
     "ProspectCreditUse",
+    "ProspectRun",
+    "ProspectSourceSetting",
+    "ProspectDomainCandidate",
     "Opportunity",
     "Outbox",
     "Offering",

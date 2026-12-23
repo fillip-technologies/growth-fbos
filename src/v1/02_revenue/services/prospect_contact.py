@@ -507,9 +507,14 @@ async def resolve_credit_use(
 # ---------------------------------------------------------------- find contact on a lead
 
 
-def _lead_country(lead: Lead) -> str:
+def _known_lead_country(lead: Lead) -> Optional[str]:
+    """The lead's own country (ISO-2, as add-as-lead records it), or None when it has none."""
     country = (lead.attributes or {}).get("country")
-    return country.upper() if isinstance(country, str) and len(country) == 2 else DEFAULT_LEAD_COUNTRY
+    return country.upper() if isinstance(country, str) and len(country) == 2 else None
+
+
+def _lead_country(lead: Lead) -> str:
+    return _known_lead_country(lead) or DEFAULT_LEAD_COUNTRY
 
 
 async def _get_lead(session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID, *, for_update: bool = False) -> Lead:
@@ -541,6 +546,9 @@ async def find_lead_contact(
     if lead.owner_user_id is not None:
         _ensure_can_work(actor, lead)
     try:  # read now, raised in its place below (after "already searched")
+        known_country = _known_lead_country(lead)
+        if known_country is not None:
+            require_rule_allows(effective_rule(known_country, await country_overrides(session, org_id)), "email")
         await require_not_do_not_contact(
             session, org_id, phones=[lead.contact_phone], domains=[domain], phone_country=_lead_country(lead)
         )
@@ -591,15 +599,24 @@ async def find_lead_contact(
     ).scalars().first()
     spent = credits.EMAIL_CREDITS if match.found else 0
     await credits.settle(session, use.id, spent)
+    if lead is None:  # deleted while Apollo was asked: the credit it cost stays recorded
+        await session.commit()
+        raise LeadNotFoundError(str(lead_id))
     changes: dict = {}
     reason: Optional[str] = None if match.found else "nothing_found"
-    if lead is not None and match.found:
+    if match.found:
         email = normalize_email(match.email)
         listed = await do_not_contact_entries(
             session, org_id, emails=[email], domains=[match.organization_domain, match.organization_website],
             phone_country=_lead_country(lead),
         )
-        if listed:
+        # Apollo's own country for the person: when we know it and the rule blocks email, nothing is stored.
+        answered = iso_from_name(match.country) if match.country else None
+        if answered is not None and not rule_allows(
+            effective_rule(answered, await country_overrides(session, org_id)), "email"
+        ):
+            reason = "country_rule"  # the credit is spent, but the contact is not written onto the lead
+        elif listed:
             reason = "do_not_contact"  # the credit is spent, but a listed contact is not written onto the lead
         else:
             changes = await fill_lead_blanks(
