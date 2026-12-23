@@ -26,7 +26,7 @@ import permissions
 from models.finance import Expense, ExpenseCategory
 from schemas.common import PageMeta
 from schemas.finance import CategoryRef, ExpenseCreate, ExpenseDecision, ExpenseResponse, ExpenseUpdate, LedgerEntryRef
-from services import bank_transactions, categories, chart_of_accounts, ledger_postings, settings_service
+from services import bank_transactions, categories, chart_of_accounts, expense_notices, ledger_postings, settings_service
 from services.control_client import ControlClient
 from services.identity_client import Actor
 from services.pagination import paginate
@@ -250,6 +250,8 @@ async def decide_expense(
     await ledger_postings.sync_expense(session, expense, category, created_by=actor.user_id)
     await session.commit()
     await session.refresh(expense)
+    if outcome.request_completed:
+        expense_notices.expense_decided(actor, expense, category, body.comment)
     return await _response(session, expense, category)
 
 

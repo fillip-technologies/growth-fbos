@@ -35,10 +35,27 @@ def person(user_id: uuid.UUID, *codes: str) -> Actor:
     )
 
 
+# Off until an organization switches them on; every status change writes them (see TestOptionalEvents).
+OPTIONAL = {"created", "status_changed", "started", "blocked"}
+
+# Who an event goes to unless the organization changes it (communication's event catalog).
+DEFAULT_ROLES = {
+    "assigned": ["assignee"], "review_requested": ["reviewer"], "sent_back": ["assignee"],
+    "done": ["watchers"], "cancelled": ["assignee", "watchers"],
+}
+
+
 async def events(db_session: AsyncSession) -> list[tuple[str, list[str]]]:
-    """(event, recipients) of every outbox row, oldest first."""
+    """(event, people it would reach by default) of each outbox row, oldest first, less the optional events."""
     rows = (await db_session.execute(select(OutboxEvent).order_by(OutboxEvent.created_at))).scalars().all()
-    return [(row.event_type.removeprefix("delivery.task.").removesuffix(".v1"), row.payload["recipient_user_ids"]) for row in rows]
+    named = []
+    for row in rows:
+        event = row.event_type.removeprefix("delivery.task.").removesuffix(".v1")
+        if event in OPTIONAL:
+            continue
+        by_role = row.payload["recipients_by_role"]
+        named.append((event, sorted({i for role in DEFAULT_ROLES.get(event, []) for i in by_role.get(role, [])})))
+    return named
 
 
 async def test_people_hear_about_work_given_to_them(act_as, db_session, people: FakePeopleDirectory):
@@ -47,7 +64,7 @@ async def test_people_hear_about_work_given_to_them(act_as, db_session, people: 
     await create_task(admin, assignee_user_id=str(TEST_USER_ID))  # their own doing: nothing
     assert await events(db_session) == [("assigned", [str(WORKER)])]
 
-    [row] = (await db_session.execute(select(OutboxEvent))).scalars().all()
+    [row] = (await db_session.execute(select(OutboxEvent).where(OutboxEvent.event_type == "delivery.task.assigned.v1"))).scalars().all()
     assert row.status == "pending"
     assert row.payload["action_url"] == f"/tasks/{task['id']}"
     assert row.payload["subject"] == {"type": "task.task", "id": task["id"]}
@@ -63,8 +80,10 @@ async def test_people_hear_about_work_given_to_them(act_as, db_session, people: 
     people.add("Worker", TEAM, person_id=WORKER)
     await ok(await admin.put(f"{BASE}/assignment-policies/{TEAM}", json={"policy": "round_robin"}, headers={"If-Match": '"0"'}))
     await create_task(admin, owning_unit_id=str(TEAM))
-    last = (await db_session.execute(select(OutboxEvent).order_by(OutboxEvent.created_at.desc()))).scalars().first()
-    assert (last.payload["recipient_user_ids"], last.payload["body"]) == ([str(WORKER)], "Given to you by your team's rule for new work.")
+    last = (await db_session.execute(
+        select(OutboxEvent).where(OutboxEvent.event_type == "delivery.task.assigned.v1").order_by(OutboxEvent.created_at.desc())
+    )).scalars().first()
+    assert (last.payload["recipients_by_role"]["assignee"], last.payload["body"]) == ([str(WORKER)], "Given to you by your team's rule for new work.")
 
 
 async def test_reviews_go_back_and_forth(act_as, db_session):
@@ -103,6 +122,34 @@ async def test_whoever_asked_hears_when_it_is_done_or_cancelled(act_as, db_sessi
         ("cancelled", sorted([str(ASKER), str(WORKER)])),
         ("done", [str(ASKER)]),
     ]
+
+
+async def test_each_row_names_people_by_role_and_the_values_for_a_message(act_as, db_session):
+    admin = act_as(ADMIN)
+    task = await create_task(admin, assignee_user_id=str(WORKER), reviewer_user_id=str(REVIEWER), title="Fix the footer", due_at="2026-11-05T10:00:00Z")
+    row = (await db_session.execute(select(OutboxEvent).where(OutboxEvent.event_type == "delivery.task.assigned.v1"))).scalar_one()
+    assert row.payload["recipient_user_ids"] == []  # who hears is the organization's choice
+    assert row.payload["recipients_by_role"] == {"assignee": [str(WORKER)], "reviewer": [str(REVIEWER)]}  # the actor (requester) is left out
+    assert row.payload["data"] == {
+        "task_code": task["code"], "task_title": "Fix the footer", "task_link": f"/tasks/{task['id']}", "due_date": "2026-11-05",
+    }
+
+
+async def test_the_optional_events_are_sent_with_every_task_and_status_change(act_as, db_session):
+    admin = act_as(ADMIN)
+    task = await create_task(admin, assignee_user_id=str(WORKER))
+    worker = act_as(person(WORKER))
+    task = await ok(await worker.post(f"{BASE}/tasks/{task['id']}/start", headers=if_match(task)))
+    await ok(await worker.post(f"{BASE}/tasks/{task['id']}/block", json={"reason": "Waiting for assets"}, headers=if_match(task)))
+
+    rows = (await db_session.execute(select(OutboxEvent).order_by(OutboxEvent.created_at))).scalars().all()
+    names = [row.event_type.removeprefix("delivery.task.").removesuffix(".v1") for row in rows]
+    assert names.count("created") == 1
+    assert names.count("status_changed") == 2 and names.count("started") == 1 and names.count("blocked") == 1
+    blocked = next(row for row in rows if row.event_type == "delivery.task.blocked.v1")
+    assert blocked.payload["data"]["to_status"] == "blocked" and blocked.payload["data"]["reason"] == "Waiting for assets"
+    # the person who did it is not told
+    assert str(WORKER) not in blocked.payload["recipients_by_role"].get("assignee", [])
 
 
 # --- The worker ------------------------------------------------------------------

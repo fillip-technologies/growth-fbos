@@ -48,7 +48,9 @@ async def reset_mfa(
     await session_service.revoke_sessions(
         session, user, revoked_by=actor.user_id, client_ip=client_ip, user_agent=user_agent
     )  # commits
-    await event_publisher.publish(MFA_RESET_EVENT, {"user_id": str(user.id), **details})
+    await event_publisher.publish(
+        MFA_RESET_EVENT, {"user_id": str(user.id), "organization_id": str(user.organization_id), **details}
+    )
     await alert_service.send_security_alert_email(
         email=user.email,
         reason="An administrator turned off two-factor sign-in for your account. Turn it on again after you sign in.",

@@ -68,8 +68,9 @@ class Settings(BaseSettings):
     # opened, at most this often per person (and by the background worker).
     designation_refresh_minutes: int = 5
 
-    # In-app notifications go to the communication service's /internal/notifications.
-    notifications_enabled: bool = False
+    # Notifications go to the communication service's /internal/notifications; its settings decide
+    # who gets what. On unless NOTIFICATIONS_ENABLED=false.
+    notifications_enabled: bool = True
     notification_timeout_seconds: float = 3.0
 
     # Payroll runs, bank and ID details seen or changed go in the audit trail through insight's

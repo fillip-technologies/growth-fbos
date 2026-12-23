@@ -42,6 +42,13 @@ class Settings(BaseSettings):
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
+
+    # Staff are told through communication's /internal/notifications (it decides channels and people from
+    # the organization's notification settings). On unless NOTIFICATIONS_ENABLED=false.
+    notifications_enabled: bool = True
+    notification_timeout_seconds: float = 3.0
+    # Also takes invoice and statement emails; empty turns both off.
+    communication_service_url: str = "http://communication:8000"
     identity_timeout_seconds: float = 5.0
     # How long the organizations' fiscal year starts read from identity are reused (the ledger's periods).
     fiscal_year_cache_seconds: int = 600
@@ -62,8 +69,6 @@ class Settings(BaseSettings):
     # Vendor copies are pushed to Assets and Revenue via the transactional outbox.
     assets_service_url: str = "http://assets:8000"
     assets_timeout_seconds: float = 5.0
-    # Optional in-app renewal notifications (step 5.6).
-    communication_service_url: str = ""
     communication_timeout_seconds: float = 5.0
     # Invoice and statement emails (step 7.7) wait for the mail server's answer.
     mail_timeout_seconds: float = 30.0

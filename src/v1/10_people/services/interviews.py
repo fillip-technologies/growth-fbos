@@ -227,7 +227,9 @@ def notify_assigned(interview: Interview, actor: Actor, candidate_name: str) -> 
     when = interview.scheduled_at.strftime("%d %b %Y, %H:%M")
     notification_client.notify(
         interview.organization_id,
-        [interview.interviewer_user_id],
+        [],
+        roles={"assignee": [interview.interviewer_user_id]},
+        data={"candidate_name": candidate_name, "starts_at": when, "actor_name": actor.name, "link": INTERVIEWS_URL},
         event_type="people.interview.assigned.v1",
         title=f"You are interviewing {candidate_name}",
         body=f"{interview.round_name} round on {when}" + (f" at {interview.location}" if interview.location else ""),
@@ -242,7 +244,9 @@ def notify_feedback_given(interview: Interview, candidate_name: str) -> None:
     """Tell whoever scheduled the interview that the feedback is in."""
     notification_client.notify(
         interview.organization_id,
-        [interview.created_by],
+        [],
+        roles={"owner": [interview.created_by]},
+        data={"candidate_name": candidate_name, "actor_name": interview.interviewer_name or "", "link": "/people/jobs"},
         event_type="people.interview.feedback.v1",
         title=f"Feedback in for {candidate_name}",
         body=f"{interview.interviewer_name} gave feedback on the {interview.round_name} round.",

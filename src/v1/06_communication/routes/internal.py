@@ -7,7 +7,7 @@ import services.mail_service as mail_service
 import services.notification_service as service
 import services.subject_cleanup as subject_cleanup
 import services.webhook_service as webhook_service
-from dependencies import DatabaseSession, verify_internal_caller
+from dependencies import DatabaseSession, Identity, verify_internal_caller
 from schemas.emails import EmailCreate, EmailSender, EmailSent
 from schemas.notifications import NotificationCreate, NotificationCreated
 
@@ -20,11 +20,18 @@ router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(
 async def create_notification(
     payload: NotificationCreate,
     session: DatabaseSession,
+    identity: Identity,
     response: Response,
     background: BackgroundTasks,
 ) -> NotificationCreated:
-    """Raise a notification: one inbox item for each recipient. Webhooks go out after the answer."""
-    result, created = await service.create_notification(session, payload)
+    """
+    Raise a notification: the organization's setting for the event decides which channels it goes out on
+    (in-app inbox items now, email, SMS, WhatsApp and webhook deliveries by the channel worker).
+
+    Webhook subscribers (`/webhook-subscriptions`) are told after the answer even when an admin has
+    switched the event off or chosen no channel: a subscription is its own opt-in, separate from the settings table.
+    """
+    result, created = await service.create_notification(session, payload, identity)
     if not created:
         response.status_code = status.HTTP_200_OK
         return result

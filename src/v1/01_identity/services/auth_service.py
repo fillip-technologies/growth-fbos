@@ -1072,9 +1072,10 @@ class AuthService:
         )
         await session.commit()
 
+        owner = await session.get(User, cred.user_id)
         await event_publisher.publish(
             "identity.password.changed.v1",
-            {"user_id": str(cred.user_id)},
+            {"user_id": str(cred.user_id), "organization_id": str(owner.organization_id) if owner else None},
         )
 
     async def accept_invitation(

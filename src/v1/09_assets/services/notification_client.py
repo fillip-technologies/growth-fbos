@@ -2,12 +2,12 @@
 In-app notifications through the communication service.
 
 Fire-and-forget: sent after the business change is committed, in the background with a short
-timeout; a failure is only logged. Does nothing until started (NOTIFICATIONS_ENABLED), and in tests.
+timeout; a failure is only logged. Does nothing until started (on unless NOTIFICATIONS_ENABLED=false), and in tests.
 """
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Optional
 import uuid
 
@@ -43,20 +43,35 @@ class NotificationClient:
         subject_type: str,
         subject_id: uuid.UUID,
         skip_user_id: Optional[uuid.UUID] = None,
+        roles: Optional[Mapping[str, Iterable[Optional[uuid.UUID]]]] = None,
+        data: Optional[Mapping[str, Any]] = None,
+        urgency: str = "normal",
+        send_if_nobody_named: bool = False,
     ) -> None:
-        """Tells `recipient_ids` (identity user ids; people without a login are skipped). Nobody is told about their own action."""
+        """
+        Tells `recipient_ids` (always) and the people in `roles` (when the organization's setting for the
+        event lists the role) as identity user ids; people without a login are skipped. Nobody is told
+        about their own action (`skip_user_id`). `data`: the values a message template can use (scalars only).
+        `send_if_nobody_named`: communication adds people itself (the admins role), so go even when nobody is named.
+        """
         recipients = sorted({str(u) for u in recipient_ids if u and u != skip_user_id})
-        if not recipients or self._http is None:
+        by_role = {role: sorted({str(u) for u in users if u and u != skip_user_id}) for role, users in (roles or {}).items()}
+        if not send_if_nobody_named:
+            by_role = {role: ids for role, ids in by_role.items() if ids}
+        if not (recipients or any(by_role.values()) or (send_if_nobody_named and by_role)) or self._http is None:
             return
         payload = {
             "organization_id": str(organization_id),
             "recipient_user_ids": recipients,
+            "recipients_by_role": by_role,
+            "actor_user_id": str(skip_user_id) if skip_user_id else None,
+            "data": {key: value for key, value in (data or {}).items() if isinstance(value, (str, int, float, bool))},
             "event_type": event_type,
             "title": title,
             "body": body,
             "action_url": action_url,
             "subject": {"type": subject_type, "id": str(subject_id)},
-            "urgency": "normal",
+            "urgency": urgency,
             "source_event_id": str(uuid.uuid4()),
         }
         task = asyncio.get_running_loop().create_task(self._send(self._http, payload))

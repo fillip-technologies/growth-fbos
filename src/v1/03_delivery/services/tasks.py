@@ -741,6 +741,7 @@ async def _record_status_history(
     )
     if from_status == to_status or review_tasks.is_review_task(task):
         return
+    await notify.record_status_change(session, task, from_status, to_status, user_id, reason)
     if to_status in review_tasks.REVIEW_STATUSES and from_status not in review_tasks.REVIEW_STATUSES:
         holder = checker if checker is not None else await _checker_of(session, task)
         await review_tasks.start_review(session, task, holder, user_id)
@@ -1243,6 +1244,7 @@ async def create_task(
         notify.unassigned_place_holder(session, task, user_id)
     else:
         await _give_out_by_team_policy(session, people, org_id, task)
+    await notify.created(session, task, user_id)
     await _start_type_workflow(session, people, task, user_id)
     return await _build_task_response(session, task)
 
@@ -2220,7 +2222,7 @@ async def hold_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, task
     task.attributes = attrs
     task.status = "on_hold"
     await _record_status_history(session, task, from_status, task.status, actor.user_id, data.reason)
-    notify.held(session, task, actor.user_id, data.reason)
+    await notify.held(session, task, actor.user_id, data.reason)
 
     task.updated_at = now
     task.version += 1
@@ -2261,7 +2263,7 @@ async def resume_task(session: AsyncSession, org_id: uuid.UUID, actor: Actor, ta
         attrs.pop(key, None)
     task.attributes = attrs
     task.status = target
-    notify.resumed(session, task, actor.user_id)
+    await notify.resumed(session, task, actor.user_id)
 
     task.updated_at = now
     task.version += 1

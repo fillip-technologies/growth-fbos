@@ -22,7 +22,7 @@ from schemas.proposal import (
     ProposalUpdate,
 )
 from schemas.quotation import QuotationResponse
-from services import proposal_documents, proposal_service
+from services import notifications, proposal_documents, proposal_service
 from services.documents_client import SubjectRef
 from services.quotation_service import QuotationService
 
@@ -225,6 +225,11 @@ async def email_proposal(
         session, org_id, actor, documents, authorization, proposal_id, payload, if_match
     )
     await session.commit()
+    await notifications.customer_document_emailed(
+        session, actor, kind="proposal", record_id=proposal_id, number=result.proposal.proposal_no,
+        title=result.proposal.title, client_id=result.proposal.client.id, client_name=result.proposal.client.name,
+        opportunity_id=result.proposal.opportunity_id, to=result.to,
+    )
     response.headers["ETag"] = f'"{result.proposal.version}"'
     return result
 

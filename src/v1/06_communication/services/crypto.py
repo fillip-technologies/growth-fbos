@@ -5,6 +5,7 @@ Passwords are encrypted with a Fernet key from `FIELD_ENCRYPTION_KEY`. With no v
 service keeps running; saving or using an account password answers 503 instead.
 """
 
+import json
 from functools import lru_cache
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -37,3 +38,16 @@ def decrypt(token: str) -> str:
     except InvalidToken:
         # Encrypted with another key: treat like a missing key rather than leaking a 500.
         raise EncryptionUnavailableError() from None
+
+
+def dump_json(value: dict[str, str]) -> str:
+    """Encrypts a small dict of strings (a channel's provider credentials)."""
+    return encrypt(json.dumps(value, separators=(",", ":")))
+
+
+def load_json(token: str) -> dict[str, str]:
+    try:
+        loaded = json.loads(decrypt(token))
+    except ValueError:
+        raise EncryptionUnavailableError() from None
+    return loaded if isinstance(loaded, dict) else {}

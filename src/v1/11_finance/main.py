@@ -16,6 +16,7 @@ from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
 from services import mail_client, org_fiscal, revenue_client
 from services.mail_client import MailClient
+from services.notification_client import notification_client
 from services.outbox_worker import start_outbox_loop
 from services.razorpay_client import RazorpayClient
 from services.recurring_runner import start_recurring_loop
@@ -39,7 +40,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.assets_service_url, timeout=settings.assets_timeout_seconds
     ) as assets_http, httpx.AsyncClient(
         base_url=settings.razorpay_api_base_url, timeout=settings.razorpay_timeout_seconds
-    ) as razorpay_http:
+    ) as razorpay_http, httpx.AsyncClient(
+        base_url=settings.communication_service_url, timeout=settings.notification_timeout_seconds
+    ) as notification_http:
+        if settings.notifications_enabled:
+            notification_client.start(notification_http, settings.internal_service_token)
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         app.state.control_client = ControlClient(control_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
@@ -66,22 +71,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 razorpay_client=app.state.razorpay_client,
             )
         recurring_task = None
-        if settings.recurring_interval_seconds:
-            comm_http = (
-                httpx.AsyncClient(
-                    base_url=settings.communication_service_url,
-                    timeout=settings.communication_timeout_seconds,
-                )
-                if settings.communication_service_url
-                else None
-            )
-            recurring_task = start_recurring_loop(
-                settings.recurring_interval_seconds,
-                comm_http=comm_http,
-                internal_token=settings.internal_service_token,
-            )
-        else:
-            comm_http = None
+        recurring_task = (
+            start_recurring_loop(settings.recurring_interval_seconds)
+            if settings.recurring_interval_seconds
+            else None
+        )
         webhook_task = (
             start_webhook_loop(settings.webhook_interval_seconds)
             if settings.webhook_interval_seconds
@@ -93,6 +87,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else None
         )
         yield
+        notification_client.stop()
+        await notification_client.drain()
         if reminder_task is not None:
             reminder_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -105,8 +101,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             recurring_task.cancel()
             with suppress(asyncio.CancelledError):
                 await recurring_task
-        if comm_http is not None:
-            await comm_http.aclose()
         if outbox_task is not None:
             outbox_task.cancel()
             with suppress(asyncio.CancelledError):

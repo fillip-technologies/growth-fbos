@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -15,6 +15,7 @@ class NotificationRule(Base):
     """
 
     __tablename__ = "notification_rules"
+    __table_args__ = (UniqueConstraint("organization_id", "event_type", name="uq_notification_rules_org_event"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
@@ -27,6 +28,15 @@ class NotificationRule(Base):
     urgency: Mapped[str] = mapped_column(String(50), nullable=False, default="normal")
     digestible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The organization's setting for this event (the settings table). A column left NULL means
+    # "use the catalog default", so older rows keep working.
+    staff_channels: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True), nullable=True)
+    customer_channels: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True), nullable=True)
+    fallback_channel: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    recipients: Mapped[Optional[list]] = mapped_column(JSON(none_as_null=True), nullable=True)
+    locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
@@ -68,6 +78,16 @@ class Notification(Base):
     event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     subject_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     subject_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # What the producer sent, kept so the channel worker can build each message later.
+    # All nullable: rows from before the settings table have none of it.
+    title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    action_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    urgency: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    data: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)  # template variables
+    customer: Mapped[Optional[dict]] = mapped_column(JSON(none_as_null=True), nullable=True)  # {contact_id, name, email, phone}
+    # Why nothing went out for the whole event ("event off", "no channels chosen"), if so.
+    skipped_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
@@ -85,8 +105,13 @@ class Delivery(Base):
         UUIDType, ForeignKey("notifications.id", ondelete="CASCADE"), nullable=False, index=True
     )
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True, index=True)
+    # "user" (staff, user_id set) or "customer". A staff address stays empty until the channel
+    # worker looks it up; a customer's comes with the event.
+    recipient_type: Mapped[str] = mapped_column(String(20), nullable=False, default="user", server_default="user")
     address: Mapped[str] = mapped_column(String(255), nullable=False)
     channel_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    # Set on a delivery made because another one could not go out (the setting's fallback channel).
+    fallback_of_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     template_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUIDType, ForeignKey("notification_templates.id", ondelete="SET NULL"), nullable=True
     )
@@ -161,12 +186,27 @@ class Suppression(Base):
     )
 
 
+class NotificationDefaults(Base):
+    """
+    An organization's own notification defaults, set on the Channels page instead of in the server's env:
+    the country code a phone number without one is taken to be in.
+    """
+
+    __tablename__ = "notification_defaults"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True)
+    phone_country_code: Mapped[str] = mapped_column(String(4), nullable=False, default="91")
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class NotificationChannel(Base):
     """
     Configured delivery provider gateway (SendGrid, Twilio, Firebase FCM, Slack).
     """
 
     __tablename__ = "notification_channels"
+    __table_args__ = (UniqueConstraint("organization_id", "channel_type", name="uq_notification_channels_org_type"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
@@ -174,7 +214,10 @@ class NotificationChannel(Base):
     provider: Mapped[str] = mapped_column(String(50), nullable=False)
     sender_identity: Mapped[str] = mapped_column(String(255), nullable=False)
     credential_ref: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # The provider's credentials as encrypted JSON (services/crypto.py). Never returned by any route.
+    credentials_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(50), nullable=False, default="active", index=True)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class NotificationPreference(Base):

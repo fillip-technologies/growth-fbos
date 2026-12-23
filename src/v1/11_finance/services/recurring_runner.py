@@ -328,9 +328,6 @@ async def run_once(today: Optional[date] = None) -> dict[str, int]:
 
 async def run_forever(
     interval_seconds: int,
-    *,
-    comm_http=None,
-    internal_token: str = "",
 ) -> None:
     from services.recurring_bills import run_recurring_bills
     from services.subscription_reminders import remind_due_subscriptions
@@ -343,7 +340,7 @@ async def run_forever(
             logger.warning("Recurring bills sweep failed: %s", exc)
         try:
             await remind_due_subscriptions(
-                AsyncSessionLocal, comm_http=comm_http, internal_token=internal_token
+                AsyncSessionLocal
             )
         except SQLAlchemyError as exc:
             logger.warning("Renewal reminder sweep failed: %s", exc)
@@ -352,12 +349,9 @@ async def run_forever(
 
 def start_recurring_loop(
     interval_seconds: int,
-    *,
-    comm_http=None,
-    internal_token: str = "",
 ) -> asyncio.Task:
     task = asyncio.create_task(
-        run_forever(interval_seconds, comm_http=comm_http, internal_token=internal_token)
+        run_forever(interval_seconds)
     )
 
     def _log_crash(done: asyncio.Task) -> None:

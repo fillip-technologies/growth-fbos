@@ -176,7 +176,10 @@ class SessionService:
             user_id=user.id,
             details=details,
         )
-        await event_publisher.publish(SESSION_REVOKED_EVENT, {"user_id": str(user.id), "action": action, **details})
+        await event_publisher.publish(
+            SESSION_REVOKED_EVENT,
+            {"user_id": str(user.id), "organization_id": str(user.organization_id), "action": action, **details},
+        )
 
 
 session_service = SessionService()

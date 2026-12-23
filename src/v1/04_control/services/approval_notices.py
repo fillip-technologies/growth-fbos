@@ -52,7 +52,9 @@ async def tell_approvers(session: AsyncSession, identity: IdentityClient, req: A
         return
     notification_client.notify(
         req.organization_id,
-        people,
+        [],
+        roles={"approvers": people},
+        data={"request_title": req.title, "reason": req.reason or "", "link": ACTION_URL},
         event_type=EVENT_TYPE,
         title=f"Waiting for your approval: {req.title}",
         body=req.reason or "A request is waiting for your decision.",

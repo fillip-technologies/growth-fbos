@@ -111,6 +111,11 @@ class Settings(BaseSettings):
     # Mail (SMTP)
     communication_service_url: str = ""
     communication_timeout_seconds: float = 45.0
+
+    # Staff are told through communication's /internal/notifications (it decides channels and people from
+    # the organization's notification settings). On unless NOTIFICATIONS_ENABLED=false.
+    notifications_enabled: bool = True
+    notification_timeout_seconds: float = 3.0
     mail_enabled: bool = False  # explicit opt-in so tests/dev never send real mail
     mail_mailer: str = "smtp"
     mail_host: str = ""

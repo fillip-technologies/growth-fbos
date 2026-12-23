@@ -11,7 +11,7 @@ from schemas.common import PageResponse
 from schemas.contract import ContractCancel, ContractCreate, ContractEmailSent, ContractResponse, ContractUpdate, SignedDocumentSet
 from schemas.customer_email import CustomerEmailCreate, CustomerEmailDraft
 from models.contract import Contract
-from services import contract_email_service
+from services import contract_email_service, notifications
 from services.retainer_changes import end_review_task, sync_review_task
 from services.contract_service import ContractService
 
@@ -291,4 +291,9 @@ async def email_contract(
     """Email the contract and the files chosen from it (e.g. for signing) to the customer. Its status stays."""
     result = await contract_email_service.send(session, org_id, actor, documents, authorization, contract_id, payload)
     await session.commit()
+    await notifications.customer_document_emailed(
+        session, actor, kind="contract", record_id=contract_id, number=result.contract.contract_no,
+        title=result.subject, client_id=result.contract.client.id, client_name=result.contract.client.name,
+        opportunity_id=result.contract.opportunity_id, to=result.to,
+    )
     return result

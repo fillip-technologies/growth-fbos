@@ -215,6 +215,22 @@ class PeopleByEmailResponse(BaseModel):
     data: list[PersonByEmail]
 
 
+class PersonContact(BaseModel):
+    """How to reach one active user: communication addresses email, SMS and WhatsApp with it."""
+
+    id: uuid.UUID
+    name: str
+    email: str
+    phone: Optional[str] = None
+    user_type: str
+
+
+class PeopleContactsResponse(BaseModel):
+    """Contact details of some active users of an organization, any type, client admins included (internal)."""
+
+    data: list[PersonContact]
+
+
 class EmployeeRole(BaseModel):
     """A role preset applied to the user (hand-granted ones; the access People adds for a job is not a role of theirs)."""
 
