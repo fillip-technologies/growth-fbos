@@ -1,10 +1,12 @@
 import uuid
 from datetime import date, datetime
-from typing import Literal, Optional
+from decimal import Decimal
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, model_validator
 
 from schemas.common import ClientRef, Money, PastDate, UnitRef, UserRef, VerticalRef
+from schemas.price_visibility import price_visible
 from schemas.stakeholder_lesson import LessonCreate
 from schemas.template_structure import TemplateStructure
 
@@ -13,6 +15,9 @@ WorkUnitPriority = Literal["low", "medium", "high", "critical"]
 WorkUnitHealth = Literal["green", "amber", "red", "unknown"]
 MilestoneStatus = Literal["pending", "in_progress", "submitted", "accepted", "rejected", "completed"]
 RiskStatus = Literal["open", "mitigating", "closed", "occurred"]
+# What the customer agreed to pay before GST, and the GST % on it (a project's own currency).
+AgreedPrice = Annotated[Decimal, Field(ge=0, max_digits=15, decimal_places=2)]
+AgreedGstPct = Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)]
 
 
 # --- Work unit types & templates -------------------------------------------
@@ -145,6 +150,9 @@ class WorkUnitCreate(BaseModel):
     workstreams: list[WorkstreamCreate] = Field(default_factory=list, max_length=20)
     # The sale it delivers (revenue's deal), carried to its workstreams.
     deal_id: Optional[uuid.UUID] = None
+    # Needs insight.project_profit.read; left out, they stay empty.
+    agreed_price: Optional[AgreedPrice] = None
+    agreed_gst_pct: Optional[AgreedGstPct] = None
 
     @model_validator(mode="after")
     def _template_or_type(self) -> "WorkUnitCreate":
@@ -165,6 +173,9 @@ class WorkUnitUpdate(BaseModel):
     attributes: Optional[dict] = None
     # An explicit null removes the associate.
     partner_organization_id: Optional[uuid.UUID] = None
+    # Need insight.project_profit.read; an explicit null clears, leaving them out changes nothing.
+    agreed_price: Optional[AgreedPrice] = None
+    agreed_gst_pct: Optional[AgreedGstPct] = None
 
 
 class WorkUnitContractLink(BaseModel):
@@ -220,6 +231,11 @@ class WorkUnitResponse(BaseModel):
     actual_end: Optional[date] = None
     billable: bool
     budget: dict = Field(default_factory=dict)
+    # The currency of the project's agreed price. The price and GST % are null for everyone without
+    # insight.project_profit.read, whatever is stored (see price_visibility).
+    currency: str = "INR"
+    agreed_price: Optional[Decimal] = None
+    agreed_gst_pct: Optional[Decimal] = None
     # Its plan (T5/T6): when its template was installed, and whether its team head still has to.
     plan_installed_at: Optional[datetime] = None
     needs_setup: bool = False
@@ -230,6 +246,10 @@ class WorkUnitResponse(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("agreed_price", "agreed_gst_pct")
+    def _price_only_for_those_who_may_see_it(self, value: Optional[Decimal]) -> Optional[Decimal]:
+        return value.quantize(Decimal("0.01")) if value is not None and price_visible.get() else None
 
 
 class WorkUnitRef(BaseModel):

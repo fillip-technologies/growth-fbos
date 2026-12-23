@@ -113,7 +113,7 @@ from schemas.work_units import (
     WorkUnitTypeUpdate,
     WorkUnitUpdate,
 )
-from services import billing_milestones
+from services import billing_milestones, project_price
 from services.codes import next_change_request_no, next_work_unit_code
 from services.ongoing import is_ongoing_type, ongoing_type_ids
 from services.pagination import paginate
@@ -529,6 +529,9 @@ async def _work_unit_responses(session: AsyncSession, work_units: list[WorkUnit]
                 actual_end=work_unit.actual_end,
                 billable=work_unit.billable,
                 budget=_budget_amounts(budget),
+                currency=work_unit.currency or "INR",
+                agreed_price=work_unit.agreed_price,
+                agreed_gst_pct=work_unit.agreed_gst_pct,
                 plan_installed_at=work_unit.template_installed_at,
                 needs_setup=needs_setup(work_unit),
                 attributes=work_unit.attributes or {},
@@ -737,6 +740,8 @@ async def _new_work_unit(
         priority=data.priority or "medium",
         billable=data.billable if data.billable is not None else True,
         attributes=data.attributes or {},
+        agreed_price=data.agreed_price,
+        agreed_gst_pct=data.agreed_gst_pct,
         version=1,
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
@@ -1021,6 +1026,7 @@ async def update_work_unit(
         work_unit.attributes = merged
     if "partner_organization_id" in data.model_fields_set:
         work_unit.partner_organization_id = _partner(org_id, data.partner_organization_id)
+    project_price.apply_price(work_unit, data)
 
     work_unit.updated_at = datetime.now(timezone.utc)
     work_unit.version += 1

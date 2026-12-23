@@ -252,6 +252,43 @@ async def list_work_unit_refs(
     )
 
 
+class WorkUnitCodeRef(WorkUnitRef):
+    code: str
+
+
+class WorkUnitCodeRefsResponse(BaseModel):
+    data: list[WorkUnitCodeRef]
+
+
+@router.get(
+    "/work-units/by-code",
+    response_model=WorkUnitCodeRefsResponse,
+    summary="Projects by their code, with name and customer (internal)",
+    description=(
+        "Money reads a payment file's project column with it. `code` is a project code (any capitals), repeated for "
+        "several (at most 200); codes no project has are left out."
+    ),
+)
+async def list_work_units_by_code(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    code: list[str] = Query(...),
+) -> WorkUnitCodeRefsResponse:
+    wanted = list(dict.fromkeys(c.strip().lower() for c in code if c.strip()))[:200]
+    if not wanted:
+        return WorkUnitCodeRefsResponse(data=[])
+    rows = (
+        await session.execute(
+            select(WorkUnit.id, WorkUnit.name, WorkUnit.client_id, WorkUnit.code).where(
+                WorkUnit.organization_id == organization_id, func.lower(WorkUnit.code).in_(wanted)
+            )
+        )
+    ).all()
+    return WorkUnitCodeRefsResponse(
+        data=[WorkUnitCodeRef(id=wu_id, name=name, client_id=client_id, code=wu_code) for wu_id, name, client_id, wu_code in rows]
+    )
+
+
 @router.put(
     "/contracts/{contract_id}/work-end",
     response_model=ContractWorkEnded,

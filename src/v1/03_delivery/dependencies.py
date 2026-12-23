@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database.session import get_db_session
 from exceptions import AuthenticationRequiredError, ClientAdminRequiredError, PermissionDeniedError
+from permissions import PROJECT_PROFIT_READ
+from schemas.price_visibility import price_visible
 from services.identity_client import Actor, IdentityClient
 from services.names import UserNamer
 from services.people_hr_client import PeopleHrClient
@@ -73,6 +75,14 @@ def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Actor]]
     return guard
 
 
+async def show_agreed_price(actor: CurrentActor) -> None:
+    """Route dependency: this request's project responses carry the agreed price only for those who may see it."""
+    price_visible.set(actor.has(PROJECT_PROFIT_READ))
+
+
+SHOW_PRICE = Depends(show_agreed_price)
+
+
 async def require_client_admin(actor: CurrentActor) -> Actor:
     """Route guard: only a client admin (identity's superuser) may do this."""
     if not actor.is_superuser:
@@ -134,6 +144,8 @@ __all__ = [
     "require_any_permission",
     "require_client_admin",
     "CLIENT_ADMIN",
+    "SHOW_PRICE",
+    "show_agreed_price",
     "get_subject_cleanup_client",
     "SubjectCleanup",
     "verify_internal_caller",

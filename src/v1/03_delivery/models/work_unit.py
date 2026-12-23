@@ -1,5 +1,6 @@
 import uuid
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, func, Integer, JSON, Numeric, String, Text, UniqueConstraint
@@ -71,6 +72,10 @@ class WorkUnit(Base):
     priority: Mapped[str] = mapped_column(String(50), nullable=False, default="medium")
     billable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    # What the customer agreed to pay, before GST, in `currency`, and the GST % on it. Only people
+    # holding `insight.project_profit.read` see or change them (services/project_price.py).
+    agreed_price: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
+    agreed_gst_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
     progress_pct: Mapped[float] = mapped_column(Numeric(5, 2), nullable=False, default=0.00)
     health: Mapped[str] = mapped_column(String(50), nullable=False, default="green")
 

@@ -4,7 +4,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 
 from dependencies import CurrentActor, DatabaseSession, People, Revenue, require_permission
-from permissions import WORK_UNIT_IMPORT
+from permissions import PROJECT_PROFIT_READ, WORK_UNIT_IMPORT
 from schemas.project_import import (
     ProjectImportCheckResponse,
     ProjectImportCreate,
@@ -76,7 +76,8 @@ async def check_project_import_rows(
     actor: CurrentActor,
 ) -> ProjectImportCheckResponse:
     job, checked_rows = await project_import.check_rows(
-        session, identity, revenue, actor.organization_id, import_id, payload.rows
+        session, identity, revenue, actor.organization_id, import_id, payload.rows,
+        can_set_price=actor.has(PROJECT_PROFIT_READ),
     )
     await session.commit()
     return ProjectImportCheckResponse(
