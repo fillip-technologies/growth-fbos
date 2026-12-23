@@ -58,7 +58,13 @@ def _setoff(row: GstSetoff) -> GstSetoffResponse:
     def amounts(key: str) -> dict:
         return {name: detail[key][head] for head, name in _HEADS.items()}
 
+    warnings = [
+        f"{_HEADS[head].upper()} for the month is {value}: credit notes are more than invoices. "
+        "It was not set off or carried forward, so adjust it in a later month by hand."
+        for head, value in detail.get("negative_liability", {}).items()
+    ]
     return GstSetoffResponse(
+        warnings=warnings,
         id=row.id, gstin=row.gstin, period=row.period, cash_payable=row.cash_payable, created_at=row.created_at,
         used=[{"paid_from": _HEADS[u["from"]], "towards": _HEADS[u["to"]], "amount": u["amount"]} for u in detail["used"]],
         **{key: amounts(key) for key in ("liability", "reverse_charge", "opening_credit", "month_credit", "cash", "carried_forward")},
@@ -96,7 +102,7 @@ async def create_gst_setoff(
     opening = payload.opening_credit
     row, created = await gst_setoff.create(
         session, org_id, user_id, payload.gstin, payload.period,
-        {"iamt": opening.igst, "camt": opening.cgst, "samt": opening.sgst} if opening else None,
+        {"iamt": opening.igst, "camt": opening.cgst, "samt": opening.sgst, "csamt": opening.cess} if opening else None,
     )
     if not created:
         response.status_code = status.HTTP_200_OK

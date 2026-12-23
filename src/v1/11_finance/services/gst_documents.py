@@ -143,6 +143,9 @@ async def load_documents(
             rate = Decimal(0)
             for tax in line_taxes:
                 box = tax.return_box or tax.component_code.lower()
+                if box not in _TAX_FIELD:  # a component added under Tax setup that the return has no column for
+                    warnings.append(f"{number}: the tax {tax.component_code} is not a GST head and is left out of the return.")
+                    continue
                 amounts[_TAX_FIELD[box]] += rupees(tax.tax_amount)
                 if box != "cess":
                     rate += to_decimal(tax.rate_percent)

@@ -63,6 +63,7 @@ class GstSetoffResponse(BaseModel):
     # Due in cash, reverse charge included: what the `gst` statutory payment clears.
     cash_payable: Decimal
     created_at: datetime
+    warnings: list[str] = []
 
 
 class Gstr3bSummary(BaseModel):
@@ -79,6 +80,8 @@ class OpeningCredit(BaseModel):
     igst: Decimal = Field(Decimal(0), ge=0, max_digits=14, decimal_places=2)
     cgst: Decimal = Field(Decimal(0), ge=0, max_digits=14, decimal_places=2)
     sgst: Decimal = Field(Decimal(0), ge=0, max_digits=14, decimal_places=2)
+    # Cess credit is not tracked yet: anything above zero is refused, not silently dropped.
+    cess: Decimal = Field(Decimal(0), ge=0, max_digits=14, decimal_places=2)
 
 
 class GstSetoffCreate(BaseModel):

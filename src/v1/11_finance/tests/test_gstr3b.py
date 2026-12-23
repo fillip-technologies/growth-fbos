@@ -6,13 +6,17 @@ from datetime import timedelta
 from decimal import Decimal
 import json
 from pathlib import Path
+import uuid
 
 import jsonschema
 import pytest
 
+from models.document_tax import DocumentTaxLine
+from models.gst_setoff import GstSetoff
+from models.invoice import Invoice
 from services.gst_setoff import HEADS, allocate
-from tests.conftest import TEST_SUPPLIER_GSTIN, FakeCrm, valid_gstin
-from tests.test_finance_flow import BASE, KARNATAKA_ADDRESS, TODAY, draft, issue
+from tests.conftest import TEST_ORG_ID, TEST_SUPPLIER_GSTIN, FakeCrm, valid_gstin
+from tests.test_finance_flow import BASE, KARNATAKA_ADDRESS, TODAY, draft, issue, key
 from tests.test_gstr1 import MUMBAI, _each_item
 
 SCHEMA = json.loads((Path(__file__).parent / "fixtures" / "gstr3b_save_v7.0.schema.json").read_text(), parse_float=Decimal)
@@ -146,3 +150,48 @@ async def test_what_cannot_be_set_off(async_client, crm: FakeCrm):
     earlier = (LAST_MONTH_END.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     late = await async_client.post(f"{FILING}/gst-setoff", json={**QUERY, "period": earlier})
     assert late.json()["detail"]["code"] == "SETOFF_OUT_OF_ORDER"
+
+
+@pytest.mark.asyncio
+async def test_a_custom_tax_component_is_left_out_with_a_warning(async_client, crm: FakeCrm, db_session):
+    near = crm.add_customer("Near", address=KARNATAKA_ADDRESS)
+    invoice = await issue(async_client, await draft(async_client, near, price=1000), LAST_MONTH_END)
+    db_session.add(DocumentTaxLine(
+        organization_id=TEST_ORG_ID, document_type="invoice", document_id=uuid.UUID(invoice["id"]), line_no=1,
+        component_code="TOURISM", label="Tourism levy", behaviour="added", rate_percent=Decimal(2),
+        base_amount=Decimal(1000), tax_amount=Decimal(20), rule_code="CUSTOM", return_box="tourism",
+    ))
+    await db_session.commit()
+
+    for path in ("gstr1", "gstr3b"):
+        res = await async_client.get(f"{FILING}/{path}", params=QUERY)
+        assert res.status_code == 200, res.text
+        assert any("TOURISM" in warning for warning in res.json()["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_cess_credit_is_refused(async_client):
+    res = await async_client.post(f"{FILING}/gst-setoff", json={**QUERY, "opening_credit": {"cess": "10"}})
+    assert res.status_code == 422, res.text
+    assert res.json()["detail"]["details"][0]["issue"] == "cess credit is not tracked yet"
+
+
+@pytest.mark.asyncio
+async def test_a_negative_month_is_warned_and_kept(async_client, crm: FakeCrm, db_session):
+    near = crm.add_customer("Near", address=KARNATAKA_ADDRESS)
+    earlier = LAST_MONTH_END.replace(day=1) - timedelta(days=1)
+    invoice = await issue(async_client, await draft(async_client, near, price=1000), earlier)
+    note = await async_client.post(f"{BASE}/invoices/{invoice['id']}/credit-notes", json={"reason": "other"}, headers=key())
+    assert note.status_code == 201, note.text
+    # Notes are dated today; move this one into the month being set off.
+    row = await db_session.get(Invoice, uuid.UUID(note.json()["id"]))
+    row.issue_date = LAST_MONTH_END
+    await db_session.commit()
+
+    res = await async_client.post(f"{FILING}/gst-setoff", json=QUERY)
+
+    assert res.status_code == 201, res.text
+    assert res.json()["cash_payable"] == "0.00" and res.json()["liability"]["cgst"] == "-90.00"
+    assert [w.split()[0] for w in res.json()["warnings"]] == ["CGST", "SGST"]
+    stored = await db_session.get(GstSetoff, uuid.UUID(res.json()["id"]))
+    assert stored.detail["negative_liability"] == {"camt": "-90.00", "samt": "-90.00"}

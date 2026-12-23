@@ -33,7 +33,8 @@ from services.gst_documents import AMOUNTS, ReturnDocument, add_amounts
 from services.payables_postings import POSTABLE_BILL_STATUSES
 
 HEADS = ("iamt", "camt", "samt", "csamt")
-_BOX = {"igst": "iamt", "cgst": "camt", "sgst": "samt", "cess": "csamt"}
+# No cess: a bill's journal entry does not carry it, so the return and the set-off must not either.
+_BOX = {"igst": "iamt", "cgst": "camt", "sgst": "samt"}
 
 
 def _zero(keys=HEADS) -> dict:
@@ -117,7 +118,11 @@ async def inward(
         if charged_back:
             amounts = _zero()
             for tax in charged_back:
-                amounts[_BOX[tax.return_box or tax.component_code.lower()]] += to_decimal(tax.tax_amount)
+                box = tax.return_box or tax.component_code.lower()
+                if box not in _BOX:
+                    warnings.append(f"Bill {bill.bill_no}: the tax {tax.component_code} is not tracked on bills and is left out.")
+                    continue
+                amounts[_BOX[box]] += to_decimal(tax.tax_amount)
         is_reverse_charge = bool(charged_back) or (not on_line and bill.reverse_charge)
         if not any(amounts.values()):
             continue

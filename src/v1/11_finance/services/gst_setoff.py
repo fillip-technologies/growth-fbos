@@ -82,6 +82,8 @@ async def create(
 ) -> tuple[GstSetoff, bool]:
     """(the month's set-off, whether it was made now). Asking again returns the one already made."""
     _start, end = gst_documents.period_bounds(period)
+    if opening_credit and opening_credit.get("csamt"):
+        raise ValidationFailedError("opening_credit.cess", "cess credit is not tracked yet")
     gstin = (await gst_documents.registration(session, org_id, gstin)).registration_no
     existing = await find(session, org_id, gstin, period)
     if existing:
@@ -115,6 +117,8 @@ async def create(
         detail={
             "liability": _text(liability), "reverse_charge": _text(reverse_charge), "opening_credit": _text(carried),
             "month_credit": _text(net_credit), "cash": _text(cash), "carried_forward": _text(left),
+            # Heads where credit notes exceed invoices: nothing is set off or carried; kept to carry by hand.
+            "negative_liability": {head: str(value.quantize(ZERO)) for head, value in liability.items() if value < ZERO},
             "used": [{**use, "amount": str(use["amount"].quantize(ZERO))} for use in used],
         },
     )
