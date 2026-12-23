@@ -622,3 +622,23 @@ async def test_same_name_with_a_different_gstin_is_explained_or_refused(async_cl
 
 async def test_missing_external_ref_no_longer_warns_about_adding_twice():
     assert "external_ref" not in problems(check_values({"name": "Acme"}), "warnings")
+
+
+async def test_external_references_ignore_capitals_and_spaces(async_client, db_session):
+    """uq_clients_org_external_ref treats 'c-1' and 'C-1' as one, so the check must too."""
+    db_session.add(Client(
+        organization_id=TEST_ORG_ID, code="OLD-1", name="Old Customer Ltd", client_type="company", status="active",
+        owner_user_id=TEST_USER_ID, external_ref="C-1",
+    ))
+    await db_session.commit()
+
+    job = await start(async_client, 3)
+    checked = await check(async_client, job["id"], [
+        {"external_ref": " c-1 ", "name": "Old Customer Ltd"},          # the stored C-1
+        {"external_ref": "N-7", "code": "NEW-7", "name": "New Seven Ltd"},
+        {"external_ref": "n-7", "code": "NEW-8", "name": "Another Ltd"},  # N-7 again, in lower case
+    ])
+    actions = [r["action"] for r in checked["rows"]]
+    assert actions[0] in ("skip", "update"), checked["rows"][0]
+    assert checked["rows"][0]["client_id"] == str((await customers(db_session))[0].id)
+    assert actions[1] == "create" and actions[2] == "error"

@@ -536,6 +536,11 @@ async def _owners(identity: IdentityClient, org_id: uuid.UUID, emails: set[str])
     return found
 
 
+def _ref_key(ref: Optional[str]) -> Optional[str]:
+    """External references are the same when they differ only in capitals or surrounding spaces, as the database sees them."""
+    return ref.strip().lower() if ref else None
+
+
 def _name_key(name: Optional[str]) -> Optional[str]:
     """Exact-name key: capitals and extra spaces ignored, nothing else (the fuzzy matcher is a warning only)."""
     key = " ".join((name or "").lower().split())
@@ -572,7 +577,7 @@ def _build_known(rows) -> _KnownIndex:
         gstin_key = gstin.strip().upper() if gstin else None
         known = _Known(client_id, code, name, ref, gstin_key, _name_key(name))
         if ref:
-            index.by_ref[ref] = known
+            index.by_ref[_ref_key(ref)] = known
         index.by_code[code.lower()] = known
         if gstin_key:
             index.by_gstin.setdefault(gstin_key, []).append(known)
@@ -624,7 +629,7 @@ def _find_existing(
     to somebody else. With no reference or code, GSTIN then name must lead to exactly one customer:
     several are an error, never an arbitrary pick.
     """
-    by_ref = index.by_ref.get(ref) if ref else None
+    by_ref = index.by_ref.get(_ref_key(ref)) if ref else None
     by_code = index.by_code.get(code.lower()) if code else None
     if by_ref and by_code and by_ref.id != by_code.id:
         return None, RowProblem(
@@ -645,7 +650,7 @@ def _find_existing(
         else:
             consistent = strong.id in weak_ids or (name_key is not None and strong.name_key == name_key)
             column, via = "code", "code"
-            if consistent and ref and strong.external_ref and strong.external_ref != ref:
+            if consistent and ref and strong.external_ref and _ref_key(strong.external_ref) != _ref_key(ref):
                 return None, RowProblem(
                     column="external_ref",
                     message=f"Code '{code}' belongs to {strong.label()}, which has another external reference ('{strong.external_ref}').",
@@ -711,7 +716,7 @@ class _FileIndex:
 
     def add(self, customer: _FileCustomer) -> None:
         for table, key in (
-            (self.by_ref, customer.ref),
+            (self.by_ref, _ref_key(customer.ref)),
             (self.by_code, customer.code.lower() if customer.code else None),
             (self.by_gstin, customer.gstin),
             (self.by_name, customer.name_key),
@@ -722,7 +727,7 @@ class _FileIndex:
     def find(
         self, ref: Optional[str], code: Optional[str], gstin: Optional[str], name_key: Optional[str]
     ) -> tuple[Optional[_FileCustomer], Optional[RowProblem]]:
-        strong = {c.row_no: c for c in (self.by_ref.get(ref, []) if ref else [])}
+        strong = {c.row_no: c for c in (self.by_ref.get(_ref_key(ref), []) if ref else [])}
         strong.update({c.row_no: c for c in (self.by_code.get(code.lower(), []) if code else [])})
         if len(strong) > 1:
             rows = " and ".join(str(n) for n in sorted(strong))
@@ -747,7 +752,7 @@ def _file_conflict(
     first: _FileCustomer, ref: Optional[str], code: Optional[str], gstin: Optional[str], name_key: Optional[str]
 ) -> Optional[RowProblem]:
     """A later row that shares a customer's key is the same customer only if it says nothing different."""
-    shared_ref = bool(ref and ref == first.ref)
+    shared_ref = bool(ref and _ref_key(ref) == _ref_key(first.ref))
     shared_code = bool(code and first.code and code.lower() == first.code.lower())
     two = "If they are two customers, give each its own name and its own external_ref and code."
     if name_key is not None and first.name_key is not None and name_key != first.name_key:
@@ -1061,7 +1066,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
         (await session.execute(select(Client).where(Client.organization_id == actor.organization_id))).scalars()
     )
     by_id: dict[uuid.UUID, Client] = {c.id: c for c in existing_clients}
-    by_ref: dict[str, Client] = {c.external_ref: c for c in existing_clients if c.external_ref}
+    by_ref: dict[str, Client] = {_ref_key(c.external_ref): c for c in existing_clients if c.external_ref}
     used_codes: set[str] = {c.code.lower() for c in existing_clients}
     # Codes the file itself names for customers it adds: generated codes must never take one of these.
     reserved_codes: set[str] = {
@@ -1095,7 +1100,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
             if "group" in data:
                 parent = customer_of_row.get(data["group"])
             else:  # checked before rows were grouped
-                parent = (row.external_ref and by_ref.get(row.external_ref)) or (
+                parent = (row.external_ref and by_ref.get(_ref_key(row.external_ref))) or (
                     data.get("code") and by_code.get(data["code"].lower())
                 )
             if parent is None:
@@ -1205,7 +1210,7 @@ async def _write_rows(session: AsyncSession, actor: Actor, job: ClientImport) ->
         )
         session.add(client)
         if row.external_ref:
-            by_ref[row.external_ref] = client
+            by_ref[_ref_key(row.external_ref)] = client
         by_code[code.lower()] = client
         await _add_contact_if_new(session, client.id, data, contacts_cache)
         session.add(
