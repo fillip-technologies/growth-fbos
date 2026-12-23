@@ -342,6 +342,115 @@ async def list_team_cost_inputs(
     )
 
 
+MAX_WORKSTREAMS_PER_PROJECT = 50
+MAX_WORKSTREAM_DEPTH = 10
+
+
+class WorkstreamFact(BaseModel):
+    id: uuid.UUID
+    contract_id: Optional[uuid.UUID] = None
+    has_price: bool = False
+
+
+class ProjectWorkstreams(BaseModel):
+    work_unit_id: uuid.UUID
+    workstreams: list[WorkstreamFact]
+    too_many: bool = False
+
+
+class ProjectWorkstreamsResponse(BaseModel):
+    data: list[ProjectWorkstreams]
+
+
+@router.get(
+    "/work-units/workstreams",
+    response_model=ProjectWorkstreamsResponse,
+    summary="The workstreams of projects, at every depth (internal, project money view)",
+    description=(
+        "A project's money includes its workstreams', whoever may see them, so the money view needs all of them. "
+        "`work_unit_id` is repeated for several projects (at most 200). Each workstream is answered with its contract and "
+        "whether it has its own agreed price (never the price itself, never its name). A project with more than "
+        f"{MAX_WORKSTREAMS_PER_PROJECT} workstreams is answered `too_many` with none listed: nothing is cut silently."
+    ),
+)
+async def list_project_workstreams(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    work_unit_id: list[uuid.UUID] = Query(...),
+) -> ProjectWorkstreamsResponse:
+    wanted = list(dict.fromkeys(work_unit_id))
+    if len(wanted) > 200:
+        raise ValidationFailedError("work_unit_id", "Ask for at most 200 projects at a time.")
+    found: dict[uuid.UUID, list[WorkstreamFact]] = {w: [] for w in wanted}
+    root_of: dict[uuid.UUID, uuid.UUID] = {w: w for w in wanted}
+    level = list(wanted)
+    for _ in range(MAX_WORKSTREAM_DEPTH):  # one query per level of depth, whatever the number of projects
+        if not level:
+            break
+        rows = (
+            await session.execute(
+                select(WorkUnit.id, WorkUnit.parent_work_unit_id, WorkUnit.contract_id, WorkUnit.agreed_price)
+                .where(WorkUnit.organization_id == organization_id, WorkUnit.parent_work_unit_id.in_(level))
+            )
+        ).all()
+        level = []
+        for unit_id, parent_id, contract_id, price in rows:
+            root = root_of[parent_id]
+            root_of[unit_id] = root
+            found[root].append(WorkstreamFact(id=unit_id, contract_id=contract_id, has_price=price is not None))
+            level.append(unit_id)
+    too_deep = {root_of[unit] for unit in level}  # still had children after the deepest level read
+    data = []
+    for work_unit in wanted:
+        facts = found[work_unit]
+        if len(facts) > MAX_WORKSTREAMS_PER_PROJECT or work_unit in too_deep:
+            data.append(ProjectWorkstreams(work_unit_id=work_unit, workstreams=[], too_many=True))
+        else:
+            data.append(ProjectWorkstreams(work_unit_id=work_unit, workstreams=facts))
+    return ProjectWorkstreamsResponse(data=data)
+
+
+class ContractProjectCount(BaseModel):
+    contract_id: uuid.UUID
+    projects: int
+
+
+class ContractProjectCountsResponse(BaseModel):
+    data: list[ContractProjectCount]
+
+
+@router.get(
+    "/contracts/project-counts",
+    response_model=ContractProjectCountsResponse,
+    summary="How many projects were made from each contract (internal, project money view)",
+    description=(
+        "A contract's billing is shared equally between the projects made from it, whoever may see them, so the "
+        "money view needs the count of all of them. `contract_id` is repeated for several contracts (at most 200); "
+        "a contract with no project is answered with 0. Workstreams are not counted: they copy their project's contract."
+    ),
+)
+async def list_contract_project_counts(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    contract_id: list[uuid.UUID] = Query(...),
+) -> ContractProjectCountsResponse:
+    wanted = list(dict.fromkeys(contract_id))
+    if len(wanted) > 200:
+        raise ValidationFailedError("contract_id", "Ask for at most 200 contracts at a time.")
+    rows = (
+        await session.execute(
+            select(WorkUnit.contract_id, func.count())
+            .where(
+                WorkUnit.organization_id == organization_id, WorkUnit.contract_id.in_(wanted),
+                WorkUnit.parent_work_unit_id.is_(None),  # workstreams copy their project's contract; they are not projects
+            )
+            .group_by(WorkUnit.contract_id)
+        )
+    ).all()
+    counted = {cid: int(count) for cid, count in rows}
+    return ContractProjectCountsResponse(data=[ContractProjectCount(contract_id=c, projects=counted.get(c, 0)) for c in wanted])
+
+
 @router.put(
     "/contracts/{contract_id}/work-end",
     response_model=ContractWorkEnded,
