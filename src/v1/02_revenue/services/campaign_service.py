@@ -699,6 +699,30 @@ async def monthly_spend(
     return MonthlySpendResponse(from_month=start.strftime("%Y-%m"), to_month=end.strftime("%Y-%m"), months=months)
 
 
+async def lifetime_spend(
+    session: AsyncSession, org_id: uuid.UUID, project_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, dict[str, Decimal]]:
+    """Ad spend we (the agency) paid on each project's campaigns over their whole life, by currency. One query
+    for any number of projects; spend the customer paid is not our cost and is left out."""
+    if not project_ids:
+        return {}
+    rows = await session.execute(
+        select(AdCampaign.project_id, AdCampaign.currency, func.coalesce(func.sum(AdCampaignDaily.spend), 0))
+        .join(AdCampaignDaily, AdCampaignDaily.campaign_id == AdCampaign.id)
+        .where(
+            AdCampaign.organization_id == org_id,
+            AdCampaignDaily.organization_id == org_id,
+            AdCampaign.project_id.in_(project_ids),
+            AdCampaign.spend_paid_by == "agency",
+        )
+        .group_by(AdCampaign.project_id, AdCampaign.currency)
+    )
+    spend: dict[uuid.UUID, dict[str, Decimal]] = {}
+    for project_id, currency, total in rows.all():
+        spend.setdefault(project_id, {})[str(currency).upper()] = Decimal(str(total or 0))
+    return spend
+
+
 async def spend_between(
     session: AsyncSession,
     org_id: uuid.UUID,

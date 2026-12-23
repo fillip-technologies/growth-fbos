@@ -185,6 +185,17 @@ class MonthlySpendResponse(BaseModel):
     months: list[MonthlySpend] = Field(default_factory=list)
 
 
+class ProjectLifetimeSpend(BaseModel):
+    project_id: uuid.UUID
+    spend_paid_by_agency: dict[str, float] = Field(
+        default_factory=dict, description="Ad spend we paid over the project's whole life, by currency"
+    )
+
+
+class LifetimeSpendResponse(BaseModel):
+    data: list[ProjectLifetimeSpend] = Field(default_factory=list)
+
+
 class CampaignSummaryResponse(BaseModel):
     campaign_count: int = 0
     live_count: int = 0

@@ -15,7 +15,7 @@ from dependencies import (
     get_identity_client,
     require_permission,
 )
-from exceptions import CampaignImportFailedError
+from exceptions import CampaignImportFailedError, RevenueServiceError
 from permissions import CAMPAIGN_MANAGE, CAMPAIGN_READ
 from schemas.campaign import (
     CampaignCreate,
@@ -29,7 +29,9 @@ from schemas.campaign import (
     LegacyLeadMatchApplyRequest,
     LegacyLeadMatchApplyResponse,
     LegacyLeadMatchSuggestion,
+    LifetimeSpendResponse,
     MonthlySpendResponse,
+    ProjectLifetimeSpend,
 )
 from schemas.campaign_import import (
     MAX_BATCH_ROWS,
@@ -138,6 +140,7 @@ async def get_campaigns_summary(
 
 
 MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+MAX_LIFETIME_PROJECTS = 200
 
 
 @router.get("/monthly-spend", response_model=MonthlySpendResponse, dependencies=[CAN_READ])
@@ -153,6 +156,24 @@ async def get_monthly_spend(
     return await campaign_service.monthly_spend(
         session, org_id, from_month=from_month, to_month=to_month, project_ids=project_id, client_id=client_id
     )
+
+
+@router.get("/lifetime-spend", response_model=LifetimeSpendResponse, dependencies=[CAN_READ])
+async def get_lifetime_spend(
+    session: DatabaseSession,
+    org_id: OrgId,
+    project_id: list[uuid.UUID] = Query(..., description="Repeat for several projects (at most 200)"),
+) -> LifetimeSpendResponse:
+    """Ad spend we paid on projects over their whole life, by currency (the project money view). Projects with none are
+    left out. The caller's own campaign access applies."""
+    wanted = list(dict.fromkeys(project_id))
+    if len(wanted) > MAX_LIFETIME_PROJECTS:
+        raise RevenueServiceError(422, "TOO_MANY_PROJECTS", f"Ask for at most {MAX_LIFETIME_PROJECTS} projects at a time")
+    spend = await campaign_service.lifetime_spend(session, org_id, wanted)
+    return LifetimeSpendResponse(data=[
+        ProjectLifetimeSpend(project_id=pid, spend_paid_by_agency={cur: float(amount) for cur, amount in by_currency.items()})
+        for pid, by_currency in spend.items()
+    ])
 
 
 @router.post("", response_model=CampaignResponse, status_code=status.HTTP_201_CREATED, dependencies=[CAN_MANAGE])

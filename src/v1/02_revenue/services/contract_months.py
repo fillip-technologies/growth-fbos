@@ -21,7 +21,7 @@ from exceptions import ContractNotFoundError, RevenueServiceError
 from finance.money import ZERO, as_float, to_decimal
 from models.billing import BillingScheduleLine
 from models.contract import Contract, ContractPaymentTerm
-from schemas.contract_months import ContractMonth, ContractMonthsResponse
+from schemas.contract_months import ContractMonth, ContractMonthsResponse, ContractTotals
 from services.campaign_service import MAX_SPEND_MONTHS, month_end, parse_month
 from services import finance_client
 from services.delivery_client import DeliveryClient
@@ -31,6 +31,7 @@ from services.finance_client import InvoiceFacts
 BILLED = ("issued", "partially_paid", "paid", "overdue", "written_off")
 DRAFTS = ("draft", "pending_approval")
 BILLED_DOCUMENTS = ("tax_invoice", "debit_note", "credit_note")
+MAX_TOTALS_CONTRACTS = 200
 
 
 @dataclass
@@ -41,6 +42,8 @@ class _Month:
     invoiced: Decimal = ZERO
     paid: Decimal = ZERO
     balance_due: Decimal = ZERO
+    # Tax on what was billed (issued invoices and debit notes, less credit notes); the whole-life view reads it.
+    gst: Decimal = ZERO
     invoice_ids: list[uuid.UUID] = field(default_factory=list)
 
 
@@ -60,6 +63,29 @@ def month_range(from_month: str, to_month: str) -> tuple[date, date, list[str]]:
 def _month_of(invoice: InvoiceFacts) -> Optional[str]:
     day = invoice.service_period_start or invoice.issue_date or invoice.created_on
     return day.strftime("%Y-%m") if day else None
+
+
+def _add_invoice(row: _Month, invoice: InvoiceFacts, anchor: InvoiceFacts, spend_rebill_lines: set[uuid.UUID]) -> None:
+    """One invoice or note into its month: the one rule both the month view and the whole-life totals follow."""
+    taxable = to_decimal(invoice.taxable_total)
+    if invoice.status in DRAFTS:
+        if invoice.doc_type == "tax_invoice":
+            row.drafted += taxable
+            row.invoice_ids.append(invoice.id)
+        return
+    if invoice.status not in BILLED:
+        return
+    sign = -1 if invoice.doc_type == "credit_note" else 1
+    if anchor.schedule_line_id in spend_rebill_lines:
+        row.spend_rebilled += sign * taxable
+    else:
+        row.fees_billed += sign * taxable
+    row.gst += sign * (to_decimal(invoice.grand_total) - taxable)
+    if invoice.doc_type != "credit_note":
+        row.invoiced += to_decimal(invoice.grand_total)
+        row.paid += to_decimal(invoice.amount_settled)
+        row.balance_due += to_decimal(invoice.balance_due)
+    row.invoice_ids.append(invoice.id)
 
 
 async def contract_months(
@@ -92,24 +118,7 @@ async def contract_months(
         if month not in totals:
             continue
         row = totals[month]
-        taxable = to_decimal(invoice.taxable_total)
-        if invoice.status in DRAFTS:
-            if invoice.doc_type == "tax_invoice":
-                row.drafted += taxable
-                row.invoice_ids.append(invoice.id)
-            continue
-        if invoice.status not in BILLED:
-            continue
-        sign = -1 if invoice.doc_type == "credit_note" else 1
-        if anchor.schedule_line_id in spend_rebill_lines:
-            row.spend_rebilled += sign * taxable
-        else:
-            row.fees_billed += sign * taxable
-        if invoice.doc_type != "credit_note":
-            row.invoiced += to_decimal(invoice.grand_total)
-            row.paid += to_decimal(invoice.amount_settled)
-            row.balance_due += to_decimal(invoice.balance_due)
-        row.invoice_ids.append(invoice.id)
+        _add_invoice(row, invoice, anchor, spend_rebill_lines)
 
     project_ids: Optional[list[uuid.UUID]] = None
     if delivery is not None:
@@ -149,3 +158,42 @@ async def _spend_rebill_lines(session: AsyncSession, line_ids: list[uuid.UUID]) 
         .where(BillingScheduleLine.id.in_(line_ids), ContractPaymentTerm.fee_type == "spend_rebill")
     )
     return set(rows.scalars().all())
+
+
+async def contract_totals(
+    session: AsyncSession, org_id: uuid.UUID, contract_ids: list[uuid.UUID]
+) -> list[ContractTotals]:
+    """Whole-life billing of each contract (the same rules as the months, with no month window): one read of
+    Money's invoices and one of the schedule lines, whatever the number of contracts. A contract of another
+    company or one that does not exist is left out."""
+    wanted = list(dict.fromkeys(contract_ids))
+    if len(wanted) > MAX_TOTALS_CONTRACTS:
+        raise RevenueServiceError(422, "TOO_MANY_CONTRACTS", f"Ask for at most {MAX_TOTALS_CONTRACTS} contracts at a time")
+    contracts = {
+        c.id: c
+        for c in (
+            await session.execute(select(Contract).where(Contract.organization_id == org_id, Contract.id.in_(wanted)))
+        ).scalars()
+    } if wanted else {}
+    if not contracts:
+        return []
+    by_id = {
+        invoice.id: invoice
+        for invoice in await finance_client.current().contract_invoices(org_id, list(contracts))
+        if invoice.doc_type in BILLED_DOCUMENTS
+    }
+    spend_rebill_lines = await _spend_rebill_lines(session, [i.schedule_line_id for i in by_id.values() if i.schedule_line_id])
+    totals: dict[uuid.UUID, _Month] = {cid: _Month() for cid in contracts}
+    for invoice in by_id.values():
+        original = by_id.get(invoice.original_invoice_id) if invoice.original_invoice_id else None
+        anchor = original or invoice
+        if anchor.contract_id in totals:  # a note may lack the contract: its original's decides
+            _add_invoice(totals[anchor.contract_id], invoice, anchor, spend_rebill_lines)
+    return [
+        ContractTotals(
+            contract_id=cid, currency=contracts[cid].currency, fees_billed=as_float(row.fees_billed),
+            spend_rebilled=as_float(row.spend_rebilled), gst=as_float(row.gst), drafted=as_float(row.drafted),
+            invoiced=as_float(row.invoiced), paid=as_float(row.paid), balance_due=as_float(row.balance_due),
+        )
+        for cid, row in totals.items()
+    ]
