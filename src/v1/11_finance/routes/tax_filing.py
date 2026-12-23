@@ -8,7 +8,7 @@ from dependencies import DatabaseSession, OrgId, UserId, require_permission
 import permissions
 from models.gst_setoff import GstSetoff
 from schemas.tax_filing import GstSetoffCreate, GstSetoffResponse, Gstr1Summary, Gstr3bSummary
-from services import gst_returns, gst_setoff, gstr3b, return_workbook
+from services import gst_returns, gst_setoff, gstr3b, return_workbook, tds_return
 
 router = APIRouter(prefix="/tax-filing", tags=["tax filing"])
 
@@ -107,3 +107,11 @@ async def create_gst_setoff(
 async def delete_gst_setoff(setoff_id: uuid.UUID, session: DatabaseSession, org_id: OrgId, user_id: UserId) -> Response:
     await gst_setoff.delete(session, org_id, user_id, setoff_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/26q", dependencies=[CAN_READ], summary="Quarterly TDS worksheet (Form 140; Form 26Q before FY 2026-27)")
+async def get_tds_return(
+    session: DatabaseSession, org_id: OrgId, quarter: str = Query(..., description="FY-Qn, such as 2026-27-Q1"),
+) -> Response:
+    form, sheets = await tds_return.build(session, org_id, quarter)
+    return _download(return_workbook.build(sheets), XLSX, f"Form{form}_{quarter}.xlsx")
