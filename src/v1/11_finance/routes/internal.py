@@ -10,8 +10,10 @@ from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedErro
 import permissions
 from schemas.finance import LedgerEntryRef, ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
+from schemas.project_money import ProjectMoneyRequest, ProjectMoneyResponse
 from services import (
-    bill_service, expense_service, investment_service, ledger_actuals, ledger_service, payroll_postings, subject_cleanup,
+    bill_service, expense_service, investment_service, ledger_actuals, ledger_service, payroll_postings, project_money,
+    subject_cleanup,
 )
 from services.delivery_client import DeliveryClient
 from services.invoice_service import InvoiceService
@@ -261,3 +263,21 @@ async def get_ledger_actuals(
         account_type=account_type, work_unit_id=work_unit_id, org_unit_id=org_unit_id,
         vertical_id=vertical_id, include_untagged=include_untagged,
     )}
+
+
+@router.post(
+    "/projects/money",
+    response_model=ProjectMoneyResponse,
+    summary="Received, books costs and history costs of projects over their whole life (internal, data import plan D)",
+    description=(
+        "The gateway's project money view asks with the projects the caller may see (at most 200). `received` is "
+        "by currency with GST and TDS, net of refunds, each payment counted once (see services/project_money.py); "
+        "`costs` is null unless `include_costs`. With `client_id` the answer also totals that customer's payments "
+        "that belong to no project. Pay is not in this answer."
+    ),
+)
+async def post_project_money(body: ProjectMoneyRequest, session: DatabaseSession) -> ProjectMoneyResponse:
+    asked = [project_money.ProjectAsked(p.work_unit_id, p.contract_id, tuple(p.members)) for p in body.projects]
+    return ProjectMoneyResponse(**await project_money.project_money(
+        session, body.organization_id, asked, include_costs=body.include_costs, client_id=body.client_id,
+    ))
