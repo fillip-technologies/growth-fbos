@@ -357,7 +357,7 @@ class BankTransactionVendorPaymentCreate(BaseModel):
 
 
 class BankTransactionStatutoryPaymentCreate(BaseModel):
-    kind: Literal["tds", "pf", "esi", "pt"]
+    kind: Literal["tds", "pf", "esi", "pt", "gst"]
     tds_section: Optional[str] = Field(None, max_length=30)
     period_month: str = Field(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     challan_no: Optional[str] = Field(None, max_length=60)

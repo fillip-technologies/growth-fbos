@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from schemas.common import MoneyIn, MoneyOut
 from schemas.finance import LedgerEntryRef
 
-StatutoryKind = Literal["tds", "pf", "esi", "pt"]
+StatutoryKind = Literal["tds", "pf", "esi", "pt", "gst"]
 
 
 class StatutoryPaymentCreate(BaseModel):

@@ -1,4 +1,4 @@
-"""Statutory payments: TDS (challan 281), PF, ESI and professional tax (Money plan step 4.9, P4-n)."""
+"""Statutory payments: TDS (challan 281), PF, ESI, professional tax and GST (PMT-06) (Money plan step 4.9, P4-n)."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -26,7 +26,7 @@ class StatutoryPayment(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
-    # tds | pf | esi | pt
+    # tds | pf | esi | pt | gst
     kind: Mapped[str] = mapped_column(String(10), nullable=False)
     tds_section: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     period_month: Mapped[str] = mapped_column(String(7), nullable=False)  # YYYY-MM

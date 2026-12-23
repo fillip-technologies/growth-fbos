@@ -303,6 +303,7 @@ _STATUTORY_KEYS = {
     "pf": "pf_payable",
     "esi": "esi_payable",
     "pt": "pt_payable",
+    "gst": "gst_payable",
 }
 
 
@@ -313,7 +314,7 @@ async def sync_statutory_payment(
     remove: bool = False,
     created_by: Optional[uuid.UUID] = None,
 ) -> None:
-    """Dr TDS (section sub-account) / PF / ESI / PT payable; Dr Taxes & fees (interest, late fee) / Cr bank."""
+    """Dr TDS (section sub-account) / PF / ESI / PT / GST payable; Dr Taxes & fees (interest, late fee) / Cr bank."""
     org = payment.organization_id
     desired: dict[str, Desired] = {}
     if not remove:

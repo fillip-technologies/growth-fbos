@@ -47,6 +47,7 @@ from models.recurring import (
     SubscriptionPeriod,
 )
 from models.statutory import StatutoryPayment
+from models.gst_setoff import GstSetoff
 from models.tax_config import TaxConfigEntry, TaxConfigRevision, TaxPackApplication
 from models.tax_registration import OrgTaxRegistration
 from models.vendor import Vendor
@@ -100,6 +101,7 @@ __all__ = [
     "RecurringBillLine",
     "RecurringBillRun",
     "StatutoryPayment",
+    "GstSetoff",
     "Subscription",
     "SubscriptionCharge",
     "SubscriptionItem",
