@@ -471,10 +471,14 @@ class LeadService:
         payload: LeadCreate,
         actor: Actor,
         identity: IdentityClient,
+        *,
+        external_ref: Optional[str] = None,
+        source: Optional[str] = None,
     ) -> LeadResponse:
         """
         A new lead, unclaimed unless someone is named: the person adding it, or anyone who may
-        take leads when the actor may assign them.
+        take leads when the actor may assign them. `external_ref` and `source` are for leads made
+        from another record in FBOS (a prospect), whose source is not one of `LeadSource`.
         """
         owner_id = payload.owner_user_id
         if owner_id is not None and owner_id != actor.user_id:
@@ -503,10 +507,11 @@ class LeadService:
             company_name=payload.company_name,
             company_ref=payload.campaign_ref,
             campaign_id=campaign_id,
-            source=payload.source,
+            source=source or payload.source,
             owner_user_id=owner_id,
             status="new",
             attributes=payload.attributes or {},
+            external_ref=external_ref,
             version=1,
         )
         if payload.created_on:

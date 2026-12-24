@@ -1,7 +1,7 @@
 """data_file_imports and data_file_import_parts: one uploaded file that holds several kinds of data
 
 Revision ID: a1b2c3d4e5f6
-Revises: e0f1a2b3c4d5
+Revises: b3c4d5e6f7a8
 Create Date: 2026-12-27 09:00:00.000000+00:00
 
 """
@@ -14,7 +14,7 @@ import database.types
 
 
 revision: str = "a1b2c3d4e5f6"
-down_revision: Union[str, None] = "e0f1a2b3c4d5"
+down_revision: Union[str, None] = "b3c4d5e6f7a8"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

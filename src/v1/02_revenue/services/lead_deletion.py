@@ -2,8 +2,8 @@
 Client-admin deletion for leads (DEL-6): impact preview and permanent cascade.
 
 Deletes the lead, its history (`lead_events`), and timeline activities about it while keeping
-any converted opportunity or customer (`opportunities.lead_id` and `lead_import_rows.lead_id`
-are set to null). Cleans up linked records across peer services (including Delivery tasks
+any converted opportunity or customer (`opportunities.lead_id`, `lead_import_rows.lead_id` and a prospect's `lead_id`
+are set to null; that prospect goes back to shortlisted). Cleans up linked records across peer services (including Delivery tasks
 about the lead) before deleting local rows, failing closed with 503 if any peer fails.
 """
 
@@ -18,9 +18,11 @@ from models.activity import Activity
 from models.lead import Lead, LeadEvent
 from models.lead_import import LeadImport, LeadImportRow
 from models.opportunity import Opportunity
+from models.prospect import Prospect
 from schemas.deletion import DeletionImpact, ImpactRow
 from services.audit_client import audit_client
 from services.identity_client import Actor
+from services.prospect_service import release_prospects_of_leads
 from services.subject_cleanup_client import UNKNOWN_IMPACT_ROW, SubjectCleanupClient
 
 LEAD_ACTIVITY_ALIASES = ("commercial.lead", "revenue.lead", "lead")
@@ -95,6 +97,14 @@ async def local_lead_impact_rows(
         )
         if opp_count > 0:
             unlinks.append(ImpactRow(kind="opportunities", label="Opportunities", count=opp_count))
+        prospect_count = await _count(
+            session,
+            select(func.count())
+            .select_from(Prospect)
+            .where(Prospect.organization_id == org_id, Prospect.lead_id.in_(lead_ids)),
+        )
+        if prospect_count > 0:
+            unlinks.append(ImpactRow(kind="prospects", label="Prospects (go back to shortlisted)", count=prospect_count))
 
     return deletes, unlinks
 
@@ -112,6 +122,7 @@ async def delete_leads_locally(
         .where(Opportunity.organization_id == org_id, Opportunity.lead_id.in_(lead_ids))
         .values(lead_id=None)
     )
+    await release_prospects_of_leads(session, org_id, lead_ids)
     org_imports = select(LeadImport.id).where(LeadImport.organization_id == org_id)
     await session.execute(
         update(LeadImportRow)

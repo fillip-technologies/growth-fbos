@@ -96,6 +96,69 @@ class Settings(BaseSettings):
     website_leads_import_interval_seconds: int = 0
     website_leads_timeout_seconds: float = 15.0
 
+    # Prospecting (Apollo, registries, new domains): Apollo's API terms allow the key owner's own
+    # company only, so every /prospects route answers 403 PROSPECTING_NOT_AVAILABLE for any
+    # other organization, and for all of them while this is blank. Never set it for a customer's organization.
+    prospecting_organization_id: Optional[uuid.UUID] = None
+    # Blank: Apollo routes answer 503 APOLLO_NOT_CONFIGURED. Sent only as the x-api-key header.
+    apollo_api_key: str = ""
+    apollo_base_url: str = "https://api.apollo.io"
+    # Credits (revealed emails and mobiles) the organization may use per calendar month (India time).
+    apollo_monthly_credit_limit: int = 1000
+    apollo_timeout_seconds: float = 20.0
+
+    # New companies and new domains (the prospect runs). Everything is off until the interval is above 0
+    # and each source is enabled for the organization on the Prospects page; they run only when
+    # PROSPECTING_ORGANIZATION_ID is set. Dev and live share the database, so set the interval only
+    # where the live service runs, and run one uvicorn worker per server (a second server is safe:
+    # a run is claimed through the database).
+    prospect_run_interval_seconds: int = 0
+    # A first run looks back this many days; later runs start this many days before where the last one
+    # ended, to catch registrations that reach the registry late.
+    prospect_run_lookback_days: int = 7
+    prospect_run_overlap_days: int = 3
+    # A run still "running" after this long without progress belongs to a dead process and is taken over.
+    prospect_run_stale_minutes: int = 30
+    # OpenCorporates (paid; the main company source). The token can only travel as a query parameter, so
+    # services/company_sources.py keeps it out of httpx's request log. The limits count every call
+    # before it is made; the plan's own limits are the ones that really bill.
+    opencorporates_api_token: str = ""
+    opencorporates_base_url: str = "https://api.opencorporates.com/v0.4"
+    opencorporates_monthly_call_limit: int = 500
+    opencorporates_daily_call_limit: int = 200
+    opencorporates_timeout_seconds: float = 30.0
+    # UK Companies House (free, official): the key is the user name of HTTP basic auth.
+    companies_house_api_key: str = ""
+    companies_house_base_url: str = "https://api.company-information.service.gov.uk"
+    companies_house_timeout_seconds: float = 30.0
+    # Colorado's open business register (free, no key; an app token only raises Socrata's rate limit).
+    colorado_base_url: str = "https://data.colorado.gov"
+    colorado_app_token: str = ""
+    colorado_timeout_seconds: float = 30.0
+    # New domains: https://newreg.in/api/v1/recent lists only the latest names, so it is polled on its
+    # own interval (0 = off; at least 60 seconds). No usage terms were found for newreg.in: ask its
+    # owner before relying on it.
+    prospect_domain_poll_seconds: int = 0
+    newreg_base_url: str = "https://newreg.in"
+    newreg_timeout_seconds: float = 20.0
+    # A domain's website is read this long after it was detected (many are not live at first).
+    prospect_domain_check_delay_days: int = 7
+    prospect_domain_check_daily_cap: int = 500
+    prospect_domain_check_concurrency: int = 3
+    # An unreachable site is tried again on later days; after this many tries it is dropped.
+    prospect_domain_max_attempts: int = 3
+    # Checked and dropped domains are deleted after this many days, and prospects a run made that nobody
+    # touched after the second number (0 = never delete).
+    prospect_candidate_retention_days: int = 60
+    # Candidates still waiting this many days after they were detected are deleted (0 = never): when the
+    # feed brings more than the daily check cap, the backlog would otherwise grow without end.
+    prospect_waiting_retention_days: int = 30
+    prospect_untouched_retention_days: int = 180
+    # The website reader: what it announces itself as (no personal data), and its limits.
+    prospect_reader_user_agent: str = "FBOSProspectReader/1.0"
+    prospect_reader_total_seconds: float = 20.0
+    prospect_reader_max_bytes: int = 1_000_000
+
     # Reminders to a client's owner when one of the client's outside services (hosting, insurance...)
     # renews within this many days. 0 turns them off. They need notifications on
     # (COMMUNICATION_SERVICE_URL) and are checked every interval; each renewal date is reminded once.
@@ -116,10 +179,23 @@ class Settings(BaseSettings):
     def default_tax_pack_codes(self) -> list[str]:
         return [code.strip() for code in self.default_tax_packs.split(",") if code.strip()]
 
-    @field_validator("website_leads_organization_id", mode="before")
+    @field_validator("website_leads_organization_id", "prospecting_organization_id", mode="before")
     @classmethod
     def _blank_id_is_unset(cls, value: object) -> object:
         return None if value == "" else value
+
+    @property
+    def prospect_runs_enabled(self) -> bool:
+        return bool(self.prospecting_organization_id and self.prospect_run_interval_seconds > 0)
+
+    @property
+    def prospect_domain_polling_enabled(self) -> bool:
+        return bool(self.prospecting_organization_id and self.prospect_domain_poll_seconds > 0)
+
+    @property
+    def domain_poll_interval_seconds(self) -> int:
+        """newreg.in is polled no more often than once a minute."""
+        return max(60, self.prospect_domain_poll_seconds)
 
     @property
     def service_renewal_reminders_enabled(self) -> bool:

@@ -476,3 +476,20 @@ async def test_a_later_accountant_code_reaches_the_people_already_holding_the_pr
         select(UserPermission.permission_code).where(UserPermission.user_id == accountant.id)
     )).scalars())
     assert "finance.journal.approve_test" in granted
+
+
+def test_revenue_prospect_codes_are_wired_in_catalog():
+    catalog_codes = {code for code, _, _ in permission_catalog.PERMISSION_CATALOG}
+    member_codes = set(permission_catalog.member_permission_codes(list(catalog_codes)))
+    codes = {
+        "revenue.prospect.read", "revenue.prospect.write", "revenue.prospect.spend_credits",
+        "revenue.prospect.reveal_mobile", "revenue.prospect.manage",
+    }
+    assert codes <= catalog_codes
+    # Names and contacts of people nobody has asked yet: read stays off the member preset.
+    assert "revenue.prospect.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert not codes & member_codes
+    assert permission_catalog.GRANTED_WITH["revenue.prospect.read"] == "revenue.lead.write"
+    assert permission_catalog.GRANTED_WITH["revenue.prospect.write"] == "revenue.lead.write"
+    for code in ("spend_credits", "reveal_mobile", "manage"):
+        assert permission_catalog.GRANTED_WITH[f"revenue.prospect.{code}"] == "revenue.lead.assign"
