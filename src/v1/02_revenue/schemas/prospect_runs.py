@@ -38,7 +38,7 @@ class SourceSettingResponse(BaseModel):
     # Typed by a manager, shown beside the source's results; not read from any bill.
     monthly_cost: Optional[float] = None
     cost_currency: Optional[str] = None
-    # False when this server has no key for the source (a run is then skipped).
+    # False when this company saved no key for the source (a run is then skipped).
     configured: Optional[bool] = None
     # True only when this server really runs the source by itself every day: the run loop is on (and, for
     # domain_feed, the feed polling too, since the loop does its website checks). Apollo is always false. When
@@ -83,7 +83,7 @@ class RunResponse(BaseModel):
     sequence: int
     status: RunStatus
     # Why it did not run, stopped early or failed. skipped: country_blocked (the country's rule), not_configured
-    # (no key on this server), country_not_supported (the registry does not cover it), call_limit (no call left
+    # (this company saved no key), country_not_supported (the registry does not cover it), call_limit (no call left
     # today or this month). done: cap_reached (max_new_per_run), page_limit (the registry's page limit), call_limit
     # (stopped part-way; the next run continues). failed: auth_failed, rate_limited, unavailable, bad_response,
     # error (unexpected). running: taken_over (another process took over a run that had stopped).

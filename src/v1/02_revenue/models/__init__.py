@@ -36,6 +36,7 @@ from models.prospect import (
     ProspectDoNotContact,
     ProspectRun,
     ProspectSearch,
+    ProspectProviderKey,
     ProspectSourceSetting,
 )
 from models.proposal import Proposal, ProposalEvent, ProposalItem
@@ -71,6 +72,7 @@ __all__ = [
     "ProspectDoNotContact",
     "ProspectCreditUse",
     "ProspectRun",
+    "ProspectProviderKey",
     "ProspectSourceSetting",
     "ProspectDomainCandidate",
     "Opportunity",

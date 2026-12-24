@@ -9,7 +9,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 import permissions
 from config import settings
 from dependencies import (
-    PROSPECTING_ONLY,
     Apollo,
     Connectors,
     CurrentActor,
@@ -35,13 +34,13 @@ from schemas.prospect_runs import (
     WebsiteCheckResult,
 )
 from services.company_sources import CompanyConnectors
-from services import prospect_company, prospect_results, prospect_runs, prospect_sources
+from services import prospect_company, prospect_keys, prospect_results, prospect_runs, prospect_sources
 from services.prospect_rules import country_overrides, effective_rule, normalize_country, BLOCKED
 from services.prospect_runs import RunAlreadyRunning, india_today
 
 # Listed before the routes of one prospect (`/{prospect_id}`) so that `sources`, `runs` and `results`
 # are not read as a prospect's id.
-router = APIRouter(prefix="/prospects", tags=["prospects"], dependencies=[PROSPECTING_ONLY])
+router = APIRouter(prefix="/prospects", tags=["prospects"])
 
 CAN_READ = Depends(require_permission(permissions.PROSPECT_READ))
 CAN_WRITE = Depends(require_permission(permissions.PROSPECT_WRITE))
@@ -51,12 +50,12 @@ CAN_MANAGE = Depends(require_permission(permissions.PROSPECT_MANAGE))
 # ---------------------------------------------------------------- source settings
 
 
-def _describe(item: SourceSettingResponse, connectors: CompanyConnectors) -> SourceSettingResponse:
-    """Fills `configured` (this server has the source's key) and `runs_automatically` (this server runs it by itself)."""
+def _describe(item: SourceSettingResponse, connectors: CompanyConnectors, apollo_saved: bool) -> SourceSettingResponse:
+    """Fills `configured` (the caller's company saved the source's key) and `runs_automatically` (this server runs it by itself)."""
     connector = connectors.get(item.source)
     item.configured = (
         connector.configured if connector is not None
-        else True if item.source == "domain_feed" else bool(settings.apollo_api_key) if item.source == "apollo" else False
+        else True if item.source == "domain_feed" else apollo_saved if item.source == "apollo" else False
     )
     if item.source == "apollo":
         item.runs_automatically = False
@@ -71,11 +70,12 @@ def _describe(item: SourceSettingResponse, connectors: CompanyConnectors) -> Sou
 async def list_sources(session: DatabaseSession, org_id: OrgId, connectors: Connectors) -> list[SourceSettingResponse]:
     """
     The settings of every source (opencorporates, companies_house, colorado, domain_feed, apollo): all off until a
-    manager turns them on. `configured` says whether this server has the source's key.
+    manager turns them on. `configured` says whether the caller's company has saved the source's key.
     """
     sources = await prospect_sources.list_sources(session, org_id)
+    apollo_saved = await prospect_keys.get_key(session, org_id, prospect_keys.APOLLO) is not None
     for item in sources:
-        _describe(item, connectors)
+        _describe(item, connectors, apollo_saved)
     return sources
 
 
@@ -90,7 +90,8 @@ async def put_source(
     """
     response = await prospect_sources.put_source(session, org_id, user_id, source, payload)
     await session.commit()
-    return _describe(response, connectors)
+    apollo_saved = await prospect_keys.get_key(session, org_id, prospect_keys.APOLLO) is not None
+    return _describe(response, connectors, apollo_saved)
 
 
 # ---------------------------------------------------------------- runs
@@ -118,7 +119,7 @@ async def start_run(
 ) -> RunResponse:
     """
     Start a run now, in the background; the answer is the run (status `running`). It continues where the last run
-    ended. 409 RUN_ALREADY_RUNNING, SOURCE_NOT_CONFIGURED (no key on this server) or COUNTRY_BLOCKED (the country's
+    ended. 409 RUN_ALREADY_RUNNING, SOURCE_NOT_CONFIGURED (this company saved no key for it) or COUNTRY_BLOCKED (the country's
     rule). 422 when the registry does not cover the country (Companies House: GB, Colorado: US). Follow it with GET /prospects/runs.
     """
     country = normalize_country(payload.country)

@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from models.prospect import Prospect, ProspectCreditUse, ProspectDomainCandidate, ProspectRun
+from models.prospect import Prospect, ProspectCreditUse, ProspectDomainCandidate, ProspectRun, ProspectSourceSetting
 from services import prospect_credits as credits
 from services.db_retry import retry_on_conflict
 from services.client_matches import name_key
@@ -34,7 +34,7 @@ from services.prospect_rules import (
     effective_rule,
     normalize_email,
 )
-from services.prospect_runs import SessionFactory, india_today
+from services.prospect_runs import SessionFactory, for_each_organization, india_today
 from services.prospect_service import fit
 from services.prospect_sources import load_filters
 from services.website_reader import SiteReading, WebsiteReader, plausible_host
@@ -134,19 +134,49 @@ def name_rejection(domain: str, tld: str) -> Optional[str]:
 
 
 async def poll_feed(factory: SessionFactory, org_id: uuid.UUID, feed: NewregConnector) -> int:
-    """One poll of every watched ending; adds the new names as waiting candidates. Returns how many were added."""
+    """One poll of every ending one company watches; adds the new names as waiting candidates. Returns how many."""
     async with factory() as session:
         filters = await load_filters(session, org_id, DOMAIN_FEED)
     if not filters.enabled:
         return 0
-    added = 0
-    for tld in filters.tlds:
+    return sum((await _poll_endings(factory, feed, {org_id: list(filters.tlds)})).values())
+
+
+async def poll_all_feeds(factory: SessionFactory, feed: NewregConnector) -> dict[uuid.UUID, int]:
+    """
+    One pass of the feed for every company that switched it on. Each ending is fetched ONCE, whatever number of
+    companies chose it, and its names are added for each of those companies. Returns how many each company got.
+    """
+    async with factory() as session:
+        rows = (
+            await session.execute(
+                select(ProspectSourceSetting.organization_id, ProspectSourceSetting.tlds).where(
+                    ProspectSourceSetting.source == DOMAIN_FEED, ProspectSourceSetting.enabled.is_(True)
+                )
+            )
+        ).all()
+    wanted = {org_id: [tld for tld in tlds if isinstance(tld, str)] for org_id, tlds in rows}
+    return await _poll_endings(factory, feed, wanted)
+
+
+async def _poll_endings(
+    factory: SessionFactory, feed: NewregConnector, wanted: dict[uuid.UUID, list[str]]
+) -> dict[uuid.UUID, int]:
+    added = {org_id: 0 for org_id in wanted}
+    for tld in dict.fromkeys(tld for tlds in wanted.values() for tld in tlds):  # each ending once, in the order asked
         try:
             found = await feed.recent(tld)
         except Exception as exc:  # noqa: BLE001 - one ending failing, however oddly, never stops the others
             logger.warning("newreg.in (%s) not read: %s", tld, type(exc).__name__)
             continue
-        added += await _add_candidates(factory, org_id, [d for d in found if name_rejection(d.domain, d.tld) is None])
+        names = [d for d in found if name_rejection(d.domain, d.tld) is None]
+        for org_id, tlds in wanted.items():
+            if tld not in tlds:
+                continue
+            try:
+                added[org_id] += await _add_candidates(factory, org_id, names)
+            except Exception as exc:  # noqa: BLE001 - one company's failure never stops another's
+                logger.warning("New domains for organization %s not stored: %s", org_id, type(exc).__name__)
     return added
 
 
@@ -232,13 +262,20 @@ async def _checks_today(session: AsyncSession, org_id: uuid.UUID) -> int:
     ).scalar_one()
 
 
-async def check_due_candidates(factory: SessionFactory, org_id: uuid.UUID, reader: WebsiteReader) -> int:
-    """Reads the websites of the due candidates, a few at a time, up to the day's cap. Returns how many were read."""
+async def check_due_candidates(
+    factory: SessionFactory, org_id: uuid.UUID, reader: WebsiteReader, *, pass_limit: Optional[int] = None
+) -> int:
+    """
+    Reads the websites of the due candidates, a few at a time, up to the company's daily cap (and `pass_limit`, the
+    company's share of the server's daily total in this pass). Returns how many were read.
+    """
     async with factory() as session:
         filters = await load_filters(session, org_id, DOMAIN_FEED)
         if not filters.enabled:
             return 0
         room = settings.prospect_domain_check_daily_cap - await _checks_today(session, org_id)
+        if pass_limit is not None:
+            room = min(room, pass_limit)
         if room <= 0:
             return 0
         now = _now()
@@ -555,10 +592,12 @@ def _untouched(org_id: uuid.UUID, cutoff: datetime):
 # ---------------------------------------------------------------- the loops
 
 
-async def checks_and_cleanup(factory: SessionFactory, org_id: uuid.UUID, reader: WebsiteReader) -> None:
-    """The part of each pass of the run loop that is about domains."""
+async def checks_and_cleanup(
+    factory: SessionFactory, org_id: uuid.UUID, reader: WebsiteReader, *, pass_limit: Optional[int] = None
+) -> None:
+    """The part of each pass of the run loop that is about domains, for one company."""
     try:
-        await check_due_candidates(factory, org_id, reader)
+        await check_due_candidates(factory, org_id, reader, pass_limit=pass_limit)
     except Exception as exc:  # noqa: BLE001 - the cleanup below and the next pass still happen
         logger.warning("Domain checks failed: %s", type(exc).__name__)
     try:
@@ -567,10 +606,55 @@ async def checks_and_cleanup(factory: SessionFactory, org_id: uuid.UUID, reader:
         logger.warning("Prospect cleanup failed: %s", type(exc).__name__)
 
 
-async def poll_loop(factory: SessionFactory, org_id: uuid.UUID, feed: NewregConnector, interval_seconds: int) -> None:
+async def _checks_today_all(factory: SessionFactory) -> int:
+    async with factory() as session:
+        return (
+            await session.execute(
+                select(func.count()).select_from(ProspectDomainCandidate).where(
+                    ProspectDomainCandidate.last_checked_at >= credits.day_start_utc()
+                )
+            )
+        ).scalar_one()
+
+
+async def organizations_with_rows(factory: SessionFactory) -> list[uuid.UUID]:
+    """
+    Every company the pass must look at: those with a source switched on, and also those that switched
+    everything off but still have source settings, candidates or run-made prospects (clean-up still applies).
+    """
+    async with factory() as session:
+        found: set[uuid.UUID] = set()
+        for query in (
+            select(ProspectSourceSetting.organization_id).distinct(),
+            select(ProspectDomainCandidate.organization_id).distinct(),
+            select(Prospect.organization_id).where(Prospect.source.in_(RUN_MADE_SOURCES)).distinct(),
+        ):
+            found.update((await session.execute(query)).scalars())
+    return sorted(found)
+
+
+async def checks_and_cleanup_all(factory: SessionFactory, reader: WebsiteReader) -> None:
+    """
+    The domain part of each pass for every company. The server's total daily cap on website reads is shared out
+    evenly: each company may read at most its share of what is left today in this pass, so the first company
+    cannot use it all (the next pass shares out what is still left).
+    """
+    org_ids = await organizations_with_rows(factory)
+    if not org_ids:
+        return
+    left = max(0, settings.prospect_domain_check_total_daily_cap - await _checks_today_all(factory))
+    share = -(-left // len(org_ids))  # rounded up, so a small remainder is still used
+
+    async def one(org_id: uuid.UUID) -> None:
+        await checks_and_cleanup(factory, org_id, reader, pass_limit=share)
+
+    await for_each_organization(org_ids, one, "Domain checks")
+
+
+async def poll_loop(factory: SessionFactory, feed: NewregConnector, interval_seconds: int) -> None:
     while True:
         try:
-            await poll_feed(factory, org_id, feed)
+            await poll_all_feeds(factory, feed)
         except Exception as exc:  # noqa: BLE001 - a bad poll must not end the loop for good (cancelling still does)
             logger.warning("Domain feed poll failed: %s", type(exc).__name__)
         await asyncio.sleep(interval_seconds)
