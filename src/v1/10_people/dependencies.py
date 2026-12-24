@@ -12,6 +12,7 @@ from services.control_client import ControlClient
 from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
 from services.management_client import ManagementClient
+from services.revenue_client import RevenueClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
@@ -28,6 +29,10 @@ def get_documents_client(request: Request) -> DocumentsClient:
 
 def get_management_client(request: Request) -> ManagementClient:
     return request.app.state.management_client
+
+
+def get_revenue_client(request: Request) -> RevenueClient:
+    return request.app.state.revenue_client
 
 
 async def get_actor(

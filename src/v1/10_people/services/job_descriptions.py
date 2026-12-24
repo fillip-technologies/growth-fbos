@@ -90,7 +90,13 @@ def _name(worker: Worker) -> str:
 async def get_settings(session: AsyncSession, organization_id: uuid.UUID) -> PeopleSettings:
     """The company's switches; the defaults (off) when it never set them. Not added to the session."""
     found = await session.get(PeopleSettings, organization_id)
-    return found or PeopleSettings(organization_id=organization_id, job_descriptions_enabled=False, job_description_acceptance=True)
+    return found or PeopleSettings(
+        organization_id=organization_id,
+        job_descriptions_enabled=False,
+        job_description_acceptance=True,
+        warning_active_months=12,
+        verification_required=False,
+    )
 
 
 def _asks_acceptance(settings: PeopleSettings) -> bool:
@@ -100,13 +106,23 @@ def _asks_acceptance(settings: PeopleSettings) -> bool:
 async def update_settings(session: AsyncSession, actor: Actor, data: JobDescriptionSettingsUpdate) -> PeopleSettings:
     row = await session.get(PeopleSettings, actor.organization_id)
     if row is None:
-        row = PeopleSettings(organization_id=actor.organization_id, job_descriptions_enabled=False, job_description_acceptance=True)
+        row = PeopleSettings(
+            organization_id=actor.organization_id,
+            job_descriptions_enabled=False,
+            job_description_acceptance=True,
+            warning_active_months=12,
+            verification_required=False,
+        )
         session.add(row)
     asked_before = _asks_acceptance(row)
     if data.job_descriptions_enabled is not None:
         row.job_descriptions_enabled = data.job_descriptions_enabled
     if data.job_description_acceptance is not None:
         row.job_description_acceptance = data.job_description_acceptance
+    if data.warning_active_months is not None:
+        row.warning_active_months = data.warning_active_months
+    if data.verification_required is not None:
+        row.verification_required = data.verification_required
     row.updated_by = actor.user_id
     await session.flush()
     if _asks_acceptance(row) and not asked_before:

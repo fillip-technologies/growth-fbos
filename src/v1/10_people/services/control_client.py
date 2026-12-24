@@ -18,7 +18,7 @@ import uuid
 import httpx
 
 from exceptions import ApprovalsUnavailableError
-from services.identity_client import Actor, _relayed_error as relayed_error
+from services.identity_client import Actor, relayed_error
 
 INTERNAL_REQUESTS_PATH = "/api/control/v1/internal/approvals/requests"
 INTERNAL_DELEGATIONS_PATH = "/api/control/v1/internal/approvals/delegations"

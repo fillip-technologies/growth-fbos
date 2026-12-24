@@ -7,6 +7,7 @@ from typing import List, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from exceptions import ConflictError, SelfApprovalError, ValidationFailedError, WorkerNotFoundError
 from models.payroll import SalaryStructure
 from models.progression import (
@@ -20,6 +21,7 @@ from schemas.progression import (
     CompensationRevisionCreate,
 )
 from services.identity_client import Actor
+from services.letter_drafts import draft_increment_letter_safely
 from services.payroll_service import get_worker_salary_structure, pay_currency
 
 
@@ -93,6 +95,8 @@ async def record_compensation_revision(
 
     await session.flush()
     await session.refresh(revision)
+    currency = current_struct.currency if current_struct else settings.default_currency
+    await draft_increment_letter_safely(session, worker, revision, currency)
     return revision
 
 

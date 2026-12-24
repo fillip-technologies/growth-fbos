@@ -147,11 +147,15 @@ async def queue_onboarding_checklist(
 ) -> Optional[Outbox]:
     if worker.date_of_joining is None:
         return None
+    from models.job_description import PeopleSettings
     from services.worker_documents import get_requirements, requirement_items
 
     reqs = await get_requirements(session, org_id)
     req_items = [item for item in requirement_items(reqs) if item["required"]]
     checklist = [{"text": f"Verify {item['label']}", "mandatory": True} for item in req_items]
+    settings = await session.get(PeopleSettings, org_id)
+    if settings is not None and settings.verification_required:
+        checklist.append({"text": "Complete background verification", "mandatory": True})
     if not checklist:
         checklist = [
             {"text": "Complete employee documents and bank verification", "mandatory": True},
@@ -187,13 +191,24 @@ async def close_onboarding_if_complete(
     *,
     actor_user_id: Optional[uuid.UUID] = None,
 ) -> bool:
+    from models.job_description import PeopleSettings
     from models.worker import WorkerBankAccount, WorkerDocument
     from services.document_catalog import BANK_ACCOUNT_ITEM
-    from services.worker_documents import VERIFIED, get_requirements
+    from services.verification import compute_worker_verification_state
+    from services.verification_rules import verification_onboarding_status
+    from services.worker_documents import (
+        EDUCATION_TYPE,
+        VERIFIED,
+        education_entry_statuses,
+        effective_education_status,
+        get_requirements,
+    )
 
     requirements = await get_requirements(session, org_id)
     required_codes = [code for code, req in requirements.items() if req]
-    if not required_codes:
+    settings = await session.get(PeopleSettings, org_id)
+    verification_required = bool(settings is not None and settings.verification_required)
+    if not required_codes and not verification_required:
         return False
 
     docs = {
@@ -204,6 +219,7 @@ async def close_onboarding_if_complete(
             )
         ).scalars()
     }
+    edu_statuses = await education_entry_statuses(session, org_id, worker_id) if EDUCATION_TYPE in required_codes else []
     primary_bank_status = (
         await session.execute(
             select(WorkerBankAccount.status).where(
@@ -215,8 +231,18 @@ async def close_onboarding_if_complete(
     ).scalar_one_or_none()
 
     for code in required_codes:
-        status = primary_bank_status if code == BANK_ACCOUNT_ITEM else docs.get(code)
+        if code == BANK_ACCOUNT_ITEM:
+            status = primary_bank_status
+        elif code == EDUCATION_TYPE:
+            status = effective_education_status(docs.get(EDUCATION_TYPE), edu_statuses)
+        else:
+            status = docs.get(code)
         if status != VERIFIED:
+            return False
+
+    if verification_required:
+        type_statuses, has_active_consent = await compute_worker_verification_state(session, org_id, worker_id)
+        if verification_onboarding_status(type_statuses, has_active_consent) != VERIFIED:
             return False
 
     queue_linked_task_close(

@@ -21,7 +21,8 @@ from tests.conftest import TEST_ORG_ID, TEST_USER_ID, FakeIdentity
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # POST because they carry a body, but they only check and answer: nothing to commit.
 READ_ONLY_POSTS = {"/workers/{worker_id}/role-change-previews", "/internal/workers/presence",
-                  "/internal/workers/by-code", "/internal/team-costs"}
+                  "/internal/workers/by-code", "/internal/team-costs",
+                  "/letter-templates/{letter_type}/preview"}
 # Their write is made in another service (a role change delegation is Approvals', gap plan C9).
 WRITES_ELSEWHERE = {"/role-change-delegations"}
 

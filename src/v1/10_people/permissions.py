@@ -49,6 +49,28 @@ APPRAISAL_MANAGE = "people.appraisal.manage"
 TRAINING_READ = "people.training.read"
 TRAINING_MANAGE = "people.training.manage"
 
+# HR letters (increment and other letters). A letter that shows pay also needs the matching compensation
+# code, and a discipline letter also needs the matching discipline code. Everyone reads their own issued
+# letters under /workers/me without any of these.
+LETTER_READ = "people.letter.read"
+LETTER_MANAGE = "people.letter.manage"
+
+# Disciplinary cases and warnings. Granted only by an administrator, never automatically.
+DISCIPLINE_READ = "people.discipline.read"
+DISCIPLINE_MANAGE = "people.discipline.manage"
+
+# Education, certificates and additional documents. Reading one's own needs none; writing one's own
+# needs submit_own (members hold it at first).
+EMPLOYEE_FILE_SUBMIT_OWN = "people.employee_file.submit_own"
+EMPLOYEE_FILE_READ = "people.employee_file.read"
+EMPLOYEE_FILE_MANAGE = "people.employee_file.manage"
+EMPLOYEE_FILE_VERIFY = "people.employee_file.verify"
+
+# Employee background verification. Employees give or withdraw their own consent under /workers/me
+# without any of these, and never see notes, details, proofs or mismatch results.
+VERIFICATION_READ = "people.verification.read"
+VERIFICATION_MANAGE = "people.verification.manage"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

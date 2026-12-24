@@ -231,6 +231,24 @@ CATALOG: tuple[EventDef, ...] = (
        default_channels=(), default_recipients=("admins",), variables=("asset_name", "asset_code", "actor_name", "link")),
     _e("assets.maintenance.scheduled.v1", "assets", "Maintenance scheduled", "Maintenance is booked for an asset.",
        default_channels=(), default_recipients=("admins",), variables=("asset_name", "asset_code", "due_date", "link")),
+    # The letter itself is never described: it may be about pay.
+    _e("people.letter.issued.v1", "people", "Letter issued", "HR sent an employee a letter.",
+       default_recipients=("affected_user",), variables=("link",)),
+    # Discipline notices stay neutral: no employee name, category, decision or text.
+    _e("people.discipline.reply_received.v1", "people", "Disciplinary reply received",
+       "An employee replied to a request for explanation.",
+       default_recipients=("affected_user",), variables=("link",)),
+    _e("people.discipline.updated.v1", "people", "Disciplinary case updated",
+       "An update is available on a disciplinary case.",
+       default_recipients=("affected_user",), variables=("link",)),
+    # Neutral rejection notice: no document kind, name, or rejection reason.
+    _e("people.credential.rejected.v1", "people", "Document needs attention",
+       "HR rejected a document an employee submitted.",
+       default_recipients=("affected_user",), variables=("link",)),
+    # Neutral verification consent request: no result, status or check detail.
+    _e("people.verification.consent_requested.v1", "people", "Verification consent requested",
+       "HR asked an employee to review and give background verification consent.",
+       default_channels=IN_APP, default_recipients=("affected_user",), variables=("link",)),
     # ── Finance ────────────────────────────────────────────────────────────────────
     _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
        default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),

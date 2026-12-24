@@ -7,7 +7,15 @@ from models.attendance import (
     OvertimeRecord,
     WorkShift,
 )
+from models.credentials import (
+    WorkerCertificate,
+    WorkerCredentialFile,
+    WorkerEducation,
+    WorkerExtraDocument,
+)
+from models.disciplinary_case import DisciplinaryCase
 from models.identity_sync import WorkerIdentitySync
+from models.hr_letter import HrLetter, LetterAcknowledgement, LetterTemplate
 from models.job_architecture import JobProfile, PayBand, Position
 from models.job_description import (
     CompanyJobDescriptionTemplate,
@@ -47,6 +55,7 @@ from models.separation import (
 )
 from models.role_change import RoleChange, RoleChangeApprover, RoleChangeDelegation, RoleChangeStep
 from models.training import TrainingCourse, TrainingEnrollment, TrainingNeed, TrainingSession
+from models.verification import VerificationCheck, VerificationConsent
 from models.worker_post import WorkerPost
 from models.worker_import import WorkerImport, WorkerImportRow
 from models.worker import (
@@ -118,6 +127,20 @@ __all__ = [
     "AppraisalCycle",
     "Appraisal",
     "AppraisalLine",
+    # HR letters
+    "LetterTemplate",
+    "HrLetter",
+    "LetterAcknowledgement",
+    # Disciplinary cases
+    "DisciplinaryCase",
+    # Education, certificates and additional documents
+    "WorkerEducation",
+    "WorkerCertificate",
+    "WorkerExtraDocument",
+    "WorkerCredentialFile",
+    # Employee verification
+    "VerificationConsent",
+    "VerificationCheck",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",
