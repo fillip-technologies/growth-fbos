@@ -32,6 +32,9 @@ from services.revenue_client import (
     AmcCoverageRef,
     AmcServiceLevelRef,
     ContractRef,
+    CustomerCodeAnswer,
+    CustomerImportAnswer,
+    CustomerImportNotFoundError,
     CustomerRef,
     RevenueUnavailableError,
 )
@@ -190,6 +193,31 @@ def people() -> Iterator[FakePeopleDirectory]:
     del app.state.identity_client
 
 
+class FakeCustomerImport:
+    """A customer import of the same file as Revenue reports it: its state and, per code, what it makes of the code."""
+
+    def __init__(self, import_id: uuid.UUID, organization_id: uuid.UUID, status: str, total_rows: int, checked_rows: int) -> None:
+        self.id, self.organization_id, self.status = import_id, organization_id, status
+        self.total_rows, self.checked_rows = total_rows, checked_rows
+        self.codes: dict[str, CustomerCodeAnswer] = {}
+
+    def will_add(self, code: str, row_no: int) -> None:
+        self.codes[code.strip().lower()] = CustomerCodeAnswer(code=code, status="will_be_added", row_no=row_no)
+
+    def exists(self, code: str, client_id: uuid.UUID, row_no: int, client_code: Optional[str] = None, message: Optional[str] = None) -> None:
+        self.codes[code.strip().lower()] = CustomerCodeAnswer(
+            code=code, status="exists", row_no=row_no, client_id=client_id, client_code=client_code or code, client_name="Acme", message=message,
+        )
+
+    def errors(self, code: str, row_no: int, message: str = "The GSTIN is not valid.") -> None:
+        self.codes[code.strip().lower()] = CustomerCodeAnswer(
+            code=code, status="has_errors", row_no=row_no, message=f"The customer on row {row_no} has an error: {message}",
+        )
+
+    def forget(self, code: str) -> None:
+        self.codes.pop(code.strip().lower(), None)
+
+
 class FakeRevenueDirectory:
     """Stands in for revenue's /internal/clients/by-code, /internal/contracts/by-number,
     /internal/record-owner and the contract read as the caller (/contracts/{id}) during delivery tests."""
@@ -205,6 +233,8 @@ class FakeRevenueDirectory:
         self.amc_service_levels: dict[tuple[uuid.UUID, str], AmcServiceLevelRef] = {}
         self.amc_usage_calls: list[dict] = []
         self.amc_usage_unavailable = False
+        self.customer_imports: dict[uuid.UUID, FakeCustomerImport] = {}
+        self.customer_import_asked: list[tuple[uuid.UUID, list[str]]] = []
 
     def add_amc(
         self,
@@ -334,6 +364,30 @@ class FakeRevenueDirectory:
         ref = CustomerRef(id=client_id or uuid.uuid4(), code=code, name=name, status=status)
         self.customers[code.lower()] = ref
         return ref
+
+    def add_customer_import(
+        self, status: str = "checking", total_rows: int = 1, checked_rows: Optional[int] = None,
+        import_id: Optional[uuid.UUID] = None, organization_id: uuid.UUID = None,
+    ) -> FakeCustomerImport:
+        job = FakeCustomerImport(
+            import_id or uuid.uuid4(), organization_id or TEST_ORG_ID, status, total_rows,
+            total_rows if checked_rows is None else checked_rows,
+        )
+        self.customer_imports[job.id] = job
+        return job
+
+    async def customer_import(self, organization_id: uuid.UUID, import_id: uuid.UUID, codes: list[str]) -> CustomerImportAnswer:
+        if self.unavailable:
+            raise RevenueUnavailableError()
+        self.customer_import_asked.append((import_id, list(codes)))
+        job = self.customer_imports.get(import_id)
+        if job is None or job.organization_id != organization_id:
+            raise CustomerImportNotFoundError(import_id)
+        wanted = {c.strip().lower() for c in codes}
+        return CustomerImportAnswer(
+            import_id=job.id, import_status=job.status, total_rows=job.total_rows, checked_rows=job.checked_rows,
+            codes={k: v for k, v in job.codes.items() if k in wanted},
+        )
 
     async def clients_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, CustomerRef]:
         if self.unavailable:

@@ -16,6 +16,8 @@ CONTRACT_PATH = "/api/revenue/v1/contracts/{contract_id}"
 CONTRACTS_BY_NUMBER_PATH = "/api/revenue/v1/internal/contracts/by-number"
 AMC_COVERAGE_PATH = "/api/revenue/v1/internal/amcs/{amc_id}/coverage"
 AMC_USAGE_PATH = "/api/revenue/v1/internal/amcs/{amc_id}/usage"
+CLIENT_IMPORT_RESOLVE_PATH = "/api/revenue/v1/internal/client-imports/{import_id}/resolve"
+RESOLVE_BATCH_SIZE = 200
 
 
 class RevenueUnavailableError(DeliveryServiceError):
@@ -23,6 +25,15 @@ class RevenueUnavailableError(DeliveryServiceError):
         super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "REVENUE_UNAVAILABLE", message)
 
 
+class CustomerImportNotFoundError(DeliveryServiceError):
+    def __init__(self, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND, "CUSTOMER_IMPORT_NOT_FOUND",
+            f"Customer import '{import_id}' was not found. Start the customers of the file first.",
+        )
+
+
+CUSTOMER_IMPORT_UNAVAILABLE = "The customers of this file could not be checked just now. Try again in a moment."
 CONTRACT_UNAVAILABLE = "The contract could not be checked just now. Try again in a moment."
 AMC_UNAVAILABLE = "The AMC could not be checked just now. Try again in a moment."
 
@@ -34,6 +45,29 @@ class CustomerRef:
     name: str
     status: str
     external_ref: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CustomerCodeAnswer:
+    """What a customer import of the same file makes of one customer code (will_be_added | exists | has_errors | unknown)."""
+
+    code: str
+    status: str
+    row_no: Optional[int] = None
+    client_id: Optional[uuid.UUID] = None
+    client_code: Optional[str] = None
+    client_name: Optional[str] = None
+    message: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CustomerImportAnswer:
+    import_id: uuid.UUID
+    import_status: str  # checking | imported | failed
+    total_rows: int
+    checked_rows: int
+    # Keyed by the code, lower case, no surrounding spaces.
+    codes: dict[str, CustomerCodeAnswer]
 
 
 @dataclass(frozen=True)
@@ -105,6 +139,49 @@ class RevenueClient:
             return result
         except (ValueError, KeyError, TypeError) as exc:
             raise RevenueUnavailableError() from exc
+
+    async def customer_import(
+        self, organization_id: uuid.UUID, import_id: uuid.UUID, codes: list[str]
+    ) -> CustomerImportAnswer:
+        """Ask a customer import (Revenue) what it makes of these customer codes; with no codes, only its state.
+        Raises CustomerImportNotFoundError for an unknown (or another company's) import, RevenueUnavailableError when
+        Revenue cannot answer: a code is never taken as "not in the file" then."""
+        if self._http is None:
+            raise RevenueUnavailableError(CUSTOMER_IMPORT_UNAVAILABLE)
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        unique = list({c.strip().lower(): c.strip() for c in codes if c.strip()}.values())
+        answers: dict[str, CustomerCodeAnswer] = {}
+        state: Optional[dict] = None
+        for start in range(0, max(len(unique), 1), RESOLVE_BATCH_SIZE):
+            params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+            params.extend(("code", c) for c in unique[start : start + RESOLVE_BATCH_SIZE])
+            try:
+                response = await self._http.get(
+                    CLIENT_IMPORT_RESOLVE_PATH.format(import_id=import_id), params=params, headers=headers
+                )
+            except httpx.HTTPError as exc:
+                raise RevenueUnavailableError(CUSTOMER_IMPORT_UNAVAILABLE) from exc
+            if response.status_code == status.HTTP_404_NOT_FOUND:
+                raise CustomerImportNotFoundError(import_id)
+            if response.status_code >= 400:
+                raise RevenueUnavailableError(CUSTOMER_IMPORT_UNAVAILABLE)
+            try:
+                state = response.json()
+                for item in state["data"]:
+                    answers[item["code"].strip().lower()] = CustomerCodeAnswer(
+                        code=item["code"], status=item["status"], row_no=item.get("row_no"),
+                        client_id=_optional_uuid(item.get("client_id")), client_code=item.get("client_code"),
+                        client_name=item.get("client_name"), message=item.get("message"),
+                    )
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise RevenueUnavailableError(CUSTOMER_IMPORT_UNAVAILABLE) from exc
+        try:
+            return CustomerImportAnswer(
+                import_id=import_id, import_status=state["import_status"], total_rows=int(state["total_rows"]),
+                checked_rows=int(state["checked_rows"]), codes=answers,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RevenueUnavailableError(CUSTOMER_IMPORT_UNAVAILABLE) from exc
 
     async def contracts_by_number(self, organization_id: uuid.UUID, numbers: list[str]) -> dict[str, ContractRef]:
         """Lower-cased contract number -> ContractRef for the organization's contracts (the project import)."""

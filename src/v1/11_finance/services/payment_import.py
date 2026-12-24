@@ -60,7 +60,8 @@ from services.import_common import (  # noqa: F401  (names the tests and callers
     parse_date,
 )
 from services.books_lock import india_today
-from services.delivery_client import DeliveryClient, ProjectRef
+from services import project_lookup
+from services.delivery_client import DeliveryClient, ProjectImportAnswer, ProjectRef
 from services.identity_client import Actor
 from services.payment_service import PaymentService, ReceiptNumbering, receipt_format_exists
 from services.posting import BOOKS_CURRENCY
@@ -286,6 +287,7 @@ async def to_response(session: AsyncSession, job: PaymentImport, started_by_name
         file_name=job.file_name,
         status=job.status,
         total_rows=job.total_rows,
+        project_import_id=job.project_import_id,
         checked_rows=sum(counts.values()),
         to_create=counts.get("create", 0),
         to_skip=counts.get("skip", 0),
@@ -308,6 +310,7 @@ def row_response(row: PaymentImportRow) -> PaymentImportRowResponse:
         project_code=data.get("project_code"),
         project_id=data.get("project_id"),
         project_name=data.get("project_name"),
+        project_in_file_row=data.get("project_in_file_row"),
         customer_id=data.get("client_id"),
         customer_name=data.get("client_name"),
         received_on=data.get("received_on"),
@@ -323,18 +326,26 @@ def row_response(row: PaymentImportRow) -> PaymentImportRowResponse:
     )
 
 
-async def start(session: AsyncSession, actor: Actor, data: PaymentImportCreate) -> PaymentImport:
+async def start(
+    session: AsyncSession, actor: Actor, data: PaymentImportCreate, delivery: Optional[DeliveryClient] = None
+) -> PaymentImport:
     if data.total_rows > MAX_FILE_ROWS:
         raise ValidationFailedError(
             "total_rows", f"A payment file can have at most {MAX_FILE_ROWS:,} rows. Split it into several files."
         )
     if await books_start.start_date(session, actor.organization_id) is None:
         raise BooksStartNotSetError()
+    if data.project_import_id is not None:
+        # Fail now, not at the first check, when it is not this organization's projects import (404) or Delivery is down (503).
+        if delivery is None:
+            raise DeliveryUnavailableError()
+        await delivery.project_import(actor.organization_id, data.project_import_id, [])
     job = PaymentImport(
         organization_id=actor.organization_id,
         file_name=data.file_name,
         status="checking",
         total_rows=data.total_rows,
+        project_import_id=data.project_import_id,
         created=0,
         skipped=0,
         started_by=actor.user_id,
@@ -422,18 +433,18 @@ async def check_rows(
     today = india_today()
     checked = {row_no: check_values(r.values, today, start) for row_no, r in by_row_no.items()}
 
-    # Projects, by code (Delivery), then each project's customer.
+    # Projects, by code (Delivery, and the projects import of the same file), then each project's customer.
     codes = [c.data["project_code"] for c in checked.values() if c.data["project_code"]]
-    projects: dict[str, ProjectRef] = {}
-    for offset in range(0, len(codes), LOOKUP_BATCH_SIZE):
-        projects.update(await delivery.projects_by_code(org_id, codes[offset : offset + LOOKUP_BATCH_SIZE]))
+    found = await project_lookup.lookup(delivery, org_id, codes, job.project_import_id)
+    projects = found.projects
     customer_names: dict[uuid.UUID, Optional[str]] = {}
-    for ref in projects.values():
-        if ref.client_id is not None and ref.client_id not in customer_names:
+    client_ids = {ref.client_id for ref in projects.values()} | {a.client_id for a in found.pending.values()}
+    for client_id in client_ids:
+        if client_id is not None and client_id not in customer_names:
             try:
-                customer_names[ref.client_id] = (await customers.get(session, org_id, ref.client_id)).name
+                customer_names[client_id] = (await customers.get(session, org_id, client_id)).name
             except ClientNotFoundError:
-                customer_names[ref.client_id] = None
+                customer_names[client_id] = None
 
     accounts = await _money_accounts(session, org_id)
 
@@ -480,8 +491,8 @@ async def check_rows(
     fingerprints = {}
     for row_no in sorted(checked):
         data = checked[row_no].data
-        if data["project_code"] and (ref := projects.get(data["project_code"].lower())) and data["received_on"] and data["amount"]:
-            fingerprints[row_no] = _fingerprint(str(ref.id), data["received_on"], data["amount"])
+        if data["project_code"] and (key := found.key_of(data["project_code"].lower())) and data["received_on"] and data["amount"]:
+            fingerprints[row_no] = _fingerprint(key, data["received_on"], data["amount"])
     earlier_prints: dict[str, int] = {}
     if fingerprints:
         for print_value, row_no in (
@@ -505,18 +516,34 @@ async def check_rows(
         data = row.data
         action = "create"
 
-        project = projects.get((data["project_code"] or "").lower()) if data["project_code"] else None
+        token = (data["project_code"] or "").lower()
+        project = projects.get(token) if data["project_code"] else None
+        pending = found.pending.get(token) if data["project_code"] else None
         if data["project_code"]:
-            if project is None:
-                row.error("project_code", f"No project has the code '{data['project_code']}'.")
+            if token in found.problems:
+                row.error("project_code", found.problems[token])
+            elif pending is not None:
+                if pending.client_id is None and not pending.customer_pending:
+                    row.error("project_code", f"Project '{pending.project_name}' has no customer, so a payment cannot be recorded for it.")
+                elif pending.client_id is not None and customer_names.get(pending.client_id) is None:
+                    row.error("project_code", f"The customer of project '{pending.project_name}' was not found.")
+            elif project is None:
+                suffix = "" if job.project_import_id is None else ", and the projects of this file do not add one"
+                row.error("project_code", f"No project has the code '{data['project_code']}'{suffix}.")
             elif project.client_id is None:
                 row.error("project_code", f"Project '{project.name}' has no customer, so a payment cannot be recorded for it.")
             elif customer_names.get(project.client_id) is None:
                 row.error("project_code", f"The customer of project '{project.name}' was not found.")
         data["project_id"] = str(project.id) if project else None
-        data["project_name"] = project.name if project else None
-        data["client_id"] = str(project.client_id) if project and project.client_id else None
-        data["client_name"] = customer_names.get(project.client_id) if project and project.client_id else None
+        if project is not None and project.code and job.project_import_id is not None:
+            data["project_code"] = project.code  # the file may name it by its reference; the run looks the code up again
+        data["project_name"] = project.name if project else (pending.project_name if pending else None)
+        client_id = project.client_id if project else (pending.client_id if pending else None)
+        data["client_id"] = str(client_id) if client_id else None
+        data["client_name"] = customer_names.get(client_id) if client_id else None
+        data["project_in_file_row"] = pending.row_no if pending else None
+        # A project only the file adds so far: found again, as the real project, when the payments run.
+        data["project_pending"] = {"code": data["project_code"], "row_no": pending.row_no} if pending and not row.errors else None
 
         data["account_id"] = None
         if data["account"]:
@@ -615,9 +642,11 @@ async def run(
         (await session.execute(select(PaymentImportRow).where(PaymentImportRow.import_id == job.id).order_by(PaymentImportRow.row_no))).scalars()
     )
     kept = [(row, uuid.UUID(row.data["existing_payment_id"]) if row.data.get("existing_payment_id") else None) for row in rows]
+    resolution = await project_lookup.require_imported(delivery, job, rows)  # 409 here leaves the job open
     try:
         # Things can change between the check and the run. Anything that makes the file unsafe stops it with
         # nothing written; a reference that has appeared since only skips its row.
+        await _resolve_pending(session, org_id, resolution, rows)
         to_write = await _recheck(session, delivery, org_id, rows)
         async with session.begin_nested():
             created = await _write(session, actor, to_write)
@@ -666,6 +695,38 @@ def _failed(job: PaymentImport, reason: str, rows: list[tuple[PaymentImportRow, 
     job.finished_at = _now()
     job.version += 1
     return job
+
+
+async def _resolve_pending(
+    session: AsyncSession, org_id: uuid.UUID, resolution: Optional[ProjectImportAnswer], rows: list[PaymentImportRow]
+) -> None:
+    """Each project that was only in the projects of the file when the payments were checked becomes the real project the
+    projects import made or matched, with its real customer; anything missing or changed stops the run."""
+    if resolution is None:
+        return
+    resolved: list[tuple[PaymentImportRow, dict]] = []
+    for row in rows:
+        pend = (row.data or {}).get("project_pending")
+        if not pend or row.action != "create":
+            continue
+        label = f"Row {row.row_no}: "
+        said = resolution.codes.get((pend["code"] or "").strip().lower())
+        if said is None or said.status != "exists" or said.project_id is None:
+            raise _Stop(f"{label}project '{pend['code']}' is no longer there. Check the file again.")
+        if said.row_no != pend["row_no"]:
+            raise _Stop(f"{label}the projects of the file have changed since the payments were checked. Check the file again.")
+        if said.client_id is None:
+            raise _Stop(f"{label}project '{pend['code']}' has no customer. Check the file again.")
+        try:
+            customer = await customers.get(session, org_id, said.client_id)
+        except ClientNotFoundError:
+            raise _Stop(f"{label}the customer of project '{pend['code']}' is no longer there. Check the file again.") from None
+        resolved.append((row, {
+            **row.data, "project_id": str(said.project_id), "project_code": said.project_code or pend["code"],
+            "project_name": said.project_name, "client_id": str(said.client_id), "client_name": customer.name, "project_pending": None,
+        }))
+    for row, data in resolved:  # nothing is touched unless every project is there
+        row.data = data
 
 
 async def _recheck(

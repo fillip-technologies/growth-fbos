@@ -1504,3 +1504,39 @@ class FinanceServiceUnavailableError(RevenueServiceError):
         self, message: str = "Billing could not be reached right now, so nothing was saved. Try again shortly.",
     ) -> None:
         super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "FINANCE_SERVICE_UNAVAILABLE", message)
+
+
+class DataFileImportNotFoundError(RevenueServiceError):
+    """404: No such file import in the organization (or the caller may not use any of its kinds)."""
+
+    def __init__(self, file_import_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "DATA_FILE_IMPORT_NOT_FOUND", f"File import '{file_import_id}' not found")
+
+
+class DataFilePartNotFoundError(RevenueServiceError):
+    """404: The import named as a part of the file does not exist in this organization."""
+
+    def __init__(self, kind: str, import_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND,
+            "DATA_FILE_PART_NOT_FOUND",
+            f"The {kind} import '{import_id}' was not found. Start it first, then attach it to the file.",
+        )
+
+
+class DataFilePartMismatchError(RevenueServiceError):
+    """422: The import named as a part is not of that kind, or was started for another number of rows."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "DATA_FILE_PART_MISMATCH", message)
+
+
+class DataFilePartAlreadyAttachedError(RevenueServiceError):
+    """409: This kind of part is already attached, and its import already ran: it cannot be swapped."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DATA_FILE_PART_ALREADY_IMPORTED",
+            f"The {kind} of this file are already imported, so another import cannot take their place.",
+        )

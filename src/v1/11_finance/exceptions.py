@@ -622,6 +622,25 @@ class OnlinePaymentUnavailableError(ConflictError):
         )
 
 
+class ProjectImportNotFoundError(NotFoundError):
+    """404: the projects import named by a payment or cost import is not this organization's (or does not exist)."""
+
+    def __init__(self) -> None:
+        super().__init__("PROJECT_IMPORT_NOT_FOUND", "Project import")
+
+
+class ProjectImportNotRunError(ConflictError):
+    """409: payments and costs run only after the projects of the same file are imported; the job stays open."""
+
+    def __init__(self, project_status: str) -> None:
+        super().__init__(
+            "PROJECT_IMPORT_NOT_RUN",
+            "The projects of this file are not imported yet"
+            + (" (that import failed)." if project_status == "failed" else ". Import the projects first, then this part."),
+        )
+        self.detail["meta"] = {"must_run_first": "projects", "project_import_status": project_status}
+
+
 class DeliveryUnavailableError(FinanceServiceError):
     """503: projects (kept by Delivery) could not be reached; nothing was changed."""
 

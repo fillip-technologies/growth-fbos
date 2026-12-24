@@ -35,12 +35,18 @@ class PaymentImportCreate(BaseModel):
 
     file_name: str = Field(..., min_length=1, max_length=255)
     total_rows: int = Field(..., ge=1)
+    project_import_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="The projects import (Delivery) of the same file. A project_code that is only in that file is accepted, "
+        "and the import runs only after that projects import is imported. Left out, a project must exist already.",
+    )
 
 
 class PaymentImportRowInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    row_no: int = Field(..., ge=1, le=2_001)
+    # The line in the original file, so it may be up to 10,001 (a file of 10,000 rows) while a job still takes at most 2,000 rows.
+    row_no: int = Field(..., ge=1, le=10_001)
     values: dict[str, Optional[str]]
 
 
@@ -56,6 +62,8 @@ class PaymentImportRowResponse(BaseModel):
     project_code: Optional[str] = None
     project_id: Optional[uuid.UUID] = None
     project_name: Optional[str] = None
+    # When the project is only in the projects import of the same file so far: the line of its row there (project_id is empty).
+    project_in_file_row: Optional[int] = None
     customer_id: Optional[uuid.UUID] = None
     customer_name: Optional[str] = None
     received_on: Optional[date] = None
@@ -77,6 +85,7 @@ class PaymentImportResponse(BaseModel):
     file_name: str
     status: Literal["checking", "imported", "failed"]
     total_rows: int
+    project_import_id: Optional[uuid.UUID] = None
     checked_rows: int
     to_create: int
     to_skip: int
@@ -104,3 +113,22 @@ class PaymentImportRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     skip_errors: bool = Field(default=False, description="Import valid rows and skip rows that have errors.")
+
+
+class ImportStatus(BaseModel):
+    """State and counts of one import: no rows, no amounts (read by the record of a file that holds several kinds of data)."""
+
+    id: uuid.UUID
+    kind: Literal["payments", "costs"]
+    status: Literal["checking", "imported", "failed"]
+    total_rows: int
+    checked_rows: int
+    error_rows: int
+    created: int
+    updated: int = 0
+    skipped: int
+    failure: Optional[str] = None
+
+
+class ImportStatusResponse(BaseModel):
+    data: list[ImportStatus]

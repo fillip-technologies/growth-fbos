@@ -43,9 +43,15 @@ async def list_expense_imports(
 
 
 @router.post("", response_model=ExpenseImportResponse, status_code=status.HTTP_201_CREATED)
-async def start_expense_import(payload: ExpenseImportCreate, session: DatabaseSession, actor: CurrentActor) -> ExpenseImportResponse:
-    """Refused (409 BOOKS_START_NOT_SET) until the books start date is set."""
-    job = await expense_import.start(session, actor, payload)
+async def start_expense_import(
+    payload: ExpenseImportCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
+) -> ExpenseImportResponse:
+    """Refused (409 BOOKS_START_NOT_SET) until the books start date is set. With project_import_id, the projects import
+    must be this organization's (404 PROJECT_IMPORT_NOT_FOUND)."""
+    job = await expense_import.start(session, actor, payload, delivery)
     await session.commit()
     return await expense_import.to_response(session, job, actor.name)
 
@@ -98,6 +104,7 @@ async def run_expense_import(
     Things are checked again first: if a project, category, account, the books start date or an open month changed
     since the file was checked, the import stops with nothing written (409 EXPENSE_IMPORT_FAILED with the reason; the
     job is then failed and the file is checked again in a new import); a reference that has appeared since is skipped.
+    With project_import_id the projects import must be imported first (409 PROJECT_IMPORT_NOT_RUN, the job stays open).
     """
     job = await expense_import.run(session, delivery, actor, import_id, payload.skip_errors)
     await session.commit()

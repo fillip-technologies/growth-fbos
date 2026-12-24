@@ -38,3 +38,37 @@ def test_migrations_match_models(tmp_path):
         context = MigrationContext.configure(connection, opts={"compare_type": False})
         diff = compare_metadata(context, Base.metadata)
     assert diff == []
+
+
+def test_project_import_columns_come_and_go(tmp_path):
+    """e8a4c0d6f2b9 adds project_import_id to both import tables; up, down, up on a scratch SQLite file."""
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'one_file.db'}"  # scratch: the configured databases are never touched
+
+    def alembic(*args: str) -> None:
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(SERVICE_ROOT / "alembic.ini"), *args],
+            cwd=str(SERVICE_ROOT), env={**os.environ, "DATABASE_URL": url}, check=True, capture_output=True, text=True,
+        )
+
+    def has_column() -> list[bool]:
+        conn = sqlite3.connect(tmp_path / "one_file.db")
+        try:
+            return [
+                "project_import_id" in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}
+                for t in ("payment_imports", "expense_imports")
+            ]
+        finally:
+            conn.close()
+
+    for _ in range(2):
+        alembic("upgrade", "head")
+        assert has_column() == [True, True]
+        alembic("downgrade", "-1")
+        assert has_column() == [False, False]
+    alembic("upgrade", "head")
+    assert has_column() == [True, True]

@@ -10,6 +10,7 @@ from routes.billing_schedules import router as billing_schedules_router
 from routes.retainers import router as retainers_router
 from routes.clients import router as clients_router
 from routes.client_imports import router as client_imports_router
+from routes.data_file_imports import router as data_file_imports_router
 from routes.contracts import router as contracts_router
 from routes.finance_settings import router as finance_settings_router
 from routes.internal import router as internal_router
@@ -38,6 +39,7 @@ core_router.include_router(clients_router)
 core_router.include_router(account_plans_router)
 core_router.include_router(market_segments_router)
 core_router.include_router(client_imports_router)
+core_router.include_router(data_file_imports_router)
 core_router.include_router(service_providers_router)
 core_router.include_router(offerings_router)
 core_router.include_router(leads_router)

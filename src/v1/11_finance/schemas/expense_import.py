@@ -23,6 +23,8 @@ class ExpenseImportRowResponse(BaseModel):
     project_code: Optional[str] = None
     project_id: Optional[uuid.UUID] = None
     project_name: Optional[str] = None
+    # When the project is only in the projects import of the same file so far: the line of its row there (project_id is empty).
+    project_in_file_row: Optional[int] = None
     expense_date: Optional[date] = None
     # Decimal strings with two places ("150000.00"); the amount is before GST.
     amount: Optional[str] = None

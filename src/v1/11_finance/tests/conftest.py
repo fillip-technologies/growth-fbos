@@ -327,6 +327,30 @@ class FakeDelivery:
         self.projects: dict[uuid.UUID, object] = {}
         self.down = False
         self.calls = 0
+        self.project_imports: dict[uuid.UUID, "FakeProjectImport"] = {}
+
+    def add_project_import(self, status: str = "checking", organization_id=None) -> "FakeProjectImport":
+        fake = FakeProjectImport(status=status, organization_id=organization_id or TEST_ORG_ID)
+        self.project_imports[fake.id] = fake
+        return fake
+
+    async def project_import(self, organization_id, import_id, codes):
+        """Answers like Delivery's /internal/project-imports/{id}/resolve (see 03_delivery tests for the shape)."""
+        from exceptions import ProjectImportNotFoundError
+        from services.delivery_client import ProjectImportAnswer
+
+        self._check()
+        fake = self.project_imports.get(import_id)
+        if fake is None or fake.organization_id != organization_id:
+            raise ProjectImportNotFoundError()
+        from services.delivery_client import ProjectCodeAnswer
+
+        answers = {
+            c.strip().lower(): fake.codes.get(c.strip().lower()) or ProjectCodeAnswer(code=c.strip(), status="unknown")
+            for c in codes
+            if c.strip()
+        }
+        return ProjectImportAnswer(import_id=import_id, import_status=fake.status, codes=answers)
 
     def add_project(self, customer, name: str = "Website", code: str | None = None):
         ref = self._ref(
@@ -354,6 +378,34 @@ class FakeDelivery:
 
     async def work_unit_names(self, organization_id, ids):
         return {i: self.projects[i].name for i in ids if i in self.projects}
+
+
+class FakeProjectImport:
+    """One projects import (Delivery) as the payment and cost imports see it."""
+
+    def __init__(self, status: str, organization_id) -> None:
+        self.id = uuid.uuid4()
+        self.status = status
+        self.organization_id = organization_id
+        self.codes: dict[str, object] = {}
+
+    def _put(self, code: str, **fields):
+        from services.delivery_client import ProjectCodeAnswer
+
+        self.codes[code.strip().lower()] = ProjectCodeAnswer(code=code, **fields)
+
+    def will_add(self, code: str, row_no: int, customer=None, pending_customer=False, name: str = "New project"):
+        self._put(code, status="will_be_added", row_no=row_no, project_name=name, client_id=customer, customer_pending=pending_customer)
+
+    def exists(self, project, row_no: int):
+        self._put(project.code, status="exists", row_no=row_no, project_id=project.id, project_code=project.code,
+                  project_name=project.name, client_id=project.client_id)
+
+    def errors(self, code: str, row_no: int):
+        self._put(code, status="has_errors", row_no=row_no, message=f"Row {row_no} of the projects has errors.")
+
+    def forget(self, code: str):
+        self.codes.pop(code.strip().lower(), None)
 
 
 @pytest.fixture

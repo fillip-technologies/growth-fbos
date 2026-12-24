@@ -43,9 +43,9 @@ from schemas.expense_import import (
     ExpenseImportRowsPage,
     RowProblem,
 )
-from services import books_start, categories, chart_of_accounts, ledger_postings, settings_service
+from services import books_start, categories, chart_of_accounts, ledger_postings, project_lookup, settings_service
 from services.books_lock import india_today
-from services.delivery_client import DeliveryClient, ProjectRef
+from services.delivery_client import DeliveryClient, ProjectImportAnswer, ProjectRef
 from services.identity_client import Actor
 from services.import_common import (
     DATE_FORMATS,
@@ -287,6 +287,7 @@ async def to_response(session: AsyncSession, job: ExpenseImport, started_by_name
         file_name=job.file_name,
         status=job.status,
         total_rows=job.total_rows,
+        project_import_id=job.project_import_id,
         checked_rows=sum(counts.values()),
         to_create=counts.get("create", 0),
         to_skip=counts.get("skip", 0),
@@ -309,6 +310,7 @@ def row_response(row: ExpenseImportRow) -> ExpenseImportRowResponse:
         project_code=data.get("project_code"),
         project_id=data.get("project_id"),
         project_name=data.get("project_name"),
+        project_in_file_row=data.get("project_in_file_row"),
         expense_date=data.get("expense_date"),
         amount=data.get("amount"),
         gst=data.get("gst"),
@@ -324,16 +326,23 @@ def row_response(row: ExpenseImportRow) -> ExpenseImportRowResponse:
     )
 
 
-async def start(session: AsyncSession, actor: Actor, data: ExpenseImportCreate) -> ExpenseImport:
+async def start(
+    session: AsyncSession, actor: Actor, data: ExpenseImportCreate, delivery: Optional[DeliveryClient] = None
+) -> ExpenseImport:
     if data.total_rows > MAX_FILE_ROWS:
         raise ValidationFailedError(
             "total_rows", f"An expense file can have at most {MAX_FILE_ROWS:,} rows. Split it into several files."
         )
     if await books_start.start_date(session, actor.organization_id) is None:
         raise BooksStartNotSetError()
+    if data.project_import_id is not None:
+        # Fail now, not at the first check, when it is not this organization's projects import (404) or Delivery is down (503).
+        if delivery is None:
+            raise DeliveryUnavailableError()
+        await delivery.project_import(actor.organization_id, data.project_import_id, [])
     job = ExpenseImport(
         organization_id=actor.organization_id, file_name=data.file_name, status="checking", total_rows=data.total_rows,
-        created=0, skipped=0, started_by=actor.user_id, started_at=_now(), version=1,
+        project_import_id=data.project_import_id, created=0, skipped=0, started_by=actor.user_id, started_at=_now(), version=1,
     )
     session.add(job)
     await session.flush()
@@ -453,9 +462,8 @@ async def check_rows(
     checked = {row_no: check_values(r.values, today, start) for row_no, r in by_row_no.items()}
 
     codes = [c.data["project_code"] for c in checked.values() if c.data["project_code"]]
-    projects: dict[str, ProjectRef] = {}
-    for offset in range(0, len(codes), LOOKUP_BATCH_SIZE):
-        projects.update(await delivery.projects_by_code(org_id, codes[offset : offset + LOOKUP_BATCH_SIZE]))
+    found = await project_lookup.lookup(delivery, org_id, codes, job.project_import_id)
+    projects = found.projects
 
     accounts = await _money_accounts(session, org_id)
     all_categories = await _categories(session, org_id)
@@ -503,8 +511,8 @@ async def check_rows(
     fingerprints: dict[int, str] = {}
     for row_no in sorted(checked):
         data = checked[row_no].data
-        if data["project_code"] and (ref := projects.get(data["project_code"].lower())) and data["expense_date"] and data["amount"]:
-            fingerprints[row_no] = _fingerprint(str(ref.id), data["expense_date"], data["amount"])
+        if data["project_code"] and (key := found.key_of(data["project_code"].lower())) and data["expense_date"] and data["amount"]:
+            fingerprints[row_no] = _fingerprint(key, data["expense_date"], data["amount"])
     earlier_prints: dict[str, int] = {}
     if fingerprints:
         for print_value, row_no in (
@@ -527,11 +535,21 @@ async def check_rows(
         data = row.data
         action = "create"
 
-        project = projects.get((data["project_code"] or "").lower()) if data["project_code"] else None
-        if data["project_code"] and project is None:
-            row.error("project_code", f"No project has the code '{data['project_code']}'.")
+        token = (data["project_code"] or "").lower()
+        project = projects.get(token) if data["project_code"] else None
+        pending = found.pending.get(token) if data["project_code"] else None
+        if token in found.problems:
+            row.error("project_code", found.problems[token])
+        elif data["project_code"] and project is None and pending is None:
+            suffix = "" if job.project_import_id is None else ", and the projects of this file do not add one"
+            row.error("project_code", f"No project has the code '{data['project_code']}'{suffix}.")
         data["project_id"] = str(project.id) if project else None
-        data["project_name"] = project.name if project else None
+        if project is not None and project.code and job.project_import_id is not None:
+            data["project_code"] = project.code  # the file may name it by its reference; the run looks the code up again
+        data["project_name"] = project.name if project else (pending.project_name if pending else None)
+        data["project_in_file_row"] = pending.row_no if pending else None
+        # A project only the file adds so far: found again, as the real project, when the costs run.
+        data["project_pending"] = {"code": data["project_code"], "row_no": pending.row_no} if pending and not row.errors else None
 
         category: Optional[ExpenseCategory] = None
         data["category_id"] = data["category_code"] = data["category_name"] = None
@@ -634,7 +652,9 @@ async def run(
         (await session.execute(select(ExpenseImportRow).where(ExpenseImportRow.import_id == job.id).order_by(ExpenseImportRow.row_no))).scalars()
     )
     kept = [(row, uuid.UUID(row.data["existing_expense_id"]) if row.data.get("existing_expense_id") else None) for row in rows]
+    resolution = await project_lookup.require_imported(delivery, job, rows)  # 409 here leaves the job open
     try:
+        await _resolve_pending(resolution, rows)
         to_write = await _recheck(session, delivery, org_id, rows)
         async with session.begin_nested():
             created = await _write(session, actor, job, to_write)
@@ -683,6 +703,30 @@ def _failed(job: ExpenseImport, reason: str, rows: list[tuple[ExpenseImportRow, 
     job.finished_at = _now()
     job.version += 1
     return job
+
+
+async def _resolve_pending(resolution: Optional[ProjectImportAnswer], rows: list[ExpenseImportRow]) -> None:
+    """Each project that was only in the projects of the file when the costs were checked becomes the real project the
+    projects import made or matched; anything missing or changed stops the run."""
+    if resolution is None:
+        return
+    resolved: list[tuple[ExpenseImportRow, dict]] = []
+    for row in rows:
+        pend = (row.data or {}).get("project_pending")
+        if not pend or row.action != "create":
+            continue
+        label = f"Row {row.row_no}: "
+        said = resolution.codes.get((pend["code"] or "").strip().lower())
+        if said is None or said.status != "exists" or said.project_id is None:
+            raise _Stop(f"{label}project '{pend['code']}' is no longer there. Check the file again.")
+        if said.row_no != pend["row_no"]:
+            raise _Stop(f"{label}the projects of the file have changed since the costs were checked. Check the file again.")
+        resolved.append((row, {
+            **row.data, "project_id": str(said.project_id), "project_code": said.project_code or pend["code"],
+            "project_name": said.project_name, "project_pending": None,
+        }))
+    for row, data in resolved:  # nothing is touched unless every project is there
+        row.data = data
 
 
 async def _recheck(

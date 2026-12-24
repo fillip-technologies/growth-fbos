@@ -56,3 +56,10 @@ AMC_PLAN_MANAGE = "revenue.amc_plan.manage"
 # Key accounts and market segments.
 KEY_ACCOUNT_MANAGE = "revenue.key_account.manage"
 MARKET_SEGMENT_MANAGE = "revenue.market_segment.manage"
+
+# One file that holds several kinds of data (customers, projects, payments, team cost, other costs): the record of it
+# is open to anyone who may import any one of the kinds. Each part needs its own owning service's import permission.
+# These are the codes of the other services (all in identity's catalog); revenue only checks them for the caller.
+DELIVERY_WORK_UNIT_IMPORT = "delivery.work_unit.import"
+FINANCE_PAYMENT_IMPORT = "finance.payment.import"
+FINANCE_EXPENSE_IMPORT = "finance.expense.import"

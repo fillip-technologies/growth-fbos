@@ -31,6 +31,8 @@ from schemas.project_import import ColumnFormat, ProjectImportFormat, ProjectImp
 from services import project_import as base
 from services.identity_client import Actor
 from services.people_cost_client import CostAnswer, CostQuery, PeopleCostClient, WorkerRef
+from services import project_import_resolve
+from services.project_import_resolve import ResolvedProject
 from exceptions import DeliveryServiceError, PeopleCostUnavailableError
 
 TEAM_COLUMNS: list[ColumnFormat] = [
@@ -86,9 +88,7 @@ class TeamImportStoppedError(DeliveryServiceError):
         )
 
 
-class Stop(Exception):
-    """A change since the file was checked that makes the whole import unsafe (never carries pay)."""
-
+Stop = base.Stop  # a change since the file was checked that makes the whole import unsafe (never carries pay)
 
 def india_today() -> date:
     """The date in India: the same "today" People uses when it costs a period with no end."""
@@ -272,10 +272,11 @@ def _period_of(cost: WorkUnitTeamCost, today: date) -> Period:
 
 def _period_of_row(row: ProjectImportRow, today: date) -> Optional[Period]:
     data = row.data or {}
-    if not (data.get("project_id") and data.get("worker_id") and data.get("starts_on") and data.get("share_pct")):
+    project = data.get("project_id") or data.get("project_key")  # a project only in the file has a key until it is made
+    if not (project and data.get("worker_id") and data.get("starts_on") and data.get("share_pct")):
         return None
     return Period(
-        row.row_no, data["project_id"], data["worker_id"], date.fromisoformat(data["starts_on"]),
+        row.row_no, project, data["worker_id"], date.fromisoformat(data["starts_on"]),
         _end_of(data.get("ends_on"), today), Decimal(data["share_pct"]),
     )
 
@@ -300,7 +301,23 @@ async def check_rows(
     today = india_today()
     checked = {row_no: check_team_values(r.values, today) for row_no, r in by_row_no.items()}
 
-    projects = await _projects_by_ref(session, org_id, {c.data["project_code"] for c in checked.values() if c.data["project_code"]})
+    codes = {c.data["project_code"] for c in checked.values() if c.data["project_code"]}
+    projects = await _projects_by_ref(session, org_id, codes)
+    in_file: dict[str, ResolvedProject] = {}
+    file_units: dict[uuid.UUID, WorkUnit] = {}
+    if job.project_import_id is not None and codes:
+        resolution = await project_import_resolve.resolve(session, org_id, job.project_import_id, sorted(codes))
+        in_file = {project_import_resolve.key_of(a.code): a for a in resolution.answers if a.status != "unknown"}
+        file_units = {
+            u.id: u
+            for u in (
+                await session.execute(
+                    select(WorkUnit).where(
+                        WorkUnit.organization_id == org_id, WorkUnit.id.in_({a.work_unit_id for a in in_file.values() if a.work_unit_id})
+                    )
+                )
+            ).scalars()
+        }
     workers = await people.workers_by_code(
         org_id, [c.data["employee_code"] for c in checked.values() if c.data["employee_code"]]
     )
@@ -335,14 +352,48 @@ async def check_rows(
     for row_no in sorted(checked):
         row = checked[row_no]
         data = row.data
-        unit = projects.get((data["project_code"] or "").strip().lower()) if data["project_code"] else None
-        if data["project_code"] and unit is None:
-            row.error("project_code", f"No project has the code '{data['project_code']}': import projects first.")
-        data["project_id"] = str(unit.id) if unit else None
-        data["project_name"] = unit.name if unit else None
-        if unit is not None:
-            data["project_code"] = unit.code
-        data["currency"] = unit.currency if unit else None
+        token = (data["project_code"] or "").strip().lower()
+        unit = projects.get(token) if data["project_code"] else None
+        data["project_key"] = None
+        data["project_in_file_row"] = None
+        pending = False
+        answer = in_file.get(token) if token else None
+        if answer is not None:
+            data["project_in_file_row"] = answer.row_no
+            if answer.status == "has_errors":
+                row.error("project_code", f"The project '{data['project_code']}' cannot be used: {answer.message}")
+                unit = None
+            elif answer.status == "exists":
+                file_unit = file_units.get(answer.work_unit_id)
+                if file_unit is None or (unit is not None and unit.id != file_unit.id):
+                    row.error("project_code", f"'{data['project_code']}' names two different projects: the one in the projects of this file (row {answer.row_no}) and another that is already there.")
+                    unit = None
+                else:
+                    unit = file_unit
+            else:  # will_be_added
+                if unit is not None:
+                    row.error("project_code", f"'{data['project_code']}' is already a project ({unit.code}), and the projects of this file add another one under that name (row {answer.row_no}).")
+                    unit = None
+                else:
+                    pending = True
+        elif data["project_code"] and unit is None:
+            suffix = "" if job.project_import_id is None else ", and the projects of this file do not add one"
+            row.error("project_code", f"No project has the code '{data['project_code']}': import projects first{suffix}.")
+        if pending:
+            data["project_id"] = None
+            data["project_key"] = f"pending:{answer.row_no}"
+            data["project_name"] = answer.project_name
+            data["currency"] = answer.currency
+            data["pending_project"] = {"code": data["project_code"], "row_no": answer.row_no}
+            if answer.project_code:
+                data["project_code"] = answer.project_code
+        else:
+            data["pending_project"] = None
+            data["project_id"] = str(unit.id) if unit else None
+            data["project_name"] = unit.name if unit else None
+            if unit is not None:
+                data["project_code"] = unit.code
+            data["currency"] = unit.currency if unit else None
 
         worker: Optional[WorkerRef] = workers.get((data["employee_code"] or "").strip().lower()) if data["employee_code"] else None
         if data["employee_code"] and worker is None:
@@ -353,9 +404,9 @@ async def check_rows(
             data["employee_code"] = worker.code
 
         data["existing_id"] = None
-        if unit and worker and data["starts_on"] and data["share_pct"]:
+        if (unit or pending) and worker and data["starts_on"] and data["share_pct"]:
             minds[row_no] = Period(
-                row_no, data["project_id"], data["worker_id"], date.fromisoformat(data["starts_on"]),
+                row_no, data["project_id"] or data["project_key"], data["worker_id"], date.fromisoformat(data["starts_on"]),
                 _end_of(data["ends_on"], today), Decimal(data["share_pct"]),
             )
             data["key"] = "|".join(str(p) for p in minds[row_no].key)
@@ -462,6 +513,8 @@ async def run(
         ).scalars()
     )
     try:
+        if job.project_import_id is not None:
+            await _resolve_pending_projects(session, actor.organization_id, job, rows)
         writable = await _recheck(session, people, actor.organization_id, [r for r in rows if r.action in ("create", "update")])
         async with session.begin_nested():
             created, updated = await _write(session, actor, job, writable)
@@ -491,6 +544,36 @@ async def run(
     job.finished_at = base._now()
     job.version += 1
     return job
+
+
+async def _resolve_pending_projects(session: AsyncSession, org_id: uuid.UUID, job: ProjectImport, rows: list[ProjectImportRow]) -> None:
+    """
+    The projects of the same file must be imported first (409, the job stays open). Then each project that was only in
+    the file when the team was checked is asked for again and becomes the real project the projects import made or
+    matched; anything missing, failed or no longer the row it was stops the run (Stop), nothing written.
+    """
+    pending = [r for r in rows if (r.data or {}).get("pending_project") and r.action in ("create", "update")]
+    wanted = sorted({r.data["pending_project"]["code"] for r in pending if r.data["pending_project"]["code"]})
+    resolution = await project_import_resolve.resolve(session, org_id, job.project_import_id, wanted)
+    if resolution.job.status != "imported":
+        raise base.ProjectImportNotRunError(resolution.job.status)
+    answers = {project_import_resolve.key_of(a.code): a for a in resolution.answers}
+    resolved: list[tuple[ProjectImportRow, dict]] = []
+    for row in pending:
+        pend = row.data["pending_project"]
+        label = f"Row {row.row_no}: "
+        answer = answers.get(project_import_resolve.key_of(pend["code"]))
+        if answer is None or answer.status in ("unknown", "has_errors") or answer.work_unit_id is None:
+            raise Stop(f"{label}the project '{pend['code']}' is no longer there. Check the file again.")
+        if answer.row_no != pend["row_no"]:
+            raise Stop(f"{label}the projects of the file have changed since the team was checked. Check the file again.")
+        resolved.append((row, {
+            **row.data, "project_id": str(answer.work_unit_id), "project_key": None, "pending_project": None,
+            "project_code": answer.project_code or pend["code"], "project_name": answer.project_name,
+        }))
+    for row, data in resolved:  # nothing is touched unless every project is there
+        row.data = data
+        row.work_unit_id = uuid.UUID(data["project_id"])
 
 
 async def _recheck(

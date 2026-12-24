@@ -2,7 +2,7 @@ from datetime import date, datetime
 from typing import Literal, Optional
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.common import UserRef
 
@@ -43,6 +43,30 @@ class ProjectImportCreate(BaseModel):
         default=False,
         description="Update imported projects or milestones matching existing external_ref/code instead of skipping.",
     )
+    customer_import_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Projects only: a customer import (Revenue) of the same file. A customer_code that is not a customer yet "
+        "is accepted when that import adds it, and the projects run only after that import is imported.",
+    )
+    skip_existing: bool = Field(
+        default=False,
+        description="Projects only: a project already there with the same code, the same customer and the same name "
+        "(capitals and spaces ignored) is skipped instead of an error, and its row carries its id so later parts of the file "
+        "attach to it. The same code with another customer or name stays an error. Use it for every file that may be run again.",
+    )
+    project_import_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Team only: the projects import of the same file. A project_code that is only in that file is accepted, "
+        "and the team runs only after that import is imported.",
+    )
+
+    @model_validator(mode="after")
+    def _one_file_options_fit_the_kind(self) -> "ProjectImportCreate":
+        if self.kind != "projects" and (self.customer_import_id is not None or self.skip_existing):
+            raise ValueError("customer_import_id and skip_existing are for kind 'projects' only.")
+        if self.kind != "team" and self.project_import_id is not None:
+            raise ValueError("project_import_id is for kind 'team' only.")
+        return self
 
 
 class ProjectImportRowInput(BaseModel):
@@ -72,6 +96,13 @@ class ProjectImportRowResponse(BaseModel):
     # Team cost rows only (kind "team"). Never any pay: an amount in the file is not returned.
     project_code: Optional[str] = None
     project_name: Optional[str] = None
+    # Team rows: the line of the project's row in the projects import of the same file, when the project is only there so far.
+    project_in_file_row: Optional[int] = None
+    # Project rows: the customer the code meant, and, when that customer is only in the file's customer import so far,
+    # the line of its row there (client_id is then empty until the customers are imported).
+    customer_code: Optional[str] = None
+    client_id: Optional[uuid.UUID] = None
+    customer_in_file_row: Optional[int] = None
     employee_code: Optional[str] = None
     employee_name: Optional[str] = None
     starts_on: Optional[date] = None
@@ -86,6 +117,9 @@ class ProjectImportResponse(BaseModel):
     status: Literal["checking", "imported", "failed"]
     total_rows: int
     update_existing: bool
+    customer_import_id: Optional[uuid.UUID] = None
+    project_import_id: Optional[uuid.UUID] = None
+    skip_existing: bool = False
     checked_rows: int
     to_create: int
     to_update: int
@@ -118,3 +152,49 @@ class ProjectImportRun(BaseModel):
         default=False,
         description="Import valid rows and skip rows that have errors.",
     )
+
+
+class ResolvedProjectCode(BaseModel):
+    """What a projects import makes of one project code that a later part of the same file (team, payments, costs) uses."""
+
+    code: str = Field(description="The code as the caller asked it (a project code or the external reference its row gave it).")
+    status: Literal["will_be_added", "exists", "has_errors", "unknown"]
+    row_no: Optional[int] = Field(None, description="The line of the project's row in the original file.")
+    work_unit_id: Optional[uuid.UUID] = Field(None, description="Only for status 'exists': the project.")
+    project_code: Optional[str] = Field(None, description="The code the project has (exists), or the code its row gives it (will_be_added; empty when it is generated).")
+    project_name: Optional[str] = None
+    currency: Optional[str] = None
+    client_id: Optional[uuid.UUID] = Field(
+        None, description="exists: the project's customer. will_be_added: the customer the row resolved to, when it is already a customer."
+    )
+    customer_pending: bool = Field(
+        False, description="will_be_added only: the project's customer is also only in the file so far (client_id is then empty)."
+    )
+    message: Optional[str] = None
+
+
+class ProjectImportResolveResponse(BaseModel):
+    import_id: uuid.UUID
+    import_status: Literal["checking", "imported", "failed"]
+    total_rows: int
+    checked_rows: int
+    data: list[ResolvedProjectCode]
+
+
+class ProjectImportStatus(BaseModel):
+    """State and counts only: no rows, no amounts."""
+
+    id: uuid.UUID
+    kind: ProjectImportKind
+    status: Literal["checking", "imported", "failed"]
+    total_rows: int
+    checked_rows: int
+    error_rows: int
+    created: int
+    updated: int
+    skipped: int
+    failure: Optional[str] = None
+
+
+class ProjectImportStatusResponse(BaseModel):
+    data: list[ProjectImportStatus]

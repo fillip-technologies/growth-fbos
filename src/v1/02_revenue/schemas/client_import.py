@@ -104,3 +104,23 @@ class ClientImportRun(BaseModel):
         default=False,
         description="Import the valid rows and leave out the rows that have errors.",
     )
+
+
+class ResolvedCustomerCode(BaseModel):
+    """What a customer import makes of one customer code (or external reference) that a project row of the same file uses."""
+
+    code: str = Field(description="The code as the caller asked it.")
+    status: Literal["will_be_added", "exists", "has_errors", "unknown"]
+    row_no: Optional[int] = Field(None, description="The line of the customer's row in the original file.")
+    client_id: Optional[uuid.UUID] = Field(None, description="Only for status 'exists': the customer the code means.")
+    client_code: Optional[str] = None
+    client_name: Optional[str] = None
+    message: Optional[str] = Field(None, description="Why, for has_errors and for an 'exists' that is under another code.")
+
+
+class ClientImportResolveResponse(BaseModel):
+    import_id: uuid.UUID
+    import_status: Literal["checking", "imported", "failed"]
+    total_rows: int
+    checked_rows: int
+    data: list[ResolvedCustomerCode]

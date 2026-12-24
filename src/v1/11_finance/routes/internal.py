@@ -10,10 +10,11 @@ from exceptions import ExpenseNotFoundError, NotFoundError, PermissionDeniedErro
 import permissions
 from schemas.finance import LedgerEntryRef, ReportRowsResponse, SubjectAccessResponse
 from schemas.ledger import JournalEntryResponse, PostingCreate, PostingReversalCreate
+from schemas.payment_import import ImportStatus, ImportStatusResponse
 from schemas.project_money import ProjectMoneyRequest, ProjectMoneyResponse
 from services import (
-    bill_service, expense_service, investment_service, ledger_actuals, ledger_service, payroll_postings, project_money,
-    subject_cleanup,
+    bill_service, expense_import, expense_service, investment_service, ledger_actuals, ledger_service, payment_import,
+    payroll_postings, project_money, subject_cleanup,
 )
 from services.delivery_client import DeliveryClient
 from services.invoice_service import InvoiceService
@@ -281,3 +282,48 @@ async def post_project_money(body: ProjectMoneyRequest, session: DatabaseSession
     return ProjectMoneyResponse(**await project_money.project_money(
         session, body.organization_id, asked, include_costs=body.include_costs, client_id=body.client_id,
     ))
+
+
+async def _import_statuses(kind: str, service, session, organization_id: uuid.UUID, ids: list[uuid.UUID]) -> ImportStatusResponse:
+    data: list[ImportStatus] = []
+    for import_id in dict.fromkeys(ids):
+        try:
+            job = await service.get(session, organization_id, import_id)
+        except NotFoundError:
+            continue  # unknown, or another company's: answered like one that does not exist
+        summary = await service.to_response(session, job)
+        data.append(
+            ImportStatus(
+                id=job.id, kind=kind, status=job.status, total_rows=job.total_rows, checked_rows=summary.checked_rows,
+                error_rows=summary.error_rows, created=job.created, skipped=job.skipped, failure=job.failure,
+            )
+        )
+    return ImportStatusResponse(data=data)
+
+
+@router.get(
+    "/payment-imports/status",
+    response_model=ImportStatusResponse,
+    summary="State and counts of payment imports (internal)",
+    description=(
+        "Revenue reads it to say how a file that holds several kinds of data is going. `id` is an import id, repeated for "
+        "several (at most 200; more is a 422); one that does not exist or is another organization's is left out. "
+        "Counts and state only: no rows, no amounts."
+    ),
+)
+async def list_payment_import_status(
+    session: DatabaseSession, organization_id: uuid.UUID = Query(...), id: list[uuid.UUID] = Query(..., max_length=200)
+) -> ImportStatusResponse:
+    return await _import_statuses("payments", payment_import, session, organization_id, id)
+
+
+@router.get(
+    "/expense-imports/status",
+    response_model=ImportStatusResponse,
+    summary="State and counts of other project cost imports (internal)",
+    description="Like /payment-imports/status, for the files of other project costs.",
+)
+async def list_expense_import_status(
+    session: DatabaseSession, organization_id: uuid.UUID = Query(...), id: list[uuid.UUID] = Query(..., max_length=200)
+) -> ImportStatusResponse:
+    return await _import_statuses("costs", expense_import, session, organization_id, id)

@@ -17,7 +17,7 @@ from fastapi import Header
 
 from database.session import get_db_session
 from dependencies import get_actor, get_control_client, get_delivery_client, get_documents_client, get_identity_client
-from exceptions import DeleteIncompleteError, FinanceServiceUnavailableError
+from exceptions import DeleteIncompleteError, DeliveryServiceUnavailableError, FinanceServiceUnavailableError
 from finance.errors import TaxConfigError
 from finance.money import ZERO, as_float, to_decimal
 from tests.fakes.packs import load_packs
@@ -33,6 +33,7 @@ from services.delivery_client import CallTasks, Completion, TaskRef
 from services.documents_client import SubjectRef
 from services.finance_client import InvoiceFacts, JourneyBilling, JourneyPayment, SearchHit, TaxAnswer
 from services.identity_client import Actor, Person
+from services.import_status import ImportFacts
 from services.subject_cleanup_client import CleanupImpact
 
 TEST_ORG_ID = uuid.UUID("0191f3a2-0011-7011-8077-0000001b2aa9")
@@ -131,6 +132,23 @@ class FakeDelivery:
         self.refusal: Optional[Exception] = None
         # contract id -> the projects made from it (ad spend billed on the contract, B4)
         self.contract_projects: dict[uuid.UUID, list[uuid.UUID]] = {}
+        # What Delivery says about its project and team imports (the file record reads it); `imports_down` = unreachable.
+        self.imports: dict[uuid.UUID, ImportFacts] = {}
+        self.imports_down = False
+
+    def add_import(self, import_id: uuid.UUID, kind: str = "projects", status: str = "checking", total_rows: int = 1, **counts) -> ImportFacts:
+        facts = ImportFacts(
+            id=import_id, kind=kind, status=status, total_rows=total_rows, checked_rows=counts.pop("checked_rows", total_rows),
+            error_rows=counts.pop("error_rows", 0), created=counts.pop("created", 0), updated=counts.pop("updated", 0),
+            skipped=counts.pop("skipped", 0), failure=counts.pop("failure", None),
+        )
+        self.imports[import_id] = facts
+        return facts
+
+    async def project_import_statuses(self, organization_id, ids) -> dict[uuid.UUID, ImportFacts]:
+        if self.imports_down:
+            raise DeliveryServiceUnavailableError()
+        return {i: self.imports[i] for i in ids if i in self.imports}
 
     async def contract_project_ids(self, organization_id, contract_id) -> list[uuid.UUID]:
         if self.refusal is not None:
@@ -418,6 +436,8 @@ class FakeFinance:
         self.invoices: dict[uuid.UUID, dict] = {}
         self.by_schedule_line: dict[tuple[uuid.UUID, uuid.UUID], uuid.UUID] = {}
         self.payments: list[dict] = []
+        # What Money says about its payment ("payments") and other cost ("costs") imports.
+        self.imports: dict[str, dict[uuid.UUID, ImportFacts]] = {"payments": {}, "costs": {}}
         self.draft_calls: list[dict] = []
         self._packs = load_packs()
         self._seq = 0
@@ -510,6 +530,19 @@ class FakeFinance:
             supplier=supplier, customer=cust, lines=tuple(line_inputs),
         )
         return reg, calculate(ctx, snap)
+
+    def add_import(self, kind: str, import_id: uuid.UUID, status: str = "checking", total_rows: int = 1, **counts) -> ImportFacts:
+        facts = ImportFacts(
+            id=import_id, kind=None, status=status, total_rows=total_rows, checked_rows=counts.pop("checked_rows", total_rows),
+            error_rows=counts.pop("error_rows", 0), created=counts.pop("created", 0), updated=0,
+            skipped=counts.pop("skipped", 0), failure=counts.pop("failure", None),
+        )
+        self.imports[kind][import_id] = facts
+        return facts
+
+    async def import_statuses(self, kind: str, organization_id: uuid.UUID, ids) -> dict[uuid.UUID, ImportFacts]:
+        self._check()
+        return {i: self.imports[kind][i] for i in ids if i in self.imports[kind]}
 
     async def sync_customer(self, body: dict) -> None:
         self._check()
