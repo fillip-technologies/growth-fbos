@@ -99,7 +99,7 @@ COLUMNS: list[ColumnFormat] = [
         description="active, prospect, or inactive; defaults to active.",
     ),
     ColumnFormat(
-        key="gstin", label="GSTIN", required="no", example="29AABCU9603R1ZM",
+        key="gstin", label="GSTIN", required="no", example="29AABCU9603R1ZJ",
         description="15-character Indian GSTIN (verified with checksum).",
     ),
     ColumnFormat(
