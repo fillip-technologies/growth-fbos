@@ -5,7 +5,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, or_, select
 
 from dependencies import CurrentActor, DatabaseSession, get_identity_client, verify_internal_caller
 from exceptions import PeopleServiceError, PermissionDeniedError, ValidationFailedError, WorkerNotFoundError
@@ -301,3 +301,40 @@ async def team_costs(body: TeamCostRequest, session: DatabaseSession) -> TeamCos
             for a in answers
         ]
     )
+
+
+class WithoutLoginCountResponse(BaseModel):
+    count: int
+
+
+@router.get(
+    "/workers/without-login-count",
+    response_model=WithoutLoginCountResponse,
+    summary="Count active workers without a login (internal)",
+    description=(
+        "Communication shows how many active employees cannot see an announcement because they have "
+        "no login (user_id is null). Exited workers are excluded. When `unit_id` is given, counts "
+        "workers whose home unit or an active post is in any of those units."
+    ),
+)
+async def count_workers_without_login(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    unit_id: Optional[list[uuid.UUID]] = Query(None, max_length=500),
+) -> WithoutLoginCountResponse:
+    conditions = [
+        Worker.organization_id == organization_id,
+        Worker.status != "exited",
+        Worker.user_id.is_(None),
+    ]
+    if unit_id:
+        unique_units = list(dict.fromkeys(unit_id))
+        has_post_in_unit = exists().where(
+            WorkerPost.worker_id == Worker.id,
+            WorkerPost.organization_id == organization_id,
+            WorkerPost.status == "active",
+            WorkerPost.unit_id.in_(unique_units),
+        )
+        conditions.append(or_(Worker.unit_id.in_(unique_units), has_post_in_unit))
+    count = await session.scalar(select(func.count(Worker.id)).where(*conditions))
+    return WithoutLoginCountResponse(count=count or 0)

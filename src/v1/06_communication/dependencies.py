@@ -3,17 +3,31 @@ import uuid
 from typing import Annotated, Awaitable, Callable, Optional
 
 from fastapi import Depends, Header, Request
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from config import settings
-from database.session import get_db_session
+from database.session import _session_factory, get_db_session
 import permissions
 from exceptions import AuthenticationRequiredError, PermissionDeniedError
+from services.documents_client import DocumentsClient
 from services.identity_client import Actor, IdentityClient
+from services.people_client import PeopleClient
 
 
 def get_identity_client(request: Request) -> IdentityClient:
     return request.app.state.identity_client
+
+
+def get_people_client(request: Request) -> PeopleClient:
+    return request.app.state.people_client
+
+
+def get_documents_client(request: Request) -> DocumentsClient:
+    return request.app.state.documents_client
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    return _session_factory
 
 
 async def get_actor(
@@ -30,7 +44,19 @@ async def get_actor(
     return await identity.resolve_actor(authorization, x_organization_id)
 
 
+async def get_actor_with_units(
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
+    authorization: Optional[str] = Header(None),
+    x_organization_id: Optional[uuid.UUID] = Header(None, alias="X-Organization-Id"),
+) -> Actor:
+    """Like `get_actor`, asking Identity for unit scopes and member units (announcements only)."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise AuthenticationRequiredError()
+    return await identity.resolve_actor(authorization, x_organization_id, with_units=True)
+
+
 CurrentActor = Annotated[Actor, Depends(get_actor)]
+CurrentActorWithUnits = Annotated[Actor, Depends(get_actor_with_units)]
 
 
 def require_permission(permission: str) -> Callable[..., Awaitable[Actor]]:
@@ -54,6 +80,30 @@ def require_any_permission(*permissions: str) -> Callable[..., Awaitable[Actor]]
         return actor
 
     guard.__name__ = "require_any_of_" + "_or_".join(p.replace(".", "_") for p in permissions)
+    return guard
+
+
+def require_permission_with_units(permission: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard that also loads unit scopes and member units from Identity."""
+
+    async def guard(actor: CurrentActorWithUnits) -> Actor:
+        if not actor.has(permission):
+            raise PermissionDeniedError(permission)
+        return actor
+
+    guard.__name__ = f"require_{permission.replace('.', '_')}_with_units"
+    return guard
+
+
+def require_any_permission_with_units(*permissions: str) -> Callable[..., Awaitable[Actor]]:
+    """Route guard checking any of `permissions`, also loading unit scopes and member units."""
+
+    async def guard(actor: CurrentActorWithUnits) -> Actor:
+        if not any(actor.has(permission) for permission in permissions):
+            raise PermissionDeniedError(permissions[0])
+        return actor
+
+    guard.__name__ = "require_any_of_" + "_or_".join(p.replace(".", "_") for p in permissions) + "_with_units"
     return guard
 
 
@@ -102,7 +152,10 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 
 
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
+SessionFactoryDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
+PeopleClientDep = Annotated[PeopleClient, Depends(get_people_client)]
+DocumentsClientDep = Annotated[DocumentsClient, Depends(get_documents_client)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
 OrgAdmin = Annotated[Actor, Depends(require_org_admin)]

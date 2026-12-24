@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     audit_timeout_seconds: float = 3.0
     insight_service_url: str = "http://insight:8000"
 
+    # Announcements ask People how many active workers have no login, and store files in Documents.
+    people_service_url: str = "http://localhost:8010"
+    people_timeout_seconds: float = 5.0
+    documents_service_url: str = "http://localhost:8005"
+    documents_timeout_seconds: float = 10.0
+    # Company local time zone fallback when Identity cannot answer /internal/organizations.
+    default_timezone: str = "Asia/Kolkata"
+    timezone_cache_seconds: int = 600
+
     # The channel worker sends pending deliveries (email, SMS, WhatsApp, webhook) every this many
     # seconds. 0 = off. Every environment shares one database, so only the live server turns it
     # on: a worker on each developer's machine would send everyone's messages several times over.

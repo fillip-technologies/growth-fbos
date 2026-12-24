@@ -1,4 +1,5 @@
 from database.base import Base
+from models.announcement import Announcement, AnnouncementFile, AnnouncementRecipient
 from models.mail import MailAccount, MailAccountAccess, MailMessage
 from models.notification import (
     Delivery,
@@ -16,6 +17,9 @@ from models.notification import (
 
 __all__ = [
     "Base",
+    "Announcement",
+    "AnnouncementRecipient",
+    "AnnouncementFile",
     "NotificationRule",
     "NotificationTemplate",
     "Notification",

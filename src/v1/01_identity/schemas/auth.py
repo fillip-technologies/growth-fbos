@@ -14,6 +14,7 @@ class OrganizationRef(BaseModel):
     code: str
     name: str
     calendar_id: Optional[uuid.UUID] = None
+    timezone: Optional[str] = None
 
 
 class ScopeUnitRef(BaseModel):

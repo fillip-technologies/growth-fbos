@@ -223,3 +223,34 @@ class DuplicateChannelError(CommunicationServiceError):
 class NotificationTemplateNotFoundError(CommunicationServiceError):
     def __init__(self) -> None:
         super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", "No custom template for this event and channel")
+
+
+class AnnouncementNotFoundError(CommunicationServiceError):
+    def __init__(self, announcement_id: Optional[str] = None) -> None:
+        msg = f"Announcement '{announcement_id}' not found" if announcement_id else "Announcement not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class AnnouncementFileNotFoundError(CommunicationServiceError):
+    def __init__(self, file_id: Optional[str] = None) -> None:
+        msg = f"Announcement file '{file_id}' not found" if file_id else "Announcement file not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "NOT_FOUND", msg)
+
+
+class AnnouncementStateError(CommunicationServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "INVALID_STATE", message)
+
+
+class AnnouncementFileInvalidError(CommunicationServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_FILE", message)
+
+
+class DocumentsUnavailableError(CommunicationServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "DOCUMENTS_UNAVAILABLE",
+            "The file store can't be reached right now. Try again shortly.",
+        )

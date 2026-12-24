@@ -16,7 +16,7 @@ by a producer), `manager`, `customer`.
 """
 
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, Optional
 
 Audience = Literal["staff", "customer", "both"]
 
@@ -34,6 +34,7 @@ MODULE_LABELS: dict[str, str] = {
     "assets": "Assets and vault",
     "people": "HR and hiring",
     "finance": "Finance",
+    "announcements": "Announcements",
 }
 
 
@@ -59,6 +60,9 @@ class EventDef:
     customer_raised: bool = True
     # Customer channels that must not be chosen because another part of FBOS already uses them.
     blocked_customer_channels: tuple[str, ...] = ()
+    # Hard limit on which channels this event may ever use (staff, customer, and fallback).
+    # None means any registered channel is allowed.
+    allowed_channels: Optional[tuple[str, ...]] = None
 
 
 _TASK_VARS = ("task_code", "task_title", "actor_name", "due_date", "task_link")
@@ -261,6 +265,17 @@ CATALOG: tuple[EventDef, ...] = (
     _e("finance.payment.received.v1", "finance", "Payment received", "A payment was recorded.",
        audience="both", default_channels=(), default_customer_channels=("email",), default_recipients=("owner", "customer"),
        variables=("customer_name", "invoice_number", "amount", "invoice_link")),
+    # ── Announcements ──────────────────────────────────────────────────────────────
+    _e("communication.announcement.published.v1", "announcements", "Announcement published",
+       "A company announcement was published. In-app only.",
+       default_channels=IN_APP, default_recipients=("affected_user",),
+       variables=("announcement_title", "announcement_label", "link"),
+       locked_default=True, allowed_channels=IN_APP),
+    _e("communication.announcement.reminder.v1", "announcements", "Announcement reminder",
+       "A reminder for a company announcement. In-app only.",
+       default_channels=IN_APP, default_recipients=("affected_user",),
+       variables=("announcement_title", "announcement_label", "link"),
+       locked_default=True, allowed_channels=IN_APP),
 )
 
 # Roles a producer sends beyond the event's own defaults, by event code. Everything else offers its

@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from routes.announcements import router as announcements_router
 from routes.catalog import router as catalog_router
 from routes.inbox import router as inbox_router
 from routes.internal import router as internal_router
@@ -15,6 +16,7 @@ from routes.rules import router as rules_router
 from routes.webhooks import router as webhooks_router
 
 core_router = APIRouter()
+core_router.include_router(announcements_router)
 core_router.include_router(catalog_router)
 core_router.include_router(inbox_router)
 core_router.include_router(mail_router)

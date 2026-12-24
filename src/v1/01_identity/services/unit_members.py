@@ -24,7 +24,21 @@ from models.rbac import Role, RoleAssignment
 from models.user import User
 from models.user_permission import UserPermission
 from services.permission_catalog import ADMIN_ROLE_CODE
-from schemas.rbac import ActivePeopleResponse, ActivePerson, PeopleByEmailResponse, PeopleContactsResponse, PersonContact, PeopleResponse, PersonByEmail, PersonRef, UnitHead, UnitHeadsResponse, UnitRefInternal, UnitsResponse
+from schemas.rbac import (
+    ActivePeopleResponse,
+    ActivePerson,
+    PeopleByEmailResponse,
+    PeopleContactsResponse,
+    PersonContact,
+    PeopleResponse,
+    PersonByEmail,
+    PersonRef,
+    StaffPeopleResponse,
+    UnitHead,
+    UnitHeadsResponse,
+    UnitRefInternal,
+    UnitsResponse,
+)
 
 # `unit_memberships.member_role`: the one row mirroring `users.home_unit_id` (where they work),
 # and extra rows for teams they also belong to. Only teams take extra members.
@@ -79,6 +93,53 @@ async def active_people(
         for row in rows[:limit]
     ]
     return ActivePeopleResponse(data=people, has_more=len(rows) > limit)
+
+
+# Active users who receive internal company announcements: client admins and staff, never
+# customer portal users (`client_user`) or platform operators (`platform_admin`).
+STAFF_USER_TYPES = ("employee", "contractor", "client_admin")
+
+
+async def staff_people(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    unit_ids: list[uuid.UUID],
+    limit: int,
+    offset: int,
+) -> StaffPeopleResponse:
+    """
+    One page of active staff users of `organization_id` ordered by name then id, optionally
+    narrowed to those belonging to any of `unit_ids` or the units below them (home unit or
+    current extra team membership). Returns the expanded unit ids when units are given.
+    """
+    query = select(User.id, User.name).where(
+        User.organization_id == organization_id,
+        User.status == "active",
+        User.user_type.in_(STAFF_USER_TYPES),
+    )
+    expanded_unit_ids: list[uuid.UUID] = []
+    wanted = list(dict.fromkeys(unit_ids))
+    if wanted:
+        units = (
+            await session.execute(
+                select(OrgUnit).where(OrgUnit.organization_id == organization_id, OrgUnit.id.in_(wanted))
+            )
+        ).scalars().all()
+        if len(units) != len(wanted):
+            raise OrgUnitNotFoundError()
+        covered = await units_at_or_below(session, organization_id, {unit.path for unit in units})
+        expanded_unit_ids = sorted({uid for ids in covered.values() for uid in ids}, key=str)
+        now = datetime.now(timezone.utc)
+        current_extra_members = select(UnitMembership.user_id).where(
+            UnitMembership.unit_id.in_(expanded_unit_ids),
+            UnitMembership.member_role == TEAM_MEMBER_ROLE,
+            UnitMembership.valid_to.is_(None) | (UnitMembership.valid_to > now),
+        )
+        query = query.where(or_(User.home_unit_id.in_(expanded_unit_ids), User.id.in_(current_extra_members)))
+
+    rows = (await session.execute(query.order_by(User.name, User.id).offset(offset).limit(limit + 1))).all()
+    people = [PersonRef(id=row.id, name=row.name) for row in rows[:limit]]
+    return StaffPeopleResponse(data=people, has_more=len(rows) > limit, expanded_unit_ids=expanded_unit_ids)
 
 
 # The most ids one names lookup (or units lookup) answers.

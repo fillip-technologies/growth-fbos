@@ -95,6 +95,8 @@ services:
     environment:
       <<: *dev-env
       IDENTITY_SERVICE_URL: http://identity:8000
+      PEOPLE_SERVICE_URL: http://people:8000
+      DOCUMENTS_SERVICE_URL: http://documents:8000
 
   management:
     <<: *dev
