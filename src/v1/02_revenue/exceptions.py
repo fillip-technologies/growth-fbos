@@ -12,6 +12,7 @@ class RevenueServiceError(HTTPException):
         code: str,
         message: str,
         meta: Optional[dict[str, Any]] = None,
+        headers: Optional[dict[str, str]] = None,
     ) -> None:
         self.code = code
         self.message = message
@@ -23,7 +24,7 @@ class RevenueServiceError(HTTPException):
         }
         if meta is not None:
             payload["meta"] = meta
-        super().__init__(status_code=status_code, detail=payload)
+        super().__init__(status_code=status_code, detail=payload, headers=headers)
 
 
 class AuthenticationRequiredError(RevenueServiceError):
@@ -226,6 +227,15 @@ class InvalidStateTransitionError(RevenueServiceError):
             status.HTTP_409_CONFLICT,
             "INVALID_STATE_TRANSITION",
             f"The state machine does not allow action '{action}' from current status '{current_status}'.",
+        )
+
+
+class InvalidIfMatchError(RevenueServiceError):
+    """400: The If-Match header is not a version number."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_400_BAD_REQUEST, "INVALID_IF_MATCH", "If-Match must be the version you read, like \"3\"."
         )
 
 
@@ -1504,3 +1514,410 @@ class FinanceServiceUnavailableError(RevenueServiceError):
         self, message: str = "Billing could not be reached right now, so nothing was saved. Try again shortly.",
     ) -> None:
         super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "FINANCE_SERVICE_UNAVAILABLE", message)
+
+
+# ---------------------------------------------------------------- prospecting
+
+
+class ProspectingNotAvailableError(RevenueServiceError):
+    """403: Prospecting (Apollo's terms: the key owner's company only) is not open to this organization."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "PROSPECTING_NOT_AVAILABLE",
+            "Prospecting is not available for this organization.",
+        )
+
+
+class ProspectNotFoundError(RevenueServiceError):
+    """404: Prospect not found in this organization."""
+
+    def __init__(self, prospect_id: Optional[str] = None) -> None:
+        message = f"Prospect '{prospect_id}' not found" if prospect_id else "Prospect not found"
+        super().__init__(status.HTTP_404_NOT_FOUND, "PROSPECT_NOT_FOUND", message)
+
+
+class ProspectNotOwnerError(RevenueServiceError):
+    """403: A prospect somebody handles is worked by them, or by someone who may assign leads."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_403_FORBIDDEN,
+            "PROSPECT_NOT_OWNER",
+            "Someone else handles this prospect. Only they, or a sales manager, can do this.",
+        )
+
+
+class ProspectAssigneeNotAllowedError(RevenueServiceError):
+    """422: The person can't be given prospects: inactive, or without prospect write access."""
+
+    def __init__(self, user_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "PROSPECT_ASSIGNEE_NOT_ALLOWED",
+            "This person can't take prospects: they need to be active and allowed to work prospects.",
+            meta={"user_id": str(user_id)},
+        )
+
+
+class ProspectsNotUpdatableError(RevenueServiceError):
+    """409: Some prospects of a bulk change can't take it; none were changed."""
+
+    def __init__(self, prospects: list[dict]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECTS_NOT_UPDATABLE",
+            f"{len(prospects)} of the selected prospects can't be changed (handled by someone else, already a lead, or removed). Nothing was changed.",
+            meta={"prospects": prospects},
+        )
+
+
+class ProspectMatchesFoundError(RevenueServiceError):
+    """409: Existing leads or customers look like this prospect; the caller must confirm."""
+
+    def __init__(self, matches: dict) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_MATCHES_FOUND",
+            "Existing leads or customers look like this prospect. Check them, then send confirm_matches to add it anyway.",
+            meta=matches,
+        )
+
+
+class DoNotContactError(RevenueServiceError):
+    """409: The person, phone number or domain is on the do-not-contact list."""
+
+    def __init__(self, entries: list[dict]) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "DO_NOT_CONTACT",
+            "This contact is on the do-not-contact list.",
+            meta={"entries": entries},
+        )
+
+
+class CountryBlockedError(RevenueServiceError):
+    """409: The prospect's country (or an unknown one) is not cleared for this kind of contact."""
+
+    def __init__(self, country: Optional[str], rule: str, action: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "COUNTRY_BLOCKED",
+            f"The country rule ({rule}) does not allow this: {action}. A manager can review the country's rule.",
+            meta={"country": country, "rule": rule, "action": action},
+        )
+
+
+class InvalidCountryError(RevenueServiceError):
+    """422: A country must be a two-letter ISO code."""
+
+    def __init__(self, value: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "INVALID_COUNTRY", f"'{value}' is not a two-letter country code."
+        )
+
+
+class ProspectSearchNotFoundError(RevenueServiceError):
+    """404: Saved search not found."""
+
+    def __init__(self, search_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "PROSPECT_SEARCH_NOT_FOUND", f"Saved search '{search_id}' not found")
+
+
+class DoNotContactEntryNotFoundError(RevenueServiceError):
+    """404: Do-not-contact entry not found."""
+
+    def __init__(self, entry_id: uuid.UUID) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND, "DO_NOT_CONTACT_ENTRY_NOT_FOUND", f"Do-not-contact entry '{entry_id}' not found"
+        )
+
+
+class ProspectNotRevealableError(RevenueServiceError):
+    """409: Only people found through Apollo can have their contact revealed."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_NOT_REVEALABLE",
+            "Contacts can be revealed only for people found through Apollo.",
+        )
+
+
+class RevealInProgressError(RevenueServiceError):
+    """409: A reveal for this person is running, or ended with an unknown result (possibly charged)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "REVEAL_IN_PROGRESS",
+            "A reveal for this person is already running, or an earlier one timed out and its cost is unknown. Nothing more was charged.",
+        )
+
+
+class CreditLimitReachedError(RevenueServiceError):
+    """409: The month's Apollo credits (including those held for running reveals) are used up."""
+
+    def __init__(self, limit: int, used: int, needed: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CREDIT_LIMIT_REACHED",
+            f"This month's Apollo credit limit ({limit}) would be exceeded: {used} used, {needed} needed.",
+            meta={"limit": limit, "used": used, "needed": needed},
+        )
+
+
+class ApolloNotConfiguredError(RevenueServiceError):
+    """503: No Apollo key is set on this server."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "APOLLO_NOT_CONFIGURED", "Apollo is not set up on this server."
+        )
+
+
+class ApolloAuthFailedError(RevenueServiceError):
+    """502: Apollo refused the server's key (401/403)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_502_BAD_GATEWAY,
+            "APOLLO_AUTH_FAILED",
+            "Apollo did not accept this server's key or plan for that request. Nothing was charged.",
+        )
+
+
+class ApolloRejectedRequestError(RevenueServiceError):
+    """422: Apollo rejected the request's parameters."""
+
+    def __init__(self, detail: Optional[str] = None) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "APOLLO_REJECTED_REQUEST",
+            "Apollo did not accept these search details." + (f" {detail}" if detail else ""),
+        )
+
+
+class ApolloRateLimitedError(RevenueServiceError):
+    """429: Apollo's rate limit; try again after `retry_after_seconds`."""
+
+    def __init__(self, retry_after_seconds: Optional[int]) -> None:
+        super().__init__(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "APOLLO_RATE_LIMITED",
+            "Apollo is limiting requests right now. Try again shortly. Nothing was charged.",
+            meta={"retry_after_seconds": retry_after_seconds},
+            headers={"Retry-After": str(retry_after_seconds)} if retry_after_seconds else None,
+        )
+
+
+class ApolloTimeoutError(RevenueServiceError):
+    """504: Apollo did not answer in time."""
+
+    def __init__(self, charged_unknown: bool = False) -> None:
+        super().__init__(
+            status.HTTP_504_GATEWAY_TIMEOUT,
+            "APOLLO_TIMEOUT",
+            "Apollo did not answer in time."
+            + (" Whether credits were used is unknown, so they stay held." if charged_unknown else ""),
+            meta={"charge_unknown": charged_unknown},
+        )
+
+
+class ApolloUnavailableError(RevenueServiceError):
+    """502: Apollo could not be reached or answered with a server error."""
+
+    def __init__(self, charged_unknown: bool = False) -> None:
+        super().__init__(
+            status.HTTP_502_BAD_GATEWAY,
+            "APOLLO_UNAVAILABLE",
+            "Apollo could not be reached right now."
+            + (" Whether credits were used is unknown, so they stay held." if charged_unknown else ""),
+            meta={"charge_unknown": charged_unknown},
+        )
+
+
+class FindContactNeedsDetailsError(RevenueServiceError):
+    """422: Apollo needs the person's name and their company or website to find them."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "FIND_CONTACT_NEEDS_DETAILS",
+            "Add the contact's name and the company (or its website) to this lead first.",
+        )
+
+
+class FindContactNothingToFillError(RevenueServiceError):
+    """409: The lead already has an email, and only blank fields are filled."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "FIND_CONTACT_NOTHING_TO_FILL",
+            "This lead already has an email. Find contact fills blank details only, so nothing was searched or charged.",
+        )
+
+
+class ProspectRejectedError(RevenueServiceError):
+    """409: A rejected prospect gets no contact revealed; shortlist it again first."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_REJECTED",
+            "This prospect was rejected, so no contact will be revealed for it. Shortlist it again first.",
+        )
+
+
+class ApolloOutOfCreditsError(RevenueServiceError):
+    """502: Apollo itself has no credits left on the account (not FBOS's monthly limit)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_502_BAD_GATEWAY,
+            "APOLLO_OUT_OF_CREDITS",
+            "The Apollo account has no credits left. Nothing was charged.",
+        )
+
+
+class ApolloUnexpectedResponseError(RevenueServiceError):
+    """502: Apollo answered something this server does not understand."""
+
+    def __init__(self, upstream_status: int, charge_unknown: bool) -> None:
+        super().__init__(
+            status.HTTP_502_BAD_GATEWAY,
+            "APOLLO_UNEXPECTED_RESPONSE",
+            "Apollo answered something unexpected."
+            + (" Whether credits were used is unknown, so they stay held." if charge_unknown else ""),
+            meta={"upstream_status": upstream_status, "charge_unknown": charge_unknown},
+        )
+
+
+class CountryNotSupportedError(RevenueServiceError):
+    """422: The country has no Apollo location name here, so a search can't be limited to it."""
+
+    def __init__(self, country: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "COUNTRY_NOT_SUPPORTED",
+            f"Searching in '{country}' is not supported yet.",
+        )
+
+
+class ConflictingLocationError(RevenueServiceError):
+    """422: A person location names a different country than the one searched."""
+
+    def __init__(self, location: str, country: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "CONFLICTING_LOCATION",
+            f"The location '{location}' is in a different country than the one searched ({country}).",
+            meta={"location": location, "country": country},
+        )
+
+
+class FreeMailDomainError(RevenueServiceError):
+    """422: A free mail provider's domain can't be a do-not-contact domain (it would block everyone using it)."""
+
+    def __init__(self, domain: str) -> None:
+        super().__init__(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "FREE_MAIL_DOMAIN",
+            f"'{domain}' is a free mail provider. List the person's email address instead.",
+        )
+
+
+class CreditUseNotFoundError(RevenueServiceError):
+    """404: Credit use not found."""
+
+    def __init__(self, use_id: uuid.UUID) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "CREDIT_USE_NOT_FOUND", f"Credit use '{use_id}' not found")
+
+
+class CreditUseNotOpenError(RevenueServiceError):
+    """409: Only a held (reserved) credit use can be resolved."""
+
+    def __init__(self, current: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "CREDIT_USE_NOT_OPEN",
+            f"This credit use is already {current}.", meta={"status": current},
+        )
+
+
+class CreditUseTooRecentError(RevenueServiceError):
+    """409: A hold is resolved only after Apollo's call has surely ended."""
+
+    def __init__(self, minutes: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "CREDIT_USE_TOO_RECENT",
+            f"This hold is younger than {minutes} minutes: the call may still be running. Try again later.",
+            meta={"minutes": minutes},
+        )
+
+
+class RevealStillPendingError(RevenueServiceError):
+    """409: The mobile is still waiting for Apollo: poll it instead."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT, "REVEAL_STILL_PENDING",
+            "Apollo is still working on this mobile reveal. Poll it instead of resolving it.",
+        )
+
+
+class RunAlreadyRunningError(RevenueServiceError):
+    """409: A run of this source and country is running (or was just started by someone else)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "RUN_ALREADY_RUNNING",
+            "A run of this source for this country is already running. Wait for it to finish.",
+        )
+
+
+class SourceNotConfiguredError(RevenueServiceError):
+    """409: This server has no key for the source, so it cannot be run."""
+
+    def __init__(self, source: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "SOURCE_NOT_CONFIGURED",
+            f"'{source}' has no key on this server, so it cannot run.",
+            meta={"source": source},
+        )
+
+
+class ProspectHasNoWebsiteError(RevenueServiceError):
+    """409: The prospect has no website or domain to read."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_HAS_NO_WEBSITE",
+            "This prospect has no website or domain. Add one first.",
+        )
+
+
+class ProspectNeedsDomainError(RevenueServiceError):
+    """409: People can be searched by a company's domain; this prospect has none."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROSPECT_NEEDS_DOMAIN",
+            "This prospect has no domain. Add its website, or search companies by name (search_companies_by_name, 1 credit a page).",
+        )
+
+
+class ParentProspectInvalidError(RevenueServiceError):
+    """409: People can only be linked to a company or domain prospect."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PARENT_PROSPECT_INVALID",
+            "People can only be linked to a company or domain prospect.",
+        )

@@ -7,6 +7,8 @@ from pydantic import BaseModel
 
 from dependencies import (
     CLIENT_ADMIN,
+    PROSPECTING_ONLY,
+    Apollo,
     Authorization,
     CurrentActor,
     DatabaseSession,
@@ -17,10 +19,11 @@ from dependencies import (
     require_permission,
 )
 from exceptions import PermissionDeniedError
-from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE
+from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE, PROSPECT_SPEND_CREDITS
 from schemas.activity import ActivityResponse
 from schemas.common import PageResponse
 from schemas.deletion import DeletionImpact
+from schemas.prospect import FindContactResult
 from schemas.lead import (
     LeadBulkAssign,
     LeadBulkAssignResult,
@@ -36,7 +39,7 @@ from schemas.lead import (
     LeadTransfer,
     LeadUpdate,
 )
-from services import notifications
+from services import notifications, prospect_contact
 from services.activity_tasks import DeliveryCaller
 from services.lead_deletion import delete_lead as remove_lead, lead_deletion_impact
 from services.lead_service import LeadService
@@ -360,6 +363,27 @@ async def reopen_lead(
     website_leads_client.push_status(org_id, lead)
     _etag(response, lead)
     return lead
+
+
+@router.post(
+    "/{lead_id}/find-contact", response_model=FindContactResult,
+    dependencies=[PROSPECTING_ONLY, Depends(require_permission(PROSPECT_SPEND_CREDITS)), CAN_WRITE],
+)
+async def find_lead_contact(
+    lead_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    apollo: Apollo,
+) -> FindContactResult:
+    """
+    Look the lead's contact up in Apollo (1 credit) and fill its blank email and company, writing a
+    `details_changed` event. The person handling the lead or a sales manager; refused once the lead
+    is qualified (LEAD_DETAILS_FROZEN) or when it already has an email (FIND_CONTACT_NOTHING_TO_FILL).
+    A lead searched before returns as it is (`already_searched`) without asking or spending again.
+    Open to the prospecting organization only.
+    """
+    return await prospect_contact.find_lead_contact(session, org_id, lead_id, actor, apollo)
 
 
 @router.get(

@@ -56,3 +56,15 @@ AMC_PLAN_MANAGE = "revenue.amc_plan.manage"
 # Key accounts and market segments.
 KEY_ACCOUNT_MANAGE = "revenue.key_account.manage"
 MARKET_SEGMENT_MANAGE = "revenue.market_segment.manage"
+
+# Prospects (new businesses found through Apollo, company registries and new domains). Only the
+# organization named in PROSPECTING_ORGANIZATION_ID may use them at all.
+# read: see prospects, saved searches, rules and credit use. write: save, shortlist, reject,
+# assign, search Apollo, add a prospect as a lead. spend_credits: reveal a person's email (costs an
+# Apollo credit) and find a lead's contact. reveal_mobile: reveal a mobile (up to 9 credits; sales
+# managers). manage: country rules, and removing a do-not-contact entry.
+PROSPECT_READ = "revenue.prospect.read"
+PROSPECT_WRITE = "revenue.prospect.write"
+PROSPECT_SPEND_CREDITS = "revenue.prospect.spend_credits"
+PROSPECT_REVEAL_MOBILE = "revenue.prospect.reveal_mobile"
+PROSPECT_MANAGE = "revenue.prospect.manage"

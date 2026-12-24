@@ -17,6 +17,12 @@ SERVICE_ROOT = Path(__file__).resolve().parent.parent
 DROP_CS_REV = "e0f1a2b3c4d5"
 DROP_REV = "d9e0f1a2b3c4"
 F4_REV = "f4a5b6c7d8e0"
+PROSPECTS_BASE_REV = "f1a2b3c4d5e6"
+PROSPECTS_REV = "b3c4d5e6f7a8"
+RUN_TABLES = {"prospect_source_settings", "prospect_runs", "prospect_domain_candidates"}
+PROSPECT_TABLES = {
+    "prospects", "prospect_searches", "prospect_country_rules", "prospect_do_not_contact", "prospect_credit_uses",
+} | RUN_TABLES
 E3_REV = "e3f4a5b6c7d9"
 DROPPED_TABLES = {
     "collection_followups",
@@ -85,7 +91,61 @@ def _seed_pre_drop(conn, config: Config, script: ScriptDirectory) -> None:
 
 def test_single_head():
     _, script = _alembic_config()
-    assert script.get_heads() == [DROP_CS_REV]
+    assert script.get_heads() == [PROSPECTS_REV]
+
+
+def test_prospects_migration_down_up_matches_the_models(tmp_path):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_prospects.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{PROSPECTS_REV}')")
+        assert PROSPECT_TABLES <= set(inspect(conn).get_table_names())
+
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
+        assert not PROSPECT_TABLES & set(inspect(conn).get_table_names())
+
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(PROSPECTS_REV, rev), PROSPECTS_REV)
+        assert PROSPECT_TABLES <= set(inspect(conn).get_table_names())
+        context = MigrationContext.configure(conn, opts={"compare_type": False})
+        assert compare_metadata(context, Base.metadata) == []
+        # And the unique key that makes saving a person twice impossible.
+        uniques = {u["name"] for u in inspect(conn).get_unique_constraints("prospects")}
+        assert "uq_prospects_org_source_ref" in uniques
+
+        # Down again, then up again, with nothing in the way (the migration is re-runnable).
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(PROSPECTS_REV, rev), PROSPECTS_REV)
+        assert PROSPECT_TABLES <= set(inspect(conn).get_table_names())
+    engine.dispose()
+
+
+def test_prospect_runs_migration_down_up_keeps_the_earlier_prospect_tables(tmp_path):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_runs.db'}")
+    Base.metadata.create_all(engine)
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{PROSPECTS_REV}')")
+
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(PROSPECTS_BASE_REV, rev), PROSPECTS_BASE_REV)
+        tables = set(inspect(conn).get_table_names())
+        assert not RUN_TABLES & tables and "prospects" in tables
+        assert "parent_prospect_id" not in {c["name"] for c in inspect(conn).get_columns("prospects")}
+        assert "uq_prospects_org_registry" not in {i["name"] for i in inspect(conn).get_indexes("prospects")}
+
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(PROSPECTS_REV, rev), PROSPECTS_REV)
+        assert RUN_TABLES <= set(inspect(conn).get_table_names())
+        indexes = {i["name"]: i for i in inspect(conn).get_indexes("prospects")}
+        assert indexes["uq_prospects_org_registry"]["unique"]
+        uniques = {u["name"] for u in inspect(conn).get_unique_constraints("prospect_runs")}
+        assert {"uq_prospect_runs_day", "uq_prospect_runs_running"} <= uniques
+        context = MigrationContext.configure(conn, opts={"compare_type": False})
+        assert compare_metadata(context, Base.metadata) == []
+    engine.dispose()
 
 
 def test_models_match_metadata(tmp_path):

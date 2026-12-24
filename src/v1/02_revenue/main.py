@@ -7,9 +7,21 @@ from fastapi.responses import JSONResponse
 import httpx
 
 from config import settings
-from database.session import warm_pool
+from database.session import async_session_factory, warm_pool
 from finance.errors import FinanceError
 from router import router
+from services.apollo_client import ApolloClient
+from services import prospect_domains, prospect_runs
+from services.company_sources import (
+    COLORADO,
+    COMPANIES_HOUSE,
+    OPENCORPORATES,
+    ColoradoConnector,
+    CompaniesHouseConnector,
+    CompanyConnectors,
+    OpenCorporatesConnector,
+)
+from services.website_reader import WebsiteReader
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
@@ -49,7 +61,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as insight_http, httpx.AsyncClient(
         headers={"Authorization": f"Bearer {settings.website_leads_api_key}"},
         timeout=settings.website_leads_timeout_seconds,
-    ) as website_http:
+    ) as website_http, httpx.AsyncClient(
+        base_url=settings.apollo_base_url, timeout=settings.apollo_timeout_seconds
+    ) as apollo_http, httpx.AsyncClient(
+        base_url=settings.opencorporates_base_url, timeout=settings.opencorporates_timeout_seconds
+    ) as opencorporates_http, httpx.AsyncClient(
+        base_url=settings.companies_house_base_url, timeout=settings.companies_house_timeout_seconds
+    ) as companies_house_http, httpx.AsyncClient(
+        base_url=settings.colorado_base_url, timeout=settings.colorado_timeout_seconds
+    ) as colorado_http, httpx.AsyncClient(
+        base_url=settings.newreg_base_url, timeout=settings.newreg_timeout_seconds
+    ) as newreg_http:
+        app.state.apollo_client = ApolloClient(apollo_http, settings.apollo_api_key)
+        company_connectors = CompanyConnectors({
+            OPENCORPORATES: OpenCorporatesConnector(opencorporates_http, settings.opencorporates_api_token),
+            COMPANIES_HOUSE: CompaniesHouseConnector(companies_house_http, settings.companies_house_api_key),
+            COLORADO: ColoradoConnector(colorado_http, settings.colorado_app_token),
+        })
+        app.state.company_connectors = company_connectors
+        app.state.website_reader = WebsiteReader(
+            user_agent=settings.prospect_reader_user_agent, total_seconds=settings.prospect_reader_total_seconds,
+            max_bytes=settings.prospect_reader_max_bytes,
+        )
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
         org_fiscal.start(app.state.identity_client)
         finance_client.start(FinanceClient(finance_http, settings.internal_service_token))
@@ -99,8 +132,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         amc_renewal_task = None
         if settings.amc_renewal_interval_seconds > 0:
             amc_renewal_task = start_amc_renewal_loop(settings.amc_renewal_interval_seconds)
+        prospect_run_task = None
+        if settings.prospect_runs_enabled:
+            org_id = settings.prospecting_organization_id
+            prospect_run_task = asyncio.get_running_loop().create_task(
+                prospect_runs.run_loop(
+                    async_session_factory, company_connectors, org_id, settings.prospect_run_interval_seconds,
+                    after_pass=lambda: prospect_domains.checks_and_cleanup(
+                        async_session_factory, org_id, app.state.website_reader
+                    ),
+                )
+            )
+            prospect_run_task.add_done_callback(prospect_runs.report_stopped_loop)
+        prospect_domain_task = None
+        if settings.prospect_domain_polling_enabled:
+            prospect_domain_task = asyncio.get_running_loop().create_task(
+                prospect_domains.poll_loop(
+                    async_session_factory, settings.prospecting_organization_id,
+                    prospect_domains.NewregConnector(newreg_http), settings.domain_poll_interval_seconds,
+                )
+            )
+            prospect_domain_task.add_done_callback(prospect_runs.report_stopped_loop)
         yield
-        for task in (import_task, task_outbox_task, recurring_billing_task, amc_renewal_task):
+        for task in (
+            import_task, task_outbox_task, recurring_billing_task, amc_renewal_task, prospect_run_task,
+            prospect_domain_task,
+        ):
             if task is None:
                 continue
             task.cancel()
