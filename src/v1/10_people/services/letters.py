@@ -23,6 +23,7 @@ from exceptions import (
     PeopleServiceError,
     ValidationFailedError,
 )
+from models.disciplinary_case import DisciplinaryCase
 from models.hr_letter import HrLetter, LetterAcknowledgement, LetterTemplate
 from models.progression import CompensationRevision
 from models.worker import Worker
@@ -46,6 +47,7 @@ from schemas.letters import (
 )
 from services import codes, letter_access, letter_pdf, local_time, worker_documents
 from services.access_scope import is_own_record, require_organization_wide
+from services.discipline_rules import CASE_SOURCE, add_calendar_months
 from services.documents_client import DocumentsClient, FileLink
 from services.identity_client import Actor, IdentityClient
 from services.letter_drafts import (
@@ -173,12 +175,29 @@ async def _load_acks(session: AsyncSession, organization_id: uuid.UUID, letter_i
 
 
 async def _detail(
-    session: AsyncSession, actor: Actor, letter: HrLetter, worker: Worker
+    session: AsyncSession,
+    actor: Actor,
+    letter: HrLetter,
+    worker: Worker,
+    *,
+    case: Optional[DisciplinaryCase] = None,
 ) -> LetterDetailResponse:
     base = _list_item(letter, worker)
     acks = await _load_acks(session, actor.organization_id, letter.id)
     visible_statuses = letter_access.EMPLOYEE_STATUSES if is_own_record(actor, worker) else None
     replaced_by = await _replaced_by_id(session, actor.organization_id, letter.id, statuses=visible_statuses)
+    can_manage = letter_access.can_manage_worker_letter(actor, letter.letter_type, worker)
+    if can_manage and letter.letter_type == "warning" and letter.source_type == CASE_SOURCE and letter.source_id is not None:
+        reported_by = case.reported_by if case is not None else (
+            await session.execute(
+                select(DisciplinaryCase.reported_by).where(
+                    DisciplinaryCase.id == letter.source_id,
+                    DisciplinaryCase.organization_id == actor.organization_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if reported_by == actor.user_id:
+            can_manage = False
     return LetterDetailResponse(
         **base.model_dump(),
         body=letter.body,
@@ -202,7 +221,7 @@ async def _detail(
             )
             for ack in acks
         ],
-        can_manage=letter_access.can_manage_worker_letter(actor, letter.letter_type, worker),
+        can_manage=can_manage,
     )
 
 
@@ -332,7 +351,10 @@ async def create_draft_for_revision(
 async def update_draft(
     session: AsyncSession, actor: Actor, letter_id: uuid.UUID, payload: LetterUpdate
 ) -> LetterDetailResponse:
-    letter, worker = await letter_access.load_for_write(session, actor, letter_id, for_update=True)
+    letter, worker, case = await letter_access.load_for_write_with_case(
+        session, actor, letter_id, for_update=True
+    )
+    letter_access.require_not_warning_reporter(actor, letter, case, "edit")
     if letter.status != "draft":
         raise ConflictError("Only a draft letter can be edited", code="LETTER_STATE")
     fields = payload.model_dump(exclude_unset=True)
@@ -341,7 +363,7 @@ async def update_draft(
     if "body" in fields and fields["body"] is not None:
         letter.body = fields["body"]
     await session.flush()
-    return await _detail(session, actor, letter, worker)
+    return await _detail(session, actor, letter, worker, case=case)
 
 
 async def preview_draft(
@@ -390,9 +412,14 @@ async def issue_letter(
     number allocation and leaves the draft untouched.
     """
     try:
-        letter, worker = await letter_access.load_for_write(session, actor, letter_id, for_update=True)
+        letter, worker, case = await letter_access.load_for_write_with_case(
+            session, actor, letter_id, for_update=True
+        )
+        letter_access.require_not_warning_reporter(actor, letter, case, "issue")
+        if case is not None and case.status == "withdrawn":
+            raise ConflictError("Letters of a withdrawn case cannot be issued", code="CASE_WITHDRAWN")
         if letter.status in ALREADY_ISSUED_STATUSES:
-            return await _detail(session, actor, letter, worker), None
+            return await _detail(session, actor, letter, worker, case=case), None
         if letter.status != "draft":
             raise ConflictError(f"A {letter.status} letter cannot be issued", code="LETTER_STATE")
 
@@ -404,6 +431,13 @@ async def issue_letter(
 
         zone = await local_time.organization_zone(identity, actor.organization_id)
         letter_date = datetime.now(zone).date()
+        if (
+            letter.letter_type == "explanation_notice"
+            and case is not None
+            and letter.replaces_id is None
+            and (case.reply_due_date is None or case.reply_due_date <= letter_date)
+        ):
+            raise ConflictError("The reply due date must be after today", code="DUE_DATE_PASSED")
         company_name = await identity.organization_name(actor.organization_id)
         if not company_name:
             raise ConflictError(
@@ -478,8 +512,22 @@ async def issue_letter(
             if revision is not None:
                 revision.increment_letter_doc_id = doc_id
 
+        # Replacements must never move the case's status or dates.
+        if case is not None and letter.replaces_id is None:
+            if letter.letter_type == "explanation_notice" and case.status == "reported":
+                case.status = "awaiting_reply"
+                case.notice_issued_by = actor.user_id
+                case.notice_issued_at = letter.issued_at
+            elif (
+                letter.letter_type == "warning"
+                and case.status == "decided"
+                and case.warning_issued_at is None
+            ):
+                case.warning_issued_at = letter.issued_at
+                case.active_until = add_calendar_months(letter_date, case.active_months or 12)
+
         await session.flush()
-        detail = await _detail(session, actor, letter, worker)
+        detail = await _detail(session, actor, letter, worker, case=case)
     except (PeopleServiceError, SQLAlchemyError, OSError):
         await session.rollback()
         raise
@@ -533,17 +581,27 @@ async def issue_one_for_batch(
 
 
 async def cancel_letter(session: AsyncSession, actor: Actor, letter_id: uuid.UUID) -> LetterDetailResponse:
-    letter, worker = await letter_access.load_for_write(session, actor, letter_id, for_update=True)
+    letter, worker, case = await letter_access.load_for_write_with_case(
+        session, actor, letter_id, for_update=True
+    )
+    if letter.status == "draft" and letter.source_type == CASE_SOURCE and letter.replaces_id is None:
+        raise ConflictError("Change it, or withdraw the case", code="LETTER_BELONGS_TO_CASE")
+    letter_access.require_not_warning_reporter(actor, letter, case, "cancel")
     if letter.status not in CANCELLABLE_STATUSES:
         raise ConflictError("Only a draft or filed letter can be cancelled", code="LETTER_STATE")
     letter.status = "cancelled"
     letter.live_key = None
     await session.flush()
-    return await _detail(session, actor, letter, worker)
+    return await _detail(session, actor, letter, worker, case=case)
 
 
 async def replace_letter(session: AsyncSession, actor: Actor, letter_id: uuid.UUID) -> LetterDetailResponse:
-    old_letter, worker = await letter_access.load_for_write(session, actor, letter_id, for_update=True)
+    old_letter, worker, case = await letter_access.load_for_write_with_case(
+        session, actor, letter_id, for_update=True
+    )
+    letter_access.require_not_warning_reporter(actor, old_letter, case, "replace")
+    if case is not None and case.status == "withdrawn":
+        raise ConflictError("Letters of a withdrawn case cannot be replaced", code="CASE_WITHDRAWN")
     if old_letter.status not in REPLACEABLE_STATUSES:
         raise ConflictError(f"A {old_letter.status} letter cannot be replaced", code="LETTER_STATE")
     replace_key = _replace_key(old_letter.id)
@@ -579,7 +637,7 @@ async def replace_letter(session: AsyncSession, actor: Actor, letter_id: uuid.UU
     except IntegrityError as exc:
         await session.rollback()
         raise ConflictError("A replacement draft already exists for this letter", code="REPLACEMENT_EXISTS") from exc
-    return await _detail(session, actor, replacement, worker)
+    return await _detail(session, actor, replacement, worker, case=case)
 
 
 async def record_acknowledgement(
@@ -763,6 +821,11 @@ def _template_response(letter_type: LetterType, row: Optional[LetterTemplate]) -
     )
 
 
+def _require_template_access(actor: Actor, letter_type: LetterType) -> None:
+    if letter_type.shows_discipline:
+        require_organization_wide(actor, permissions.DISCIPLINE_MANAGE)
+
+
 async def list_templates(session: AsyncSession, actor: Actor) -> list[LetterTemplateResponse]:
     rows = {
         row.letter_type: row
@@ -772,7 +835,12 @@ async def list_templates(session: AsyncSession, actor: Actor) -> list[LetterTemp
             )
         ).scalars().all()
     }
-    return [_template_response(lt, rows.get(lt.code)) for lt in LETTER_TYPES.values() if lt.is_written]
+    can_see_discipline = actor.has(permissions.DISCIPLINE_READ)
+    return [
+        _template_response(lt, rows.get(lt.code))
+        for lt in LETTER_TYPES.values()
+        if lt.is_written and (not lt.shows_discipline or can_see_discipline)
+    ]
 
 
 async def upsert_template(
@@ -780,6 +848,7 @@ async def upsert_template(
 ) -> LetterTemplateResponse:
     require_organization_wide(actor, permissions.LETTER_MANAGE)
     lt = written_type(code)
+    _require_template_access(actor, lt)
     check_template(lt, payload.subject, payload.body)
     row = await find_template(session, actor.organization_id, lt.code)
     if row is None:
@@ -812,6 +881,7 @@ async def upsert_template(
 async def delete_template(session: AsyncSession, actor: Actor, code: str) -> None:
     require_organization_wide(actor, permissions.LETTER_MANAGE)
     lt = written_type(code)
+    _require_template_access(actor, lt)
     await session.execute(
         delete(LetterTemplate).where(
             LetterTemplate.organization_id == actor.organization_id,
@@ -830,6 +900,7 @@ async def preview_template(
 ) -> bytes:
     require_organization_wide(actor, permissions.LETTER_MANAGE)
     lt = written_type(code)
+    _require_template_access(actor, lt)
     check_template(lt, payload.subject, payload.body)
     company_name = await identity.organization_name(actor.organization_id) or "Your Company"
     zone = await local_time.organization_zone(identity, actor.organization_id)

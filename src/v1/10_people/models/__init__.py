@@ -7,6 +7,7 @@ from models.attendance import (
     OvertimeRecord,
     WorkShift,
 )
+from models.disciplinary_case import DisciplinaryCase
 from models.identity_sync import WorkerIdentitySync
 from models.hr_letter import HrLetter, LetterAcknowledgement, LetterTemplate
 from models.job_architecture import JobProfile, PayBand, Position
@@ -123,6 +124,8 @@ __all__ = [
     "LetterTemplate",
     "HrLetter",
     "LetterAcknowledgement",
+    # Disciplinary cases
+    "DisciplinaryCase",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",

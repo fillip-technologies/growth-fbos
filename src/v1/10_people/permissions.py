@@ -50,9 +50,14 @@ TRAINING_READ = "people.training.read"
 TRAINING_MANAGE = "people.training.manage"
 
 # HR letters (increment and other letters). A letter that shows pay also needs the matching compensation
-# code. Everyone reads their own issued letters under /workers/me without any of these.
+# code, and a discipline letter also needs the matching discipline code. Everyone reads their own issued
+# letters under /workers/me without any of these.
 LETTER_READ = "people.letter.read"
 LETTER_MANAGE = "people.letter.manage"
+
+# Disciplinary cases and warnings. Granted only by an administrator, never automatically.
+DISCIPLINE_READ = "people.discipline.read"
+DISCIPLINE_MANAGE = "people.discipline.manage"
 
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"

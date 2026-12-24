@@ -108,6 +108,7 @@ class PeopleSettings(Base):
     organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True)
     job_descriptions_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     job_description_acceptance: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    warning_active_months: Mapped[int] = mapped_column(Integer, nullable=False, default=12, server_default="12")
     updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False

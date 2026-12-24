@@ -11,6 +11,7 @@ from typing import Optional
 import uuid
 
 from models.absence import LeaveRequest
+from models.disciplinary_case import DisciplinaryCase
 from models.hr_letter import HrLetter
 from models.worker import Worker
 from services.identity_client import Actor
@@ -19,7 +20,9 @@ from services.notification_client import notification_client
 LEAVE_SUBJECT = "people.leave_request"
 LEAVE_URL = "/people/leave"
 LETTER_SUBJECT = "people.letter"
+CASE_SUBJECT = "people.disciplinary_case"
 MY_LETTERS_URL = "/people/my-letters"
+WARNINGS_URL = "/people/warnings"
 
 
 def leave_decided(actor: Actor, leave: LeaveRequest, worker: Worker, leave_type: Optional[str] = None) -> None:
@@ -64,6 +67,45 @@ def letter_issued(actor: Actor, letter: HrLetter, worker: Worker) -> None:
         action_url=MY_LETTERS_URL,
         subject_type=LETTER_SUBJECT,
         subject_id=letter.id,
+        skip_user_id=actor.user_id,
+        data={"link": MY_LETTERS_URL},
+    )
+
+
+def discipline_reply_received(actor: Actor, case: DisciplinaryCase) -> None:
+    """Tell whoever issued the notice that a reply arrived, with no name, category or text."""
+    if case.notice_issued_by is None:
+        return
+    link = f"{WARNINGS_URL}/{case.id}"
+    notification_client.notify(
+        case.organization_id,
+        [],
+        roles={"affected_user": [case.notice_issued_by]},
+        event_type="people.discipline.reply_received.v1",
+        title="A reply has arrived",
+        body="An employee has replied to a request for explanation.",
+        action_url=link,
+        subject_type=CASE_SUBJECT,
+        subject_id=case.id,
+        skip_user_id=actor.user_id,
+        data={"link": link},
+    )
+
+
+def discipline_case_updated(actor: Actor, case: DisciplinaryCase, worker: Worker) -> None:
+    """Tell the employee neutrally that an update is available (no action or withdrawn after notice)."""
+    if worker.user_id is None:
+        return
+    notification_client.notify(
+        case.organization_id,
+        [],
+        roles={"affected_user": [worker.user_id]},
+        event_type="people.discipline.updated.v1",
+        title="An update is available in My letters",
+        body="An update is available in My letters.",
+        action_url=MY_LETTERS_URL,
+        subject_type=CASE_SUBJECT,
+        subject_id=case.id,
         skip_user_id=actor.user_id,
         data={"link": MY_LETTERS_URL},
     )

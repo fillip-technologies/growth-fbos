@@ -200,7 +200,7 @@ async def test_while_switched_off_nothing_reaches_employees(async_client, db_ses
     v1 = await published_jd(async_client, profile_id)
 
     assert (await async_client.get("/v1/job-description-settings")).json() == {
-        "job_descriptions_enabled": False, "job_description_acceptance": True,
+        "job_descriptions_enabled": False, "job_description_acceptance": True, "warning_active_months": 12,
     }
     mine = (await async_client.get("/v1/workers/me/job-descriptions")).json()
     assert mine == {"enabled": False, "acceptance": False, "posts": []}

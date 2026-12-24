@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timezone
+from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -133,6 +134,17 @@ async def next_letter_number(session: AsyncSession, organization_id: uuid.UUID, 
     """The next number of one letter type in a year (INC/2026/0001)."""
     num = await next_number(session, organization_id, sequence_key=f"LETTER:{prefix}", period_key=str(year), prefix=prefix)
     return f"{prefix}/{year}/{num:04d}"
+
+
+async def next_case_code(
+    session: AsyncSession, organization_id: uuid.UUID, year: Optional[int] = None, prefix: str = "CASE"
+) -> str:
+    """The next disciplinary case code in a year (CASE-2026-0001)."""
+    code_year = year if year is not None else datetime.now(timezone.utc).year
+    num = await next_number(
+        session, organization_id, sequence_key=f"CASE:{prefix}", period_key=str(code_year), prefix=prefix
+    )
+    return f"{prefix}-{code_year}-{num:04d}"
 
 
 async def next_course_code(session: AsyncSession, organization_id: uuid.UUID, prefix: str = "TRN") -> str:

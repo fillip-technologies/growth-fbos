@@ -493,3 +493,54 @@ def test_revenue_prospect_codes_are_wired_in_catalog():
     assert permission_catalog.GRANTED_WITH["revenue.prospect.write"] == "revenue.lead.write"
     for code in ("spend_credits", "reveal_mobile", "manage"):
         assert permission_catalog.GRANTED_WITH[f"revenue.prospect.{code}"] == "revenue.lead.assign"
+
+
+@pytest.mark.asyncio
+async def test_discipline_codes_are_never_granted_automatically(db_session):
+    discipline_codes = {"people.discipline.read", "people.discipline.manage"}
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+    assert discipline_codes <= set(catalog_codes)
+    assert "people.discipline.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert not (discipline_codes & set(permission_catalog.GRANTED_WITH))
+    assert not (discipline_codes & set(permission_catalog.member_permission_codes(catalog_codes)))
+    assert not (discipline_codes & set(permission_catalog.accountant_permission_codes(catalog_codes)))
+    assert not (discipline_codes & {code for code, _ in permission_catalog.EVERYONE_HOLDS})
+
+    # Simulate the two discipline codes arriving for the first time in an org that already has
+    # member, accountant, admin, and a custom HR role holding people.employee.manage.
+    first_admin = await make_user(db_session, "admin-disc@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    member_role = await preset(db_session, "member")
+    accountant_role = await preset(db_session, "accountant")
+    admin_role = await preset(db_session, "admin")
+    hr_role = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="hr", name="HR", is_system=False, version=1)
+    db_session.add(hr_role)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=hr_role.id, permission_code="people.employee.manage"))
+    hr_user = await make_user(db_session, "hr-disc@example.com", grants=[("people.employee.manage", None, False)])
+
+    member_role_id, accountant_role_id, admin_role_id, hr_role_id, hr_user_id = (
+        member_role.id, accountant_role.id, admin_role.id, hr_role.id, hr_user.id,
+    )
+
+    await db_session.execute(RolePermission.__table__.delete().where(RolePermission.permission_code.in_(discipline_codes)))
+    await db_session.execute(UserPermission.__table__.delete().where(UserPermission.permission_code.in_(discipline_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(discipline_codes)))
+    await db_session.flush()
+    db_session.expire_all()
+
+    await permission_catalog.ensure_permission_catalog(db_session)
+
+    for name, role_id in (("hr", hr_role_id), ("member", member_role_id), ("accountant", accountant_role_id)):
+        codes = set(
+            (await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == role_id))).scalars().all()
+        )
+        assert not (discipline_codes & codes), name
+    admin_codes = set(
+        (await db_session.execute(select(RolePermission.permission_code).where(RolePermission.role_id == admin_role_id))).scalars().all()
+    )
+    assert discipline_codes <= admin_codes
+    hr_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == hr_user_id))).scalars().all()
+    )
+    assert not (discipline_codes & hr_user_codes)

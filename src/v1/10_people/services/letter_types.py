@@ -29,6 +29,22 @@ INCREMENT_FIELDS = {
     "increment_amount": "Yearly increase",
     "increment_percent": "Increase in percent",
 }
+EXPLANATION_NOTICE_FIELDS = {
+    "case_code": "Case code",
+    "category": "Category",
+    "incident_date": "Date of incident",
+    "incident_details": "Incident description",
+    "reply_due_date": "Reply due date",
+}
+WARNING_FIELDS = {
+    "case_code": "Case code",
+    "category": "Category",
+    "incident_date": "Date of incident",
+    "incident_details": "Incident description",
+    "warning_level": "Warning level",
+    "decision_reason": "Reason for decision",
+    "active_months": "Active period",
+}
 
 SAMPLE_VALUES = {
     "employee_name": "Asha Verma",
@@ -39,6 +55,14 @@ SAMPLE_VALUES = {
     "new_ctc": "₹6,90,000",
     "increment_amount": "₹90,000",
     "increment_percent": "15%",
+    "case_code": "CASE-2026-0001",
+    "category": "Attendance",
+    "incident_date": "15 March 2026",
+    "incident_details": "Late arrival on three consecutive working days without prior notice.",
+    "reply_due_date": "25 March 2026",
+    "warning_level": "Written warning",
+    "decision_reason": "Repeated unexcused late arrivals after prior discussion.",
+    "active_months": "12 months",
 }
 
 _INCREMENT_BODY = """Dear {{employee_name}},
@@ -56,6 +80,38 @@ Yours sincerely,
 Human Resources
 {{company_name}}"""
 
+_EXPLANATION_NOTICE_BODY = """Dear {{employee_name}},
+
+An incident has been recorded under reference {{case_code}} ({{category}}, dated {{incident_date}}):
+
+{{incident_details}}
+
+Please submit your written explanation by {{reply_due_date}}.
+
+No decision has been made on this matter. Your explanation will be considered before any action is taken.
+
+Yours sincerely,
+
+Human Resources
+{{company_name}}"""
+
+_WARNING_BODY = """Dear {{employee_name}},
+
+Following review of reference {{case_code}} ({{category}}, dated {{incident_date}}), this {{warning_level}} is issued to you.
+
+Incident: {{incident_details}}
+
+Reason: {{decision_reason}}
+
+This warning will remain active for {{active_months}} from the date of this letter.
+
+Please acknowledge receipt of this letter. Acknowledging receipt confirms only that you received this letter, not that you agree with it.
+
+Yours sincerely,
+
+Human Resources
+{{company_name}}"""
+
 
 @dataclass(frozen=True)
 class LetterType:
@@ -63,6 +119,7 @@ class LetterType:
     label: str
     prefix: str = ""  # of its number: INC/2026/0001
     shows_pay: bool = False  # also needs the compensation permission
+    shows_discipline: bool = False  # also needs the discipline permission
     subject: Optional[str] = None  # the built-in wording; None when FBOS does not write this kind
     body: Optional[str] = None
     fields: Mapping[str, str] = None  # type: ignore[assignment]
@@ -79,6 +136,16 @@ LETTER_TYPES: dict[str, LetterType] = {
             "increment", "Increment letter", "INC", shows_pay=True, subject="Salary revision",
             body=_INCREMENT_BODY, fields={**COMMON_FIELDS, **INCREMENT_FIELDS},
         ),
+        LetterType(
+            "explanation_notice", "Request for explanation", "SCN", shows_discipline=True,
+            subject="Request for explanation ({{case_code}})",
+            body=_EXPLANATION_NOTICE_BODY, fields={**COMMON_FIELDS, **EXPLANATION_NOTICE_FIELDS},
+        ),
+        LetterType(
+            "warning", "Warning letter", "WRN", shows_discipline=True,
+            subject="{{warning_level}} ({{case_code}})",
+            body=_WARNING_BODY, fields={**COMMON_FIELDS, **WARNING_FIELDS},
+        ),
         # Filed only. An old offer, appointment or promotion letter normally states the salary.
         LetterType("offer", "Offer letter", shows_pay=True),
         LetterType("appointment", "Appointment letter", shows_pay=True),
@@ -90,6 +157,7 @@ LETTER_TYPES: dict[str, LetterType] = {
     )
 }
 PAY_TYPES = tuple(code for code, t in LETTER_TYPES.items() if t.shows_pay)
+DISCIPLINE_TYPES = tuple(code for code, t in LETTER_TYPES.items() if t.shows_discipline)
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 

@@ -159,11 +159,14 @@ class JobDescriptionSettings(BaseModel):
     job_descriptions_enabled: bool = False
     # Employees are asked to read and accept their job description (with job descriptions on).
     job_description_acceptance: bool = True
+    # How many calendar months an issued warning stays active.
+    warning_active_months: int = 12
 
 
 class JobDescriptionSettingsUpdate(BaseModel):
     job_descriptions_enabled: Optional[bool] = None
     job_description_acceptance: Optional[bool] = None
+    warning_active_months: Optional[int] = Field(None, ge=1, le=60)
 
 
 class JobDescriptionTemplate(BaseModel):

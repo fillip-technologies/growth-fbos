@@ -234,6 +234,13 @@ CATALOG: tuple[EventDef, ...] = (
     # The letter itself is never described: it may be about pay.
     _e("people.letter.issued.v1", "people", "Letter issued", "HR sent an employee a letter.",
        default_recipients=("affected_user",), variables=("link",)),
+    # Discipline notices stay neutral: no employee name, category, decision or text.
+    _e("people.discipline.reply_received.v1", "people", "Disciplinary reply received",
+       "An employee replied to a request for explanation.",
+       default_recipients=("affected_user",), variables=("link",)),
+    _e("people.discipline.updated.v1", "people", "Disciplinary case updated",
+       "An update is available on a disciplinary case.",
+       default_recipients=("affected_user",), variables=("link",)),
     # ── Finance ────────────────────────────────────────────────────────────────────
     _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
        default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),

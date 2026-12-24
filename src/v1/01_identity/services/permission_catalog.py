@@ -294,6 +294,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ),
     ("people.letter.read", "people", "See HR letters and drafts (letters that show pay also need access to salaries)"),
     ("people.letter.manage", "people", "Write, issue, replace and cancel HR letters, and edit their templates"),
+    ("people.discipline.read", "people", "See disciplinary cases and warning letters"),
+    ("people.discipline.manage", "people", "Open, handle and decide disciplinary cases and warning letters"),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -453,6 +455,8 @@ SENSITIVE_READ_CODES = {
     "people.training.read",
     # People: everyone's HR letters (everyone reads their own through /workers/me/letters without it).
     "people.letter.read",
+    # People: disciplinary cases and warning letters (granted only by an admin, never automatically).
+    "people.discipline.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",

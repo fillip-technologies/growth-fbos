@@ -61,6 +61,11 @@ class LetterNotFoundError(PeopleServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "LETTER_NOT_FOUND", "Letter not found")
 
 
+class DisciplinaryCaseNotFoundError(PeopleServiceError):
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "CASE_NOT_FOUND", "Disciplinary case not found")
+
+
 class UnitsUnavailableError(PeopleServiceError):
     """503: the org units could not be read, so the units under one cannot be counted."""
 
