@@ -8,6 +8,7 @@ from models.attendance import (
     WorkShift,
 )
 from models.identity_sync import WorkerIdentitySync
+from models.hr_letter import HrLetter, LetterAcknowledgement, LetterTemplate
 from models.job_architecture import JobProfile, PayBand, Position
 from models.job_description import (
     CompanyJobDescriptionTemplate,
@@ -118,6 +119,10 @@ __all__ = [
     "AppraisalCycle",
     "Appraisal",
     "AppraisalLine",
+    # HR letters
+    "LetterTemplate",
+    "HrLetter",
+    "LetterAcknowledgement",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",

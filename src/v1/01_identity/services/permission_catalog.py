@@ -292,6 +292,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
         "people",
         "Set up courses and sessions, enrol anyone, record attendance, completion and certificates, and see everyone's training",
     ),
+    ("people.letter.read", "people", "See HR letters and drafts (letters that show pay also need access to salaries)"),
+    ("people.letter.manage", "people", "Write, issue, replace and cancel HR letters, and edit their templates"),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -449,6 +451,8 @@ SENSITIVE_READ_CODES = {
     # People: everyone's appraisals and training (everyone sees their own without it).
     "people.appraisal.read",
     "people.training.read",
+    # People: everyone's HR letters (everyone reads their own through /workers/me/letters without it).
+    "people.letter.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -497,6 +501,8 @@ GRANTED_WITH = {
     "people.appraisal.manage": "people.employee.manage",
     "people.training.read": "people.employee.manage",
     "people.training.manage": "people.employee.manage",
+    "people.letter.read": "people.employee.manage",
+    "people.letter.manage": "people.employee.manage",
     "management.skill.read": "people.employee.manage",
     "management.resource.read": "people.employee.manage",
     "delivery.knowledge.write": "delivery.support.write",
