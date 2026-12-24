@@ -3,9 +3,12 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+AccrualFrequency = Literal["annual", "monthly", "quarterly"]
 
 
 # ---------------------------------------------------------
@@ -18,6 +21,30 @@ class LeavePlanCreate(BaseModel):
     accrual_frequency: str = "annual"
     carryforward_max: Decimal = Field(default=Decimal("5.0"), ge=0)
     is_encashable: bool = False
+
+
+class LeavePlanUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    annual_quota: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("999.99"), max_digits=5, decimal_places=2)
+    carryforward_max: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("999.99"), max_digits=5, decimal_places=2)
+    accrual_frequency: Optional[AccrualFrequency] = None
+    is_encashable: Optional[bool] = None
+
+    @field_validator("name", "annual_quota", "carryforward_max", "accrual_frequency", "is_encashable", mode="before")
+    @classmethod
+    def _reject_null(cls, value):
+        if value is None:
+            raise ValueError("cannot be null")
+        return value
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class LeavePlanResponse(LeavePlanCreate):

@@ -18,6 +18,7 @@ from schemas.absence import (
     BalanceAdjustmentRequest,
     LeaveBalanceSummary,
     LeavePlanCreate,
+    LeavePlanUpdate,
     LeaveRequestCreate,
 )
 
@@ -46,6 +47,20 @@ async def create_leave_plan(
         is_encashable=data.is_encashable,
     )
     session.add(plan)
+    await session.flush()
+    await session.refresh(plan)
+    return plan
+
+
+async def update_leave_plan(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    leave_plan_id: uuid.UUID,
+    data: LeavePlanUpdate,
+) -> LeavePlan:
+    plan = await require_leave_plan(session, organization_id, leave_plan_id)
+    for field_name, value in data.model_dump(exclude_unset=True).items():
+        setattr(plan, field_name, value)
     await session.flush()
     await session.refresh(plan)
     return plan
