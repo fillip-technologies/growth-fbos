@@ -35,6 +35,7 @@ from tests.prospect_helpers import (  # noqa: F401  (fixtures)
     make_prospect,
     match_body,
     prospecting_on,
+    set_limit,
 )
 from tests.test_lead_ownership import ASHA, SALES_MANAGER, VIK, _lead, act_as
 
@@ -157,7 +158,7 @@ async def test_country_rules_and_do_not_contact_stop_a_reveal_before_anything_is
 
 
 async def test_the_monthly_limit_holds(async_client, apollo, db_session, monkeypatch):
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 2)
+    await set_limit(db_session, "apollo", 2)
     first, second, third = [(await make_prospect(db_session, country="US")).id for _ in range(3)]
     apollo.script("match", json_response(match_body()), json_response(match_body()))
 
@@ -173,7 +174,7 @@ async def test_the_monthly_limit_holds(async_client, apollo, db_session, monkeyp
 
 async def test_credits_held_by_an_unfinished_reveal_count_against_the_limit(async_client, apollo, db_session, monkeypatch):
     """A reveal still running holds its worst case, so a second click at the same moment can't pass the limit."""
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 9)
+    await set_limit(db_session, "apollo", 9)
     mobile_prospect = (await make_prospect(db_session, country="IN")).id
     email_prospect = (await make_prospect(db_session, country="US")).id
     apollo.script("match", json_response(match_body(phone_status="pending", request_id="req-1")))
@@ -251,7 +252,7 @@ async def test_credit_use_is_counted_by_the_india_month(async_client, db_session
 
 
 async def test_credit_use_of_another_organization_is_not_counted(async_client, apollo, db_session, monkeypatch):
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 1)
+    await set_limit(db_session, "apollo", 1)
     db_session.add(ProspectCreditUse(
         organization_id=OTHER_ORG, provider="apollo", month=current_month(), kind="email", reserved=1, spent=1,
         actor_user_id=uuid.uuid4(), status="settled",
@@ -485,23 +486,18 @@ async def test_find_contact_respects_do_not_contact_and_the_credit_limit_and_tim
     res = await async_client.post(f"{BASE}/leads/{listed['id']}/find-contact")
     assert (res.status_code, _detail(res)["code"]) == (409, "DO_NOT_CONTACT")
 
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 0)
+    await set_limit(db_session, "apollo", 0)
     capped = await _lead(async_client, contact_name="Ravi Kumar", company_name="Beta")
     res = await async_client.post(f"{BASE}/leads/{capped['id']}/find-contact")
     assert (res.status_code, _detail(res)["code"]) == (409, "CREDIT_LIMIT_REACHED")
     assert apollo.calls == []
 
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 1000)
+    await set_limit(db_session, "apollo", 1000)
     apollo.script("match", httpx.ReadTimeout("slow"))
     res = await async_client.post(f"{BASE}/leads/{capped['id']}/find-contact")
     assert _detail(res)["code"] == "APOLLO_TIMEOUT"
     retry = await async_client.post(f"{BASE}/leads/{capped['id']}/find-contact")
     assert retry.json()["already_searched"] is True and apollo.count("match") == 1
-
-
-async def test_find_contact_is_for_the_prospecting_organization_only(async_client, apollo):
-    res = await async_client.post(f"{BASE}/leads/{uuid.uuid4()}/find-contact", headers={"X-Organization-Id": str(OTHER_ORG)})
-    assert _detail(res)["code"] == "PROSPECTING_NOT_AVAILABLE"
 
 
 # ---------------------------------------------------------------- the client itself

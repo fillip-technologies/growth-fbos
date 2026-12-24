@@ -3,6 +3,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import httpx
 
@@ -10,17 +12,8 @@ from config import settings
 from database.session import async_session_factory, warm_pool
 from finance.errors import FinanceError
 from router import router
-from services.apollo_client import ApolloClient
 from services import prospect_domains, prospect_runs
-from services.company_sources import (
-    COLORADO,
-    COMPANIES_HOUSE,
-    OPENCORPORATES,
-    ColoradoConnector,
-    CompaniesHouseConnector,
-    CompanyConnectors,
-    OpenCorporatesConnector,
-)
+from services.provider_clients import ProviderHttp, connectors_for as connectors_of_company
 from services.website_reader import WebsiteReader
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
@@ -72,13 +65,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as colorado_http, httpx.AsyncClient(
         base_url=settings.newreg_base_url, timeout=settings.newreg_timeout_seconds
     ) as newreg_http:
-        app.state.apollo_client = ApolloClient(apollo_http, settings.apollo_api_key)
-        company_connectors = CompanyConnectors({
-            OPENCORPORATES: OpenCorporatesConnector(opencorporates_http, settings.opencorporates_api_token),
-            COMPANIES_HOUSE: CompaniesHouseConnector(companies_house_http, settings.companies_house_api_key),
-            COLORADO: ColoradoConnector(colorado_http, settings.colorado_app_token),
-        })
-        app.state.company_connectors = company_connectors
+        # The clients hold no key: each request or run puts the company's own key on (services/provider_clients.py).
+        provider_http = ProviderHttp(
+            apollo=apollo_http, opencorporates=opencorporates_http, companies_house=companies_house_http,
+            colorado=colorado_http, newreg=newreg_http,
+        )
+        app.state.provider_http = provider_http
         app.state.website_reader = WebsiteReader(
             user_agent=settings.prospect_reader_user_agent, total_seconds=settings.prospect_reader_total_seconds,
             max_bytes=settings.prospect_reader_max_bytes,
@@ -134,12 +126,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             amc_renewal_task = start_amc_renewal_loop(settings.amc_renewal_interval_seconds)
         prospect_run_task = None
         if settings.prospect_runs_enabled:
-            org_id = settings.prospecting_organization_id
+            # Every company with a source switched on, each with its own keys read at the time of its run.
+            async def connectors_for(org_id):
+                return await connectors_of_company(async_session_factory, provider_http, org_id)
+
             prospect_run_task = asyncio.get_running_loop().create_task(
                 prospect_runs.run_loop(
-                    async_session_factory, company_connectors, org_id, settings.prospect_run_interval_seconds,
-                    after_pass=lambda: prospect_domains.checks_and_cleanup(
-                        async_session_factory, org_id, app.state.website_reader
+                    async_session_factory, connectors_for, settings.prospect_run_interval_seconds,
+                    after_pass=lambda: prospect_domains.checks_and_cleanup_all(
+                        async_session_factory, app.state.website_reader
                     ),
                 )
             )
@@ -148,8 +143,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.prospect_domain_polling_enabled:
             prospect_domain_task = asyncio.get_running_loop().create_task(
                 prospect_domains.poll_loop(
-                    async_session_factory, settings.prospecting_organization_id,
-                    prospect_domains.NewregConnector(newreg_http), settings.domain_poll_interval_seconds,
+                    async_session_factory, prospect_domains.NewregConnector(newreg_http),
+                    settings.domain_poll_interval_seconds,
                 )
             )
             prospect_domain_task.add_done_callback(prospect_runs.report_stopped_loop)
@@ -184,6 +179,18 @@ app.add_middleware(ServerTimingMiddleware)
 async def finance_error_handler(request: Request, error: FinanceError) -> JSONResponse:
     """Tax and billing errors in the same body as every other revenue error."""
     return JSONResponse(status_code=error.status_code, content={"detail": error.body()})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, error: RequestValidationError) -> JSONResponse:
+    """
+    FastAPI's usual 422 body, except that the provider-key routes never repeat what was sent: a key that fails
+    validation (say, a number instead of text) must not come back in the answer, where a log or a proxy could keep it.
+    """
+    errors = error.errors()
+    if "/prospects/keys" in request.url.path:
+        errors = [{key: value for key, value in item.items() if key not in ("input", "ctx")} for item in errors]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 @app.get("/health", tags=["health"])

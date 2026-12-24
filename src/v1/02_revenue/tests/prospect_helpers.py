@@ -4,16 +4,19 @@ from datetime import datetime, timezone
 from typing import Callable, Optional, Union
 import uuid
 
+from cryptography.fernet import Fernet
 import httpx
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from dependencies import get_apollo_client
 from main import app
-from models.prospect import Prospect
+from models.prospect import Prospect, ProspectProviderKey
 from services.apollo_client import ApolloClient
 from services.client_matches import name_key
+from services.provider_clients import ProviderHttp
 from tests.conftest import TEST_ORG_ID
 
 BASE = "/api/revenue/v1"
@@ -115,10 +118,34 @@ async def apollo(async_client):
 
 @pytest_asyncio.fixture(autouse=True)
 async def prospecting_on(monkeypatch):
-    """Prospecting is open to the test organization, with a limit of 1000 credits."""
-    monkeypatch.setattr(settings, "prospecting_organization_id", TEST_ORG_ID)
-    monkeypatch.setattr(settings, "apollo_api_key", API_KEY)
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 1000)
+    """The server can encrypt companies' keys; every company starts with the default limit of 1000 credits."""
+    monkeypatch.setattr(settings, "field_encryption_key", Fernet.generate_key().decode())
+    # The shared provider clients (no key on them): any request that reaches the network is a test failure.
+    def never(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected provider call: {request.url.host}")
+
+    clients = [httpx.AsyncClient(transport=httpx.MockTransport(never)) for _ in range(5)]
+    monkeypatch.setattr(app.state, "provider_http", ProviderHttp(*clients), raising=False)
+    yield
+    for client in clients:
+        await client.aclose()
+
+
+async def set_limit(db: AsyncSession, provider: str, limit: Optional[int], org_id: uuid.UUID = TEST_ORG_ID) -> None:
+    """Sets a company's own monthly limit for a provider (its key, if any, is kept)."""
+    row = (
+        await db.execute(
+            select(ProspectProviderKey).where(
+                ProspectProviderKey.organization_id == org_id, ProspectProviderKey.provider == provider
+            )
+        )
+    ).scalars().first()
+    if row is None:
+        row = ProspectProviderKey(organization_id=org_id, provider=provider)
+        db.add(row)
+    row.monthly_limit = limit
+    await db.commit()
+    db.expire_all()
 
 
 async def make_prospect(db: AsyncSession, org_id: uuid.UUID = TEST_ORG_ID, **fields) -> Prospect:

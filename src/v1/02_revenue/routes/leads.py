@@ -7,7 +7,6 @@ from pydantic import BaseModel
 
 from dependencies import (
     CLIENT_ADMIN,
-    PROSPECTING_ONLY,
     Apollo,
     Authorization,
     CurrentActor,
@@ -367,7 +366,7 @@ async def reopen_lead(
 
 @router.post(
     "/{lead_id}/find-contact", response_model=FindContactResult,
-    dependencies=[PROSPECTING_ONLY, Depends(require_permission(PROSPECT_SPEND_CREDITS)), CAN_WRITE],
+    dependencies=[Depends(require_permission(PROSPECT_SPEND_CREDITS)), CAN_WRITE],
 )
 async def find_lead_contact(
     lead_id: uuid.UUID,

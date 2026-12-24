@@ -371,9 +371,9 @@ class CreditUseResolution(BaseModel):
 
 
 class AvailabilityResponse(BaseModel):
-    # Prospecting is open to this organization.
+    # Always true: prospecting is open to every company (kept so an older website keeps working).
     available: bool
-    # Apollo has a key on this server; always false when not available.
+    # The caller's company has saved its own Apollo key.
     apollo_configured: bool
 
 

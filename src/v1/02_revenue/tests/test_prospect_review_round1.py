@@ -567,34 +567,3 @@ async def test_unknown_status_and_source_filters_are_422(async_client):
         res = await async_client.get(f"{BASE}/prospects", params=params)
         assert res.status_code == 422, params
     assert (await async_client.get(f"{BASE}/prospects", params={"status": "new", "source": "apollo"})).status_code == 200
-
-
-async def test_availability_is_open_to_any_signed_in_person(async_client, monkeypatch):
-    from dependencies import get_actor
-    from main import app
-    from services.identity_client import Actor
-
-    own = (await async_client.get(f"{BASE}/prospects/availability")).json()
-    assert own == {"available": True, "apollo_configured": True}
-
-    monkeypatch.setattr(settings, "apollo_api_key", "")
-    assert (await async_client.get(f"{BASE}/prospects/availability")).json() == {"available": True, "apollo_configured": False}
-    monkeypatch.setattr(settings, "apollo_api_key", API_KEY)
-
-    async def other_org_nobody() -> Actor:
-        return Actor(user_id=VIK, organization_id=OTHER_ORG, user_type="employee", name="V", permissions=frozenset())
-
-    app.dependency_overrides[get_actor] = other_org_nobody
-    assert (await async_client.get(f"{BASE}/prospects/availability")).json() == {"available": False, "apollo_configured": False}
-
-    monkeypatch.setattr(settings, "prospecting_organization_id", None)
-    assert (await async_client.get(f"{BASE}/prospects/availability")).json() == {"available": False, "apollo_configured": False}
-
-    async def own_org_nobody() -> Actor:
-        from tests.conftest import TEST_ORG_ID
-
-        return Actor(user_id=VIK, organization_id=TEST_ORG_ID, user_type="employee", name="V", permissions=frozenset())
-
-    monkeypatch.setattr(settings, "prospecting_organization_id", OTHER_ORG)
-    app.dependency_overrides[get_actor] = own_org_nobody
-    assert (await async_client.get(f"{BASE}/prospects/availability")).json()["available"] is False

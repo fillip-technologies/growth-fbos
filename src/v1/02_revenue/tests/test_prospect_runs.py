@@ -23,7 +23,13 @@ from services.company_sources import (
 from services.prospect_runs import RunAlreadyRunning, RunLost, claim_run, execute_run, run_source_country
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 from tests.prospect_helpers import BASE, OTHER_ORG, prospecting_on  # noqa: F401  (fixture)
-from tests.prospect_run_helpers import FakeConnector, factory, rec, wired  # noqa: F401  (fixtures)
+from tests.prospect_helpers import set_limit
+from tests.prospect_run_helpers import FakeConnector, factory, rec, serving, wired  # noqa: F401  (fixtures)
+
+
+async def _call_limit(factory, limit, org_id=TEST_ORG_ID):
+    async with factory() as session:
+        await set_limit(session, "opencorporates", limit, org_id)
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,7 +59,7 @@ async def _prospects(factory) -> list[Prospect]:
 
 async def _run(factory, connector, *, country="GB", today=TODAY, source="opencorporates"):
     connectors = CompanyConnectors({source: connector})
-    await run_source_country(factory, connectors, TEST_ORG_ID, source, country, today=today)
+    await run_source_country(factory, serving(connectors), TEST_ORG_ID, source, country, today=today)
 
 
 # ---------------------------------------------------------------- what becomes a prospect
@@ -217,7 +223,7 @@ async def test_the_page_limit_of_a_registry_is_a_stop_that_continues(factory):
 
 
 async def test_calls_are_counted_before_they_are_made_and_the_run_stops_cleanly_at_the_limit(factory, monkeypatch):
-    monkeypatch.setattr(settings, "opencorporates_monthly_call_limit", 2)
+    await _call_limit(factory, 2)
     pages = [[rec(str(n), date(2026, 12, 22) - timedelta(days=n))] for n in range(5)]
     connector = FakeConnector(pages)
     await _run(factory, connector)
@@ -316,6 +322,103 @@ async def test_a_blocked_country_and_a_missing_key_are_skipped_with_the_reason_r
     assert await _prospects(factory) == []
 
 
+async def test_adding_a_key_the_same_day_after_a_skip_runs_once_and_only_once(factory):
+    no_key = FakeConnector([[]], configured=False)
+    await _run(factory, no_key, country="GB", today=TODAY)
+    [skipped] = await _runs(factory)
+    assert (skipped.status, skipped.reason, skipped.sequence, skipped.trigger) == ("skipped", "not_configured", 0, "schedule")
+
+    # Still no key: stays skipped as the single row of the day.
+    await _run(factory, no_key, country="GB", today=TODAY)
+    [still] = await _runs(factory)
+    assert (still.id, still.status, still.reason) == (skipped.id, "skipped", "not_configured")
+
+    # Key added the same day: turns the skipped row into the running/done run once.
+    good = FakeConnector([[rec("42", date(2026, 12, 20))]])
+    await _run(factory, good, country="GB", today=TODAY)
+    await _run(factory, good, country="GB", today=TODAY)
+    [ran] = await _runs(factory)
+    assert (ran.id, ran.status, ran.reason, ran.created, ran.running_flag, ran.calls_used) == (skipped.id, "done", None, 1, None, 1)
+    assert ran.finished_at is not None and len(good.calls) == 1
+    assert [p.registry_number for p in await _prospects(factory)] == ["42"]
+
+
+async def test_skip_reason_updates_on_the_same_row_and_runs_once_the_country_is_unblocked(factory):
+    from models.prospect import ProspectCountryRule
+
+    await claim_run(factory, TEST_ORG_ID, "opencorporates", "DE", today=TODAY, skip_reason="not_configured")
+    await claim_run(factory, TEST_ORG_ID, "opencorporates", "DE", today=TODAY, skip_reason="country_blocked")
+    [row] = await _runs(factory)
+    assert (row.status, row.reason) == ("skipped", "country_blocked")
+
+    async with factory() as session:
+        session.add(ProspectCountryRule(organization_id=TEST_ORG_ID, country="DE", rule="call_only", reviewed_by=TEST_USER_ID))
+        await session.commit()
+    good = FakeConnector([[rec("7", date(2026, 12, 20), country="DE", jurisdiction="de")]])
+    await _run(factory, good, country="DE", today=TODAY)
+    await _run(factory, good, country="DE", today=TODAY)
+    [ran] = await _runs(factory)
+    assert (ran.id, ran.status, ran.reason, ran.created) == (row.id, "done", None, 1)
+
+
+async def test_two_claims_restarting_a_skipped_row_at_once_give_one_run(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'restart.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    fact = async_sessionmaker(engine, expire_on_commit=False)
+    await claim_run(fact, TEST_ORG_ID, "opencorporates", "GB", today=TODAY, skip_reason="not_configured")
+
+    claims = await asyncio.gather(*(claim_run(fact, TEST_ORG_ID, "opencorporates", "GB", today=TODAY) for _ in range(5)))
+    async with fact() as session:
+        rows = list((await session.execute(select(ProspectRun))).scalars())
+    await engine.dispose()
+    assert sum(claim is not None for claim in claims) == 1
+    assert len(rows) == 1 and (rows[0].status, rows[0].running_flag, rows[0].reason) == ("running", 1, None)
+
+
+async def test_a_manual_run_the_same_day_is_unaffected_by_a_skipped_row_restarting(factory):
+    await claim_run(factory, TEST_ORG_ID, "opencorporates", "GB", today=TODAY, skip_reason="not_configured")
+    manual = await claim_run(factory, TEST_ORG_ID, "opencorporates", "GB", today=TODAY, manual_by=TEST_USER_ID)
+    assert manual is not None
+
+    # While the manual run is running, the scheduled run cannot restart (running_flag is held).
+    assert await claim_run(factory, TEST_ORG_ID, "opencorporates", "GB", today=TODAY) is None
+    first, second = await _runs(factory)
+    assert (first.sequence, first.status, first.reason) == (0, "skipped", "not_configured")
+    assert (second.sequence, second.trigger, second.status, second.running_flag) == (1, "manual", "running", 1)
+
+    # Once the manual run finishes, restarting the scheduled row leaves the manual row untouched.
+    await execute_run(factory, manual, FakeConnector([[rec("1", date(2026, 12, 20))]]), TODAY)
+    restarted = await claim_run(factory, TEST_ORG_ID, "opencorporates", "GB", today=TODAY)
+    assert restarted is not None and restarted.id == first.id
+    by_seq = {r.sequence: r for r in await _runs(factory)}
+    assert (by_seq[0].id, by_seq[0].status, by_seq[0].running_flag) == (first.id, "running", 1)
+    assert (by_seq[1].trigger, by_seq[1].status, by_seq[1].created, by_seq[1].running_flag) == ("manual", "done", 1, None)
+
+
+@pytest.mark.parametrize("country, configured, expected_reason", [
+    ("GB", False, "not_configured"),
+    ("DE", True, "country_blocked"),
+])
+async def test_a_taken_over_run_whose_key_is_gone_or_country_blocked_fails_without_calling_provider(factory, country, configured, expected_reason):
+    claimed = await claim_run(factory, TEST_ORG_ID, "opencorporates", country, today=TODAY)
+    assert claimed is not None
+    async with factory() as session:
+        await session.execute(
+            update(ProspectRun)
+            .where(ProspectRun.id == claimed.id)
+            .values(heartbeat_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=settings.prospect_run_stale_minutes + 1), created=2)
+        )
+        await session.commit()
+
+    connector = FakeConnector([[rec("9", date(2026, 12, 20))]], configured=configured)
+    result = await run_source_country(factory, serving(CompanyConnectors({"opencorporates": connector})), TEST_ORG_ID, "opencorporates", country, today=TODAY)
+    assert result is None and connector.calls == []
+    [run] = await _runs(factory)
+    assert (run.id, run.status, run.reason, run.running_flag, run.created, run.takeovers) == (claimed.id, "failed", expected_reason, None, 2, 1)
+    assert run.finished_at is not None
+
+
 async def test_the_loop_runs_each_enabled_source_and_country_once_a_day_and_one_failure_stops_no_other(factory):
     await _setting(factory, countries=["GB", "IN"])
     await _setting(factory, source="colorado", countries=["US"])
@@ -324,8 +427,8 @@ async def test_the_loop_runs_each_enabled_source_and_country_once_a_day_and_one_
     working = FakeConnector([[rec("9", date(2026, 12, 20), country="US", jurisdiction="us_co", source="colorado")]], source="colorado", order=OLDEST_FIRST, counts_calls=False)
     connectors = CompanyConnectors({"opencorporates": failing, "colorado": working, "companies_house": FakeConnector([[]])})
 
-    assert await prospect_runs.run_due_sources(factory, connectors, TEST_ORG_ID) == 3
-    assert await prospect_runs.run_due_sources(factory, connectors, TEST_ORG_ID) == 0  # the day's runs exist
+    assert await prospect_runs.run_due_sources(factory, serving(connectors), TEST_ORG_ID) == 3
+    assert await prospect_runs.run_due_sources(factory, serving(connectors), TEST_ORG_ID) == 0  # the day's runs exist
 
     runs = await _runs(factory)
     assert sorted((r.source, r.country, r.status) for r in runs) == [
@@ -439,7 +542,7 @@ async def test_a_cost_needs_its_currency_apollo_has_no_daily_run_and_a_bad_endin
     assert (await async_client.put(f"{BASE}/prospects/sources/unknown", json={})).status_code == 422
 
 
-async def test_sources_and_runs_need_their_permissions_and_the_prospecting_organization(async_client, wired):
+async def test_sources_and_runs_need_their_permissions(async_client, wired):
     from tests.test_lead_ownership import VIK, act_as
 
     act_as(VIK, frozenset({"revenue.prospect.read"}))
@@ -450,15 +553,6 @@ async def test_sources_and_runs_need_their_permissions_and_the_prospecting_organ
     assert (await async_client.post(f"{BASE}/prospects/runs", json={"source": "colorado", "country": "US"})).status_code == 403
     act_as(VIK, frozenset())
     assert (await async_client.get(f"{BASE}/prospects/runs")).status_code == 403
-
-
-async def test_another_organization_gets_no_prospecting_at_all(async_client, wired, monkeypatch):
-    monkeypatch.setattr(settings, "prospecting_organization_id", OTHER_ORG)
-    for method, path in (("GET", "sources"), ("GET", "runs"), ("GET", "results")):
-        res = await async_client.request(method, f"{BASE}/prospects/{path}")
-        assert (res.status_code, res.json()["detail"]["code"]) == (403, "PROSPECTING_NOT_AVAILABLE")
-    res = await async_client.post(f"{BASE}/prospects/runs", json={"source": "colorado", "country": "US"})
-    assert (res.status_code, res.json()["detail"]["code"]) == (403, "PROSPECTING_NOT_AVAILABLE")
 
 
 async def test_starting_a_run_answers_202_with_the_run_and_the_run_finishes_in_the_background(async_client, wired, factory):
@@ -512,7 +606,7 @@ async def test_runs_are_listed_by_numbered_pages_with_filters(async_client, wire
 async def test_a_stop_after_pages_where_nothing_matched_still_moves_the_resume_point(factory, monkeypatch):
     """With a narrow region filter no record passes; a call limit then must not leave the whole window to read again."""
     await _setting(factory, regions=["nowhere"])
-    monkeypatch.setattr(settings, "opencorporates_monthly_call_limit", 2)
+    await _call_limit(factory, 2)
     pages = [[rec(f"{p}-{n}", TODAY - timedelta(days=1 + p), city="Leeds") for n in range(2)] for p in range(4)]  # newest first
     await _run(factory, FakeConnector(pages))
     [run] = await _runs(factory)
@@ -521,7 +615,7 @@ async def test_a_stop_after_pages_where_nothing_matched_still_moves_the_resume_p
 
     # the next day continues from there: the same two calls are not paid for again
     connector = FakeConnector(pages)
-    monkeypatch.setattr(settings, "opencorporates_monthly_call_limit", 500)
+    await _call_limit(factory, 500)
     await _run(factory, connector, today=TODAY + timedelta(days=1))
     assert connector.calls[0][0].date_to == TODAY - timedelta(days=2)
 
@@ -564,7 +658,7 @@ async def test_one_source_failing_in_an_unexpected_way_does_not_stop_the_others(
         "opencorporates": Exploding([[]]),
         "colorado": FakeConnector([[rec("9", date(2026, 12, 20), country="US", jurisdiction="us_co", source="colorado")]], source="colorado", order=OLDEST_FIRST, counts_calls=False),
     })
-    await prospect_runs.run_due_sources(factory, connectors, TEST_ORG_ID)
+    await prospect_runs.run_due_sources(factory, serving(connectors), TEST_ORG_ID)
     assert sorted((r.source, r.status) for r in await _runs(factory)) == [("colorado", "done"), ("opencorporates", "failed")]
 
 
@@ -576,7 +670,7 @@ async def test_the_loop_survives_a_pass_that_raises_anything_and_goes_on(factory
         if len(passes) == 1:
             raise ValueError("odd")
 
-    task = asyncio.create_task(prospect_runs.run_loop(factory, CompanyConnectors(), TEST_ORG_ID, 0, after_pass=after))
+    task = asyncio.create_task(prospect_runs.run_loop(factory, serving(CompanyConnectors()), 0, after_pass=after))
     for _ in range(200):
         await asyncio.sleep(0.01)
         if len(passes) >= 3:
@@ -642,7 +736,7 @@ async def test_put_answers_with_configured_and_runs_automatically_as_get_does(as
     for source, body in (("opencorporates", {"enabled": True, "countries": ["GB"]}), ("colorado", {}), ("domain_feed", {"tlds": ["in"]}), ("apollo", {})):
         put = (await async_client.put(f"{BASE}/prospects/sources/{source}", json=body)).json()
         assert (put["configured"], put["runs_automatically"]) == (got[source]["configured"], got[source]["runs_automatically"]), source
-    assert (put["configured"], put["runs_automatically"]) == (bool(settings.apollo_api_key), False)
+    assert (put["configured"], put["runs_automatically"]) == (False, False)  # this company saved no Apollo key
     assert got["colorado"]["configured"] is False and got["opencorporates"]["configured"] is True
 
 

@@ -9,7 +9,6 @@ from datetime import date
 import pytest
 from sqlalchemy import func, select
 
-from config import settings
 from models.client import Client, ClientContact
 from models.lead import Lead
 from models.outbox import Outbox
@@ -36,79 +35,59 @@ def _detail(res) -> dict:
     return res.json()["detail"]
 
 
-# ---------------------------------------------------------------- the organization gate
+# ---------------------------------------------------------------- open to every company
 
 SOME_ID = str(uuid.uuid4())
-EVERY_ROUTE = [
-    ("GET", "/prospects"),
-    ("GET", f"/prospects/{SOME_ID}"),
-    ("PATCH", f"/prospects/{SOME_ID}"),
-    ("POST", f"/prospects/{SOME_ID}/shortlist"),
-    ("POST", f"/prospects/{SOME_ID}/reject"),
-    ("POST", f"/prospects/{SOME_ID}/assign"),
-    ("GET", f"/prospects/{SOME_ID}/matches"),
-    ("POST", f"/prospects/{SOME_ID}/lead"),
-    ("POST", f"/prospects/{SOME_ID}/email-reveal"),
-    ("POST", f"/prospects/{SOME_ID}/mobile-reveal"),
-    ("POST", f"/prospects/{SOME_ID}/mobile-reveal/poll"),
-    ("POST", "/prospects/apollo-search"),
-    ("POST", "/prospects/apollo-search/save"),
-    ("POST", "/prospects/status-changes"),
-    ("GET", "/prospects/credit-usage"),
-    ("GET", "/prospects/searches"),
-    ("POST", "/prospects/searches"),
-    ("PATCH", f"/prospects/searches/{SOME_ID}"),
-    ("DELETE", f"/prospects/searches/{SOME_ID}"),
-    ("GET", "/prospects/country-rules"),
-    ("PUT", "/prospects/country-rules/DE"),
-    ("GET", "/prospects/do-not-contact"),
-    ("POST", "/prospects/do-not-contact"),
-    ("DELETE", f"/prospects/do-not-contact/{SOME_ID}"),
-    ("POST", f"/leads/{SOME_ID}/find-contact"),
+GET_ROUTES = [
+    "/prospects", "/prospects/credit-usage", "/prospects/searches", "/prospects/country-rules",
+    "/prospects/do-not-contact", "/prospects/keys", "/prospects/sources", "/prospects/runs",
 ]
 
 
-@pytest.mark.parametrize(("method", "path"), EVERY_ROUTE, ids=[f"{m} {p}" for m, p in EVERY_ROUTE])
-async def test_every_route_refuses_another_organization(async_client, apollo, method, path):
-    res = await async_client.request(method, f"{BASE}{path}", json={}, headers={"X-Organization-Id": str(OTHER_ORG)})
-
-    assert res.status_code == 403
-    assert _detail(res)["code"] == "PROSPECTING_NOT_AVAILABLE"
+@pytest.mark.parametrize("path", GET_ROUTES)
+async def test_every_company_may_use_prospecting_with_its_own_permissions(async_client, apollo, path):
+    other = await async_client.get(f"{BASE}{path}", headers={"X-Organization-Id": str(OTHER_ORG)})
+    assert other.status_code == 200, other.text
 
 
-@pytest.mark.parametrize(("method", "path"), EVERY_ROUTE, ids=[f"{m} {p}" for m, p in EVERY_ROUTE])
-async def test_every_route_is_refused_while_the_setting_is_blank(async_client, apollo, monkeypatch, method, path):
-    monkeypatch.setattr(settings, "prospecting_organization_id", None)
+async def test_no_route_is_refused_for_the_company(async_client, apollo):
+    res = await async_client.get(f"{BASE}/prospects", headers={"X-Organization-Id": str(OTHER_ORG)})
+    assert res.status_code == 200 and res.json()["data"] == []
 
-    res = await async_client.request(method, f"{BASE}{path}", json={})
-
-    assert res.status_code == 403
-    assert _detail(res)["code"] == "PROSPECTING_NOT_AVAILABLE"
-
-
-async def test_the_gate_answers_before_the_permission_check(async_client):
     from dependencies import get_actor
     from main import app
     from services.identity_client import Actor
 
-    async def in_another_organization() -> Actor:
+    async def reader_of_another_company() -> Actor:
         return Actor(user_id=VIK, organization_id=OTHER_ORG, user_type="employee", name="V", permissions=frozenset())
 
-    app.dependency_overrides[get_actor] = in_another_organization
-    res = await async_client.get(f"{BASE}/prospects")
-    assert _detail(res)["code"] == "PROSPECTING_NOT_AVAILABLE"
-
-    act_as(VIK, frozenset())
-    own = await async_client.get(f"{BASE}/prospects")
-    assert own.status_code == 403
-    assert _detail(own)["code"] == "PERMISSION_DENIED"
+    app.dependency_overrides[get_actor] = reader_of_another_company
+    refused = await async_client.get(f"{BASE}/prospects")
+    assert _detail(refused)["code"] == "PERMISSION_DENIED"  # permissions decide, not the company
 
 
-async def test_a_blank_setting_in_the_environment_means_unset():
+async def test_availability_is_always_open_and_reports_the_callers_own_apollo_key(async_client):
+    first = (await async_client.get(f"{BASE}/prospects/availability")).json()
+    assert first == {"available": True, "apollo_configured": False}
+
+    await async_client.put(f"{BASE}/prospects/keys/apollo", json={"key": "company-one-secret-1234"})
+    mine = (await async_client.get(f"{BASE}/prospects/availability")).json()
+    other = (await async_client.get(f"{BASE}/prospects/availability", headers={"X-Organization-Id": str(OTHER_ORG)})).json()
+    assert mine == {"available": True, "apollo_configured": True}
+    assert other == {"available": True, "apollo_configured": False}
+
+
+async def test_the_old_company_setting_and_server_keys_are_gone():
     from config import Settings
 
-    assert Settings(prospecting_organization_id="").prospecting_organization_id is None
-    assert Settings().apollo_monthly_credit_limit == 1000
+    fields = Settings.model_fields
+    for name in (
+        "prospecting_organization_id", "apollo_api_key", "opencorporates_api_token", "companies_house_api_key",
+        "apollo_monthly_credit_limit", "opencorporates_monthly_call_limit",
+    ):
+        assert name not in fields
+    assert Settings().apollo_default_monthly_credit_limit == 1000
+    assert Settings().opencorporates_default_monthly_call_limit == 500
 
 
 # ---------------------------------------------------------------- permissions

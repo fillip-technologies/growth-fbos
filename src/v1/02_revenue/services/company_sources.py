@@ -361,6 +361,16 @@ class CompaniesHouseConnector:
     def __repr__(self) -> str:
         return f"CompaniesHouseConnector(configured={self.configured})"
 
+    async def check_key(self) -> None:
+        """
+        Whether Companies House accepts the key: one small free call to `GET /search/companies`
+        with `q=company` and `items_per_page=1`. Raises SourceError (SourceAuthError on 401/403).
+        """
+        await http_get(
+            self._http, "/search/companies", params={"q": "company", "items_per_page": "1"},
+            auth=(self._key, ""), not_found_is_empty=True,
+        )
+
     async def fetch_page(self, query: CompanyQuery, cursor: int) -> CompanyPage:
         if query.country != "GB":
             return CompanyPage([])

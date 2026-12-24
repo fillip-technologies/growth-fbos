@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from exceptions import CreditLimitReachedError
 from models.invoice_series import ORGANIZATION_SCOPE, InvoiceSeries
-from models.prospect import ProspectCreditUse
+from models.prospect import ProspectCreditUse, ProspectProviderKey
 
 PROVIDER = "apollo"
 # A call counted against a provider that bills by the call (OpenCorporates); made by the system, not a person.
@@ -153,7 +153,7 @@ async def reserve(
     month = current_month()
     await _lock_month(session, org_id, month)
     spent, held = await month_totals(session, org_id, month, lock=True)
-    limit = settings.apollo_monthly_credit_limit
+    limit = await provider_limit(session, org_id, PROVIDER)
     if spent + held + credits > limit:
         await session.rollback()
         raise CreditLimitReachedError(limit, spent + held, credits)
@@ -164,6 +164,25 @@ async def reserve(
     session.add(use)
     await session.commit()
     return use
+
+
+async def provider_limit(session: AsyncSession, org_id: uuid.UUID, provider: str) -> int:
+    """
+    The company's own monthly limit for the provider (Apollo credits, OpenCorporates calls): what it saved in its
+    setup, else the server's starting value; 0 means none allowed. Only this company's row is read.
+    """
+    saved = (
+        await session.execute(
+            select(ProspectProviderKey.monthly_limit).where(
+                ProspectProviderKey.organization_id == org_id, ProspectProviderKey.provider == provider
+            )
+        )
+    ).scalar_one_or_none()
+    if saved is not None:
+        return saved
+    if provider == PROVIDER:
+        return settings.apollo_default_monthly_credit_limit
+    return settings.opencorporates_default_monthly_call_limit
 
 
 # ---------------------------------------------------------------- calls to a provider billed by the call

@@ -1555,15 +1555,33 @@ class DataFilePartAlreadyAttachedError(RevenueServiceError):
 # ---------------------------------------------------------------- prospecting
 
 
-class ProspectingNotAvailableError(RevenueServiceError):
-    """403: Prospecting (Apollo's terms: the key owner's company only) is not open to this organization."""
+class EncryptionUnavailableError(RevenueServiceError):
+    """503: A key cannot be saved until the server has a valid FIELD_ENCRYPTION_KEY."""
 
     def __init__(self) -> None:
         super().__init__(
-            status.HTTP_403_FORBIDDEN,
-            "PROSPECTING_NOT_AVAILABLE",
-            "Prospecting is not available for this organization.",
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ENCRYPTION_UNAVAILABLE",
+            "Keys can't be saved right now. Ask an administrator to set up field encryption on the server.",
         )
+
+
+class KeyCheckNotAvailableError(RevenueServiceError):
+    """409: The provider documents no free call to test a key with, so none is made."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "KEY_CHECK_NOT_AVAILABLE",
+            f"{provider} has no documented free call to test a key; it is checked by its first real use.",
+        )
+
+
+class ProviderKeyNotSavedError(RevenueServiceError):
+    """409: There is no saved, usable key for this provider to test."""
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "KEY_NOT_SAVED", f"No usable {provider} key is saved.")
 
 
 class ProspectNotFoundError(RevenueServiceError):
@@ -1705,11 +1723,11 @@ class CreditLimitReachedError(RevenueServiceError):
 
 
 class ApolloNotConfiguredError(RevenueServiceError):
-    """503: No Apollo key is set on this server."""
+    """503: This company has not saved an Apollo key (or it can no longer be read)."""
 
     def __init__(self) -> None:
         super().__init__(
-            status.HTTP_503_SERVICE_UNAVAILABLE, "APOLLO_NOT_CONFIGURED", "Apollo is not set up on this server."
+            status.HTTP_503_SERVICE_UNAVAILABLE, "APOLLO_NOT_CONFIGURED", "Apollo is not set up for this company: save its Apollo key in Prospecting setup."
         )
 
 
@@ -1915,13 +1933,13 @@ class RunAlreadyRunningError(RevenueServiceError):
 
 
 class SourceNotConfiguredError(RevenueServiceError):
-    """409: This server has no key for the source, so it cannot be run."""
+    """409: This company has saved no key for the source, so it cannot be run."""
 
     def __init__(self, source: str) -> None:
         super().__init__(
             status.HTTP_409_CONFLICT,
             "SOURCE_NOT_CONFIGURED",
-            f"'{source}' has no key on this server, so it cannot run.",
+            f"'{source}' has no key saved for this company, so it cannot run. Add it in Prospecting setup.",
             meta={"source": source},
         )
 

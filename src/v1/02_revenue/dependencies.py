@@ -12,10 +12,11 @@ from exceptions import (
     ClientAdminRequiredError,
     IdempotencyKeyRequiredError,
     PermissionDeniedError,
-    ProspectingNotAvailableError,
 )
 from services.apollo_client import ApolloClient
+from services import prospect_keys
 from services.company_sources import CompanyConnectors
+from services.provider_clients import ProviderHttp
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.control_client import ControlClient
@@ -42,18 +43,6 @@ def get_control_client(request: Request) -> ControlClient:
 
 def get_subject_cleanup_client(request: Request) -> SubjectCleanupClient:
     return request.app.state.subject_cleanup_client
-
-
-def get_apollo_client(request: Request) -> ApolloClient:
-    """Apollo's client, only when this server has a key: Apollo routes answer 503 without one."""
-    client: ApolloClient = request.app.state.apollo_client
-    if not client.configured:
-        raise ApolloNotConfiguredError()
-    return client
-
-
-def get_company_connectors(request: Request) -> CompanyConnectors:
-    return request.app.state.company_connectors
 
 
 def get_website_reader(request: Request) -> WebsiteReader:
@@ -88,9 +77,7 @@ async def get_actor(
 CurrentActor = Annotated[Actor, Depends(get_actor)]
 Authorization = Annotated[str, Depends(get_authorization)]
 Documents = Annotated[DocumentsClient, Depends(get_documents_client)]
-Apollo = Annotated[ApolloClient, Depends(get_apollo_client)]
 Delivery = Annotated[DeliveryClient, Depends(get_delivery_client)]
-Connectors = Annotated[CompanyConnectors, Depends(get_company_connectors)]
 SiteReader = Annotated[WebsiteReader, Depends(get_website_reader)]
 Identity = Annotated[IdentityClient, Depends(get_identity_client)]
 SubjectCleanup = Annotated[SubjectCleanupClient, Depends(get_subject_cleanup_client)]
@@ -141,21 +128,6 @@ async def require_client_admin(actor: CurrentActor) -> Actor:
 CLIENT_ADMIN = Depends(require_client_admin)
 
 
-async def require_prospecting_organization(actor: CurrentActor) -> Actor:
-    """
-    Route guard for everything prospecting: Apollo's terms allow the key owner's own company only,
-    so any other organization, or every one while PROSPECTING_ORGANIZATION_ID is unset, gets
-    403 PROSPECTING_NOT_AVAILABLE. Listed before the permission guard, so it answers first.
-    """
-    allowed = settings.prospecting_organization_id
-    if allowed is None or actor.organization_id != allowed:
-        raise ProspectingNotAvailableError()
-    return actor
-
-
-PROSPECTING_ONLY = Depends(require_prospecting_organization)
-
-
 async def require_signed_in(actor: CurrentActor) -> Actor:
     """Route guard for what any signed-in person may ask, whatever their permissions."""
     return actor
@@ -172,6 +144,33 @@ async def get_current_user_id(actor: CurrentActor) -> uuid.UUID:
 DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
 OrgId = Annotated[uuid.UUID, Depends(get_organization_id)]
 UserId = Annotated[uuid.UUID, Depends(get_current_user_id)]
+
+
+def get_provider_http(request: Request) -> ProviderHttp:
+    return request.app.state.provider_http
+
+
+async def get_apollo_client(request: Request, session: DatabaseSession, org_id: OrgId) -> ApolloClient:
+    """
+    Apollo's client for the CALLER'S company, built from its own saved key (503 APOLLO_NOT_CONFIGURED without
+    one). The key is read fresh each time and the transaction ended before anything is asked of Apollo.
+    """
+    key = await prospect_keys.get_key(session, org_id, prospect_keys.APOLLO)
+    await session.rollback()
+    if key is None:
+        raise ApolloNotConfiguredError()
+    return get_provider_http(request).apollo_client(key)
+
+
+async def get_company_connectors(request: Request, session: DatabaseSession, org_id: OrgId) -> CompanyConnectors:
+    """The registry connectors carrying the caller's company's own keys (a missing key: not configured)."""
+    keys = await prospect_keys.get_keys(session, org_id)
+    await session.rollback()
+    return get_provider_http(request).connectors(keys)
+
+
+Apollo = Annotated[ApolloClient, Depends(get_apollo_client)]
+Connectors = Annotated[CompanyConnectors, Depends(get_company_connectors)]
 
 
 def require_idempotency_key(idempotency_key: Optional[str]) -> str:
@@ -204,9 +203,7 @@ __all__ = [
     "get_company_connectors",
     "get_website_reader",
     "get_run_session_factory",
-    "PROSPECTING_ONLY",
     "require_signed_in",
-    "require_prospecting_organization",
     "get_organization_id",
     "get_current_user_id",
     "require_permission",

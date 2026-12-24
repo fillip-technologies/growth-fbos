@@ -8,7 +8,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings
 from exceptions import (
     ConflictingLocationError,
     CountryNotSupportedError,
@@ -246,7 +245,7 @@ async def credit_usage(session: AsyncSession, org_id: uuid.UUID, month: Optional
             .limit(200)
         )
     ).scalars().all()
-    limit = settings.apollo_monthly_credit_limit
+    limit = await credits.provider_limit(session, org_id, credits.PROVIDER)
     return CreditUsageResponse(
         provider=credits.PROVIDER, month=month, limit=limit, spent=spent, held=held,
         remaining=max(0, limit - spent - held), uses=[CreditUseResponse.model_validate(u) for u in uses],
