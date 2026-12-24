@@ -24,8 +24,11 @@ ACTOR_PATH = "/api/identity/v1/internal/authz/actor"
 PEOPLE_PATH = "/api/identity/v1/internal/people"
 PEOPLE_NAMES_PATH = "/api/identity/v1/internal/people/names"
 CONTACTS_PATH = "/api/identity/v1/internal/people/contacts"
+STAFF_PATH = "/api/identity/v1/internal/people/staff"
+ORGANIZATIONS_PATH = "/api/identity/v1/internal/organizations"
 CONTACTS_CHUNK_SIZE = 100
 NAMES_CHUNK_SIZE = 200
+STAFF_PAGE_SIZE = 200
 
 
 @dataclass(frozen=True)
@@ -46,9 +49,32 @@ class Actor:
     name: str
     is_superuser: bool = False
     permissions: frozenset[str] = field(default_factory=frozenset)
+    own_records_only: frozenset[str] = field(default_factory=frozenset)
+    unit_scopes: Optional[dict[str, frozenset[uuid.UUID]]] = None
+    member_unit_ids: Optional[frozenset[uuid.UUID]] = None
 
     def has(self, permission: str) -> bool:
         return self.is_superuser or permission in self.permissions
+
+    def only_own(self, permission: str) -> bool:
+        return not self.is_superuser and permission in self.own_records_only
+
+    def is_company_wide(self, permission: str) -> bool:
+        if self.is_superuser:
+            return True
+        if permission not in self.permissions or permission in self.own_records_only:
+            return False
+        return not (self.unit_scopes is not None and permission in self.unit_scopes)
+
+    def allowed_units(self, permission: str) -> Optional[frozenset[uuid.UUID]]:
+        """None = company-wide; empty frozenset = no reach; otherwise covered unit ids."""
+        if self.is_company_wide(permission):
+            return None
+        if not self.has(permission) or self.only_own(permission):
+            return frozenset()
+        if self.unit_scopes is None:
+            return frozenset()
+        return self.unit_scopes.get(permission, frozenset())
 
 
 class IdentityClient:
@@ -56,15 +82,18 @@ class IdentityClient:
         self._http = http
         self._internal_token = internal_token
 
-    async def resolve_actor(self, authorization: str, organization_id: Optional[uuid.UUID]) -> Actor:
+    async def resolve_actor(
+        self, authorization: str, organization_id: Optional[uuid.UUID], *, with_units: bool = False
+    ) -> Actor:
         headers = {"Authorization": authorization}
         if organization_id:
             headers["X-Organization-Id"] = str(organization_id)
         if self._internal_token:
             headers["X-FBOS-Internal-Token"] = self._internal_token
+        params = {"with_units": "true"} if with_units else None
 
         try:
-            response = await self._http.get(ACTOR_PATH, headers=headers)
+            response = await self._http.get(ACTOR_PATH, headers=headers, params=params)
         except httpx.HTTPError as exc:
             raise AuthServiceUnavailableError() from exc
 
@@ -75,6 +104,18 @@ class IdentityClient:
             raise relayed or AuthServiceUnavailableError()
 
         body = response.json()
+        raw_scopes = body.get("unit_scopes")
+        unit_scopes = (
+            {code: frozenset(uuid.UUID(uid) for uid in ids) for code, ids in raw_scopes.items()}
+            if isinstance(raw_scopes, dict)
+            else None
+        )
+        raw_member_units = body.get("member_unit_ids")
+        member_unit_ids = (
+            frozenset(uuid.UUID(uid) for uid in raw_member_units)
+            if isinstance(raw_member_units, list)
+            else None
+        )
         return Actor(
             user_id=uuid.UUID(body["user_id"]),
             organization_id=uuid.UUID(body["organization_id"]),
@@ -82,6 +123,9 @@ class IdentityClient:
             name=body["name"],
             is_superuser=body["is_superuser"],
             permissions=frozenset(body["permissions"]),
+            own_records_only=frozenset(body.get("own_records_only") or ()),
+            unit_scopes=unit_scopes,
+            member_unit_ids=member_unit_ids,
         )
 
     async def people(
@@ -178,6 +222,68 @@ class IdentityClient:
             except (ValueError, KeyError, TypeError) as exc:
                 raise PeopleDirectoryUnavailableError() from exc
         return found
+
+    async def staff_people(
+        self,
+        organization_id: uuid.UUID,
+        unit_ids: Optional[list[uuid.UUID]] = None,
+    ) -> tuple[list[Person], list[uuid.UUID]]:
+        """
+        Every active staff user (including client admins, excluding customer/platform users)
+        of `organization_id`, optionally within `unit_ids` and descendants, paged to completion.
+        Returns `(people, expanded_unit_ids)`.
+        """
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        unique_units = list(dict.fromkeys(unit_ids or ()))
+        people_by_id: dict[uuid.UUID, Person] = {}
+        expanded_unit_ids: list[uuid.UUID] = []
+        offset = 0
+        while True:
+            params: list[tuple[str, str]] = [
+                ("organization_id", str(organization_id)),
+                ("limit", str(STAFF_PAGE_SIZE)),
+                ("offset", str(offset)),
+            ]
+            params += [("unit_id", str(uid)) for uid in unique_units]
+            try:
+                response = await self._http.get(STAFF_PATH, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+            if response.status_code == 404 and unique_units:
+                raise CommunicationServiceError(
+                    422, "VALIDATION_FAILED", "One or more selected units do not exist in this organization."
+                )
+            if response.status_code >= 400:
+                raise PeopleDirectoryUnavailableError()
+            try:
+                body = response.json()
+                batch = [Person(id=uuid.UUID(p["id"]), name=p["name"]) for p in body["data"]]
+                if not expanded_unit_ids and body.get("expanded_unit_ids"):
+                    expanded_unit_ids = [uuid.UUID(uid) for uid in body["expanded_unit_ids"]]
+                has_more = bool(body.get("has_more", False))
+            except (ValueError, KeyError, TypeError) as exc:
+                raise PeopleDirectoryUnavailableError() from exc
+            for person in batch:
+                people_by_id.setdefault(person.id, person)
+            if not has_more or not batch:
+                break
+            offset += len(batch)
+        return list(people_by_id.values()), expanded_unit_ids
+
+    async def organization_timezones(self) -> dict[uuid.UUID, str]:
+        """Every active organization's IANA time zone from identity's /internal/organizations."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        try:
+            response = await self._http.get(ORGANIZATIONS_PATH, headers=headers)
+        except httpx.HTTPError as exc:
+            raise PeopleDirectoryUnavailableError() from exc
+        if response.status_code >= 400:
+            raise PeopleDirectoryUnavailableError()
+        try:
+            body = response.json()
+            return {uuid.UUID(row["id"]): row["timezone"] for row in body["data"] if row.get("timezone")}
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PeopleDirectoryUnavailableError() from exc
 
 
 def _relayed_error(response: httpx.Response) -> Optional[CommunicationServiceError]:

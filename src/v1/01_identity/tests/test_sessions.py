@@ -116,6 +116,7 @@ async def test_platform_admin_session_uses_its_own_cookies(browser, db_session):
     token = refreshed.json()["access_token"]
     me = await browser.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me.json()["user_type"] == "platform_admin"
+    assert me.json()["organization"] is None
 
     # A platform refresh token is never accepted by the user endpoint (and vice versa).
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as other:
@@ -139,3 +140,46 @@ async def test_disabled_platform_admin_cannot_refresh(browser, db_session):
 
     res = await browser.post(f"{API}/auth/platform/token/refresh", headers=csrf(browser, "fbos_pcsrf"))
     assert res.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_auth_me_includes_organization_timezone_for_staff(browser, db_session):
+    from models.organization import Organization
+    from models.user import User
+
+    org = await db_session.get(Organization, TEST_ORG_ID)
+    org.timezone = "Asia/Kolkata"
+    staff = User(
+        id=uuid.uuid4(),
+        organization_id=TEST_ORG_ID,
+        email="staff.tz@example.com",
+        name="Staff Member",
+        user_type="employee",
+        status="active",
+    )
+    db_session.add(staff)
+    db_session.add(UserCredential(user_id=staff.id, password_hash=hash_password(PASSWORD)))
+    await db_session.commit()
+
+    # Sign-in response carries organization.timezone (and keeps Me.timezone aligned).
+    login = await browser.post(f"{API}/auth/login", json={"email": staff.email, "password": PASSWORD})
+    assert login.status_code == 200, login.text
+    login_user = login.json()["user"]
+    assert login_user["organization"]["timezone"] == "Asia/Kolkata"
+    assert login_user["timezone"] == "Asia/Kolkata"
+
+    # Refresh response carries organization.timezone.
+    refreshed = await browser.post(f"{API}/auth/token/refresh", headers=csrf(browser))
+    assert refreshed.status_code == 200, refreshed.text
+    refreshed_body = refreshed.json()
+    assert refreshed_body["user"]["organization"]["timezone"] == "Asia/Kolkata"
+
+    # /auth/me carries organization.timezone.
+    me = await browser.get(
+        f"{API}/auth/me",
+        headers={"Authorization": f"Bearer {refreshed_body['access_token']}"},
+    )
+    assert me.status_code == 200, me.text
+    assert me.json()["organization"]["timezone"] == "Asia/Kolkata"
+    assert me.json()["organization"]["code"] == org.code
+    assert me.json()["organization"]["name"] == org.name

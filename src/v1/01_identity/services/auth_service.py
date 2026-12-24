@@ -91,11 +91,13 @@ logger = logging.getLogger("identity.auth")
 class AuthService:
     async def _build_me(self, session: AsyncSession, user: User) -> Me:
         org = await session.get(Organization, user.organization_id)
+        tz = org.timezone if org else None
         org_ref = OrganizationRef(
             id=user.organization_id,
             code=org.code or "" if org else "",
             name=org.name if org else "",
             calendar_id=org.calendar_id if org else None,
+            timezone=tz,
         )
 
         home_unit_ref: Optional[HomeUnitRef] = None
@@ -153,8 +155,6 @@ class AuthService:
 
         cred = await session.get(UserCredential, user.id)
         mfa_enabled = bool(cred and cred.otp_enabled)
-
-        tz = org.timezone if org else None
 
         return Me(
             id=user.id,

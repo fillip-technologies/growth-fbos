@@ -184,7 +184,11 @@ def _raised_codes() -> set[str]:
     """
     found = set(_produced_codes())
     # access_audit hands identity's role and permission changes to identity_notices, so it names the codes
-    for path in [*_producer_files(), SERVICES / "01_identity/services/access_audit.py"]:
+    for path in [
+        *_producer_files(),
+        SERVICES / "01_identity/services/access_audit.py",
+        SERVICES / "06_communication/services/announcement_worker.py",
+    ]:
         text = path.read_text(encoding="utf-8")
         found |= {code for code in catalog_codes() if f'"{code}"' in text}
         for template in FSTRING.findall(text):

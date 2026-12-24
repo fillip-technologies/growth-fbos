@@ -52,6 +52,19 @@ class EffectiveSetting:
     updated_at: Optional[datetime] = None
 
 
+def _enforce_allowed_channels(setting: EffectiveSetting) -> EffectiveSetting:
+    event = event_catalog.get_event(setting.event_type)
+    if event is None or event.allowed_channels is None:
+        return setting
+    allowed = frozenset(event.allowed_channels)
+    return replace(
+        setting,
+        staff_channels=tuple(c for c in setting.staff_channels if c in allowed),
+        customer_channels=tuple(c for c in setting.customer_channels if c in allowed),
+        fallback_channel=setting.fallback_channel if setting.fallback_channel in allowed else None,
+    )
+
+
 def default_setting(event_type: str) -> EffectiveSetting:
     event = event_catalog.get_event(event_type)
     if event is None:
@@ -66,7 +79,7 @@ def default_setting(event_type: str) -> EffectiveSetting:
             locked=category in _LOCKED_CATEGORIES,
             is_default=True,
         )
-    return EffectiveSetting(
+    return _enforce_allowed_channels(EffectiveSetting(
         event_type=event_type,
         enabled=True,
         staff_channels=event.default_channels,
@@ -75,12 +88,12 @@ def default_setting(event_type: str) -> EffectiveSetting:
         recipients=event.default_recipients,
         locked=event.locked_default,
         is_default=True,
-    )
+    ))
 
 
 def _merge(default: EffectiveSetting, row: NotificationRule) -> EffectiveSetting:
     """The saved row over the default; a column the row leaves NULL keeps the default."""
-    return replace(
+    return _enforce_allowed_channels(replace(
         default,
         enabled=row.enabled,
         staff_channels=tuple(row.staff_channels) if row.staff_channels is not None else default.staff_channels,
@@ -93,7 +106,7 @@ def _merge(default: EffectiveSetting, row: NotificationRule) -> EffectiveSetting
         is_default=False,
         updated_by=row.updated_by,
         updated_at=row.updated_at,
-    )
+    ))
 
 
 async def _rows_by_event(session: AsyncSession, org_id: uuid.UUID, event_types: Optional[list[str]] = None) -> dict:
@@ -157,6 +170,7 @@ def _event_dict(event: event_catalog.EventDef) -> dict[str, Any]:
         "raised": event.raised,
         "customer_raised": event.customer_raised,
         "blocked_customer_channels": list(event.blocked_customer_channels),
+        "allowed_channels": list(event.allowed_channels) if event.allowed_channels is not None else None,
     }
 
 
@@ -189,6 +203,17 @@ def _check(event_type: str, payload: NotificationSettingUpdate) -> event_catalog
         errors.append({"field": "customer_channels", "message": "Not available yet: customers are not told about this event"})
     if payload.customer_channels and event.audience == "staff":
         errors.append({"field": "customer_channels", "message": "This event has no customer to send to"})
+    if event.allowed_channels is not None:
+        allowed_set = frozenset(event.allowed_channels)
+        allowed_label = ", ".join(event.allowed_channels)
+        bad_staff = [c for c in payload.staff_channels if c not in allowed_set]
+        if bad_staff:
+            errors.append({"field": "staff_channels", "message": f"Only these channels are allowed: {allowed_label}"})
+        bad_customer = [c for c in payload.customer_channels if c not in allowed_set]
+        if bad_customer:
+            errors.append({"field": "customer_channels", "message": f"Only these channels are allowed: {allowed_label}"})
+        if payload.fallback_channel and payload.fallback_channel not in allowed_set:
+            errors.append({"field": "fallback_channel", "message": f"Only these channels are allowed: {allowed_label}"})
     if errors:
         raise ValidationFailedError([{**e, "event_type": event_type} for e in errors])
     return event

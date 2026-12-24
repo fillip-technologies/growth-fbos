@@ -32,6 +32,11 @@ OPEN_PATHS = {
             "/notification-settings/mine",
             "/preferences",
             "/device-tokens",
+            "/me/announcements",
+            "/me/announcements/{announcement_id}",
+            "/me/announcements/{announcement_id}/read",
+            "/me/announcements/{announcement_id}/confirm",
+            "/me/announcements/{announcement_id}/files/{file_id}",
         )
     ),
 }
@@ -115,6 +120,38 @@ MAIL_ROUTES = [
 @pytest.mark.parametrize(("method", "path"), MAIL_ROUTES, ids=[f"{m} {p}" for m, p in MAIL_ROUTES])
 async def test_mail_routes_refuse_employee_without_permissions(async_client, method: str, path: str):
     body = {} if method in ("POST", "PATCH", "PUT") else None
+    res = await async_client.request(method, f"{BASE}{path}", json=body)
+    assert res.status_code == 403, res.text
+    assert res.json()["detail"]["code"] == "PERMISSION_DENIED"
+
+
+ANNOUNCEMENT_ROUTES = [
+    ("GET", "/announcements"),
+    ("POST", "/announcements"),
+    ("POST", "/announcements/audience-preview"),
+    ("GET", f"/announcements/{SOME_ID}"),
+    ("PATCH", f"/announcements/{SOME_ID}"),
+    ("POST", f"/announcements/{SOME_ID}/publish"),
+    ("POST", f"/announcements/{SOME_ID}/end"),
+    ("POST", f"/announcements/{SOME_ID}/withdraw"),
+    ("POST", f"/announcements/{SOME_ID}/remind"),
+    ("GET", f"/announcements/{SOME_ID}/readers"),
+    ("POST", f"/announcements/{SOME_ID}/files"),
+    ("GET", f"/announcements/{SOME_ID}/files/{SOME_ID}"),
+    ("DELETE", f"/announcements/{SOME_ID}/files/{SOME_ID}"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), ANNOUNCEMENT_ROUTES, ids=[f"{m} {p}" for m, p in ANNOUNCEMENT_ROUTES])
+async def test_announcement_routes_refuse_employee_without_permissions(async_client, method: str, path: str):
+    from dependencies import get_actor_with_units
+    from services.identity_client import Actor
+    from tests.conftest import TEST_ORG_ID, TEST_USER_ID
+
+    app.dependency_overrides[get_actor_with_units] = lambda: Actor(
+        user_id=TEST_USER_ID, organization_id=TEST_ORG_ID, user_type="employee", name="Plain Employee"
+    )
+    body = {} if method in ("POST", "PATCH") else None
     res = await async_client.request(method, f"{BASE}{path}", json=body)
     assert res.status_code == 403, res.text
     assert res.json()["detail"]["code"] == "PERMISSION_DENIED"

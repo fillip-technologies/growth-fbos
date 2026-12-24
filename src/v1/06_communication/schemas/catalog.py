@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel
 
@@ -18,6 +18,7 @@ class EventDefResponse(BaseModel):
     raised: bool
     customer_raised: bool
     blocked_customer_channels: list[str]
+    allowed_channels: Optional[list[str]] = None
 
 
 class CatalogModule(BaseModel):

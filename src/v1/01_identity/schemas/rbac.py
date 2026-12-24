@@ -203,6 +203,14 @@ class ActivePeopleResponse(BaseModel):
     has_more: bool = False
 
 
+class StaffPeopleResponse(BaseModel):
+    """A page of active staff users (client admins included, non-staff excluded) and expanded unit ids (internal)."""
+
+    data: list[PersonRef]
+    has_more: bool = False
+    expanded_unit_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
 class PersonByEmail(BaseModel):
     id: uuid.UUID
     name: str

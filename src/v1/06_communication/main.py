@@ -8,9 +8,12 @@ from config import settings
 from router import router
 from database.base import Base
 from database.session import _session_factory, engine, dispose_engine
+import services.announcement_worker as announcement_worker
 import services.channel_worker as channel_worker
 from services.audit_client import audit_client
+from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.people_client import PeopleClient
 import models  # Ensure all SQLAlchemy models are registered on Base.metadata
 
 
@@ -22,18 +25,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         base_url=settings.identity_service_url, timeout=settings.identity_timeout_seconds
     ) as http, httpx.AsyncClient(
         base_url=settings.insight_service_url, timeout=settings.audit_timeout_seconds
-    ) as insight_http:
+    ) as insight_http, httpx.AsyncClient(
+        base_url=settings.people_service_url, timeout=settings.people_timeout_seconds
+    ) as people_http, httpx.AsyncClient(
+        base_url=settings.documents_service_url, timeout=settings.documents_timeout_seconds
+    ) as documents_http:
         app.state.identity_client = IdentityClient(http, settings.internal_service_token)
+        app.state.people_client = PeopleClient(people_http, settings.internal_service_token)
+        app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "communication")
         worker = None
+        ann_worker = None
         if settings.channel_worker_interval_seconds > 0:
             worker = channel_worker.start_worker(
                 _session_factory, app.state.identity_client, settings.channel_worker_interval_seconds
             )
+            ann_worker = announcement_worker.start_worker(
+                _session_factory,
+                app.state.identity_client,
+                app.state.people_client,
+                settings.channel_worker_interval_seconds,
+            )
         yield
         if worker is not None:
             worker.cancel()
+        if ann_worker is not None:
+            ann_worker.cancel()
         await audit_client.drain()
         audit_client.stop()
     await dispose_engine()

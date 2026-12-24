@@ -22,6 +22,7 @@ from schemas.rbac import (
     RoleCreate,
     RolePermissionsReplace,
     RoleResponse,
+    StaffPeopleResponse,
     UnitHeadsResponse,
     UnitsResponse,
     VerticalScopedRoleAssignmentsReport,
@@ -39,6 +40,7 @@ from services.unit_members import (
     org_units_by_code,
     people_by_email,
     people_names,
+    staff_people,
     unit_heads,
     units_at_or_below,
     units_belonged_to,
@@ -54,6 +56,8 @@ from services.vertical_service import vertical_service
 PEOPLE_LIMIT = 1000
 # The most employees one /internal/people/employees page carries.
 EMPLOYEES_PAGE_LIMIT = 100
+# The most staff users one /internal/people/staff page carries.
+STAFF_PAGE_LIMIT = 500
 
 roles_router = APIRouter()
 permissions_router = APIRouter()
@@ -342,6 +346,31 @@ async def list_people(
     """
     verify_internal_caller(x_fbos_internal_token)
     return await active_people(db, organization_id, unit_id, user_id, PEOPLE_LIMIT, permission)
+
+
+@internal_router.get(
+    "/people/staff",
+    response_model=StaffPeopleResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Paged active staff users of an organization, optionally within units (internal)",
+)
+async def list_staff_people(
+    organization_id: uuid.UUID = Query(..., description="The organization the caller acts in"),
+    unit_id: Optional[list[uuid.UUID]] = Query(
+        None, max_length=500, description="Only staff belonging to any of these units or below them"
+    ),
+    limit: int = Query(200, ge=1, le=STAFF_PAGE_LIMIT),
+    offset: int = Query(0, ge=0),
+    x_fbos_internal_token: Optional[str] = Header(None, alias="X-FBOS-Internal-Token"),
+    db: AsyncSession = Depends(get_db_session),
+) -> StaffPeopleResponse:
+    """
+    Communication resolves announcement audiences from this: active employees, contractors and
+    client admins (never customer portal users or platform operators), paged with no hard cap.
+    When units are given, their descendants are included and returned as `expanded_unit_ids`.
+    """
+    verify_internal_caller(x_fbos_internal_token)
+    return await staff_people(db, organization_id, unit_id or [], limit, offset)
 
 
 @internal_router.get(
