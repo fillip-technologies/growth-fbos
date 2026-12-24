@@ -621,3 +621,66 @@ async def test_employee_file_codes_member_gets_only_submit_own_and_hr_gets_rest(
         (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == reader_user_id))).scalars()
     )
     assert not (all_codes & reader_user_codes)
+
+
+@pytest.mark.asyncio
+async def test_verification_codes_go_to_employee_managers_and_admins_only(db_session):
+    verification_codes = {"people.verification.read", "people.verification.manage"}
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+
+    assert verification_codes <= set(catalog_codes)
+    assert "people.verification.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert not (verification_codes & set(permission_catalog.member_permission_codes(catalog_codes)))
+    assert not (verification_codes & set(permission_catalog.accountant_permission_codes(catalog_codes)))
+    assert not (verification_codes & {code for code, _ in permission_catalog.EVERYONE_HOLDS})
+    for code in verification_codes:
+        assert permission_catalog.GRANTED_WITH[code] == "people.employee.manage"
+
+    first_admin = await make_user(db_session, "admin-ver@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    member_role = await preset(db_session, "member")
+    accountant_role = await preset(db_session, "accountant")
+    admin_role = await preset(db_session, "admin")
+    hr_role = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="hr_ver", name="HR Ver", is_system=False, version=1)
+    db_session.add(hr_role)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=hr_role.id, permission_code="people.employee.manage"))
+    member_user = await make_user(db_session, "member-ver@example.com")
+    await assign(db_session, member_user, member_role)
+    hr_user = await make_user(db_session, "hr-ver@example.com", grants=[("people.employee.manage", None, False)])
+    reader_user = await make_user(db_session, "reader-ver@example.com", grants=[("people.employee.read", None, False)])
+
+    member_role_id, accountant_role_id, admin_role_id, hr_role_id = (
+        member_role.id, accountant_role.id, admin_role.id, hr_role.id,
+    )
+    member_user_id, hr_user_id, reader_user_id = member_user.id, hr_user.id, reader_user.id
+
+    await db_session.execute(RolePermission.__table__.delete().where(RolePermission.permission_code.in_(verification_codes)))
+    await db_session.execute(UserPermission.__table__.delete().where(UserPermission.permission_code.in_(verification_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(verification_codes)))
+    await db_session.commit()
+    db_session.expire_all()
+
+    added = await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    assert verification_codes <= set(added)
+
+    assert not (verification_codes & await _role_codes(db_session, member_role_id))
+    assert not (verification_codes & await _role_codes(db_session, accountant_role_id))
+    assert verification_codes <= await _role_codes(db_session, admin_role_id)
+    assert verification_codes <= await _role_codes(db_session, hr_role_id)
+
+    member_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == member_user_id))).scalars()
+    )
+    assert not (verification_codes & member_user_codes)
+
+    hr_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == hr_user_id))).scalars()
+    )
+    assert verification_codes <= hr_user_codes
+
+    reader_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == reader_user_id))).scalars()
+    )
+    assert not (verification_codes & reader_user_codes)

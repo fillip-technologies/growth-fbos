@@ -18,6 +18,7 @@ from routes.role_changes import router as role_changes_router
 from routes.separation import router as separation_router
 from routes.summaries import router as summaries_router
 from routes.training import router as training_router
+from routes.verification import router as verification_router
 from routes.worker_documents import router as worker_documents_router
 from routes.worker_imports import router as worker_imports_router
 from routes.workers import router as workers_router
@@ -28,6 +29,7 @@ core_router.include_router(recruitment_router)
 core_router.include_router(job_descriptions_router)
 core_router.include_router(disciplinary_cases_router)
 core_router.include_router(credentials_router)
+core_router.include_router(verification_router)
 core_router.include_router(workers_router)
 core_router.include_router(worker_imports_router)
 core_router.include_router(worker_documents_router)

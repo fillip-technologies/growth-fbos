@@ -66,6 +66,11 @@ EMPLOYEE_FILE_READ = "people.employee_file.read"
 EMPLOYEE_FILE_MANAGE = "people.employee_file.manage"
 EMPLOYEE_FILE_VERIFY = "people.employee_file.verify"
 
+# Employee background verification. Employees give or withdraw their own consent under /workers/me
+# without any of these, and never see notes, details, proofs or mismatch results.
+VERIFICATION_READ = "people.verification.read"
+VERIFICATION_MANAGE = "people.verification.manage"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

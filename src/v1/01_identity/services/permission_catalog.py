@@ -300,6 +300,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("people.employee_file.read", "people", "See employees' education, certificates and additional documents"),
     ("people.employee_file.manage", "people", "Add, change, remove and manage employees' education, certificates and additional documents"),
     ("people.employee_file.verify", "people", "Verify or reject employees' education, certificates and additional documents"),
+    ("people.verification.read", "people", "See employees' background verification consent, checks and results"),
+    ("people.verification.manage", "people", "Record employee background verification consent, checks, proof and consent requests"),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -463,6 +465,8 @@ SENSITIVE_READ_CODES = {
     "people.discipline.read",
     # People: employees' education, certificates and additional documents (members see their own without it).
     "people.employee_file.read",
+    # People: employees' background verification checks and results (employees see only their consent and stage).
+    "people.verification.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -517,6 +521,8 @@ GRANTED_WITH = {
     "people.employee_file.read": "people.employee.manage",
     "people.employee_file.manage": "people.employee.manage",
     "people.employee_file.verify": "people.employee.manage",
+    "people.verification.read": "people.employee.manage",
+    "people.verification.manage": "people.employee.manage",
     "management.skill.read": "people.employee.manage",
     "management.resource.read": "people.employee.manage",
     "delivery.knowledge.write": "delivery.support.write",

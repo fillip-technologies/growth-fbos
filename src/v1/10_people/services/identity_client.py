@@ -62,6 +62,8 @@ ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
     "people.employee_file.read",
     "people.employee_file.manage",
     "people.employee_file.verify",
+    "people.verification.read",
+    "people.verification.manage",
 ])
 
 

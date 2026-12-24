@@ -55,6 +55,7 @@ from models.separation import (
 )
 from models.role_change import RoleChange, RoleChangeApprover, RoleChangeDelegation, RoleChangeStep
 from models.training import TrainingCourse, TrainingEnrollment, TrainingNeed, TrainingSession
+from models.verification import VerificationCheck, VerificationConsent
 from models.worker_post import WorkerPost
 from models.worker_import import WorkerImport, WorkerImportRow
 from models.worker import (
@@ -137,6 +138,9 @@ __all__ = [
     "WorkerCertificate",
     "WorkerExtraDocument",
     "WorkerCredentialFile",
+    # Employee verification
+    "VerificationConsent",
+    "VerificationCheck",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",

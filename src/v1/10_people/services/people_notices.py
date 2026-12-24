@@ -22,9 +22,11 @@ LEAVE_URL = "/people/leave"
 LETTER_SUBJECT = "people.letter"
 CASE_SUBJECT = "people.disciplinary_case"
 CREDENTIAL_SUBJECT = "people.credential"
+VERIFICATION_SUBJECT = "people.verification"
 MY_LETTERS_URL = "/people/my-letters"
 MY_EDUCATION_URL = "/people/my-education"
 MY_DOCUMENTS_URL = "/people/my-documents"
+MY_VERIFICATION_URL = "/people/my-verification"
 WARNINGS_URL = "/people/warnings"
 
 
@@ -138,4 +140,23 @@ def credential_rejected(
         subject_id=entry_id,
         skip_user_id=actor.user_id,
         data={"link": link},
+    )
+
+
+def verification_consent_requested(actor: Actor, worker: Worker) -> None:
+    """Tell the employee neutrally that verification consent is requested, with no result or detail."""
+    if worker.user_id is None:
+        return
+    notification_client.notify(
+        worker.organization_id,
+        [],
+        roles={"affected_user": [worker.user_id]},
+        event_type="people.verification.consent_requested.v1",
+        title="Background verification consent requested",
+        body="Please review and respond in My verification.",
+        action_url=MY_VERIFICATION_URL,
+        subject_type=VERIFICATION_SUBJECT,
+        subject_id=worker.id,
+        skip_user_id=actor.user_id,
+        data={"link": MY_VERIFICATION_URL},
     )

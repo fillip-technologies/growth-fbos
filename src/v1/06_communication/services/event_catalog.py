@@ -245,6 +245,10 @@ CATALOG: tuple[EventDef, ...] = (
     _e("people.credential.rejected.v1", "people", "Document needs attention",
        "HR rejected a document an employee submitted.",
        default_recipients=("affected_user",), variables=("link",)),
+    # Neutral verification consent request: no result, status or check detail.
+    _e("people.verification.consent_requested.v1", "people", "Verification consent requested",
+       "HR asked an employee to review and give background verification consent.",
+       default_channels=IN_APP, default_recipients=("affected_user",), variables=("link",)),
     # ── Finance ────────────────────────────────────────────────────────────────────
     _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
        default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),

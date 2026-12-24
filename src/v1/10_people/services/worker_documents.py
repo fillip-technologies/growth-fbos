@@ -319,6 +319,23 @@ async def get_onboarding(session: AsyncSession, actor: Actor, worker_id: uuid.UU
                 item["status"] = effective_education_status(old_status, edu_statuses) or PENDING
             items.append(item)
 
+    from models.job_description import PeopleSettings
+    from services.verification import compute_worker_verification_state
+    from services.verification_rules import verification_onboarding_status
+
+    settings = await session.get(PeopleSettings, org)
+    if settings is not None and settings.verification_required:
+        type_statuses, has_active_consent = await compute_worker_verification_state(session, org, worker_id)
+        items.append(
+            {
+                "code": "verification",
+                "label": "Background verification",
+                "kind": "verification",
+                "required": True,
+                "status": verification_onboarding_status(type_statuses, has_active_consent),
+            }
+        )
+
     required_items = [item for item in items if item["required"]]
     done = sum(1 for item in required_items if item["status"] == VERIFIED)
     return {

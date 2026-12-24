@@ -23,6 +23,9 @@ LETTER_SUBJECT = "people.letter"
 # Education, certificate, and extra document files also use their own subject so People enforces
 # hr_only, unit reach, and permission checks instead of the general documents pages.
 CREDENTIAL_SUBJECT = "people.credential"
+# Verification proof and consent scan files use their own subject, unknown to subject-access, so
+# only People's verification routes open them and log each opening.
+VERIFICATION_SUBJECT = "people.verification"
 SERVICE_STORE_PATH = "/api/documents/v1/internal/service-documents"
 SERVICE_DOWNLOAD_PATH = "/api/documents/v1/internal/service-documents/{document_id}/download"
 STORE_TIMEOUT_SECONDS = 30.0
@@ -62,6 +65,12 @@ class DocumentsClient:
         """A link to a credential entry's file; None when the store no longer has it there."""
         return await self._file_link(organization_id, CREDENTIAL_SUBJECT, entry_id, document_id, for_user_id)
 
+    async def verification_file_link(
+        self, organization_id: uuid.UUID, record_id: uuid.UUID, document_id: uuid.UUID, for_user_id: uuid.UUID
+    ) -> Optional[FileLink]:
+        """A link to a verification proof or consent scan; None when the store no longer has it there."""
+        return await self._file_link(organization_id, VERIFICATION_SUBJECT, record_id, document_id, for_user_id)
+
     async def store_letter_file(
         self, organization_id: uuid.UUID, letter_id: uuid.UUID, *, file_name: str, mime_type: str, content: bytes, title: str
     ) -> uuid.UUID:
@@ -84,6 +93,20 @@ class DocumentsClient:
             organization_id,
             CREDENTIAL_SUBJECT,
             entry_id,
+            file_name=file_name,
+            mime_type=mime_type,
+            content=content,
+            title=title,
+        )
+
+    async def store_verification_file(
+        self, organization_id: uuid.UUID, record_id: uuid.UUID, *, file_name: str, mime_type: str, content: bytes, title: str
+    ) -> uuid.UUID:
+        """Keep a verification proof or consent scan owned by the organization so only People opens it."""
+        return await self._store_service_file(
+            organization_id,
+            VERIFICATION_SUBJECT,
+            record_id,
             file_name=file_name,
             mime_type=mime_type,
             content=content,

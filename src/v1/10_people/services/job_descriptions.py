@@ -95,6 +95,7 @@ async def get_settings(session: AsyncSession, organization_id: uuid.UUID) -> Peo
         job_descriptions_enabled=False,
         job_description_acceptance=True,
         warning_active_months=12,
+        verification_required=False,
     )
 
 
@@ -110,6 +111,7 @@ async def update_settings(session: AsyncSession, actor: Actor, data: JobDescript
             job_descriptions_enabled=False,
             job_description_acceptance=True,
             warning_active_months=12,
+            verification_required=False,
         )
         session.add(row)
     asked_before = _asks_acceptance(row)
@@ -119,6 +121,8 @@ async def update_settings(session: AsyncSession, actor: Actor, data: JobDescript
         row.job_description_acceptance = data.job_description_acceptance
     if data.warning_active_months is not None:
         row.warning_active_months = data.warning_active_months
+    if data.verification_required is not None:
+        row.verification_required = data.verification_required
     row.updated_by = actor.user_id
     await session.flush()
     if _asks_acceptance(row) and not asked_before:
