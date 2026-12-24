@@ -11,7 +11,15 @@ from dependencies import get_website_reader
 from main import app
 from models.prospect import Prospect, ProspectCreditUse
 from services.website_reader import SiteReading
-from tests.prospect_helpers import BASE, apollo, json_response, make_prospect, person_hit, prospecting_on  # noqa: F401  (fixtures)
+from tests.prospect_helpers import (  # noqa: F401  (fixtures)
+    BASE,
+    apollo,
+    json_response,
+    make_prospect,
+    person_hit,
+    prospecting_on,
+    set_limit,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -149,10 +157,10 @@ async def test_a_search_by_name_goes_through_the_monthly_limit_and_the_credit_pe
     from tests.test_lead_ownership import VIK, act_as
 
     rid = await company(db_session)
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 0)
+    await set_limit(db_session, "apollo", 0)
     over = await async_client.post(f"{BASE}/prospects/{rid}/people-search", json={"search_companies_by_name": True})
     assert over.status_code == 409 and apollo.calls == []
-    monkeypatch.setattr(settings, "apollo_monthly_credit_limit", 1000)
+    await set_limit(db_session, "apollo", 1000)
     act_as(VIK, frozenset({"revenue.prospect.read", "revenue.prospect.write"}))
     denied = await async_client.post(f"{BASE}/prospects/{rid}/people-search", json={"search_companies_by_name": True})
     assert denied.status_code == 403 and apollo.calls == []

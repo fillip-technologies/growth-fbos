@@ -61,6 +61,15 @@ class FakeConnector:
         )
 
 
+def serving(connectors: CompanyConnectors):
+    """A `connectors_for` that gives every company the same scripted connectors."""
+
+    async def connectors_for(org_id):
+        return connectors
+
+    return connectors_for
+
+
 @pytest_asyncio.fixture
 async def factory(test_engine):
     return async_sessionmaker(test_engine, expire_on_commit=False)

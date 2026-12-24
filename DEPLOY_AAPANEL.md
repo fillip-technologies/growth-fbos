@@ -59,6 +59,19 @@ repository secret*:
 The deploy job runs in the `production` environment (created on first run); add required
 reviewers there to approve each deploy by hand.
 
+### 3. Server: settings the services need
+
+Besides each service's `.env` (database, secrets), the live server needs this one for Prospecting
+(`src/v1/02_revenue/.env` in the server checkout):
+
+| Setting | Value |
+|---|---|
+| `FIELD_ENCRYPTION_KEY` | a Fernet key: `openssl rand -base64 32 \| tr '+/' '-_'` (no Python packages needed; 44 characters of URL-safe base64 with `=` padding), or `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. It encrypts the Apollo, OpenCorporates and Companies House keys each company saves in its Prospecting setup. Keep a copy somewhere safe: if it changes or is lost, saved keys can no longer be read and each company must enter its keys again (the page says so). Without a valid key the service still runs, and saving a key answers 503. |
+
+There is no Apollo, OpenCorporates or Companies House key to set on the server: each company adds its
+own on the Prospecting page. Nothing runs by itself until a company switches a source on there;
+`PROSPECT_RUN_INTERVAL_SECONDS` is set to 3600 in `docker-compose.aapanel.yml`.
+
 ## Deploying by hand
 
 On the server, as root:

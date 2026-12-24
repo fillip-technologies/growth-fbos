@@ -30,7 +30,17 @@ services:
       CLIENT_ADMIN_BASE_URL: https://fbos.fillipsoftware.com
       DB_POOL_SIZE: "15"
       DB_MAX_OVERFLOW: "0"
-  revenue:       { restart: always, ports: !reset [], depends_on: !reset {}, environment: { DB_POOL_SIZE: "15", DB_MAX_OVERFLOW: "0" } }
+  revenue:
+    restart: always
+    ports: !reset []
+    depends_on: !reset {}
+    environment:
+      DB_POOL_SIZE: "15"
+      DB_MAX_OVERFLOW: "0"
+      # Prospecting's daily run: only the live server runs it (every environment shares the database). It goes
+      # through every company that switched a source on, so nothing runs until one does. The new-domain poll
+      # (PROSPECT_DOMAIN_POLL_SECONDS) stays off until newreg.in's terms of use are settled.
+      PROSPECT_RUN_INTERVAL_SECONDS: "3600"
   delivery:
     restart: always
     ports: !reset []

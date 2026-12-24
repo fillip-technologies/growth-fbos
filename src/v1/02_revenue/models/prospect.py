@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, Index, Integer, JSON, Numeric, String, UniqueConstraint, false, func
+from sqlalchemy import Boolean, Date, DateTime, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
@@ -198,6 +198,34 @@ class ProspectSourceSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
     )
+
+
+class ProspectProviderKey(Base):
+    """
+    One company's own key for a provider (apollo | opencorporates | companies_house), encrypted, with its
+    monthly limit. The encrypted text also holds the organization and provider (services/crypto.py), so a
+    row copied to another company is not usable. `key_encrypted` null: no key saved (the limit may be).
+    """
+
+    __tablename__ = "prospect_provider_keys"
+    __table_args__ = (UniqueConstraint("organization_id", "provider", name="uq_prospect_provider_keys_org_provider"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(30), nullable=False)
+    key_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The key's last four characters, to recognise it by; never more.
+    last4: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
+    # Credits (apollo) or calls (opencorporates) a month; null: the server's default; 0: none allowed.
+    monthly_limit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
+    )
+
+    def __repr__(self) -> str:  # never the key
+        return f"ProspectProviderKey(provider={self.provider!r}, saved={self.key_encrypted is not None})"
 
 
 class ProspectRun(Base):

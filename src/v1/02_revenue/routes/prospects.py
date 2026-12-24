@@ -5,9 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
 import permissions
-from config import settings
 from dependencies import (
-    PROSPECTING_ONLY,
     Apollo,
     CurrentActor,
     DatabaseSession,
@@ -49,22 +47,22 @@ from schemas.prospect import (
     SavedSearchResponse,
     SavedSearchUpdate,
 )
-from services import notifications, prospect_admin, prospect_credits as credits, prospect_contact, prospect_service
+from services import notifications, prospect_admin, prospect_keys, prospect_credits as credits, prospect_contact, prospect_service
 
-# The one route any signed-in person may ask, whatever their organization: the website uses it to
-# show or hide the Prospects page.
+# Open to every company: what each may see and do is decided by its permissions, and each company
+# uses its own provider keys (see routes/prospect_keys.py). Kept for older websites that ask first.
 availability_router = APIRouter(prefix="/prospects", tags=["prospects"])
 
 
 @availability_router.get("/availability", response_model=AvailabilityResponse, dependencies=[Depends(require_signed_in)])
-async def get_availability(actor: CurrentActor) -> AvailabilityResponse:
-    """Whether prospecting is open to the caller's organization, and whether Apollo has a key on this server."""
-    available = settings.prospecting_organization_id is not None and actor.organization_id == settings.prospecting_organization_id
-    return AvailabilityResponse(available=available, apollo_configured=available and bool(settings.apollo_api_key))
+async def get_availability(actor: CurrentActor, session: DatabaseSession) -> AvailabilityResponse:
+    """Prospecting is open to every company; says whether the caller's company has saved its own Apollo key."""
+    saved = await prospect_keys.get_key(session, actor.organization_id, prospect_keys.APOLLO) is not None
+    return AvailabilityResponse(available=True, apollo_configured=saved)
 
 
-# Every other route here is open to one organization only (see dependencies.require_prospecting_organization).
-router = APIRouter(prefix="/prospects", tags=["prospects"], dependencies=[PROSPECTING_ONLY])
+# Routes of the prospect list itself; the key and source/run routes are served before `/{prospect_id}`.
+router = APIRouter(prefix="/prospects", tags=["prospects"])
 
 CAN_READ = Depends(require_permission(permissions.PROSPECT_READ))
 CAN_WRITE = Depends(require_permission(permissions.PROSPECT_WRITE))

@@ -22,12 +22,13 @@ import logging
 from typing import Awaitable, Callable, Optional
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from models.prospect import Prospect, ProspectRun
+from models.prospect import ProspectSourceSetting
 from services import prospect_credits as credits
 from services.client_matches import name_key
 from services.db_retry import retry_on_conflict
@@ -55,6 +56,8 @@ from services.prospect_sources import SourceFilters, enabled_sources, load_filte
 logger = logging.getLogger("revenue.prospect_runs")
 
 SessionFactory = Callable[[], AsyncSession]
+# Gives a company's connectors, carrying its own keys as they are right now (services/provider_clients.connectors_for).
+ConnectorsFor = Callable[[uuid.UUID], Awaitable[CompanyConnectors]]
 RUNNING, DONE, FAILED, SKIPPED = "running", "done", "failed", "skipped"
 IST = credits.IST
 
@@ -174,7 +177,8 @@ async def _claim_once(
     factory: SessionFactory, org_id: uuid.UUID, source: str, country: str, *, today: date,
     manual_by: Optional[uuid.UUID], skip_reason: Optional[str],
 ) -> Optional[ClaimedRun]:
-    window_from, window_to, chain_to, sequence = await _plan(factory, org_id, source, country, today, manual_by is not None)
+    manual = manual_by is not None
+    window_from, window_to, chain_to, sequence = await _plan(factory, org_id, source, country, today, manual)
     async with factory() as session:
         # An abandoned run (its process died) is taken over.
         cutoff = _now() - timedelta(minutes=settings.prospect_run_stale_minutes)
@@ -195,7 +199,7 @@ async def _claim_once(
         run = ProspectRun(
             organization_id=org_id, source=source, country=country, run_date=today, sequence=sequence,
             running_flag=None if skip_reason else 1, status=SKIPPED if skip_reason else RUNNING, reason=skip_reason,
-            trigger="manual" if manual_by else "schedule", started_by=manual_by, window_from=window_from,
+            trigger="manual" if manual else "schedule", started_by=manual_by, window_from=window_from,
             window_to=window_to, chain_to=chain_to, started_at=now, heartbeat_at=now,
             finished_at=now if skip_reason else None,
         )
@@ -204,12 +208,68 @@ async def _claim_once(
                 session.add(run)
         except IntegrityError:
             await session.rollback()
-            if manual_by is not None:
+            if manual:
                 raise RunAlreadyRunning() from None
-            return None
+            if skip_reason is not None:
+                await _update_skip_reason(factory, org_id, source, country, today, skip_reason)
+                return None
+            return await _restart_skipped_run(factory, org_id, source, country, today, window_from, window_to, chain_to)
         claimed = _claimed(run)
         await session.commit()
         return None if skip_reason else claimed
+
+
+async def _update_skip_reason(
+    factory: SessionFactory, org_id: uuid.UUID, source: str, country: str, today: date, skip_reason: str,
+) -> None:
+    """Updates today's scheduled skipped row when the reason changed (no read before the write)."""
+    async with factory() as session:
+        await session.execute(
+            update(ProspectRun)
+            .where(
+                ProspectRun.organization_id == org_id, ProspectRun.source == source, ProspectRun.country == country,
+                ProspectRun.run_date == today, ProspectRun.sequence == 0, ProspectRun.trigger == "schedule",
+                ProspectRun.status == SKIPPED, or_(ProspectRun.reason.is_(None), ProspectRun.reason != skip_reason),
+            )
+            .values(reason=skip_reason)
+            .execution_options(synchronize_session=False)
+        )
+        await session.commit()
+
+
+async def _restart_skipped_run(
+    factory: SessionFactory, org_id: uuid.UUID, source: str, country: str, today: date,
+    window_from: date, window_to: date, chain_to: date,
+) -> Optional[ClaimedRun]:
+    """
+    Turns today's scheduled skipped row into a running one with a single conditional UPDATE (no read before the
+    write). Returns the run only if this transaction changed it; if another run is running (unique running_flag),
+    or it is no longer skipped, returns None.
+    """
+    now = _now()
+    async with factory() as session:
+        try:
+            restarted = await session.execute(
+                update(ProspectRun)
+                .where(
+                    ProspectRun.organization_id == org_id, ProspectRun.source == source, ProspectRun.country == country,
+                    ProspectRun.run_date == today, ProspectRun.sequence == 0, ProspectRun.trigger == "schedule",
+                    ProspectRun.status == SKIPPED,
+                )
+                .values(
+                    running_flag=1, status=RUNNING, reason=None, started_at=now, heartbeat_at=now,
+                    finished_at=None, window_from=window_from, window_to=window_to, chain_to=chain_to,
+                )
+                .execution_options(synchronize_session=False)
+            )
+        except IntegrityError:
+            await session.rollback()
+            return None
+        if restarted.rowcount != 1:
+            await session.rollback()
+            return None
+        await session.commit()
+    return await _running_run(factory, org_id, source, country)
 
 
 async def _running_run(factory: SessionFactory, org_id: uuid.UUID, source: str, country: str) -> ClaimedRun:
@@ -411,9 +471,11 @@ def _resume_after(connector: CompanyConnector, claimed: ClaimedRun, window: tupl
 
 async def _reserve_call(factory: SessionFactory, org_id: uuid.UUID) -> uuid.UUID:
     """Counts an OpenCorporates call before it is made; CallLimitReached when a limit is reached."""
+    async with factory() as session:  # the company's own limit, read and closed before the calls are counted
+        monthly_limit = await credits.provider_limit(session, org_id, OPENCORPORATES)
     async with factory() as session:
         use = await credits.reserve_call(
-            session, org_id, OPENCORPORATES, monthly_limit=settings.opencorporates_monthly_call_limit,
+            session, org_id, OPENCORPORATES, monthly_limit=monthly_limit,
             daily_limit=settings.opencorporates_daily_call_limit,
         )
         return use.id
@@ -525,15 +587,23 @@ def _stop(connector: CompanyConnector, claimed: ClaimedRun, window: tuple[date, 
 
 
 async def run_source_country(
-    factory: SessionFactory, connectors: CompanyConnectors, org_id: uuid.UUID, source: str, country: str, *,
+    factory: SessionFactory, connectors_for: ConnectorsFor, org_id: uuid.UUID, source: str, country: str, *,
     today: Optional[date] = None,
 ) -> Optional[uuid.UUID]:
     """The scheduled run of one source and country; returns its id when this process ran it."""
     today = today or india_today()
-    connector = connectors.get(source)
+    connector = (await connectors_for(org_id)).get(source)  # the company's keys, read just now
     skip = await _skip_reason(factory, org_id, connector, country)
     claimed = await claim_run(factory, org_id, source, country, today=today, skip_reason=skip)
-    if claimed is None or connector is None:
+    if claimed is None:
+        return None
+    if skip is not None or connector is None:
+        # A stale run was taken over, but its key is now gone or its country blocked: end it without calling out.
+        state = RunState(
+            found=claimed.found, created=claimed.created, already_known=claimed.already_known,
+            filtered_out=claimed.filtered_out, calls_used=claimed.calls_used,
+        )
+        await _finish_if_ours(factory, claimed, state, FAILED, skip or "not_configured")
         return None
     await execute_run(factory, claimed, connector, today)
     return claimed.id
@@ -551,8 +621,8 @@ async def _skip_reason(
     return "country_blocked" if rule.rule == BLOCKED else None
 
 
-async def run_due_sources(factory: SessionFactory, connectors: CompanyConnectors, org_id: uuid.UUID) -> int:
-    """One pass over every enabled source and country. One failing source never stops the others."""
+async def run_due_sources(factory: SessionFactory, connectors_for: ConnectorsFor, org_id: uuid.UUID) -> int:
+    """One pass over every enabled source and country of one company. One failing source never stops the others."""
     async with factory() as session:
         enabled = await enabled_sources(session, org_id)
     ran = 0
@@ -561,11 +631,56 @@ async def run_due_sources(factory: SessionFactory, connectors: CompanyConnectors
             continue
         for country in filters.countries:
             try:
-                if await run_source_country(factory, connectors, org_id, filters.source, country):
+                if await run_source_country(factory, connectors_for, org_id, filters.source, country):
                     ran += 1
             except Exception as exc:  # noqa: BLE001 - one source or country failing never stops the others
                 logger.warning("%s run for %s not finished: %s", filters.source, country, type(exc).__name__)
     return ran
+
+
+async def organizations_with_a_source_on(factory: SessionFactory) -> list[uuid.UUID]:
+    """Every company that has at least one source switched on (one query)."""
+    async with factory() as session:
+        return list(
+            (
+                await session.execute(
+                    select(ProspectSourceSetting.organization_id)
+                    .where(ProspectSourceSetting.enabled.is_(True))
+                    .distinct()
+                    .order_by(ProspectSourceSetting.organization_id)
+                )
+            ).scalars()
+        )
+
+
+async def for_each_organization(
+    org_ids: list[uuid.UUID], work: Callable[[uuid.UUID], Awaitable[object]], what: str
+) -> dict[uuid.UUID, object]:
+    """
+    Runs `work(org_id)` for every company, a few at a time (prospect_run_organizations_at_once). A company whose work
+    fails, however oddly, is logged by id and skipped: it never stops another company's. Returns what each returned.
+    """
+    gate = asyncio.Semaphore(max(1, settings.prospect_run_organizations_at_once))
+    results: dict[uuid.UUID, object] = {}
+
+    async def one(org_id: uuid.UUID) -> None:
+        async with gate:
+            try:
+                results[org_id] = await work(org_id)
+            except Exception as exc:  # noqa: BLE001 - isolation: one company's failure never stops another's
+                logger.warning("%s for organization %s not finished: %s", what, org_id, type(exc).__name__)
+
+    await asyncio.gather(*(one(org_id) for org_id in org_ids))
+    return results
+
+
+async def run_all_organizations(factory: SessionFactory, connectors_for: ConnectorsFor) -> int:
+    """One pass of the schedule over every company with a source on. Returns how many runs were made."""
+    org_ids = await organizations_with_a_source_on(factory)
+    results = await for_each_organization(
+        org_ids, lambda org_id: run_due_sources(factory, connectors_for, org_id), "Prospect runs"
+    )
+    return sum(count for count in results.values() if isinstance(count, int))
 
 
 async def start_manual_run(
@@ -593,16 +708,19 @@ async def start_manual_run(
 
 
 async def run_loop(
-    factory: SessionFactory, connectors: CompanyConnectors, org_id: uuid.UUID, interval_seconds: int,
+    factory: SessionFactory, connectors_for: ConnectorsFor, interval_seconds: int,
     after_pass: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> None:
     while True:
         try:
-            await run_due_sources(factory, connectors, org_id)
-            if after_pass is not None:
-                await after_pass()
+            await run_all_organizations(factory, connectors_for)
         except Exception as exc:  # noqa: BLE001 - a bad pass must not end the loop for good (cancelling still does)
             logger.warning("Prospect run pass failed: %s", type(exc).__name__)
+        try:
+            if after_pass is not None:
+                await after_pass()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Prospect after-pass work failed: %s", type(exc).__name__)
         await asyncio.sleep(interval_seconds)
 
 

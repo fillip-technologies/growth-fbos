@@ -18,6 +18,7 @@ logger = logging.getLogger("revenue.apollo")
 
 PEOPLE_SEARCH_PATH = "/api/v1/mixed_people/api_search"
 PEOPLE_MATCH_PATH = "/api/v1/people/match"
+USAGE_STATS_PATH = "/api/v1/usage_stats/api_usage_stats"
 COMPANY_SEARCH_PATH = "/api/v1/mixed_companies/search"
 ORGANIZATION_ENRICH_PATH = "/api/v1/organizations/enrich"
 WEBHOOK_RESULT_PATH = "/api/v1/webhook_result/{request_id}"
@@ -267,6 +268,13 @@ class ApolloClient:
             if isinstance(person, dict) and person.get("id")
         ]
         return PeoplePage(total_entries=int(body.get("total_entries") or 0), people=people)
+
+    async def check_key(self) -> None:
+        """
+        Whether Apollo accepts the key: POST /api/v1/usage_stats/api_usage_stats, which Apollo documents at
+        0 credits (docs.apollo.io/reference/view-api-usage-stats). 401 and 403 raise ApolloAuthError.
+        """
+        await self._send("POST", USAGE_STATS_PATH, sent_unknown=False)
 
     async def search_companies(self, name: str, page: int, per_page: int) -> CompaniesPage:
         """

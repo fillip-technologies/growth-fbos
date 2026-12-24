@@ -96,23 +96,26 @@ class Settings(BaseSettings):
     website_leads_import_interval_seconds: int = 0
     website_leads_timeout_seconds: float = 15.0
 
-    # Prospecting (Apollo, registries, new domains): Apollo's API terms allow the key owner's own
-    # company only, so every /prospects route answers 403 PROSPECTING_NOT_AVAILABLE for any
-    # other organization, and for all of them while this is blank. Never set it for a customer's organization.
-    prospecting_organization_id: Optional[uuid.UUID] = None
-    # Blank: Apollo routes answer 503 APOLLO_NOT_CONFIGURED. Sent only as the x-api-key header.
-    apollo_api_key: str = ""
+    # Prospecting (Apollo, registries, new domains) is open to every company; each saves its own Apollo,
+    # OpenCorporates and Companies House key in Prospecting setup, encrypted with FIELD_ENCRYPTION_KEY below.
+    # No key is read from the server's settings: one company must never spend another's credits.
     apollo_base_url: str = "https://api.apollo.io"
-    # Credits (revealed emails and mobiles) the organization may use per calendar month (India time).
-    apollo_monthly_credit_limit: int = 1000
+    # Defaults of the monthly limits a company may change in its setup: Apollo credits (revealed emails and
+    # mobiles) and OpenCorporates calls per calendar month (India time).
+    apollo_default_monthly_credit_limit: int = 1000
+    opencorporates_default_monthly_call_limit: int = 500
     apollo_timeout_seconds: float = 20.0
+    # Fernet key (urlsafe base64, 32 bytes) that encrypts the companies' saved provider keys. Without a valid
+    # one, saving a key answers 503 ENCRYPTION_UNAVAILABLE and saved keys count as not usable.
+    field_encryption_key: str = ""
 
     # New companies and new domains (the prospect runs). Everything is off until the interval is above 0
-    # and each source is enabled for the organization on the Prospects page; they run only when
-    # PROSPECTING_ORGANIZATION_ID is set. Dev and live share the database, so set the interval only
+    # and a company switches a source on in its Prospecting setup; the loop then goes through every company
+    # with a source on, this many at a time. Dev and live share the database, so set the interval only
     # where the live service runs, and run one uvicorn worker per server (a second server is safe:
     # a run is claimed through the database).
     prospect_run_interval_seconds: int = 0
+    prospect_run_organizations_at_once: int = 3
     # A first run looks back this many days; later runs start this many days before where the last one
     # ended, to catch registrations that reach the registry late.
     prospect_run_lookback_days: int = 7
@@ -122,13 +125,10 @@ class Settings(BaseSettings):
     # OpenCorporates (paid; the main company source). The token can only travel as a query parameter, so
     # services/company_sources.py keeps it out of httpx's request log. The limits count every call
     # before it is made; the plan's own limits are the ones that really bill.
-    opencorporates_api_token: str = ""
     opencorporates_base_url: str = "https://api.opencorporates.com/v0.4"
-    opencorporates_monthly_call_limit: int = 500
     opencorporates_daily_call_limit: int = 200
     opencorporates_timeout_seconds: float = 30.0
     # UK Companies House (free, official): the key is the user name of HTTP basic auth.
-    companies_house_api_key: str = ""
     companies_house_base_url: str = "https://api.company-information.service.gov.uk"
     companies_house_timeout_seconds: float = 30.0
     # Colorado's open business register (free, no key; an app token only raises Socrata's rate limit).
@@ -143,7 +143,9 @@ class Settings(BaseSettings):
     newreg_timeout_seconds: float = 20.0
     # A domain's website is read this long after it was detected (many are not live at first).
     prospect_domain_check_delay_days: int = 7
+    # Per company, and in total over all companies on this server (shared out fairly between them).
     prospect_domain_check_daily_cap: int = 500
+    prospect_domain_check_total_daily_cap: int = 2000
     prospect_domain_check_concurrency: int = 3
     # An unreachable site is tried again on later days; after this many tries it is dropped.
     prospect_domain_max_attempts: int = 3
@@ -179,18 +181,18 @@ class Settings(BaseSettings):
     def default_tax_pack_codes(self) -> list[str]:
         return [code.strip() for code in self.default_tax_packs.split(",") if code.strip()]
 
-    @field_validator("website_leads_organization_id", "prospecting_organization_id", mode="before")
+    @field_validator("website_leads_organization_id", mode="before")
     @classmethod
     def _blank_id_is_unset(cls, value: object) -> object:
         return None if value == "" else value
 
     @property
     def prospect_runs_enabled(self) -> bool:
-        return bool(self.prospecting_organization_id and self.prospect_run_interval_seconds > 0)
+        return self.prospect_run_interval_seconds > 0
 
     @property
     def prospect_domain_polling_enabled(self) -> bool:
-        return bool(self.prospecting_organization_id and self.prospect_domain_poll_seconds > 0)
+        return self.prospect_domain_poll_seconds > 0
 
     @property
     def domain_poll_interval_seconds(self) -> int:

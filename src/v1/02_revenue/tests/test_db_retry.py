@@ -4,7 +4,8 @@ import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from services.db_retry import retry_on_conflict
-from tests.prospect_run_helpers import factory  # noqa: F401  (fixture)
+from services.company_sources import CompanyConnectors
+from tests.prospect_run_helpers import factory, serving  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.asyncio
 
@@ -90,6 +91,6 @@ async def test_the_page_of_a_run_is_stored_again_from_its_starting_counters_afte
 
     monkeypatch.setattr(prospect_runs, "_write_page", flaky)
     connector = FakeConnector([[rec("1", date.today()), rec("2", date.today())]])
-    await prospect_runs.run_source_country(factory, __import__("services.company_sources", fromlist=["x"]).CompanyConnectors({"opencorporates": connector}), TEST_ORG_ID, "opencorporates", "GB", today=date.today())
+    await prospect_runs.run_source_country(factory, serving(CompanyConnectors({"opencorporates": connector})), TEST_ORG_ID, "opencorporates", "GB", today=date.today())
     [run] = await _runs(factory)
     assert (run.found, run.created, len(attempts)) == (2, 2, 2)

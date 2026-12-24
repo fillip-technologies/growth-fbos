@@ -18,8 +18,9 @@ DROP_CS_REV = "e0f1a2b3c4d5"
 DROP_REV = "d9e0f1a2b3c4"
 F4_REV = "f4a5b6c7d8e0"
 PROSPECTS_BASE_REV = "f1a2b3c4d5e6"
-PROSPECTS_REV = "b3c4d5e6f7a8"
-RUN_TABLES = {"prospect_source_settings", "prospect_runs", "prospect_domain_candidates"}
+PROSPECTS_REV = "c4d5e6f7a8b9"
+RUNS_REV = "b3c4d5e6f7a8"
+RUN_TABLES = {"prospect_source_settings", "prospect_runs", "prospect_domain_candidates", "prospect_provider_keys"}
 PROSPECT_TABLES = {
     "prospects", "prospect_searches", "prospect_country_rules", "prospect_do_not_contact", "prospect_credit_uses",
 } | RUN_TABLES
@@ -273,4 +274,25 @@ def test_drop_client_services_guard(tmp_path, monkeypatch):
         _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
         assert "client_services" not in set(inspect(conn).get_table_names())
 
+    engine.dispose()
+
+
+def test_provider_keys_migration_down_up_keeps_the_run_tables(tmp_path):
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'revenue_keys.db'}")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{PROSPECTS_REV}')")
+
+        _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(RUNS_REV, rev), RUNS_REV)
+        tables = set(inspect(conn).get_table_names())
+        assert "prospect_provider_keys" not in tables and "prospect_runs" in tables
+
+        _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(PROSPECTS_REV, rev), PROSPECTS_REV)
+        assert "prospect_provider_keys" in set(inspect(conn).get_table_names())
+        uniques = {u["name"] for u in inspect(conn).get_unique_constraints("prospect_provider_keys")}
+        assert "uq_prospect_provider_keys_org_provider" in uniques
+        context = MigrationContext.configure(conn, opts={"compare_type": False})
+        assert compare_metadata(context, Base.metadata) == []
     engine.dispose()
