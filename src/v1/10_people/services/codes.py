@@ -129,6 +129,12 @@ async def next_separation_code(session: AsyncSession, organization_id: uuid.UUID
     return f"{prefix}-{year}-{num:04d}"
 
 
+async def next_letter_number(session: AsyncSession, organization_id: uuid.UUID, prefix: str, year: int) -> str:
+    """The next number of one letter type in a year (INC/2026/0001)."""
+    num = await next_number(session, organization_id, sequence_key=f"LETTER:{prefix}", period_key=str(year), prefix=prefix)
+    return f"{prefix}/{year}/{num:04d}"
+
+
 async def next_course_code(session: AsyncSession, organization_id: uuid.UUID, prefix: str = "TRN") -> str:
     """The next training course code (TRN-0001), skipping any code someone already typed by hand."""
     while True:

@@ -490,6 +490,12 @@ class IdentityClient:
         body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
         return [(uuid.UUID(row["id"]), row.get("timezone")) for row in body.get("data", [])]
 
+    async def organization_name(self, organization_id: uuid.UUID) -> Optional[str]:
+        """The organization's name; None when identity does not list it as active."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        body = await self._get_json(ORGANIZATIONS_PATH, headers=headers)
+        return next((row.get("name") for row in body.get("data", []) if row["id"] == str(organization_id)), None)
+
     async def org_units_by_code(self, organization_id: uuid.UUID, codes: list[str]) -> dict[str, IdentityOrgUnit]:
         if not codes:
             return {}
@@ -568,7 +574,7 @@ class IdentityClient:
             if code == "ORGANIZATION_NOT_FOUND":
                 return {}
         if response.status_code >= 400:
-            raise _relayed_error(response) or AuthServiceUnavailableError()
+            raise relayed_error(response) or AuthServiceUnavailableError()
         return response.json()
 
     async def _get_json(
@@ -583,12 +589,12 @@ class IdentityClient:
         if response.status_code >= 400:
             # A rejection without an error code (a 5xx, or a 404 from an identity that
             # predates this endpoint) means identity couldn't answer, not that the caller is wrong.
-            relayed = _relayed_error(response) if response.status_code < 500 else None
+            relayed = relayed_error(response) if response.status_code < 500 else None
             raise relayed or AuthServiceUnavailableError()
         return response.json()
 
 
-def _relayed_error(response: httpx.Response) -> Optional[PeopleServiceError]:
+def relayed_error(response: httpx.Response) -> Optional[PeopleServiceError]:
     """
     Identity's rejection (expired token, revoked session, unknown organization...) passed on
     with its status and code, so the console reacts exactly as it does to identity itself.

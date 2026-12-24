@@ -9,6 +9,9 @@ email-validator>=2.0.0
 python-dotenv>=1.0.1
 PyJWT>=2.8.0
 
+# HR letter PDFs (needs Pango: see the Dockerfile)
+weasyprint>=70.0,<71
+
 # HTTP Client (for inter-service calls)
 httpx>=0.27.0
 

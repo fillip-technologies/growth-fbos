@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     # Disbursed payroll runs are posted to Money's /internal/payroll-postings (Money plan step 4.11).
     finance_service_url: str = "http://localhost:8011"
     finance_timeout_seconds: float = 5.0
+    # HR letters print the company letterhead, kept by the CRM (revenue's /internal/letterhead/images).
+    revenue_service_url: str = "http://localhost:8002"
+    revenue_timeout_seconds: float = 10.0
 
 
 @lru_cache

@@ -6,6 +6,7 @@ from routes.internal import router as internal_router
 from routes.job_descriptions import router as job_descriptions_router
 from routes.identity_sync import router as identity_sync_router
 from routes.leaves import router as leaves_router
+from routes.letters import router as letters_router
 from routes.payroll import router as payroll_router
 from routes.positions import router as positions_router
 from routes.posts import router as posts_router
@@ -36,6 +37,7 @@ core_router.include_router(payroll_router)
 core_router.include_router(progression_router)
 core_router.include_router(appraisals_router)
 core_router.include_router(training_router)
+core_router.include_router(letters_router)
 core_router.include_router(separation_router)
 core_router.include_router(summaries_router)
 

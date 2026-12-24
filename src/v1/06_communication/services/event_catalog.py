@@ -231,6 +231,9 @@ CATALOG: tuple[EventDef, ...] = (
        default_channels=(), default_recipients=("admins",), variables=("asset_name", "asset_code", "actor_name", "link")),
     _e("assets.maintenance.scheduled.v1", "assets", "Maintenance scheduled", "Maintenance is booked for an asset.",
        default_channels=(), default_recipients=("admins",), variables=("asset_name", "asset_code", "due_date", "link")),
+    # The letter itself is never described: it may be about pay.
+    _e("people.letter.issued.v1", "people", "Letter issued", "HR sent an employee a letter.",
+       default_recipients=("affected_user",), variables=("link",)),
     # ── Finance ────────────────────────────────────────────────────────────────────
     _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
        default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),

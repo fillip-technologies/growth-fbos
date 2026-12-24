@@ -11,12 +11,15 @@ from typing import Optional
 import uuid
 
 from models.absence import LeaveRequest
+from models.hr_letter import HrLetter
 from models.worker import Worker
 from services.identity_client import Actor
 from services.notification_client import notification_client
 
 LEAVE_SUBJECT = "people.leave_request"
 LEAVE_URL = "/people/leave"
+LETTER_SUBJECT = "people.letter"
+MY_LETTERS_URL = "/people/my-letters"
 
 
 def leave_decided(actor: Actor, leave: LeaveRequest, worker: Worker, leave_type: Optional[str] = None) -> None:
@@ -25,11 +28,15 @@ def leave_decided(actor: Actor, leave: LeaveRequest, worker: Worker, leave_type:
         return  # still waiting on another step, or nothing changed
     name = f"{worker.first_name or ''} {worker.last_name or ''}".strip()
     approved = leave.status == "approved"
+    if approved:
+        event_type = "people.leave.approved.v1"
+    else:
+        event_type = "people.leave.rejected.v1"
     notification_client.notify(
         leave.organization_id,
         [],
         roles={"requester": [worker.user_id]},
-        event_type=f"people.leave.{'approved' if approved else 'rejected'}.v1",
+        event_type=event_type,
         title=f"Your leave was {leave.status}",
         body=f"{leave.start_date.isoformat()} to {leave.end_date.isoformat()}",
         action_url=LEAVE_URL,
@@ -40,4 +47,23 @@ def leave_decided(actor: Actor, leave: LeaveRequest, worker: Worker, leave_type:
             "worker_name": name, "leave_type": leave_type or "", "from_date": leave.start_date.isoformat(),
             "to_date": leave.end_date.isoformat(), "link": LEAVE_URL,
         },
+    )
+
+
+def letter_issued(actor: Actor, letter: HrLetter, worker: Worker) -> None:
+    """Tell the employee a letter arrived, with no type, pay or name anywhere in the notice."""
+    if worker.user_id is None:
+        return
+    notification_client.notify(
+        letter.organization_id,
+        [],
+        roles={"affected_user": [worker.user_id]},
+        event_type="people.letter.issued.v1",
+        title="You have a new letter",
+        body="A new letter is available in My letters.",
+        action_url=MY_LETTERS_URL,
+        subject_type=LETTER_SUBJECT,
+        subject_id=letter.id,
+        skip_user_id=actor.user_id,
+        data={"link": MY_LETTERS_URL},
     )

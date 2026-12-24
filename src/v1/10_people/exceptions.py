@@ -45,6 +45,22 @@ class DocumentsUnavailableError(PeopleServiceError):
         )
 
 
+class LetterheadUnavailableError(PeopleServiceError):
+    """503: the company letterhead could not be read, so no letter is drawn without it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "LETTERHEAD_UNAVAILABLE",
+            "The company letterhead could not be loaded right now, so the letter was not made. Try again shortly.",
+        )
+
+
+class LetterNotFoundError(PeopleServiceError):
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "LETTER_NOT_FOUND", "Letter not found")
+
+
 class UnitsUnavailableError(PeopleServiceError):
     """503: the org units could not be read, so the units under one cannot be counted."""
 
