@@ -126,6 +126,8 @@ async def run_project_import(
     revenue: Revenue,
 ) -> ProjectImportResponse:
     _team_needs_pay_access(actor, (await project_import.get(session, actor.organization_id, import_id)).kind)
+    # That read ends here: MariaDB refuses to lock a row that changed after this transaction first read (error 1020).
+    await session.commit()
     job = await project_import.run(session, actor, import_id, payload.skip_errors, people_cost, revenue)
     await session.commit()
     if job.status == "failed" and (job.failure or "").startswith(project_import.STOPPED):

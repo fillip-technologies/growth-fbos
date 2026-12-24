@@ -399,13 +399,15 @@ def _decimal(
     return f"{value:.2f}"
 
 
-def check_project_values(values: dict[str, Optional[str]], today: date, can_set_price: bool = False) -> CheckedRow:
+def check_project_values(
+    values: dict[str, Optional[str]], today: date, can_set_price: bool = False, skip_existing: bool = False
+) -> CheckedRow:
     row = CheckedRow()
     cells = _cells(values)
     data = row.data
 
     data["external_ref"] = _text(row, cells, "external_ref", 100)
-    if data["external_ref"] is None:
+    if data["external_ref"] is None and not (skip_existing and _text(row, cells, "code", 100)):
         row.warn("external_ref", "No external_ref: importing this file again would add this project twice.")
 
     code = _text(row, cells, "code", 100)
@@ -552,7 +554,10 @@ async def _import_in_org(
     session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, lock: bool = False
 ) -> ProjectImport:
     query = select(ProjectImport).where(ProjectImport.id == import_id, ProjectImport.organization_id == org_id)
-    job = (await session.execute(query.with_for_update() if lock else query)).scalars().first()
+    if lock:
+        # The row as it is once the lock is ours, not as this session read it before.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    job = (await session.execute(query)).scalars().first()
     if job is None:
         raise ProjectImportNotFoundError(import_id)
     return job
@@ -917,7 +922,7 @@ async def _check_project_rows(
     can_set_price: bool = False,
 ) -> list[ProjectImportRow]:
     today = _now().date()
-    checked = {row_no: check_project_values(r.values, today, can_set_price) for row_no, r in by_row_no.items()}
+    checked = {row_no: check_project_values(r.values, today, can_set_price, job.skip_existing) for row_no, r in by_row_no.items()}
 
     types_by_code = await _work_unit_types(session, org_id)
     customers = await _lookup_customers(

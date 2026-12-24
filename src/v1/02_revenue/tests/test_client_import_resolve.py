@@ -211,6 +211,7 @@ async def test_a_known_code_with_a_different_name_stays_an_error_never_a_guess(a
     job = await start(async_client, 1)
     row = (await check(async_client, job["id"], [{"code": "OLD-1", "name": "A Different Name"}]))["rows"][0]
     assert row["action"] == "error"
+    assert "this row has a different name" in row["errors"][0]["message"]
     assert answer(await resolve(async_client, job["id"], "OLD-1"), "OLD-1")["status"] == "has_errors"
 
 

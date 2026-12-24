@@ -217,13 +217,14 @@ class WorkUnitResponse(BaseModel):
     priority: WorkUnitPriority
     health: WorkUnitHealth
     progress_pct: float
-    owning_unit: UnitRef
+    # The team, manager and start are None on a project imported without them.
+    owning_unit: Optional[UnitRef] = None
     vertical: Optional[VerticalRef] = None
     client: Optional[ClientRef] = None
     contract: Optional[dict] = None
     partner_organization_id: Optional[uuid.UUID] = None
-    manager: UserRef
-    planned_start: date
+    manager: Optional[UserRef] = None
+    planned_start: Optional[date] = None
     # None for an ongoing project (a retainer): it has no due date.
     planned_end: Optional[date] = None
     ongoing: bool = False
