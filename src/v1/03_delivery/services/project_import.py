@@ -40,7 +40,14 @@ from schemas.project_import import (
 from services.codes import next_work_unit_code, reserve_work_unit_codes
 from services.identity_client import Actor, IdentityClient, OrgUnit
 from services.people_cost_client import PeopleCostClient
-from services.revenue_client import ContractRef, CustomerRef, RevenueClient
+from services.revenue_client import (
+    ContractRef,
+    CustomerCodeAnswer,
+    CustomerImportAnswer,
+    CustomerRef,
+    RevenueClient,
+    RevenueUnavailableError,
+)
 from services.work_units import LINKABLE_CONTRACT_STATUSES
 
 MAX_FILE_ROWS = 10_000
@@ -114,6 +121,50 @@ class ProjectImportFailedError(DeliveryServiceError):
             "The import failed and nothing was imported. Try again; if it fails again, tell your administrator.",
             meta={"import_id": str(import_id)},
         )
+
+
+class CustomerImportNotCheckedError(DeliveryServiceError):
+    def __init__(self, checked: int, total: int) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CUSTOMER_IMPORT_NOT_CHECKED",
+            f"The customers of this file are not all checked yet ({checked} of {total} rows). "
+            "Check all the customers first, then the projects.",
+            meta={"checked": checked, "total": total},
+        )
+
+
+class CustomerImportNotRunError(DeliveryServiceError):
+    """409: the projects run only once the customers of the same file are imported; the job stays open."""
+
+    def __init__(self, customer_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "CUSTOMER_IMPORT_NOT_RUN",
+            "The customers of this file are not imported yet"
+            + (" (that import failed)." if customer_status == "failed" else ". Import the customers first, then the projects."),
+            meta={"must_run_first": "customers", "customer_import_status": customer_status},
+        )
+
+
+class ProjectImportNotRunError(DeliveryServiceError):
+    """409: the team runs only once the projects of the same file are imported; the job stays open."""
+
+    def __init__(self, project_status: str) -> None:
+        super().__init__(
+            status.HTTP_409_CONFLICT,
+            "PROJECT_IMPORT_NOT_RUN",
+            "The projects of this file are not imported yet"
+            + (" (that import failed)." if project_status == "failed" else ". Import the projects first, then the team."),
+            meta={"must_run_first": "projects", "project_import_status": project_status},
+        )
+
+
+class Stop(Exception):
+    """A change since the file was checked that makes the whole import unsafe (never carries pay)."""
+
+
+STOPPED = "The import stopped and nothing was imported. "
 
 
 PROJECT_COLUMNS: list[ColumnFormat] = [
@@ -348,13 +399,15 @@ def _decimal(
     return f"{value:.2f}"
 
 
-def check_project_values(values: dict[str, Optional[str]], today: date, can_set_price: bool = False) -> CheckedRow:
+def check_project_values(
+    values: dict[str, Optional[str]], today: date, can_set_price: bool = False, skip_existing: bool = False
+) -> CheckedRow:
     row = CheckedRow()
     cells = _cells(values)
     data = row.data
 
     data["external_ref"] = _text(row, cells, "external_ref", 100)
-    if data["external_ref"] is None:
+    if data["external_ref"] is None and not (skip_existing and _text(row, cells, "code", 100)):
         row.warn("external_ref", "No external_ref: importing this file again would add this project twice.")
 
     code = _text(row, cells, "code", 100)
@@ -501,7 +554,10 @@ async def _import_in_org(
     session: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID, lock: bool = False
 ) -> ProjectImport:
     query = select(ProjectImport).where(ProjectImport.id == import_id, ProjectImport.organization_id == org_id)
-    job = (await session.execute(query.with_for_update() if lock else query)).scalars().first()
+    if lock:
+        # The row as it is once the lock is ours, not as this session read it before.
+        query = query.with_for_update().execution_options(populate_existing=True)
+    job = (await session.execute(query)).scalars().first()
     if job is None:
         raise ProjectImportNotFoundError(import_id)
     return job
@@ -526,6 +582,9 @@ async def to_response(
         status=job.status,
         total_rows=job.total_rows,
         update_existing=job.update_existing,
+        customer_import_id=job.customer_import_id,
+        project_import_id=job.project_import_id,
+        skip_existing=job.skip_existing,
         checked_rows=sum(counts.values()),
         to_create=counts.get("create", 0),
         to_update=counts.get("update", 0),
@@ -557,6 +616,10 @@ def row_response(row: ProjectImportRow) -> ProjectImportRowResponse:
         milestone_id=row.milestone_id,
         project_code=data.get("project_code"),
         project_name=data.get("project_name"),
+        project_in_file_row=data.get("project_in_file_row"),
+        customer_code=data.get("customer_code"),
+        client_id=data.get("client_id"),
+        customer_in_file_row=data.get("customer_in_file_row"),
         employee_code=data.get("employee_code"),
         employee_name=data.get("employee_name"),
         starts_on=data.get("starts_on"),
@@ -566,6 +629,10 @@ def row_response(row: ProjectImportRow) -> ProjectImportRowResponse:
 
 
 async def start(session: AsyncSession, actor: Actor, data: ProjectImportCreate) -> ProjectImport:
+    if data.project_import_id is not None:
+        source = await _import_in_org(session, actor.organization_id, data.project_import_id)
+        if source.kind != "projects":
+            raise ProjectImportNotFoundError(data.project_import_id)
     job = ProjectImport(
         organization_id=actor.organization_id,
         kind=data.kind,
@@ -573,6 +640,9 @@ async def start(session: AsyncSession, actor: Actor, data: ProjectImportCreate) 
         status="checking",
         total_rows=data.total_rows,
         update_existing=data.update_existing,
+        customer_import_id=data.customer_import_id,
+        project_import_id=data.project_import_id,
+        skip_existing=data.skip_existing,
         created=0,
         updated=0,
         skipped=0,
@@ -703,6 +773,9 @@ def _check_contract(
         row.error("contract_no", f"No contract has number '{number}'.")
         return
     data["contract_no"] = contract.contract_no
+    if data.get("customer_pending"):
+        row.error("contract_no", "The customer is only in this file so far, so it has no contract yet.")
+        return
     if not data["client_id"]:
         row.error("contract_no", "A project linked to a contract needs the contract's customer in customer_code.")
         return
@@ -773,6 +846,71 @@ async def check_rows(
     return job, kept
 
 
+def _name_key(name: Optional[str]) -> str:
+    """A project name as it is compared in one-file mode: capitals and extra spaces ignored, nothing else."""
+    return " ".join((name or "").lower().split())
+
+
+def _same_project_problem(existing: WorkUnit, data: dict) -> Optional[str]:
+    """None when the row is the project already there (same customer, same name); else what differs."""
+    differences = []
+    same_customer = not data.get("customer_pending") and str(existing.client_id or "") == (data.get("client_id") or "")
+    if not same_customer:
+        differences.append("another customer")
+    if _name_key(existing.name) != _name_key(data.get("name")):
+        differences.append(f"another name ('{existing.name}')")
+    if not differences:
+        return None
+    return (
+        f"Project code '{data['code']}' already belongs to a project with {' and '.join(differences)}. "
+        "Use another code, or make the row the same as that project."
+    )
+
+
+def _file_customer(
+    row: CheckedRow, data: dict, ccode: str, existing: Optional[CustomerRef], answer: Optional[CustomerCodeAnswer]
+) -> None:
+    """
+    What a customer_code means when the customers come from a customer import of the same file. The file's meaning
+    stands only when the customer check accepted it; every case that could mean two customers is an error.
+    """
+    if answer is None or answer.status == "unknown":
+        if existing is None:
+            row.error("customer_code", f"No customer has code '{ccode}', and the customers of this file do not add one.")
+            return
+        data["client_id"] = str(existing.id)
+        data["customer_code"] = existing.code
+        return
+    if answer.status == "has_errors":
+        row.error("customer_code", f"The customer '{ccode}' cannot be used: {answer.message}")
+        return
+    if answer.status == "exists":
+        if existing is not None and existing.id != answer.client_id:
+            row.error(
+                "customer_code",
+                f"'{ccode}' is the customer {existing.code} ({existing.name}), but the customers of this file say it is "
+                f"{answer.client_code} ({answer.client_name}) (row {answer.row_no}). Give one of them another code.",
+            )
+            return
+        data["client_id"] = str(answer.client_id)
+        data["customer_code"] = answer.client_code or ccode
+        data["customer_in_file_row"] = answer.row_no
+        data["customer_matched"] = ccode  # asked again at run: it must still be this customer
+        if existing is None and answer.message:
+            row.warn("customer_code", f"{answer.message} The project goes to that customer.")
+        return
+    # will_be_added
+    if existing is not None:
+        row.error(
+            "customer_code",
+            f"'{ccode}' is already the customer {existing.code} ({existing.name}), and the customers of this file add "
+            f"another one under that name (row {answer.row_no}). Give the one in the file a code of its own.",
+        )
+        return
+    data["customer_pending"] = {"code": ccode, "row_no": answer.row_no}
+    data["customer_in_file_row"] = answer.row_no
+
+
 async def _check_project_rows(
     session: AsyncSession,
     identity: IdentityClient,
@@ -784,7 +922,7 @@ async def _check_project_rows(
     can_set_price: bool = False,
 ) -> list[ProjectImportRow]:
     today = _now().date()
-    checked = {row_no: check_project_values(r.values, today, can_set_price) for row_no, r in by_row_no.items()}
+    checked = {row_no: check_project_values(r.values, today, can_set_price, job.skip_existing) for row_no, r in by_row_no.items()}
 
     types_by_code = await _work_unit_types(session, org_id)
     customers = await _lookup_customers(
@@ -800,6 +938,15 @@ async def _check_project_rows(
         revenue, org_id, {c.data["contract_no"] for c in checked.values() if c.data["contract_no"]}
     )
     contract_holders = await _projects_by_contract(session, org_id, {c.id for c in contracts.values()})
+
+    file_customers: Optional[CustomerImportAnswer] = None
+    if job.customer_import_id is not None:
+        if revenue is None:
+            raise RevenueUnavailableError("The customers of this file could not be checked just now. Try again in a moment.")
+        tokens = sorted({c.data["customer_code"] for c in checked.values() if c.data["customer_code"]})
+        file_customers = await revenue.customer_import(org_id, job.customer_import_id, tokens)
+        if tokens and file_customers.checked_rows < file_customers.total_rows:
+            raise CustomerImportNotCheckedError(file_customers.checked_rows, file_customers.total_rows)
 
     refs = {c.data["external_ref"] for c in checked.values() if c.data["external_ref"]}
     codes_lower = {c.data["code"].lower() for c in checked.values() if c.data["code"]}
@@ -857,7 +1004,9 @@ async def _check_project_rows(
                 data["billable"] = wt.requires_client
 
         ccode = data["customer_code"]
-        if ccode:
+        if ccode and file_customers is not None:
+            _file_customer(row, data, ccode, customers.get(ccode.lower()), file_customers.codes.get(ccode.strip().lower()))
+        elif ccode:
             cust = customers.get(ccode.lower())
             if cust is None:
                 row.error("customer_code", f"No customer has code '{ccode}': import customers first.")
@@ -888,6 +1037,7 @@ async def _check_project_rows(
 
         ref = data["external_ref"]
         action = "create"
+        existing_id: Optional[uuid.UUID] = None  # one-file mode: the project a skipped row stands for
         if ref:
             other = prior_refs.get(ref) or first_ref.get(ref)
             if other is not None:
@@ -897,6 +1047,11 @@ async def _check_project_rows(
                 action = "update" if job.update_existing else "skip"
                 verb = "updated" if job.update_existing else "skipped"
                 row.warn("external_ref", f"Already imported as {existing_by_ref[ref].code}: it will be {verb}.")
+                if job.skip_existing:
+                    existing_id = existing_by_ref[ref].id
+                    if data.get("customer_pending") or str(existing_by_ref[ref].client_id or "") != (data.get("client_id") or ""):
+                        # The file's payments and costs would go to the other customer's project.
+                        row.error("external_ref", f"'{ref}' is already the project {existing_by_ref[ref].code}, which belongs to another customer.")
 
         code_lower = data["code"].lower() if data["code"] else None
         if code_lower:
@@ -906,7 +1061,14 @@ async def _check_project_rows(
             first_code.setdefault(code_lower, row_no)
             existing_c = existing_by_code.get(code_lower)
             if existing_c and (not ref or existing_c.id != getattr(existing_by_ref.get(ref), "id", None)):
-                row.error("code", f"Project code '{data['code']}' already belongs to '{existing_c.name}'.")
+                same_problem = _same_project_problem(existing_c, data) if job.skip_existing else None
+                if not job.skip_existing:
+                    row.error("code", f"Project code '{data['code']}' already belongs to '{existing_c.name}'.")
+                elif same_problem is not None:
+                    row.error("code", same_problem)
+                elif not row.errors:
+                    action, existing_id = "skip", existing_c.id
+                    row.warn("code", f"Already there as {existing_c.code} with this customer and name: skipped.")
 
         # A skipped row changes nothing, so its contract isn't checked.
         if data["contract_no"] and action != "skip":
@@ -931,6 +1093,7 @@ async def _check_project_rows(
                 errors=[p.model_dump() for p in row.errors],
                 warnings=[p.model_dump() for p in row.warnings],
                 action="error" if row.errors else action,
+                work_unit_id=existing_id if not row.errors and action == "skip" else None,
             )
         )
     return kept
@@ -1038,6 +1201,7 @@ async def run(
     import_id: uuid.UUID,
     skip_errors: bool,
     people_cost: Optional[PeopleCostClient] = None,
+    revenue: Optional[RevenueClient] = None,
 ) -> ProjectImport:
     job = await _import_in_org(session, actor.organization_id, import_id, lock=True)
     if job.status != "checking":
@@ -1054,8 +1218,12 @@ async def run(
         return await team_cost_import.run(session, people_cost, actor, job)
 
     try:
+        if job.customer_import_id is not None:
+            await _resolve_pending_customers(session, revenue, job)
         async with session.begin_nested():
             created, updated, skipped = await _write_rows(session, actor, job)
+    except Stop as stop:
+        return _stopped(job, str(stop))
     except (SQLAlchemyError, ValueError) as exc:
         job.status = "failed"
         job.failure = f"Import failed cleanly and nothing was imported ({type(exc).__name__})."
@@ -1070,6 +1238,58 @@ async def run(
     job.finished_at = _now()
     job.version += 1
     return job
+
+
+def _stopped(job: ProjectImport, reason: str) -> ProjectImport:
+    """The file changed under the import since it was checked: nothing was written, the job is closed as failed."""
+    job.status = "failed"
+    job.failure = f"{STOPPED}{reason}"
+    job.finished_at = _now()
+    job.version += 1
+    return job
+
+
+async def _resolve_pending_customers(session: AsyncSession, revenue: Optional[RevenueClient], job: ProjectImport) -> None:
+    """
+    The customers of the same file must be imported first (409, the job stays open). Then every customer that was only
+    in the file when the projects were checked is asked for again and becomes the real customer the customer import
+    made or matched, and one that was there already must still be the same customer; anything missing, failed or no
+    longer the row it was stops the run (Stop) with nothing written.
+    """
+    if revenue is None:
+        raise RevenueUnavailableError("The customers of this file could not be checked just now. Try again in a moment.")
+    rows = list(
+        (
+            await session.execute(
+                select(ProjectImportRow).where(ProjectImportRow.import_id == job.id).order_by(ProjectImportRow.row_no)
+            )
+        ).scalars()
+    )
+    pending = [r for r in rows if (r.data or {}).get("customer_pending") and r.action in ("create", "update")]
+    matched = [r for r in rows if (r.data or {}).get("customer_matched") and r.action in ("create", "update")]
+    tokens = sorted({r.data["customer_pending"]["code"] for r in pending} | {r.data["customer_matched"] for r in matched})
+    answer = await revenue.customer_import(job.organization_id, job.customer_import_id, tokens)
+    if answer.import_status != "imported":
+        raise CustomerImportNotRunError(answer.import_status)
+    for row in matched:
+        code = row.data["customer_matched"]
+        found = answer.codes.get(code.strip().lower())
+        if found is None or found.status != "exists" or str(found.client_id) != row.data["client_id"]:
+            raise Stop(f"Row {row.row_no}: the customer '{code}' is no longer there. Check the file again.")
+    resolved: list[tuple[ProjectImportRow, dict]] = []
+    for row in pending:
+        wanted = row.data["customer_pending"]
+        found = answer.codes.get(wanted["code"].strip().lower())
+        label = f"Row {row.row_no}: "
+        if found is None or found.status == "unknown":
+            raise Stop(f"{label}the customer '{wanted['code']}' is no longer there. Check the file again.")
+        if found.status != "exists" or found.client_id is None:
+            raise Stop(f"{label}the customer '{wanted['code']}' was not imported. Check the file again.")
+        if found.row_no != wanted["row_no"]:
+            raise Stop(f"{label}the customers of the file have changed since the projects were checked. Check the file again.")
+        resolved.append((row, {**row.data, "client_id": str(found.client_id), "customer_code": found.client_code or wanted["code"], "customer_pending": None}))
+    for row, data in resolved:  # nothing is touched unless every customer is there
+        row.data = data
 
 
 async def _write_rows(session: AsyncSession, actor: Actor, job: ProjectImport) -> tuple[int, int, int]:

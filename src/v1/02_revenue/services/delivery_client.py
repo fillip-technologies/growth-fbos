@@ -14,12 +14,14 @@ import httpx
 from exceptions import DeliveryServiceUnavailableError
 from services.documents_client import SubjectRef
 from services.identity_client import relayed_error
+from services.import_status import ImportFacts, facts_from
 
 DELIVERY_API = "/api/delivery/v1"
 WORK_UNIT_NAMES_PATH = f"{DELIVERY_API}/internal/work-units/names"
 WORK_UNIT_REFS_PATH = f"{DELIVERY_API}/internal/work-units/refs"
 RECURRING_SYNC_PATH = f"{DELIVERY_API}/internal/recurring-task-rules/sync"
 CONTRACT_WORK_END_PATH = DELIVERY_API + "/internal/contracts/{contract_id}/work-end"
+PROJECT_IMPORT_STATUS_PATH = f"{DELIVERY_API}/internal/project-imports/status"
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,9 @@ class Completion:
             "follow_up_at": self.follow_up_at.isoformat() if self.follow_up_at else None,
             "follow_up_title": self.follow_up_title,
         }
+
+
+IMPORT_STATUS_UNAVAILABLE = "The projects of this file could not be checked just now. Try again in a moment."
 
 
 class DeliveryClient:
@@ -106,6 +111,29 @@ class DeliveryClient:
             return {}
         data = response.json().get("data", [])
         return {uuid.UUID(item["id"]): item["name"] for item in data if item.get("id") and item.get("name")}
+
+    async def project_import_statuses(self, organization_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, ImportFacts]:
+        """State and counts of project and team imports; an id Delivery does not know (or of another company) is left out.
+        Raises DeliveryServiceUnavailableError when Delivery can't answer: a part is never taken as missing then."""
+        found: dict[uuid.UUID, ImportFacts] = {}
+        unique = list(dict.fromkeys(ids))
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        for start in range(0, len(unique), 200):
+            params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+            params.extend(("id", str(item)) for item in unique[start : start + 200])
+            try:
+                response = await self._http.get(PROJECT_IMPORT_STATUS_PATH, params=params, headers=headers)
+            except httpx.HTTPError as exc:
+                raise DeliveryServiceUnavailableError(IMPORT_STATUS_UNAVAILABLE) from exc
+            if response.status_code >= 400:
+                raise DeliveryServiceUnavailableError(IMPORT_STATUS_UNAVAILABLE)
+            try:
+                for item in response.json()["data"]:
+                    facts = facts_from(item)
+                    found[facts.id] = facts
+            except (ValueError, KeyError, TypeError) as exc:
+                raise DeliveryServiceUnavailableError(IMPORT_STATUS_UNAVAILABLE) from exc
+        return found
 
     async def contract_project_ids(self, organization_id: uuid.UUID, contract_id: uuid.UUID) -> list[uuid.UUID]:
         """The projects made from a contract. Raises when Delivery can't answer: money is worked out

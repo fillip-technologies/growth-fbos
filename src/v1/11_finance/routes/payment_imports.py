@@ -44,10 +44,14 @@ async def list_payment_imports(
 
 @router.post("", response_model=PaymentImportResponse, status_code=status.HTTP_201_CREATED)
 async def start_payment_import(
-    payload: PaymentImportCreate, session: DatabaseSession, actor: CurrentActor
+    payload: PaymentImportCreate,
+    session: DatabaseSession,
+    actor: CurrentActor,
+    delivery: Optional[DeliveryClient] = Depends(get_delivery_client),
 ) -> PaymentImportResponse:
-    """Refused (409 BOOKS_START_NOT_SET) until the books start date is set."""
-    job = await payment_import.start(session, actor, payload)
+    """Refused (409 BOOKS_START_NOT_SET) until the books start date is set. With project_import_id, the projects import
+    must be this organization's (404 PROJECT_IMPORT_NOT_FOUND)."""
+    job = await payment_import.start(session, actor, payload, delivery)
     await session.commit()
     return await payment_import.to_response(session, job, actor.name)
 
@@ -99,6 +103,7 @@ async def run_payment_import(
     Record every checked row in one transaction. Things are checked again first: if the project, customer, books
     start date or an open month changed since the file was checked, the import stops with nothing written
     (409 PAYMENT_IMPORT_FAILED with the reason; the job is then failed and the file is checked again in a new import); a reference that has appeared since is skipped.
+    With project_import_id the projects import must be imported first (409 PROJECT_IMPORT_NOT_RUN, the job stays open).
     """
     job = await payment_import.run(session, delivery, actor, import_id, payload.skip_errors)
     await session.commit()

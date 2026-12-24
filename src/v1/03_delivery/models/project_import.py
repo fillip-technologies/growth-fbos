@@ -26,6 +26,12 @@ class ProjectImport(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="checking", index=True)
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False)
     update_existing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # One-file mode (all three are off for an ordinary import). A projects import may take its customers from a customer
+    # import of the same file, and may skip a project that is already there exactly as the file says; a team import may
+    # take its projects from a projects import of the same file.
+    customer_import_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    project_import_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    skip_existing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     updated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

@@ -852,11 +852,13 @@ def _templated_milestone_date(item: dict, work_unit: WorkUnit) -> date:
         return fixed
     offset = item.get("offset_days")
     # An ongoing project has no due date: its milestones are placed from its start only.
-    last_day = work_unit.planned_end or work_unit.planned_start + timedelta(days=_ONGOING_MILESTONE_HORIZON_DAYS)
+    # A project imported without a start date is counted from today.
+    start = work_unit.planned_start or work_unit.planned_end or datetime.now(timezone.utc).date()
+    last_day = work_unit.planned_end or start + timedelta(days=_ONGOING_MILESTONE_HORIZON_DAYS)
     if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0:
         # Capped before adding, so a huge offset can't overflow the date.
-        return work_unit.planned_start + timedelta(days=min(offset, (last_day - work_unit.planned_start).days))
-    return work_unit.planned_end or work_unit.planned_start
+        return start + timedelta(days=min(offset, (last_day - start).days))
+    return work_unit.planned_end or start
 
 
 def own_work_units(org_id: uuid.UUID, user_id: uuid.UUID, unit=WorkUnit) -> ColumnElement[bool]:

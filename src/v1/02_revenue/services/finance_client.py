@@ -25,8 +25,12 @@ from exceptions import FinanceServiceUnavailableError
 from finance.tax.result import TaxResult, result_from_json
 from finance.tax.snapshot import ConfigSnapshot
 from services.identity_client import relayed_error
+from services.import_status import ImportFacts, facts_from
 
 logger = logging.getLogger("revenue.finance_client")
+
+# A read only: parts of the file may already be saved, so it never says "nothing was saved".
+IMPORT_STATUS_UNAVAILABLE = "The payments and costs of this file could not be checked just now. Try again in a moment."
 
 API = "/api/finance/v1/internal"
 CUSTOMERS_PATH = API + "/customers"
@@ -38,6 +42,7 @@ REVENUE_LINES_PATH = API + "/revenue-lines"
 JOURNEY_BILLING_PATH = API + "/journey-billing"
 SEARCH_HITS_PATH = API + "/search-hits"
 RECEIVABLES_PATH = API + "/receivables"
+IMPORT_STATUS_PATHS = {"payments": API + "/payment-imports/status", "costs": API + "/expense-imports/status"}
 
 
 @dataclass(frozen=True)
@@ -229,6 +234,25 @@ class FinanceClient:
             )
             for row in (await self._send("GET", SEARCH_HITS_PATH, params=params)).json()["data"]
         ]
+
+    async def import_statuses(self, kind: str, organization_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, ImportFacts]:
+        """State and counts of payment (kind "payments") or other cost ("costs") imports; unknown ids are left out."""
+        found: dict[uuid.UUID, ImportFacts] = {}
+        unique = list(dict.fromkeys(ids))
+        for start in range(0, len(unique), 200):
+            params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+            params.extend(("id", str(item)) for item in unique[start : start + 200])
+            try:
+                response = await self._send("GET", IMPORT_STATUS_PATHS[kind], params=params)
+            except FinanceServiceUnavailableError as exc:
+                raise FinanceServiceUnavailableError(IMPORT_STATUS_UNAVAILABLE) from exc
+            try:
+                for item in response.json()["data"]:
+                    facts = facts_from(item)
+                    found[facts.id] = facts
+            except (ValueError, KeyError, TypeError) as exc:
+                raise FinanceServiceUnavailableError(IMPORT_STATUS_UNAVAILABLE) from exc
+        return found
 
     async def revenue_lines(self, organization_id: uuid.UUID, from_date: date, to_date: date) -> dict:
         params = {"organization_id": str(organization_id), "from": from_date.isoformat(), "to": to_date.isoformat()}

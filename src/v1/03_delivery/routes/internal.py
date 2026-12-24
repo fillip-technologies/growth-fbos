@@ -23,8 +23,14 @@ from schemas.linked_tasks import (
 )
 from schemas.report_rows import ReportRowsResponse, WorkUnitNameRef, WorkUnitNamesResponse
 from schemas.deletion import InternalSubjectImpact
+from schemas.project_import import (
+    ProjectImportResolveResponse,
+    ProjectImportStatus,
+    ProjectImportStatusResponse,
+    ResolvedProjectCode,
+)
 from schemas.subject_access import SubjectAccessResponse
-from services import activity_tasks, subject_cleanup
+from services import activity_tasks, project_import, project_import_resolve, subject_cleanup
 from services.assignee_rules import reassign_tasks_for_holder_change
 from services.linked_tasks import close_linked_task, upsert_linked_task
 from services.contract_end import ContractWorkEnd, ContractWorkEnded, end_contract_work
@@ -287,6 +293,75 @@ async def list_work_units_by_code(
     ).all()
     return WorkUnitCodeRefsResponse(
         data=[WorkUnitCodeRef(id=wu_id, name=name, client_id=client_id, code=wu_code) for wu_id, name, client_id, wu_code in rows]
+    )
+
+
+@router.get(
+    "/project-imports/status",
+    response_model=ProjectImportStatusResponse,
+    summary="State and counts of project and team imports (internal)",
+    description=(
+        "Revenue reads it to say how a file that holds several kinds of data is going. `id` is an import id, repeated for "
+        "several (at most 200); an id that is not this organization's is left out, as is one that does not exist. "
+        "Counts and state only: no rows, no amounts."
+    ),
+)
+async def list_project_import_status(
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    id: list[uuid.UUID] = Query(..., max_length=200),
+) -> ProjectImportStatusResponse:
+    data: list[ProjectImportStatus] = []
+    for import_id in dict.fromkeys(id):
+        try:
+            job = await project_import.get(session, organization_id, import_id)
+        except project_import.ProjectImportNotFoundError:
+            continue
+        summary = await project_import.to_response(session, job)
+        data.append(
+            ProjectImportStatus(
+                id=job.id, kind=job.kind, status=job.status, total_rows=job.total_rows, checked_rows=summary.checked_rows,
+                error_rows=summary.error_rows, created=job.created, updated=job.updated, skipped=job.skipped, failure=job.failure,
+            )
+        )
+    return ProjectImportStatusResponse(data=data)
+
+
+@router.get(
+    "/project-imports/{import_id}/resolve",
+    response_model=ProjectImportResolveResponse,
+    summary="What a projects import makes of project codes (internal)",
+    description=(
+        "Money reads a payment or cost file's project column with it while the projects of the same file are only checked, "
+        "and again once they are imported. `code` is a project code or the external reference its row gave it (any "
+        "capitals), repeated for several, at most 200 a call (more is a 422). Each answer is one of: will_be_added (the "
+        "import adds that project; client_id is its customer when already known, customer_pending says the customer is "
+        "only in the file), exists (work_unit_id is the project: one already there that the row matches, or the one the "
+        "import made), has_errors (its row has an error, or two rows claim the code) or unknown (not in the import: the "
+        "caller looks the code up itself). row_no is the line in the original file. 404 when the import is not this "
+        "organization's, or is not a projects import."
+    ),
+)
+async def resolve_project_import_codes(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    code: list[str] = Query(default=[], max_length=project_import_resolve.MAX_CODES),
+) -> ProjectImportResolveResponse:
+    resolution = await project_import_resolve.resolve(session, organization_id, import_id, code)
+    return ProjectImportResolveResponse(
+        import_id=resolution.job.id,
+        import_status=resolution.job.status,
+        total_rows=resolution.job.total_rows,
+        checked_rows=resolution.checked_rows,
+        data=[
+            ResolvedProjectCode(
+                code=a.code, status=a.status, row_no=a.row_no, work_unit_id=a.work_unit_id, project_code=a.project_code,
+                project_name=a.project_name, currency=a.currency, client_id=a.client_id, customer_pending=a.customer_pending,
+                message=a.message,
+            )
+            for a in resolution.answers
+        ],
     )
 
 

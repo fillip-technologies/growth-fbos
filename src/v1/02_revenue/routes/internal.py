@@ -12,9 +12,10 @@ from models.contract import Contract
 from schemas.activity import ActivityResponse, InternalActivityCreate
 from schemas.amc import AmcCoverageResponse, AmcUsageEntryResponse, InternalAmcUsageCreate
 from schemas.billing import BillingMilestoneReached, BillingMilestoneReachedResponse
+from schemas.client_import import ClientImportResolveResponse
 from schemas.subject_access import SubjectAccessResponse
 from schemas.client_service import InternalServiceProviderUpsert, ServiceProviderResponse
-from services import amc_usage, notifications, subject_cleanup
+from services import amc_usage, client_import_resolve, notifications, subject_cleanup
 from services.service_providers import ServiceProviderService as ClientServiceService
 from services.activity_service import log_from_source
 from services.billing_schedule_service import BillingScheduleService
@@ -137,6 +138,28 @@ async def list_clients_by_code(
             for c in clients
         ]
     )
+
+
+@router.get(
+    "/client-imports/{import_id}/resolve",
+    response_model=ClientImportResolveResponse,
+    summary="What a customer import makes of customer codes (internal)",
+    description=(
+        "Delivery asks it while it checks (and again when it runs) the projects of the same file. `code` is a customer "
+        "code or external reference as the project rows write it (any capitals), repeated for several, at most 200 a call "
+        "(more is a 422). Each answer is one of: will_be_added (the import adds that customer), exists (client_id says "
+        "which customer the code means, also when it is there under another code), has_errors (the customer's row has "
+        "an error, or two rows claim the code) or unknown (the import has no such customer). row_no is the line in the "
+        "original file. 404 when the import is not this organization's. Nothing about other customers is returned."
+    ),
+)
+async def resolve_client_import_codes(
+    import_id: uuid.UUID,
+    session: DatabaseSession,
+    organization_id: uuid.UUID = Query(...),
+    code: list[str] = Query(default=[], max_length=client_import_resolve.MAX_CODES),
+) -> ClientImportResolveResponse:
+    return await client_import_resolve.resolve(session, organization_id, import_id, code)
 
 
 class InternalContractRef(BaseModel):

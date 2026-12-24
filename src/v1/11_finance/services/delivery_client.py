@@ -6,11 +6,12 @@ import uuid
 
 import httpx
 
-from exceptions import DeliveryUnavailableError
+from exceptions import DeliveryUnavailableError, ProjectImportNotFoundError
 
 WORK_UNIT_NAMES_PATH = "/api/delivery/v1/internal/work-units/names"
 WORK_UNIT_REFS_PATH = "/api/delivery/v1/internal/work-units/refs"
 WORK_UNIT_BY_CODE_PATH = "/api/delivery/v1/internal/work-units/by-code"
+PROJECT_IMPORT_RESOLVE_PATH = "/api/delivery/v1/internal/project-imports/{import_id}/resolve"
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,29 @@ class ProjectRef:
     name: str
     client_id: Optional[uuid.UUID]
     code: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ProjectCodeAnswer:
+    """What a projects import of the same file makes of one project code (will_be_added | exists | has_errors | unknown)."""
+
+    code: str
+    status: str
+    row_no: Optional[int] = None
+    project_id: Optional[uuid.UUID] = None
+    project_code: Optional[str] = None
+    project_name: Optional[str] = None
+    client_id: Optional[uuid.UUID] = None
+    customer_pending: bool = False
+    message: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ProjectImportAnswer:
+    import_id: uuid.UUID
+    import_status: str  # checking | imported | failed
+    # Keyed by the code, lower case, no surrounding spaces.
+    codes: dict[str, ProjectCodeAnswer]
 
 
 class DeliveryClient:
@@ -71,6 +95,45 @@ class DeliveryClient:
                 if ref.code:
                     found[ref.code.lower()] = ref
         return found
+
+    async def project_import(self, organization_id: uuid.UUID, import_id: uuid.UUID, codes: list[str]) -> ProjectImportAnswer:
+        """Ask a projects import of the same file what it makes of these project codes; with no codes, only its state.
+        ProjectImportNotFoundError for an unknown (or another company's) import; DeliveryUnavailableError when
+        Delivery cannot answer, so a code is never taken as "not in the file" then."""
+        headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}
+        unique = list({c.strip().lower(): c.strip() for c in codes if c.strip()}.values())
+        answers: dict[str, ProjectCodeAnswer] = {}
+        state: Optional[dict] = None
+        for start in range(0, max(len(unique), 1), 200):
+            params: list[tuple[str, str]] = [("organization_id", str(organization_id))]
+            params.extend(("code", item) for item in unique[start : start + 200])
+            try:
+                response = await self._http.get(
+                    PROJECT_IMPORT_RESOLVE_PATH.format(import_id=import_id), params=params, headers=headers
+                )
+            except httpx.HTTPError:
+                raise DeliveryUnavailableError() from None
+            if response.status_code == 404:
+                raise ProjectImportNotFoundError()
+            if response.status_code >= 400:
+                raise DeliveryUnavailableError()
+            try:
+                state = response.json()
+                for item in state["data"]:
+                    answers[item["code"].strip().lower()] = ProjectCodeAnswer(
+                        code=item["code"],
+                        status=item["status"],
+                        row_no=item.get("row_no"),
+                        project_id=uuid.UUID(item["work_unit_id"]) if item.get("work_unit_id") else None,
+                        project_code=item.get("project_code"),
+                        project_name=item.get("project_name"),
+                        client_id=uuid.UUID(item["client_id"]) if item.get("client_id") else None,
+                        customer_pending=bool(item.get("customer_pending")),
+                        message=item.get("message"),
+                    )
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise DeliveryUnavailableError() from None
+        return ProjectImportAnswer(import_id=import_id, import_status=state["import_status"], codes=answers)
 
     async def _get(self, path: str, params: list[tuple[str, str]]) -> list[ProjectRef]:
         headers = {"X-FBOS-Internal-Token": self._internal_token} if self._internal_token else {}

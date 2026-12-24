@@ -335,3 +335,30 @@ async def test_milestone_csv_rejects_empty_planned_date_and_ongoing_update(async
     )
     assert checked["rows"][0]["action"] == "error"
     assert "ongoing stream" in checked["rows"][0]["errors"][0]["message"]
+
+
+async def test_a_project_imported_without_team_manager_or_start_can_be_listed_and_opened(
+    async_client, db_session, fake_revenue
+):
+    """These three are optional in the file; the projects list and page answered 500 for such a project."""
+    fake_revenue.add_customer("ACME-001", "Acme Ltd")
+    job = await start(async_client, 1)
+    checked = await check(async_client, job["id"], [{"code": "P-BARE", "name": "Bare project", "customer_code": "ACME-001"}])
+    assert checked["rows"][0]["errors"] == [], checked
+    run = await async_client.post(f"{IMPORTS}/{job['id']}/run", json={"skip_errors": False})
+    assert run.status_code == 200, run.text
+
+    listed = await async_client.get("/api/delivery/v1/work-units?limit=10")
+    assert listed.status_code == 200, listed.text
+    unit = (await db_session.execute(select(WorkUnit).where(WorkUnit.code == "P-BARE"))).scalars().one()
+    opened = await async_client.get(f"/api/delivery/v1/work-units/{unit.id}")
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    assert (body["owning_unit"], body["manager"], body["planned_start"]) == (None, None, None)
+
+
+async def test_the_added_twice_warning_is_not_shown_when_a_code_makes_the_row_be_skipped():
+    row = {"code": "P-1", "name": "P"}
+    assert "external_ref" in problems(check_project_values(row, TODAY), "warnings")
+    assert "external_ref" not in problems(check_project_values(row, TODAY, skip_existing=True), "warnings")
+    assert "external_ref" in problems(check_project_values({"name": "P"}, TODAY, skip_existing=True), "warnings")

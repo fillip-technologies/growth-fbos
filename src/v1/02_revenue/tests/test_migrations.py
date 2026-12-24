@@ -16,6 +16,7 @@ import models  # noqa: F401
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
 DROP_CS_REV = "e0f1a2b3c4d5"
 DROP_REV = "d9e0f1a2b3c4"
+DATA_FILE_REV = "a1b2c3d4e5f6"
 F4_REV = "f4a5b6c7d8e0"
 PROSPECTS_BASE_REV = "f1a2b3c4d5e6"
 PROSPECTS_REV = "c4d5e6f7a8b9"
@@ -92,7 +93,7 @@ def _seed_pre_drop(conn, config: Config, script: ScriptDirectory) -> None:
 
 def test_single_head():
     _, script = _alembic_config()
-    assert script.get_heads() == [PROSPECTS_REV]
+    assert script.get_heads() == [DATA_FILE_REV]
 
 
 def test_prospects_migration_down_up_matches_the_models(tmp_path):
@@ -274,6 +275,22 @@ def test_drop_client_services_guard(tmp_path, monkeypatch):
         _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
         assert "client_services" not in set(inspect(conn).get_table_names())
 
+    engine.dispose()
+
+
+def test_data_file_imports_up_down_up(tmp_path):
+    """The file record's two tables come and go on top of the earlier head, twice."""
+    config, script = _alembic_config()
+    engine = create_engine(f"sqlite:///{tmp_path / 'data_file.db'}")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.exec_driver_sql(f"INSERT INTO alembic_version (version_num) VALUES ('{DROP_CS_REV}')")
+        for _ in range(2):
+            _run(config, script, conn, lambda rev, ctx: script._upgrade_revs(DATA_FILE_REV, rev), DATA_FILE_REV)
+            tables = set(inspect(conn).get_table_names())
+            assert {"data_file_imports", "data_file_import_parts"} <= tables
+            _run(config, script, conn, lambda rev, ctx: script._downgrade_revs(DROP_CS_REV, rev), DROP_CS_REV)
+            assert not {"data_file_imports", "data_file_import_parts"} & set(inspect(conn).get_table_names())
     engine.dispose()
 
 

@@ -99,7 +99,7 @@ COLUMNS: list[ColumnFormat] = [
         description="active, prospect, or inactive; defaults to active.",
     ),
     ColumnFormat(
-        key="gstin", label="GSTIN", required="no", example="29AABCU9603R1ZM",
+        key="gstin", label="GSTIN", required="no", example="29AABCU9603R1ZJ",
         description="15-character Indian GSTIN (verified with checksum).",
     ),
     ColumnFormat(
@@ -656,10 +656,11 @@ def _find_existing(
                     message=f"Code '{code}' belongs to {strong.label()}, which has another external reference ('{strong.external_ref}').",
                 ), ""
         if not consistent:
-            others = ", ".join(k.label() for k in weak) or "none"
+            others = ", ".join(k.label() for k in weak)
+            clash = f"this row's GSTIN or name matches a different customer ({others})" if others else "this row has a different name"
             return None, RowProblem(
                 column=column,
-                message=f"The {via} points to {strong.label()}, but this row's GSTIN or name matches a different customer ({others}).",
+                message=f"The {via} points to {strong.label()}, but {clash}.",
             ), ""
         return strong, None, via
 

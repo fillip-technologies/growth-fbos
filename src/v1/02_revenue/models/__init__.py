@@ -16,6 +16,7 @@ from models.campaign import AdCampaign, AdCampaignDaily, AdCampaignImport, AdCam
 from models.client import Client, ClientContact
 from models.client_import import ClientImport, ClientImportRow
 from models.client_service import ServiceCategory, ServiceProvider
+from models.data_file_import import DataFileImport, DataFileImportPart
 from models.contract import Contract, ContractPaymentTerm, ContractTerm
 from models.deal import Deal
 from models.document_tax import DocumentTaxLine
@@ -54,6 +55,8 @@ __all__ = [
     "AccountReview",
     "ClientImport",
     "ClientImportRow",
+    "DataFileImport",
+    "DataFileImportPart",
     "ServiceCategory",
     "ServiceProvider",
     "AdCampaign",

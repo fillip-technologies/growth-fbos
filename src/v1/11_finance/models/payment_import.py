@@ -21,6 +21,8 @@ class PaymentImport(Base):
     # checking | imported | failed
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="checking", index=True)
     total_rows: Mapped[int] = mapped_column(Integer, nullable=False)
+    # One-file mode: the projects import (Delivery) of the same file; a project code only that file adds is accepted.
+    project_import_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
     created: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     failure: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
