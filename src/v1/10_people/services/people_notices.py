@@ -21,7 +21,10 @@ LEAVE_SUBJECT = "people.leave_request"
 LEAVE_URL = "/people/leave"
 LETTER_SUBJECT = "people.letter"
 CASE_SUBJECT = "people.disciplinary_case"
+CREDENTIAL_SUBJECT = "people.credential"
 MY_LETTERS_URL = "/people/my-letters"
+MY_EDUCATION_URL = "/people/my-education"
+MY_DOCUMENTS_URL = "/people/my-documents"
 WARNINGS_URL = "/people/warnings"
 
 
@@ -108,4 +111,31 @@ def discipline_case_updated(actor: Actor, case: DisciplinaryCase, worker: Worker
         subject_id=case.id,
         skip_user_id=actor.user_id,
         data={"link": MY_LETTERS_URL},
+    )
+
+
+def credential_rejected(
+    actor: Actor,
+    entry_kind: str,
+    entry_id: uuid.UUID,
+    worker: Worker,
+    *,
+    hr_only: bool = False,
+) -> None:
+    """Tell the employee neutrally that a submission was rejected, without kind, name, or reason."""
+    if worker.user_id is None or hr_only:
+        return
+    link = MY_DOCUMENTS_URL if entry_kind == "document" else MY_EDUCATION_URL
+    notification_client.notify(
+        worker.organization_id,
+        [],
+        roles={"affected_user": [worker.user_id]},
+        event_type="people.credential.rejected.v1",
+        title="A document needs your attention",
+        body="Please review a document you submitted.",
+        action_url=link,
+        subject_type=CREDENTIAL_SUBJECT,
+        subject_id=entry_id,
+        skip_user_id=actor.user_id,
+        data={"link": link},
     )

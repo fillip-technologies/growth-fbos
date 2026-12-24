@@ -58,6 +58,10 @@ ALL_PEOPLE_PERMISSIONS: frozenset[str] = frozenset([
     "people.letter.manage",
     "people.discipline.read",
     "people.discipline.manage",
+    "people.employee_file.submit_own",
+    "people.employee_file.read",
+    "people.employee_file.manage",
+    "people.employee_file.verify",
 ])
 
 

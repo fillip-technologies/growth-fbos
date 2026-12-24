@@ -59,6 +59,13 @@ LETTER_MANAGE = "people.letter.manage"
 DISCIPLINE_READ = "people.discipline.read"
 DISCIPLINE_MANAGE = "people.discipline.manage"
 
+# Education, certificates and additional documents. Reading one's own needs none; writing one's own
+# needs submit_own (members hold it at first).
+EMPLOYEE_FILE_SUBMIT_OWN = "people.employee_file.submit_own"
+EMPLOYEE_FILE_READ = "people.employee_file.read"
+EMPLOYEE_FILE_MANAGE = "people.employee_file.manage"
+EMPLOYEE_FILE_VERIFY = "people.employee_file.verify"
+
 # Separation & Offboarding
 SEPARATION_MANAGE = "people.separation.manage"
 

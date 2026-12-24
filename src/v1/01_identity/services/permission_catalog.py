@@ -296,6 +296,10 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("people.letter.manage", "people", "Write, issue, replace and cancel HR letters, and edit their templates"),
     ("people.discipline.read", "people", "See disciplinary cases and warning letters"),
     ("people.discipline.manage", "people", "Open, handle and decide disciplinary cases and warning letters"),
+    ("people.employee_file.submit_own", "people", "Add, change and upload your own education, certificates and additional documents"),
+    ("people.employee_file.read", "people", "See employees' education, certificates and additional documents"),
+    ("people.employee_file.manage", "people", "Add, change, remove and manage employees' education, certificates and additional documents"),
+    ("people.employee_file.verify", "people", "Verify or reject employees' education, certificates and additional documents"),
     # Finance: operating expenses (rent, travel, marketing...), investments and income outside sales.
     ("finance.expense.read", "finance", "View company operating expenses, their categories and approval status"),
     ("finance.expense.write", "finance", "Record, edit and delete operating expenses"),
@@ -457,6 +461,8 @@ SENSITIVE_READ_CODES = {
     "people.letter.read",
     # People: disciplinary cases and warning letters (granted only by an admin, never automatically).
     "people.discipline.read",
+    # People: employees' education, certificates and additional documents (members see their own without it).
+    "people.employee_file.read",
     # Insight: everyone's actions, and company-wide metrics.
     "insight.audit.read",
     "insight.analytics.read",
@@ -491,6 +497,7 @@ MEMBER_ACTION_CODES = {
     "insight.policy.acknowledge",
     "assets.infra.request",
     "communication.mail.send",
+    "people.employee_file.submit_own",
 }
 
 
@@ -507,6 +514,9 @@ GRANTED_WITH = {
     "people.training.manage": "people.employee.manage",
     "people.letter.read": "people.employee.manage",
     "people.letter.manage": "people.employee.manage",
+    "people.employee_file.read": "people.employee.manage",
+    "people.employee_file.manage": "people.employee.manage",
+    "people.employee_file.verify": "people.employee.manage",
     "management.skill.read": "people.employee.manage",
     "management.resource.read": "people.employee.manage",
     "delivery.knowledge.write": "delivery.support.write",

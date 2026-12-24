@@ -66,6 +66,11 @@ class DisciplinaryCaseNotFoundError(PeopleServiceError):
         super().__init__(status.HTTP_404_NOT_FOUND, "CASE_NOT_FOUND", "Disciplinary case not found")
 
 
+class CredentialNotFoundError(PeopleServiceError):
+    def __init__(self, message: str = "Record not found") -> None:
+        super().__init__(status.HTTP_404_NOT_FOUND, "CREDENTIAL_NOT_FOUND", message)
+
+
 class UnitsUnavailableError(PeopleServiceError):
     """503: the org units could not be read, so the units under one cannot be counted."""
 

@@ -5,13 +5,14 @@ plus the onboarding checklist that says what a company requires before the file 
 
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import permissions
 from exceptions import ConflictError, PhotoNotFoundError, ValidationFailedError, WorkerDocumentNotFoundError, WorkerNotFoundError
+from models.credentials import WorkerEducation
 from models.worker import (
     OnboardingRequirement,
     SensitiveAccessLog,
@@ -248,6 +249,38 @@ def _document_item(doc_type: DocumentType, doc: Optional[WorkerDocument], requir
     return item
 
 
+EDUCATION_TYPE = "education"
+
+
+def effective_education_status(old_status: Optional[str], entry_statuses: Iterable[str]) -> Optional[str]:
+    """
+    Combine the legacy education WorkerDocument status with live WorkerEducation entry statuses.
+    Verified if either is verified; else uploaded if either awaits verification; else the old status.
+    """
+    statuses = set(entry_statuses)
+    if old_status == VERIFIED or VERIFIED in statuses:
+        return VERIFIED
+    if old_status == UPLOADED or "to_verify" in statuses:
+        return UPLOADED
+    return old_status
+
+
+async def education_entry_statuses(
+    session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID
+) -> list[str]:
+    return list(
+        (
+            await session.execute(
+                select(WorkerEducation.status).where(
+                    WorkerEducation.organization_id == organization_id,
+                    WorkerEducation.worker_id == worker_id,
+                    WorkerEducation.removed_at.is_(None),
+                )
+            )
+        ).scalars().all()
+    )
+
+
 async def get_onboarding(session: AsyncSession, actor: Actor, worker_id: uuid.UUID) -> dict:
     org = actor.organization_id
     await ensure_worker(session, org, worker_id)
@@ -260,6 +293,7 @@ async def get_onboarding(session: AsyncSession, actor: Actor, worker_id: uuid.UU
             )
         ).scalars()
     }
+    edu_statuses = await education_entry_statuses(session, org, worker_id)
     primary = (
         await session.execute(
             select(WorkerBankAccount).where(
@@ -279,7 +313,11 @@ async def get_onboarding(session: AsyncSession, actor: Actor, worker_id: uuid.UU
                 {"code": code, "label": BANK_ACCOUNT_LABEL, "kind": "bank", "required": requirements[code], "status": bank_status}
             )
         else:
-            items.append(_document_item(DOCUMENT_TYPES[code], docs.get(code), requirements[code], can_see))
+            item = _document_item(DOCUMENT_TYPES[code], docs.get(code), requirements[code], can_see)
+            if code == EDUCATION_TYPE:
+                old_status = docs[code].status if code in docs else None
+                item["status"] = effective_education_status(old_status, edu_statuses) or PENDING
+            items.append(item)
 
     required_items = [item for item in items if item["required"]]
     done = sum(1 for item in required_items if item["status"] == VERIFIED)

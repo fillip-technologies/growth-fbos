@@ -544,3 +544,80 @@ async def test_discipline_codes_are_never_granted_automatically(db_session):
         (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == hr_user_id))).scalars().all()
     )
     assert not (discipline_codes & hr_user_codes)
+
+
+@pytest.mark.asyncio
+async def test_employee_file_codes_member_gets_only_submit_own_and_hr_gets_rest(db_session):
+    submit_own = "people.employee_file.submit_own"
+    hr_codes = {"people.employee_file.read", "people.employee_file.manage", "people.employee_file.verify"}
+    all_codes = {submit_own, *hr_codes}
+    catalog_codes = [code for code, _, _ in permission_catalog.PERMISSION_CATALOG]
+
+    assert all_codes <= set(catalog_codes)
+    assert "people.employee_file.read" in permission_catalog.SENSITIVE_READ_CODES
+    assert not (all_codes & {code for code, _ in permission_catalog.EVERYONE_HOLDS})
+
+    member_preset_codes = set(permission_catalog.member_permission_codes(catalog_codes))
+    assert submit_own in member_preset_codes
+    assert not (hr_codes & member_preset_codes)
+    assert not (all_codes & set(permission_catalog.accountant_permission_codes(catalog_codes)))
+    for code in hr_codes:
+        assert permission_catalog.GRANTED_WITH[code] == "people.employee.manage"
+
+    # Simulate the four codes arriving for the first time in an existing organization.
+    first_admin = await make_user(db_session, "admin-ef@example.com")
+    await organization_service.bootstrap_org(db_session, TEST_ORG_ID, admin_user_id=first_admin.id)
+    member_role = await preset(db_session, "member")
+    accountant_role = await preset(db_session, "accountant")
+    admin_role = await preset(db_session, "admin")
+    hr_role = Role(id=uuid.uuid4(), organization_id=TEST_ORG_ID, code="hr_ef", name="HR EF", is_system=False, version=1)
+    db_session.add(hr_role)
+    await db_session.flush()
+    db_session.add(RolePermission(role_id=hr_role.id, permission_code="people.employee.manage"))
+    member_user = await make_user(db_session, "member-ef@example.com")
+    await assign(db_session, member_user, member_role)
+    hr_user = await make_user(db_session, "hr-ef@example.com", grants=[("people.employee.manage", None, False)])
+    reader_user = await make_user(db_session, "reader-ef@example.com", grants=[("people.employee.read", None, False)])
+
+    member_role_id, accountant_role_id, admin_role_id, hr_role_id = (
+        member_role.id, accountant_role.id, admin_role.id, hr_role.id,
+    )
+    member_user_id, hr_user_id, reader_user_id = member_user.id, hr_user.id, reader_user.id
+
+    await db_session.execute(RolePermission.__table__.delete().where(RolePermission.permission_code.in_(all_codes)))
+    await db_session.execute(UserPermission.__table__.delete().where(UserPermission.permission_code.in_(all_codes)))
+    await db_session.execute(delete(Permission).where(Permission.code.in_(all_codes)))
+    await db_session.commit()
+    db_session.expire_all()
+
+    added = await permission_catalog.ensure_permission_catalog(db_session)
+    await db_session.commit()
+    assert all_codes <= set(added)
+
+    member_role_codes = await _role_codes(db_session, member_role_id)
+    assert submit_own in member_role_codes
+    assert not (hr_codes & member_role_codes)
+
+    member_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == member_user_id))).scalars()
+    )
+    assert submit_own in member_user_codes
+    assert not (hr_codes & member_user_codes)
+
+    assert not (all_codes & await _role_codes(db_session, accountant_role_id))
+    assert all_codes <= await _role_codes(db_session, admin_role_id)
+
+    hr_role_codes = await _role_codes(db_session, hr_role_id)
+    assert hr_codes <= hr_role_codes
+    assert submit_own not in hr_role_codes
+
+    hr_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == hr_user_id))).scalars()
+    )
+    assert hr_codes <= hr_user_codes
+    assert submit_own not in hr_user_codes
+
+    reader_user_codes = set(
+        (await db_session.execute(select(UserPermission.permission_code).where(UserPermission.user_id == reader_user_id))).scalars()
+    )
+    assert not (all_codes & reader_user_codes)

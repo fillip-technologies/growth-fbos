@@ -7,6 +7,12 @@ from models.attendance import (
     OvertimeRecord,
     WorkShift,
 )
+from models.credentials import (
+    WorkerCertificate,
+    WorkerCredentialFile,
+    WorkerEducation,
+    WorkerExtraDocument,
+)
 from models.disciplinary_case import DisciplinaryCase
 from models.identity_sync import WorkerIdentitySync
 from models.hr_letter import HrLetter, LetterAcknowledgement, LetterTemplate
@@ -126,6 +132,11 @@ __all__ = [
     "LetterAcknowledgement",
     # Disciplinary cases
     "DisciplinaryCase",
+    # Education, certificates and additional documents
+    "WorkerEducation",
+    "WorkerCertificate",
+    "WorkerExtraDocument",
+    "WorkerCredentialFile",
     # Separation & F&F
     "SeparationCase",
     "ExitClearance",

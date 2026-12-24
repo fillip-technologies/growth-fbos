@@ -241,6 +241,10 @@ CATALOG: tuple[EventDef, ...] = (
     _e("people.discipline.updated.v1", "people", "Disciplinary case updated",
        "An update is available on a disciplinary case.",
        default_recipients=("affected_user",), variables=("link",)),
+    # Neutral rejection notice: no document kind, name, or rejection reason.
+    _e("people.credential.rejected.v1", "people", "Document needs attention",
+       "HR rejected a document an employee submitted.",
+       default_recipients=("affected_user",), variables=("link",)),
     # ── Finance ────────────────────────────────────────────────────────────────────
     _e("finance.subscription.renewal_due.v1", "finance", "Renewal due", "A customer's subscription nears its renewal date.",
        default_recipients=("owner",), variables=("customer_name", "service_name", "renewal_date", "link")),

@@ -3,12 +3,8 @@ HR letters service: drafting, editing, previewing, issuing, replacing, filing, a
 and managing company letter templates.
 """
 
-import base64
-import binascii
 from datetime import datetime, timezone
 import hashlib
-from pathlib import PurePosixPath
-import re
 from typing import Optional
 import uuid
 
@@ -72,12 +68,11 @@ from services.letter_types import (
 from services.pagination import paginate
 from services.payroll_service import pay_currency
 from services.revenue_client import RevenueClient
+from services.scan_files import PDF_MEDIA_TYPE, decode_scan
 
-MAX_SCAN_BYTES = 10 * 1024 * 1024
 ALREADY_ISSUED_STATUSES = ("issued", "acknowledged", "refused")
 REPLACEABLE_STATUSES = ("issued", "acknowledged", "refused")
 CANCELLABLE_STATUSES = ("draft", "filed")
-PDF_MEDIA_TYPE = "application/pdf"
 
 
 def _worker_name(worker: Worker) -> str:
@@ -93,33 +88,8 @@ def _replace_key(letter_id: uuid.UUID) -> str:
     return f"replaces:{letter_id}"
 
 
-def _detect_scan_type(content: bytes, field: str) -> tuple[str, str]:
-    if content.startswith(b"%PDF-"):
-        return PDF_MEDIA_TYPE, ".pdf"
-    if content.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png", ".png"
-    if content.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg", ".jpg"
-    raise ValidationFailedError(field, "File must be a PDF, PNG or JPEG")
-
-
-def _safe_filename(raw_name: str, ext: str) -> str:
-    stem = PurePosixPath(raw_name.replace("\\", "/")).stem
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-") or "letter"
-    return f"{cleaned[:120]}{ext}"
-
-
 def _decode_scan(scan: ScanUpload, field: str) -> tuple[bytes, str, str]:
-    try:
-        content = base64.b64decode(scan.content_base64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValidationFailedError(field, "Invalid base64 file content") from exc
-    if not content:
-        raise ValidationFailedError(field, "File must not be empty")
-    if len(content) > MAX_SCAN_BYTES:
-        raise ValidationFailedError(field, "File must be 10 MB or smaller")
-    mime_type, ext = _detect_scan_type(content, field)
-    return content, mime_type, _safe_filename(scan.file_name, ext)
+    return decode_scan(scan.file_name, scan.content_base64, field, default_stem="letter")
 
 
 def _list_item(letter: HrLetter, worker: Worker) -> LetterListItem:

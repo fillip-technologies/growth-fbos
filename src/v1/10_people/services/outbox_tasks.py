@@ -189,7 +189,13 @@ async def close_onboarding_if_complete(
 ) -> bool:
     from models.worker import WorkerBankAccount, WorkerDocument
     from services.document_catalog import BANK_ACCOUNT_ITEM
-    from services.worker_documents import VERIFIED, get_requirements
+    from services.worker_documents import (
+        EDUCATION_TYPE,
+        VERIFIED,
+        education_entry_statuses,
+        effective_education_status,
+        get_requirements,
+    )
 
     requirements = await get_requirements(session, org_id)
     required_codes = [code for code, req in requirements.items() if req]
@@ -204,6 +210,7 @@ async def close_onboarding_if_complete(
             )
         ).scalars()
     }
+    edu_statuses = await education_entry_statuses(session, org_id, worker_id) if EDUCATION_TYPE in required_codes else []
     primary_bank_status = (
         await session.execute(
             select(WorkerBankAccount.status).where(
@@ -215,7 +222,12 @@ async def close_onboarding_if_complete(
     ).scalar_one_or_none()
 
     for code in required_codes:
-        status = primary_bank_status if code == BANK_ACCOUNT_ITEM else docs.get(code)
+        if code == BANK_ACCOUNT_ITEM:
+            status = primary_bank_status
+        elif code == EDUCATION_TYPE:
+            status = effective_education_status(docs.get(EDUCATION_TYPE), edu_statuses)
+        else:
+            status = docs.get(code)
         if status != VERIFIED:
             return False
 
