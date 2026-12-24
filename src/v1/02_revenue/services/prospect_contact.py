@@ -44,7 +44,7 @@ from exceptions import (
     RevealStillPendingError,
     RevenueServiceError,
 )
-from models.lead import Lead
+from models.lead import Lead, LeadEnrichment
 from models.prospect import Prospect, ProspectCreditUse
 from schemas.lead import LeadResponse
 from schemas.prospect import FindContactResult, RevealResult
@@ -73,6 +73,7 @@ from services.lead_service import (
 )
 from services.name_split import split_name
 from services.prospect_rules import (
+    BLOCKED,
     country_overrides,
     do_not_contact_entries,
     effective_rule,
@@ -469,8 +470,27 @@ async def resolve_credit_use(
     ).scalars().first()
     if first is None:
         raise CreditUseNotFoundError(use_id)
-    # The prospect before the hold, as every reveal locks them.
+    # The prospect or lead (then its enrichment row) before the hold, as every reveal/enrich/poll locks them.
     row = await get_prospect_row(session, org_id, first.prospect_id, for_update=True) if first.prospect_id else None
+    enrichment = None
+    if first.lead_id:
+        lead = (
+            await session.execute(
+                select(Lead)
+                .where(Lead.id == first.lead_id, Lead.organization_id == org_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalars().first()
+        if lead is not None:
+            enrichment = (
+                await session.execute(
+                    select(LeadEnrichment)
+                    .where(LeadEnrichment.organization_id == org_id, LeadEnrichment.lead_id == lead.id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().first()
     use = (
         await session.execute(
             select(ProspectCreditUse).where(ProspectCreditUse.id == use_id)
@@ -482,6 +502,13 @@ async def resolve_credit_use(
     if _now() - use.created_at < timedelta(minutes=MIN_HOLD_AGE_MINUTES):
         raise CreditUseTooRecentError(MIN_HOLD_AGE_MINUTES)
     if use.kind == "mobile" and row is not None and row.phone_status == "pending" and row.phone_request_id:
+        raise RevealStillPendingError()
+    if (
+        use.kind == "mobile"
+        and enrichment is not None
+        and enrichment.phone_status == "pending"
+        and enrichment.phone_request_id
+    ):
         raise RevealStillPendingError()
     charged = outcome == "charged"
     if charged:
@@ -495,6 +522,11 @@ async def resolve_credit_use(
         elif charged and row.email_revealed_at is None:
             row.email_revealed_at = _now()  # paid: not paid for again
         row.version += 1
+    if enrichment is not None and use.kind == "mobile":
+        enrichment.phone_status = "not_found" if charged else None
+        enrichment.phone_request_id = None
+        enrichment.phone_block_reason = None
+        enrichment.updated_at = _now()
     await session.commit()
     use = (
         await session.execute(
@@ -535,6 +567,85 @@ def _find_inputs(lead: Lead) -> tuple[Optional[str], Optional[str], Optional[str
     return domain, (lead.company_name or "").strip() or None, first_name, last_name
 
 
+def fit_lead(column: str, value):
+    """Text cut to the length of the leads column it is stored in."""
+    if not isinstance(value, str):
+        return value
+    length = Lead.__table__.c[column].type.length
+    return value[:length] if length else value
+
+
+def fit_enrichment(column: str, value):
+    """Text cut to the length of the lead_enrichments column it is stored in."""
+    if not isinstance(value, str):
+        return value
+    length = LeadEnrichment.__table__.c[column].type.length
+    return value[:length] if length else value
+
+
+def apply_enrichment_extras(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    lead_id: uuid.UUID,
+    row: Optional[LeadEnrichment],
+    match: PersonMatch,
+    actor_user_id: Optional[uuid.UUID],
+    *,
+    include_person: bool = True,
+) -> tuple[LeadEnrichment, dict[str, dict[str, Optional[str]]]]:
+    """
+    Stores the non-contact details Apollo returned in `lead_enrichments`, never replacing a stored
+    detail with an empty one. Always records `enriched_at` and `enriched_by` on a match so callers
+    know the lead was enriched. When `include_person` is False (blocked country), only company-level
+    details and the country are stored. Returns (row, changes) with stringified old/new values.
+    """
+    answered_country = iso_from_name(match.country) if match.country else None
+    company_values: tuple[tuple[str, object], ...] = (
+        ("industry", match.organization_industry),
+        ("employee_count", match.organization_employees),
+        ("website", match.organization_website),
+        ("country", answered_country),
+    )
+    if include_person:
+        values: tuple[tuple[str, object], ...] = (
+            ("title", match.title),
+            ("linkedin_url", match.linkedin_url),
+            ("city", match.city),
+            ("region", match.state),
+            ("email_status", match.email_status),
+            *company_values,
+        )
+    else:
+        values = company_values
+    updates: list[tuple[str, object]] = []
+    for column, value in values:
+        if value is None:
+            continue
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if not trimmed:
+                continue
+            value = fit_enrichment(column, trimmed)
+        updates.append((column, value))
+    now = _now()
+    if row is None:
+        row = LeadEnrichment(organization_id=org_id, lead_id=lead_id, created_at=now, updated_at=now)
+        session.add(row)
+    changes: dict[str, dict[str, Optional[str]]] = {}
+    for column, value in updates:
+        old = getattr(row, column)
+        if old != value:
+            changes[column] = {
+                "from": None if old is None else str(old),
+                "to": None if value is None else str(value),
+            }
+            setattr(row, column, value)
+    row.enriched_at = now
+    row.enriched_by = actor_user_id
+    row.updated_at = now
+    return row, changes
+
+
 async def find_lead_contact(
     session: AsyncSession, org_id: uuid.UUID, lead_id: uuid.UUID, actor: Actor, apollo: ApolloClient
 ) -> FindContactResult:
@@ -568,7 +679,7 @@ async def find_lead_contact(
             ).with_for_update()
         )
     ).scalar_one()
-    if paid_before or await credits.open_use(session, org_id, "email", lead_id=lead.id, lock=True) is not None:
+    if paid_before or await credits.open_use(session, org_id, None, lead_id=lead.id, lock=True) is not None:
         response = await _enrich_lead_response(session, org_id, lead)
         await session.rollback()
         return FindContactResult(lead=response, filled=[], already_searched=True)
@@ -605,16 +716,32 @@ async def find_lead_contact(
     changes: dict = {}
     reason: Optional[str] = None if match.found else "nothing_found"
     if match.found:
+        overrides = await country_overrides(session, org_id)
+        answered = iso_from_name(match.country) if match.country else None
+        if match.country:
+            country_is_blocked = effective_rule(answered, overrides).rule == BLOCKED
+        else:
+            known = _known_lead_country(lead)
+            country_is_blocked = known is not None and effective_rule(known, overrides).rule == BLOCKED
+        enrichment_row = (
+            await session.execute(
+                select(LeadEnrichment)
+                .where(LeadEnrichment.organization_id == org_id, LeadEnrichment.lead_id == lead.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalars().first()
+        apply_enrichment_extras(
+            session, org_id, lead.id, enrichment_row, match, actor.user_id,
+            include_person=not country_is_blocked,
+        )
         email = normalize_email(match.email)
         listed = await do_not_contact_entries(
             session, org_id, emails=[email], domains=[match.organization_domain, match.organization_website],
             phone_country=_lead_country(lead),
         )
         # Apollo's own country for the person: when we know it and the rule blocks email, nothing is stored.
-        answered = iso_from_name(match.country) if match.country else None
-        if answered is not None and not rule_allows(
-            effective_rule(answered, await country_overrides(session, org_id)), "email"
-        ):
+        if answered is not None and not rule_allows(effective_rule(answered, overrides), "email"):
             reason = "country_rule"  # the credit is spent, but the contact is not written onto the lead
         elif listed:
             reason = "do_not_contact"  # the credit is spent, but a listed contact is not written onto the lead

@@ -172,6 +172,7 @@ LeadEventType = Literal[
     "reopened",
     "converted",
     "details_changed",
+    "enriched",
 ]
 
 
