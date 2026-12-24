@@ -1256,3 +1256,17 @@ async def test_revenue_client_errors_and_null_letterhead():
         ),
     ) as http:
         assert await RevenueClient(http).letterhead_images(org_id) is None
+
+
+async def test_letter_times_say_they_are_utc():
+    """The database gives times back without a zone; the website would read those as local time."""
+    from schemas.letters import MyLetterAckResponse, MyLetterListItem
+
+    naive = datetime(2026, 12, 24, 7, 24)
+    item = MyLetterListItem(
+        id=uuid.uuid4(), letter_type="increment", type_label="Increment letter", status="issued",
+        subject="Salary revision", issued_at=naive, has_file=True,
+    )
+    ack = MyLetterAckResponse(id=uuid.uuid4(), method="in_app", acknowledged_at=naive, has_scan=False)
+    assert item.model_dump(mode="json")["issued_at"] == "2026-12-24T07:24:00Z"
+    assert ack.model_dump(mode="json")["acknowledged_at"] == "2026-12-24T07:24:00Z"

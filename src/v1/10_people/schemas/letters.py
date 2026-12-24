@@ -1,10 +1,12 @@
 """Request and response shapes for HR letters and templates."""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Literal, Optional
 import uuid
 
 from pydantic import BaseModel, Field, field_validator
+
+from schemas.attendance import UtcDateTime
 
 LETTER_BODY_MAX = 20000
 LETTER_SUBJECT_MAX = 255
@@ -83,7 +85,7 @@ class LetterAckResponse(BaseModel):
     id: uuid.UUID
     method: str
     recorded_by: uuid.UUID
-    acknowledged_at: datetime
+    acknowledged_at: UtcDateTime
     note: Optional[str] = None
     witness_name: Optional[str] = None
     has_scan: bool
@@ -101,8 +103,8 @@ class LetterListItem(BaseModel):
     status: str
     subject: str
     letter_date: Optional[date] = None
-    issued_at: Optional[datetime] = None
-    created_at: datetime
+    issued_at: Optional[UtcDateTime] = None
+    created_at: UtcDateTime
 
 
 class LetterDetailResponse(LetterListItem):
@@ -123,7 +125,7 @@ class MyLetterAckResponse(BaseModel):
 
     id: uuid.UUID
     method: str
-    acknowledged_at: datetime
+    acknowledged_at: UtcDateTime
     has_scan: bool
     file_sha256: Optional[str] = None
 
@@ -136,7 +138,7 @@ class MyLetterListItem(BaseModel):
     status: str
     subject: str
     letter_date: Optional[date] = None
-    issued_at: Optional[datetime] = None
+    issued_at: Optional[UtcDateTime] = None
     has_file: bool
 
 
@@ -161,7 +163,7 @@ class LetterTemplateResponse(BaseModel):
     is_default: bool
     fields: list[TemplateFieldItem]
     updated_by: Optional[uuid.UUID] = None
-    updated_at: Optional[datetime] = None
+    updated_at: Optional[UtcDateTime] = None
 
 
 class LetterTemplateUpdate(BaseModel):
