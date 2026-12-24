@@ -16,6 +16,7 @@ from schemas.absence import (
     LeaveLedgerEntryResponse,
     LeavePlanCreate,
     LeavePlanResponse,
+    LeavePlanUpdate,
     LeaveRequestCreate,
     LeaveRequestResponse,
 )
@@ -33,6 +34,7 @@ from services.leave_service import (
     get_leave_request,
     require_leave_plan,
     create_leave_plan,
+    update_leave_plan,
     get_worker_balances,
     list_leave_plans,
     list_leave_requests,
@@ -74,6 +76,20 @@ async def list_leave_plans_endpoint(
 ):
     actor.require_permission(LEAVE_APPLY)
     return await list_leave_plans(session, org_id)
+
+
+@router.patch("/leave-plans/{leave_plan_id}", response_model=LeavePlanResponse)
+async def update_leave_plan_endpoint(
+    leave_plan_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    data: LeavePlanUpdate,
+):
+    actor.require_permission(LEAVE_APPROVE)
+    result = await update_leave_plan(session, org_id, leave_plan_id, data)
+    await session.commit()
+    return result
 
 
 # ---------------------------------------------------------
