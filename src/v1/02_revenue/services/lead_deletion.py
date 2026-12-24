@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import LeadNotFoundError
 from models.activity import Activity
-from models.lead import Lead, LeadEvent
+from models.lead import Lead, LeadEnrichment, LeadEvent
 from models.lead_import import LeadImport, LeadImportRow
 from models.opportunity import Opportunity
 from models.prospect import Prospect
@@ -74,6 +74,15 @@ async def local_lead_impact_rows(
     )
     if events_count > 0:
         deletes.append(ImpactRow(kind="lead_events", label="Lead history events", count=events_count))
+
+    enrichment_count = await _count(
+        session,
+        select(func.count())
+        .select_from(LeadEnrichment)
+        .where(LeadEnrichment.organization_id == org_id, LeadEnrichment.lead_id.in_(lead_ids)),
+    )
+    if enrichment_count > 0:
+        deletes.append(ImpactRow(kind="lead_enrichments", label="Lead enrichments", count=enrichment_count))
 
     activity_count = await _count(
         session,
@@ -135,6 +144,9 @@ async def delete_leads_locally(
             Activity.subject_type.in_(LEAD_ACTIVITY_ALIASES),
             Activity.subject_id.in_(lead_ids),
         )
+    )
+    await session.execute(
+        delete(LeadEnrichment).where(LeadEnrichment.organization_id == org_id, LeadEnrichment.lead_id.in_(lead_ids))
     )
     await session.execute(
         delete(LeadEvent).where(LeadEvent.organization_id == org_id, LeadEvent.lead_id.in_(lead_ids))

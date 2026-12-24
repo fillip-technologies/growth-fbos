@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+import logging
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -12,7 +13,7 @@ from config import settings
 from database.session import async_session_factory, warm_pool
 from finance.errors import FinanceError
 from router import router
-from services import prospect_domains, prospect_runs
+from services import lead_enrichment, prospect_domains, prospect_runs
 from services.provider_clients import ProviderHttp, connectors_for as connectors_of_company
 from services.website_reader import WebsiteReader
 from services.delivery_client import DeliveryClient
@@ -130,12 +131,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             async def connectors_for(org_id):
                 return await connectors_of_company(async_session_factory, provider_http, org_id)
 
+            async def after_pass() -> None:
+                try:
+                    await prospect_domains.checks_and_cleanup_all(
+                        async_session_factory, app.state.website_reader
+                    )
+                except Exception as exc:  # noqa: BLE001 - pending mobile polling below still runs
+                    logging.getLogger("revenue.prospect_runs").warning(
+                        "Domain checks and cleanup failed: %s", type(exc).__name__
+                    )
+                await lead_enrichment.poll_pending_mobiles(async_session_factory, provider_http)
+
             prospect_run_task = asyncio.get_running_loop().create_task(
                 prospect_runs.run_loop(
                     async_session_factory, connectors_for, settings.prospect_run_interval_seconds,
-                    after_pass=lambda: prospect_domains.checks_and_cleanup_all(
-                        async_session_factory, app.state.website_reader
-                    ),
+                    after_pass=after_pass,
                 )
             )
             prospect_run_task.add_done_callback(prospect_runs.report_stopped_loop)

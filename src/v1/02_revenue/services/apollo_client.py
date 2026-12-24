@@ -300,7 +300,8 @@ class ApolloClient:
 
     async def match_person(
         self, *, apollo_id: Optional[str] = None, first_name: Optional[str] = None, last_name: Optional[str] = None,
-        organization_name: Optional[str] = None, domain: Optional[str] = None, reveal_phone: bool = False,
+        organization_name: Optional[str] = None, domain: Optional[str] = None, email: Optional[str] = None,
+        reveal_phone: bool = False,
     ) -> PersonMatch:
         """
         people/match: 1 credit for the email, plus 8 when a mobile is found. With `reveal_phone` the
@@ -310,7 +311,7 @@ class ApolloClient:
             (name, value)
             for name, value in (
                 ("id", apollo_id), ("first_name", first_name), ("last_name", last_name),
-                ("organization_name", organization_name), ("domain", domain),
+                ("organization_name", organization_name), ("domain", domain), ("email", email),
             )
             if value
         ]

@@ -18,10 +18,17 @@ from dependencies import (
     require_permission,
 )
 from exceptions import PermissionDeniedError
-from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE, PROSPECT_SPEND_CREDITS
+from permissions import CLIENT_WRITE, LEAD_READ, LEAD_WRITE, PROSPECT_REVEAL_MOBILE, PROSPECT_SPEND_CREDITS
 from schemas.activity import ActivityResponse
 from schemas.common import PageResponse
 from schemas.deletion import DeletionImpact
+from schemas.lead_enrichment import (
+    LeadEnrichmentPreviewRequest,
+    LeadEnrichmentPreviewResult,
+    LeadEnrichmentResponse,
+    LeadEnrichRequest,
+    LeadEnrichResult,
+)
 from schemas.prospect import FindContactResult
 from schemas.lead import (
     LeadBulkAssign,
@@ -38,7 +45,7 @@ from schemas.lead import (
     LeadTransfer,
     LeadUpdate,
 )
-from services import notifications, prospect_contact
+from services import lead_enrichment, notifications, prospect_contact
 from services.activity_tasks import DeliveryCaller
 from services.lead_deletion import delete_lead as remove_lead, lead_deletion_impact
 from services.lead_service import LeadService
@@ -48,6 +55,13 @@ router = APIRouter(prefix="/leads", tags=["leads"])
 
 CAN_READ = Depends(require_permission(LEAD_READ))
 CAN_WRITE = Depends(require_permission(LEAD_WRITE))
+CAN_SPEND_CREDITS = Depends(require_permission(PROSPECT_SPEND_CREDITS))
+CAN_REVEAL_MOBILE = Depends(require_permission(PROSPECT_REVEAL_MOBILE))
+
+
+async def _require_mobile_permission_if_requested(payload: LeadEnrichRequest, actor: CurrentActor) -> None:
+    if payload.mobile and not actor.has(PROSPECT_REVEAL_MOBILE):
+        raise PermissionDeniedError(PROSPECT_REVEAL_MOBILE)
 
 
 class LeadCallResponse(BaseModel):
@@ -141,6 +155,25 @@ async def assign_leads(
     await session.commit()
     notifications.leads_assigned(actor, assigned)
     return LeadBulkAssignResult(assigned=assigned)
+
+
+@router.post(
+    "/enrichment-preview", response_model=LeadEnrichmentPreviewResult,
+    dependencies=[CAN_SPEND_CREDITS, CAN_WRITE],
+)
+async def preview_lead_enrichment(
+    payload: LeadEnrichmentPreviewRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+) -> LeadEnrichmentPreviewResult:
+    """
+    Preview which leads can be enriched through Apollo, why each skipped lead cannot, and the
+    maximum credits it can cost. Never calls Apollo.
+    """
+    if payload.mobile and not actor.has(PROSPECT_REVEAL_MOBILE):
+        raise PermissionDeniedError(PROSPECT_REVEAL_MOBILE)
+    return await lead_enrichment.preview_enrichment(session, org_id, actor, payload)
 
 
 @router.post(
@@ -383,6 +416,54 @@ async def find_lead_contact(
     Open to the prospecting organization only.
     """
     return await prospect_contact.find_lead_contact(session, org_id, lead_id, actor, apollo)
+
+
+@router.post(
+    "/{lead_id}/enrich", response_model=LeadEnrichResult,
+    dependencies=[CAN_SPEND_CREDITS, CAN_WRITE, Depends(_require_mobile_permission_if_requested)],
+)
+async def enrich_lead(
+    lead_id: uuid.UUID,
+    payload: LeadEnrichRequest,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    apollo: Apollo,
+) -> LeadEnrichResult:
+    """
+    Enrich a lead through Apollo (1 credit, or up to 9 with `mobile=true` when the lead has no phone).
+    Fills blank name, email, and company only; stores extra details in `lead_enrichments` and writes an
+    `enriched` event. Never pays twice for the same kind of lookup.
+    """
+    return await lead_enrichment.enrich_lead(session, org_id, lead_id, actor, apollo, mobile=payload.mobile)
+
+
+@router.post(
+    "/{lead_id}/enrich/poll", response_model=LeadEnrichResult,
+    dependencies=[CAN_REVEAL_MOBILE, CAN_WRITE],
+)
+async def poll_lead_enrichment_mobile(
+    lead_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    apollo: Apollo,
+) -> LeadEnrichResult:
+    """Poll a lead's pending Apollo mobile reveal (free). Settles credits when the result arrives."""
+    return await lead_enrichment.poll_lead_mobile(session, org_id, lead_id, actor, apollo)
+
+
+@router.get(
+    "/{lead_id}/enrichment", response_model=Optional[LeadEnrichmentResponse],
+    dependencies=[CAN_READ],
+)
+async def get_lead_enrichment(
+    lead_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+) -> Optional[LeadEnrichmentResponse]:
+    """Retrieve the Apollo enrichment details stored beside a lead, or null if not yet enriched."""
+    return await lead_enrichment.get_lead_enrichment(session, org_id, lead_id)
 
 
 @router.get(

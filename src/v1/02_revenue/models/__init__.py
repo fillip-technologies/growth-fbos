@@ -22,7 +22,7 @@ from models.deal import Deal
 from models.document_tax import DocumentTaxLine
 from models.finance_settings import BillingSettings, FinanceSettings
 from models.invoice_series import InvoiceSeries
-from models.lead import Lead, LeadEvent
+from models.lead import Lead, LeadEnrichment, LeadEvent
 from models.letterhead import OrgLetterhead
 from models.lead_import import LeadImport, LeadImportRow
 from models.market_segment import MarketSegment
@@ -66,6 +66,7 @@ __all__ = [
     "Lead",
     "OrgLetterhead",
     "LeadEvent",
+    "LeadEnrichment",
     "LeadImport",
     "LeadImportRow",
     "Deal",

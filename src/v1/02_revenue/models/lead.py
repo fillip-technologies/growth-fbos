@@ -2,11 +2,15 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint, func
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from database.base import Base
 from database.types import UUIDType
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Lead(Base):
@@ -87,3 +91,43 @@ class LeadEvent(Base):
     note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # details_changed: {field: {"from": old, "to": new}} for each corrected detail.
     changes: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+
+
+class LeadEnrichment(Base):
+    """
+    Extra details Apollo returned for a lead, stored beside the lead (not in `leads.attributes`,
+    which a person can edit). One row per lead; removed with the lead (ON DELETE CASCADE).
+    """
+
+    __tablename__ = "lead_enrichments"
+    __table_args__ = (
+        UniqueConstraint("lead_id", name="uq_lead_enrichments_lead_id"),
+        Index("ix_lead_enrichments_org_phone_status", "organization_id", "phone_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID] = mapped_column(UUIDType, nullable=False, index=True)
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        UUIDType, ForeignKey("leads.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    linkedin_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    industry: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    employee_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    website: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    region: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    country: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
+    email_status: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    # None | pending | revealed | not_found | failed | withheld
+    phone_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    phone_request_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Set at match time when the country rule blocks phone (including an unrecognized country name).
+    # Internal only (not in the API response); re-checked alongside current rules on poll.
+    phone_block_reason: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    enriched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    enriched_by: Mapped[Optional[uuid.UUID]] = mapped_column(UUIDType, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
+    )

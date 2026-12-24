@@ -68,7 +68,7 @@ FINANCE_EXPENSE_IMPORT = "finance.expense.import"
 # company; each uses its own provider keys (manage: save or remove them).
 # read: see prospects, saved searches, rules and credit use. write: save, shortlist, reject,
 # assign, search Apollo, add a prospect as a lead. spend_credits: reveal a person's email (costs an
-# Apollo credit) and find a lead's contact. reveal_mobile: reveal a mobile (up to 9 credits; sales
+# Apollo credit), find a lead's contact, and enrich leads. reveal_mobile: reveal a mobile (up to 9 credits; sales
 # managers). manage: country rules, and removing a do-not-contact entry.
 PROSPECT_READ = "revenue.prospect.read"
 PROSPECT_WRITE = "revenue.prospect.write"

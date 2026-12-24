@@ -17,6 +17,7 @@ SERVICE_ROOT = Path(__file__).resolve().parent.parent
 DROP_CS_REV = "e0f1a2b3c4d5"
 DROP_REV = "d9e0f1a2b3c4"
 DATA_FILE_REV = "a1b2c3d4e5f6"
+LEAD_ENRICH_REV = "d5e6f7a8b9c0"
 F4_REV = "f4a5b6c7d8e0"
 PROSPECTS_BASE_REV = "f1a2b3c4d5e6"
 PROSPECTS_REV = "c4d5e6f7a8b9"
@@ -93,7 +94,7 @@ def _seed_pre_drop(conn, config: Config, script: ScriptDirectory) -> None:
 
 def test_single_head():
     _, script = _alembic_config()
-    assert script.get_heads() == [DATA_FILE_REV]
+    assert script.get_heads() == [LEAD_ENRICH_REV]
 
 
 def test_prospects_migration_down_up_matches_the_models(tmp_path):

@@ -280,15 +280,16 @@ async def note_request_id(session: AsyncSession, use_id: uuid.UUID, request_id: 
 
 
 async def open_use(
-    session: AsyncSession, org_id: uuid.UUID, kind: str, *, prospect_id: Optional[uuid.UUID] = None,
+    session: AsyncSession, org_id: uuid.UUID, kind: Optional[str] = None, *, prospect_id: Optional[uuid.UUID] = None,
     lead_id: Optional[uuid.UUID] = None, statuses: tuple[str, ...] = ("reserved",), lock: bool = False,
 ) -> Optional[ProspectCreditUse]:
-    """The latest credit use of this kind for the prospect or lead in one of the statuses (`lock`: a current, locking read)."""
+    """The latest credit use of this kind (or any kind when `kind` is None) for the prospect or lead in one of the statuses (`lock`: a current, locking read)."""
     query = select(ProspectCreditUse).where(
         ProspectCreditUse.organization_id == org_id,
-        ProspectCreditUse.kind == kind,
         ProspectCreditUse.status.in_(statuses),
     )
+    if kind is not None:
+        query = query.where(ProspectCreditUse.kind == kind)
     if prospect_id is not None:
         query = query.where(ProspectCreditUse.prospect_id == prospect_id)
     if lead_id is not None:
