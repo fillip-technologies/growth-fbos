@@ -697,7 +697,7 @@ async def _training_certificates(
                 TrainingEnrollment.certificate_number != "",
             )
             .order_by(
-                TrainingEnrollment.certificate_issued_on.desc().nullslast(),
+                TrainingEnrollment.certificate_issued_on.desc(),  # NULLs last on MySQL, which has no NULLS LAST
                 TrainingEnrollment.created_at.desc(),
             )
         )

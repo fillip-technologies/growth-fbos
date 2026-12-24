@@ -9,6 +9,8 @@ earlier upload link, storage failure rollback, subject-access 404, notices, and 
 
 import base64
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+import re
 from typing import Optional
 import uuid
 
@@ -787,3 +789,10 @@ async def test_malformed_link_is_refused(async_client, db_session, fakes):
     as_actor(EMP_USER_ID, perms=frozenset([permissions.EMPLOYEE_FILE_SUBMIT_OWN]))
     res = await async_client.post(f"{BASE}/workers/me/certificates", json={"name": "AWS", "link": "http://[bad"})
     assert res.status_code == 422, res.text
+
+
+def test_no_nulls_last_in_queries():
+    """MySQL and MariaDB have no NULLS LAST/FIRST and answer 500; SQLite accepts it, so other tests can't notice."""
+    services = Path(__file__).resolve().parent.parent / "services"
+    offenders = [p.name for p in services.rglob("*.py") if re.search(r"nulls_?(last|first)\(", p.read_text())]
+    assert offenders == []
