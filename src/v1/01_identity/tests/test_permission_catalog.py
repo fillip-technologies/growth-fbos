@@ -265,6 +265,7 @@ def test_training_codes_and_hr_skill_reads_are_wired_in_catalog():
     assert "people.training.read" in permission_catalog.SENSITIVE_READ_CODES
     assert "people.training.read" not in member_codes
     assert ("people.training.read", True) in permission_catalog.EVERYONE_HOLDS
+    assert ("people.leave.apply", True) in permission_catalog.EVERYONE_HOLDS
     for code in (
         "people.training.read",
         "people.training.manage",

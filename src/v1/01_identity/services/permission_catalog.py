@@ -561,14 +561,15 @@ GRANTED_WITH = {
 
 # What every signed-in person holds whatever they were granted, as (code, own records only):
 # keeping their own tasks that belong to no team, reading their own tasks (assigned to them,
-# to review, or created by them) so they can work them, and reading the appraisals they are the
-# employee, manager or reviewer of, plus their own training. A grant of the same code given to the
-# person replaces it (services/access_control.py, load_grants).
+# to review, or created by them) so they can work them, reading the appraisals they are the
+# employee, manager or reviewer of, their own training, and applying for their own leave. A grant
+# of the same code given to the person replaces it (services/access_control.py, load_grants).
 EVERYONE_HOLDS = (
     ("delivery.task.personal", False),
     ("delivery.task.read", True),
     ("people.appraisal.read", True),
     ("people.training.read", True),
+    ("people.leave.apply", True),
 )
 
 
