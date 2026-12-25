@@ -25,7 +25,10 @@ async def test_report_sources_lists_four_sources_and_excludes_leave_reason(clien
 
     leave_cols = {c["key"] for c in sources["leave"]["columns"]}
     assert "reason" not in leave_cols
-    assert {"employee_code", "employee_name", "department_name", "leave_type_name", "start_date", "end_date", "days_count", "status", "approved_by_name", "requested_on"} == leave_cols
+    assert {
+        "employee_code", "employee_name", "department_name", "leave_type_name", "start_date", "end_date",
+        "days_count", "day_part", "minutes", "status", "approved_by_name", "requested_on",
+    } == leave_cols
 
     # None of the user-facing source/column/filter labels contain internal service names
     payload_text = str(res.json()).lower()

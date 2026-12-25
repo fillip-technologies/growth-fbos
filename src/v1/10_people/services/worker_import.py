@@ -1293,6 +1293,8 @@ async def _check_leave_balance_rows(
             plan = plans_by_code.get(data["leave_plan_code"].lower())
             if plan is None:
                 row.error("leave_plan_code", f"No leave plan has code '{data['leave_plan_code']}'.")
+            elif plan.is_unlimited:
+                row.error("leave_plan_code", f"Leave plan '{plan.code}' is unlimited and does not track balances.")
             else:
                 data["leave_plan_id"] = str(plan.id)
 
@@ -1356,6 +1358,11 @@ async def _write_leave_balances(session: AsyncSession, actor: Actor, job: Worker
         if tx_type == "opening_balance":
             opening_sums[pair] = opening_sums.get(pair, Decimal("0")) + val
 
+    plans_by_id = {
+        p.id: p
+        for p in (await session.execute(select(LeavePlan).where(LeavePlan.organization_id == actor.organization_id))).scalars()
+    }
+
     created = updated = skipped = 0
     for row in rows:
         data = row.data or {}
@@ -1366,6 +1373,18 @@ async def _write_leave_balances(session: AsyncSession, actor: Actor, job: Worker
 
         wid = row.worker_id
         pid = uuid.UUID(data["leave_plan_id"])
+        plan = plans_by_id.get(pid)
+        if plan is None or plan.is_unlimited:
+            msg = (
+                f"Leave plan '{plan.code}' is unlimited and does not track balances."
+                if plan is not None
+                else f"No leave plan has code '{data.get('leave_plan_code')}'."
+            )
+            row.errors = [*(row.errors or []), {"column": "leave_plan_code", "message": msg}]
+            row.action = "error"
+            row.outcome = "skipped"
+            skipped += 1
+            continue
         target_days = Decimal(data["days"])
         eff_date = date.fromisoformat(data["effective_date"])
         ref_id = row.external_ref or f"import:{job.id}:{row.row_no}"

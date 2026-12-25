@@ -80,11 +80,48 @@ async def test_approved_absences_from_people_count_when_people_answers(async_cli
     absences.rows = [
         Absence(user_id=user, starts_on=date(2030, 1, 8), ends_on=date(2030, 1, 8)),
         Absence(user_id=user, starts_on=date(2030, 1, 9), ends_on=date(2030, 1, 9), half_day=True),
+        # Two half days on Thursday -> full day off
+        Absence(user_id=user, starts_on=date(2030, 1, 10), ends_on=date(2030, 1, 10), half_day=True),
+        Absence(user_id=user, starts_on=date(2030, 1, 10), ends_on=date(2030, 1, 10), half_day=True),
+        # Short leave on Monday -> subtracts minutes, never takes whole day
+        Absence(user_id=user, starts_on=date(2030, 1, 7), ends_on=date(2030, 1, 7), minutes=90),
+        # Short leave exceeding day capacity on Friday -> clamped at 0
+        Absence(user_id=user, starts_on=date(2030, 1, 11), ends_on=date(2030, 1, 11), minutes=600),
     ]
     outcome = await rebuild(async_client, MON, SAT)
     assert outcome["absences_counted"] is True and outcome["actuals_counted"] is False
     days = await ledger(async_client, person["id"])
-    assert (days[TUE]["capacity_minutes"], days[WED]["capacity_minutes"]) == (0, 240)
+    assert (
+        days[MON]["capacity_minutes"],
+        days[TUE]["capacity_minutes"],
+        days[WED]["capacity_minutes"],
+        days[THU]["capacity_minutes"],
+        days[FRI]["capacity_minutes"],
+    ) == (390, 0, 240, 0, 0)
+
+
+async def test_absence_client_reads_optional_minutes():
+    import httpx
+    from services.source_clients import AbsenceClient
+
+    user = uuid.uuid4()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"user_id": str(user), "starts_on": "2030-01-07", "ends_on": "2030-01-07", "half_day": False},
+                    {"user_id": str(user), "starts_on": "2030-01-08", "ends_on": "2030-01-08", "half_day": False, "minutes": 60},
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://people") as http:
+        rows = await AbsenceClient(http, "tok").absences(uuid.uuid4(), date(2030, 1, 7), date(2030, 1, 8))
+    assert rows is not None and len(rows) == 2
+    assert rows[0].minutes is None
+    assert rows[1].minutes == 60
 
 
 async def test_rebuilding_is_idempotent_and_keeps_actuals_when_delivery_is_silent(async_client, effort):

@@ -132,7 +132,11 @@ async def _leave(session: AsyncSession, org_id: uuid.UUID, scope: WorkerScope, t
     on_leave = (
         await session.execute(
             select(func.count(func.distinct(LeaveRequest.worker_id))).where(
-                mine, LeaveRequest.status == "approved", LeaveRequest.start_date <= today, LeaveRequest.end_date >= today
+                mine,
+                LeaveRequest.status == "approved",
+                LeaveRequest.day_part != "short_leave",
+                LeaveRequest.start_date <= today,
+                LeaveRequest.end_date >= today,
             )
         )
     ).scalar_one()
@@ -141,6 +145,7 @@ async def _leave(session: AsyncSession, org_id: uuid.UUID, scope: WorkerScope, t
             select(func.count()).where(
                 mine,
                 LeaveRequest.status.in_(("approved", "pending")),
+                LeaveRequest.day_part != "short_leave",
                 LeaveRequest.start_date > today,
                 LeaveRequest.start_date <= today + timedelta(days=7),
             )

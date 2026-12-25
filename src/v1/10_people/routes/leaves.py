@@ -1,14 +1,18 @@
 """Leave Plans, Double-entry Balance Ledger, and Leave Request routes."""
 
 import uuid
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
-from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_control_client
+from dependencies import CurrentActor, DatabaseSession, OrgId, UserId, get_control_client, get_identity_client
+from exceptions import ValidationFailedError
 import services.people_notices as people_notices
 from services.control_client import ControlClient
+from services.identity_client import IdentityClient
 from services.leave_approvals import LeaveApprovals
+from services.local_time import local_wall_time, organization_zone
 from permissions import LEAVE_APPLY, LEAVE_APPROVE
 from schemas.absence import (
     BalanceAdjustmentRequest,
@@ -31,6 +35,7 @@ from services.access_scope import (
 )
 from services.leave_service import (
     approve_leave_request,
+    cancel_leave_request,
     get_leave_request,
     require_leave_plan,
     create_leave_plan,
@@ -101,10 +106,12 @@ async def get_worker_balances_endpoint(
     session: DatabaseSession,
     org_id: OrgId,
     actor: CurrentActor,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
 ):
     actor.require_permission(LEAVE_APPLY)
     await own_or_managed_worker(session, actor, worker_id, LEAVE_APPROVE)
-    return await get_worker_balances(session, org_id, worker_id)
+    today = local_wall_time(datetime.now(timezone.utc), await organization_zone(identity, org_id)).date()
+    return await get_worker_balances(session, org_id, worker_id, today=today)
 
 
 @router.post(
@@ -124,7 +131,9 @@ async def adjust_balance_endpoint(
     actor.require_permission(LEAVE_APPROVE)
     worker = await worker_in_scope(session, actor, data.worker_id, LEAVE_APPROVE)
     refuse_self_decision(actor, worker, "leave balance")
-    await require_leave_plan(session, org_id, data.leave_plan_id)
+    plan = await require_leave_plan(session, org_id, data.leave_plan_id)
+    if plan.is_unlimited:
+        raise ValidationFailedError("leave_plan_id", "Cannot adjust balance for an unlimited leave plan")
     result = await post_ledger_transaction(
         session=session,
         organization_id=org_id,
@@ -195,6 +204,7 @@ async def approve_leave_request_endpoint(
     org_id: OrgId,
     user_id: UserId,
     actor: CurrentActor,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
     approved: bool = Query(True),
     approvals: LeaveApprovals = Approvals,
 ):
@@ -207,8 +217,28 @@ async def approve_leave_request_endpoint(
     leave_req = await get_leave_request(session, org_id, id, lock=True)
     worker = await session.get(Worker, leave_req.worker_id)
     refuse_self_decision(actor, worker, "leave request")
-    result = await approve_leave_request(session, org_id, id, user_id, approved, approvals)
+    zone = await organization_zone(identity, org_id)
+    result = await approve_leave_request(session, org_id, id, user_id, approved, approvals, zone=zone)
     await session.commit()
     plan = await session.get(LeavePlan, result.leave_plan_id)
     people_notices.leave_decided(actor, result, worker, plan.name if plan else None)
+    return result
+
+
+@router.post("/leaves/requests/{id}/cancel", response_model=LeaveRequestResponse)
+async def cancel_leave_request_endpoint(
+    id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    actor: CurrentActor,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
+    approvals: LeaveApprovals = Approvals,
+):
+    """Cancel a pending leave request (withdrawing its control request) or an approved one before it starts."""
+    actor.require_permission(LEAVE_APPLY)
+    leave_req = await get_leave_request(session, org_id, id, lock=True)
+    await own_or_managed_worker(session, actor, leave_req.worker_id, LEAVE_APPROVE)
+    zone = await organization_zone(identity, org_id)
+    result = await cancel_leave_request(session, org_id, id, approvals, zone=zone)
+    await session.commit()
     return result

@@ -629,6 +629,7 @@ async def _load_approved_leave_days(
                 LeaveRequest.organization_id == org_id,
                 LeaveRequest.worker_id.in_(worker_ids),
                 LeaveRequest.status == "approved",
+                LeaveRequest.day_part == "full_day",
                 LeaveRequest.start_date <= month_end,
                 LeaveRequest.end_date >= month_start,
             )

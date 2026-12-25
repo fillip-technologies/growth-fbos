@@ -18,7 +18,7 @@ from services.identity_client import Actor
 from services.notification_client import notification_client
 
 LEAVE_SUBJECT = "people.leave_request"
-LEAVE_URL = "/people/leave"
+LEAVE_URL = "/people/leaves"
 LETTER_SUBJECT = "people.letter"
 CASE_SUBJECT = "people.disciplinary_case"
 CREDENTIAL_SUBJECT = "people.credential"
@@ -40,13 +40,25 @@ def leave_decided(actor: Actor, leave: LeaveRequest, worker: Worker, leave_type:
         event_type = "people.leave.approved.v1"
     else:
         event_type = "people.leave.rejected.v1"
+    day_part = leave.day_part or "full_day"
+    if day_part == "first_half":
+        body = f"First half of {leave.start_date.isoformat()}"
+    elif day_part == "second_half":
+        body = f"Second half of {leave.start_date.isoformat()}"
+    elif day_part == "short_leave":
+        if leave.start_time and leave.end_time:
+            body = f"{leave.start_time:%H:%M} to {leave.end_time:%H:%M} on {leave.start_date.isoformat()}"
+        else:
+            body = f"Short leave on {leave.start_date.isoformat()}"
+    else:
+        body = f"{leave.start_date.isoformat()} to {leave.end_date.isoformat()}"
     notification_client.notify(
         leave.organization_id,
         [],
         roles={"requester": [worker.user_id]},
         event_type=event_type,
         title=f"Your leave was {leave.status}",
-        body=f"{leave.start_date.isoformat()} to {leave.end_date.isoformat()}",
+        body=body,
         action_url=LEAVE_URL,
         subject_type=LEAVE_SUBJECT,
         subject_id=leave.id,

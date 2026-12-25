@@ -11,10 +11,14 @@ A leave request's approval, through the control service (gap plan C4.3; decision
   decides it.
 """
 
+import calendar
 from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
 from typing import Optional
 import uuid
 
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ApprovalsUnavailableError, PeopleServiceError
@@ -27,6 +31,7 @@ SUBJECT_TYPE = "people.leave_request"
 REQUEST_TYPE = "leave"
 # A leave request can't be edited once made, so its version never moves (A11 has nothing to catch).
 SUBJECT_VERSION = "1"
+MAX_TITLE_LENGTH = 255
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,72 @@ def worker_name(worker: Worker) -> str:
     return f"{worker.first_name or ''} {worker.last_name or ''}".strip()
 
 
+def _format_days(days_val: Decimal) -> str:
+    return f"{days_val.normalize():f}" if days_val != 0 else "0"
+
+
+def _build_title(name: str, leave: LeaveRequest, month_days: Decimal, month_minutes: int) -> str:
+    month_parts: list[str] = []
+    if month_days > 0:
+        unit = "day" if month_days == 1 else "days"
+        month_parts.append(f"{_format_days(month_days)} {unit}")
+    if month_minutes > 0:
+        month_parts.append(f"{month_minutes} min")
+    suffix = f" (this month: {', '.join(month_parts)})" if month_parts else ""
+
+    day_part = leave.day_part or "full_day"
+    if day_part == "first_half":
+        tail = f", first half of {leave.start_date}{suffix}"
+    elif day_part == "second_half":
+        tail = f", second half of {leave.start_date}{suffix}"
+    elif day_part == "short_leave":
+        start_s = leave.start_time.strftime("%H:%M") if leave.start_time else "?"
+        end_s = leave.end_time.strftime("%H:%M") if leave.end_time else "?"
+        tail = f", {start_s} to {end_s} ({leave.minutes or 0} min) on {leave.start_date}{suffix}"
+    else:
+        days_dec = Decimal(str(leave.days_count))
+        days_str = _format_days(days_dec)
+        unit = "day" if days_dec == 1 else "days"
+        tail = f", {days_str} {unit} from {leave.start_date}{suffix}"
+
+    prefix = "Leave: "
+    max_name = MAX_TITLE_LENGTH - len(prefix) - len(tail)
+    if len(name) > max(max_name, 0):
+        name = name[: max(max_name - 1, 0)] + "…" if max_name > 1 else name[: max(max_name, 0)]
+    return f"{prefix}{name}{tail}"[:MAX_TITLE_LENGTH]
+
+
+async def _month_approved_totals(
+    session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID, ref_date: date
+) -> tuple[Decimal, int]:
+    last_day = calendar.monthrange(ref_date.year, ref_date.month)[1]
+    month_start = date(ref_date.year, ref_date.month, 1)
+    month_end = date(ref_date.year, ref_date.month, last_day)
+    days_sum, mins_sum = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(LeaveRequest.days_count), 0),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (LeaveRequest.day_part == "short_leave", func.coalesce(LeaveRequest.minutes, 0)),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+            ).where(
+                LeaveRequest.organization_id == organization_id,
+                LeaveRequest.worker_id == worker_id,
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date >= month_start,
+                LeaveRequest.start_date <= month_end,
+            )
+        )
+    ).one()
+    return Decimal(str(days_sum)), int(mins_sum or 0)
+
+
 async def raise_request(
     session: AsyncSession, approvals: Optional[LeaveApprovals], leave: LeaveRequest, worker: Worker,
     requester_user_id: Optional[uuid.UUID],
@@ -47,16 +118,23 @@ async def raise_request(
         raise ApprovalsUnavailableError()
     manager = await session.get(Worker, worker.manager_id) if worker.manager_id else None
     no_approve = sorted({str(uid) for uid in (worker.user_id, requester_user_id) if uid})
-    days = f"{leave.days_count:g}" if hasattr(leave.days_count, "__format__") else str(leave.days_count)
+    month_days, month_minutes = await _month_approved_totals(
+        session, leave.organization_id, worker.id, leave.start_date
+    )
+    title = _build_title(worker_name(worker), leave, month_days, month_minutes)
     state = await approvals.control.raise_request(
         approvals.actor,
         subject_type=SUBJECT_TYPE,
         subject_id=leave.id,
         subject_version=SUBJECT_VERSION,
         request_type=REQUEST_TYPE,
-        title=f"Leave: {worker_name(worker)}, {days} day{'s' if float(leave.days_count) != 1 else ''} from {leave.start_date}",
+        title=title,
         context={
             "days": float(leave.days_count),
+            "day_part": leave.day_part or "full_day",
+            "start_time": leave.start_time.strftime("%H:%M") if leave.start_time else None,
+            "end_time": leave.end_time.strftime("%H:%M") if leave.end_time else None,
+            "minutes": leave.minutes,
             "start_date": leave.start_date.isoformat(),
             "end_date": leave.end_date.isoformat(),
             "worker_id": str(worker.id),

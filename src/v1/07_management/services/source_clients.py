@@ -3,7 +3,7 @@ Read-only aggregates management pulls from the services that own the data (plan 
 push, so any window can simply be asked for again).
 
 - People `GET /api/people/v1/internal/absences?organization_id&from&to`
-  -> {"data": [{"user_id", "starts_on", "ends_on", "half_day": bool}]}  (approved absences only)
+  -> {"data": [{"user_id", "starts_on", "ends_on", "half_day": bool, "minutes": int | null}]}  (approved absences only)
 - Delivery `GET /api/delivery/v1/internal/effort?organization_id&from&to`
   -> {"data": [{"user_id", "day", "minutes", "billable": bool, "productive": bool}]}
 - Money (finance) `GET /api/finance/v1/internal/ledger-actuals?organization_id&from&to[&work_unit_id]
@@ -37,6 +37,7 @@ class Absence:
     starts_on: date
     ends_on: date
     half_day: bool = False
+    minutes: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class AbsenceClient(SourceClient):
                 starts_on=date.fromisoformat(row["starts_on"]),
                 ends_on=date.fromisoformat(row["ends_on"]),
                 half_day=bool(row.get("half_day")),
+                minutes=int(row["minutes"]) if row.get("minutes") is not None else None,
             )
             for row in rows
         ]

@@ -1,5 +1,6 @@
 """Attendance, shift scheduling, and enterprise overtime engine."""
 
+from collections import defaultdict
 import uuid
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import ConflictError, ValidationFailedError, WorkerNotFoundError
+from models.absence import LeaveRequest
 from models.attendance import (
     AttendanceRegularization,
     DailyAttendance,
@@ -26,6 +28,7 @@ from schemas.attendance import (
     OvertimeClaimCreate,
     WorkShiftCreate,
 )
+from services.leave_rules import is_half_day_request
 from services.local_time import local_wall_time, to_utc, zone_named
 
 
@@ -123,6 +126,123 @@ async def get_default_shift(
     return result.scalars().first()
 
 
+def calculate_lateness(
+    work_date: date,
+    local_in: datetime,
+    shift: Optional[WorkShift],
+    approved_leaves: List[LeaveRequest],
+) -> Tuple[bool, int]:
+    """
+    Compute (is_late, late_minutes) in organization local time.
+    A full-day approved leave excuses the day (legacy one-day requests with days_count < 1 have
+    an unknown half and do not); part-day windows covering the expected start shift it forward
+    (chaining adjacent windows), and grace applies after that.
+    """
+    if shift is None:
+        return False, 0
+
+    for leave in approved_leaves:
+        day_part = leave.day_part or "full_day"
+        if day_part == "full_day" and not is_half_day_request(
+            day_part, leave.start_date, leave.end_date, leave.days_count
+        ):
+            return False, 0
+
+    expected_start = datetime.combine(work_date, shift.start_time)
+    windows = sorted(
+        (
+            datetime.combine(work_date, leave.start_time),
+            datetime.combine(work_date, leave.end_time),
+        )
+        for leave in approved_leaves
+        if leave.start_time is not None and leave.end_time is not None and leave.end_time > leave.start_time
+    )
+    for win_start, win_end in windows:
+        if win_start <= expected_start < win_end:
+            expected_start = win_end
+
+    diff_minutes = int((local_in - expected_start).total_seconds() / 60)
+    if diff_minutes > (shift.grace_period_minutes or 0):
+        return True, diff_minutes
+    return False, 0
+
+
+async def _approved_leaves_for_range(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    start_date: date,
+    end_date: date,
+) -> List[LeaveRequest]:
+    rows = await session.execute(
+        select(LeaveRequest).where(
+            LeaveRequest.organization_id == organization_id,
+            LeaveRequest.worker_id == worker_id,
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date <= end_date,
+            LeaveRequest.end_date >= start_date,
+        )
+    )
+    return list(rows.scalars().all())
+
+
+async def recompute_app_attendance_lateness(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    start_date: date,
+    end_date: date,
+    zone: ZoneInfo,
+) -> None:
+    """Recompute is_late/late_minutes for existing source='app' clock-ins on the covered dates."""
+    att_rows = (
+        await session.execute(
+            select(DailyAttendance).where(
+                DailyAttendance.organization_id == organization_id,
+                DailyAttendance.worker_id == worker_id,
+                DailyAttendance.source == "app",
+                DailyAttendance.clock_in_time.is_not(None),
+                DailyAttendance.work_date >= start_date,
+                DailyAttendance.work_date <= end_date,
+            )
+        )
+    ).scalars().all()
+    if not att_rows:
+        return
+
+    default_shift = await get_default_shift(session, organization_id)
+    shift_ids = {att.shift_id for att in att_rows if att.shift_id is not None}
+    shifts_by_id: dict[uuid.UUID, WorkShift] = {}
+    if shift_ids:
+        shift_rows = (
+            await session.execute(
+                select(WorkShift).where(
+                    WorkShift.organization_id == organization_id,
+                    WorkShift.id.in_(shift_ids),
+                )
+            )
+        ).scalars().all()
+        shifts_by_id = {s.id: s for s in shift_rows}
+
+    leaves = await _approved_leaves_for_range(session, organization_id, worker_id, start_date, end_date)
+    leaves_by_date: dict[date, List[LeaveRequest]] = defaultdict(list)
+    for att in att_rows:
+        leaves_by_date[att.work_date] = [
+            lv for lv in leaves if lv.start_date <= att.work_date <= lv.end_date
+        ]
+
+    for att in att_rows:
+        shift = shifts_by_id.get(att.shift_id) if att.shift_id else default_shift
+        if shift is None:
+            shift = default_shift
+        local_in = local_wall_time(att.clock_in_time, zone)
+        is_late, late_minutes = calculate_lateness(
+            att.work_date, local_in, shift, leaves_by_date[att.work_date]
+        )
+        att.is_late = is_late
+        att.late_minutes = late_minutes
+
+
 async def clock_in(
     session: AsyncSession,
     organization_id: uuid.UUID,
@@ -148,15 +268,10 @@ async def clock_in(
     att = existing.scalar_one_or_none()
 
     shift = await get_default_shift(session, organization_id)
-    is_late = False
-    late_minutes = 0
-
-    if shift:
-        shift_start = datetime.combine(work_date, shift.start_time)
-        diff_minutes = int((local_in - shift_start).total_seconds() / 60)
-        if diff_minutes > shift.grace_period_minutes:
-            is_late = True
-            late_minutes = diff_minutes
+    approved_leaves = await _approved_leaves_for_range(
+        session, organization_id, data.worker_id, work_date, work_date
+    )
+    is_late, late_minutes = calculate_lateness(work_date, local_in, shift, approved_leaves)
 
 
     if not att:
