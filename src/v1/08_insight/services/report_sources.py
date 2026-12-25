@@ -125,6 +125,8 @@ REPORT_SOURCES: dict[str, ReportSourceSpec] = {
             ColumnSpec("start_date", "From", "date"),
             ColumnSpec("end_date", "To", "date"),
             ColumnSpec("days_count", "Days", "number"),
+            ColumnSpec("day_part", "Part of day", "string"),
+            ColumnSpec("minutes", "Short leave (minutes)", "number"),
             ColumnSpec("status", "Status", "string"),
             ColumnSpec("approved_by_name", "Approved by", "string"),
             ColumnSpec("requested_on", "Requested on", "datetime"),
