@@ -29,6 +29,7 @@ from models.hr_letter import HrLetter
 from models.worker import SensitiveAccessLog, Worker, WorkerTimelineEvent
 import permissions
 from services import disciplinary_cases as cases_service, local_time, notification_client
+from services import letters as letters_service
 from services.discipline_rules import add_calendar_months
 from services.documents_client import FileLink
 from services.identity_client import ALL_PEOPLE_PERMISSIONS, Actor
@@ -501,6 +502,8 @@ async def test_full_lifecycle_and_employee_secrecy_until_warning_issued(async_cl
 async def test_decide_due_date_boundary_in_kolkata_midnight(async_client, db_session, fakes, monkeypatch):
     worker = await make_worker(db_session)
     monkeypatch.setattr(cases_service, "datetime", FrozenDatetime)
+    # Issuing the notice checks the due date by the letters service's own clock.
+    monkeypatch.setattr(letters_service, "datetime", FrozenDatetime)
 
     # 2026-12-24 10:00 IST (04:30 UTC)
     FrozenDatetime._now_utc = datetime(2026, 12, 24, 4, 30, tzinfo=timezone.utc)
