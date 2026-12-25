@@ -158,10 +158,18 @@ async def rebuild(
     absence_rows = await absences.absences(organization_id, from_date, to_date)
     effort_rows = await effort.effort(organization_id, from_date, to_date)
 
-    absent: dict[uuid.UUID, dict[date, bool]] = defaultdict(dict)  # user -> day -> half day only
+    full_off: set[tuple[uuid.UUID, date]] = set()
+    half_count: dict[tuple[uuid.UUID, date], int] = defaultdict(int)
+    short_minutes: dict[tuple[uuid.UUID, date], int] = defaultdict(int)
     for absence in absence_rows or []:
         for day in days_in(max(absence.starts_on, from_date), min(absence.ends_on, to_date)):
-            absent[absence.user_id][day] = absence.half_day and absent[absence.user_id].get(day, True)
+            key = (absence.user_id, day)
+            if absence.minutes is not None:
+                short_minutes[key] += max(0, absence.minutes)
+            elif absence.half_day:
+                half_count[key] += 1
+            else:
+                full_off.add(key)
     recorded: dict[tuple[uuid.UUID, date], int] = defaultdict(int)
     for row in effort_rows or []:
         recorded[(row.user_id, row.day)] += row.minutes
@@ -219,9 +227,13 @@ async def rebuild(
         for day in days_in(first, last):
             base = base_minutes(resource, calendar, day)
             capacity = base * fte
-            half_day = absent.get(resource.user_id, {}).get(day) if resource.user_id else None
-            if half_day is not None:
-                capacity -= capacity / 2 if half_day else capacity
+            if resource.user_id:
+                key = (resource.user_id, day)
+                if key in full_off or half_count.get(key, 0) >= 2:
+                    capacity = 0.0
+                elif half_count.get(key, 0) == 1:
+                    capacity -= capacity / 2
+                capacity -= short_minutes.get(key, 0)
             for exception in exceptions_of[resource.id]:
                 covered = exception_minutes_on(
                     resource, calendar, day, as_utc(exception.starts_at), as_utc(exception.ends_at)
