@@ -142,6 +142,7 @@ async def _on_leave(
     query = select(func.count(func.distinct(LeaveRequest.worker_id))).where(
         LeaveRequest.organization_id == org_id,
         LeaveRequest.status == "approved",
+        LeaveRequest.day_part != "short_leave",
         LeaveRequest.start_date <= today,
         LeaveRequest.end_date >= today,
     )

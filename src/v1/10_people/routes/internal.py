@@ -1,5 +1,4 @@
 from datetime import date
-from decimal import Decimal
 from typing import Literal, Optional
 import uuid
 
@@ -29,6 +28,7 @@ from schemas.team_cost import (
 from services import team_cost
 from services.access_scope import worker_in_scope
 from services.identity_client import IdentityClient
+from services.leave_service import is_half_day_request
 from services.report_rows import list_leave_report_rows
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(verify_internal_caller)])
@@ -92,7 +92,14 @@ async def list_absences(
         raise ValidationFailedError("to", "'to' must not be before 'from'.")
     rows = (
         await session.execute(
-            select(Worker.user_id, LeaveRequest.start_date, LeaveRequest.end_date, LeaveRequest.days_count)
+            select(
+                Worker.user_id,
+                LeaveRequest.start_date,
+                LeaveRequest.end_date,
+                LeaveRequest.days_count,
+                LeaveRequest.day_part,
+                LeaveRequest.minutes,
+            )
             .join(Worker, Worker.id == LeaveRequest.worker_id)
             .where(
                 LeaveRequest.organization_id == organization_id,
@@ -110,9 +117,10 @@ async def list_absences(
                 user_id=user_id,
                 starts_on=start,
                 ends_on=end,
-                half_day=start == end and days is not None and Decimal(days) < 1,
+                half_day=is_half_day_request(day_part or "full_day", start, end, days),
+                minutes=minutes if day_part == "short_leave" else None,
             )
-            for user_id, start, end, days in rows
+            for user_id, start, end, days, day_part, minutes in rows
         ]
     )
 

@@ -25,6 +25,8 @@ EXPECTED_COLUMNS = {
     "start_date",
     "end_date",
     "days_count",
+    "day_part",
+    "minutes",
     "status",
     "approved_by_name",
     "requested_on",

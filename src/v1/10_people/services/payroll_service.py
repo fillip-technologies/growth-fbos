@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from config import settings
 from exceptions import ConflictError, ValidationFailedError, WorkerNotFoundError
+from models.absence import LeaveRequest
 from models.attendance import DailyAttendance, OvertimeRecord
 from models.payroll import (
     PayrollRun,
@@ -30,6 +31,7 @@ from schemas.payroll import (
 )
 from services.codes import next_claim_code, next_payroll_code
 from services import local_time
+from services.leave_service import is_half_day_request
 from services.posts import allowance_lines_for_month
 
 
@@ -287,17 +289,50 @@ async def calculate_payroll_run(
         if not struct:
             continue
 
-        # Unpaid absences within those days
-        absences_res = await session.execute(
-            select(func.count(DailyAttendance.id)).where(
-                DailyAttendance.organization_id == organization_id,
-                DailyAttendance.worker_id == worker.id,
-                DailyAttendance.work_date >= employed_from,
-                DailyAttendance.work_date <= employed_to,
-                DailyAttendance.status == "absent",
+        # Unpaid absences within those days, reduced by any approved full-day or half-day leave.
+        absent_dates = (
+            await session.execute(
+                select(DailyAttendance.work_date).where(
+                    DailyAttendance.organization_id == organization_id,
+                    DailyAttendance.worker_id == worker.id,
+                    DailyAttendance.work_date >= employed_from,
+                    DailyAttendance.work_date <= employed_to,
+                    DailyAttendance.status == "absent",
+                )
             )
-        )
-        unpaid_days_count = Decimal(str(absences_res.scalar_one() or 0))
+        ).scalars().all()
+        if absent_dates:
+            approved_leaves = (
+                await session.execute(
+                    select(LeaveRequest).where(
+                        LeaveRequest.organization_id == organization_id,
+                        LeaveRequest.worker_id == worker.id,
+                        LeaveRequest.status == "approved",
+                        LeaveRequest.start_date <= max(absent_dates),
+                        LeaveRequest.end_date >= min(absent_dates),
+                    )
+                )
+            ).scalars().all()
+            unpaid_days_count = Decimal("0")
+            for absent_day in absent_dates:
+                covering = [lv for lv in approved_leaves if lv.start_date <= absent_day <= lv.end_date]
+                if any(
+                    (lv.day_part or "full_day") == "full_day"
+                    and not is_half_day_request(lv.day_part or "full_day", lv.start_date, lv.end_date, lv.days_count)
+                    for lv in covering
+                ):
+                    continue
+                halves_covered = sum(
+                    (
+                        Decimal("0.5")
+                        for lv in covering
+                        if is_half_day_request(lv.day_part or "full_day", lv.start_date, lv.end_date, lv.days_count)
+                    ),
+                    Decimal("0"),
+                )
+                unpaid_days_count += max(Decimal("0"), Decimal("1") - halves_covered)
+        else:
+            unpaid_days_count = Decimal("0")
         employed_days = Decimal((employed_to - employed_from).days + 1)
         payable_days = max(employed_days - unpaid_days_count, Decimal("0"))
         prorate_ratio = payable_days / Decimal(str(last_day))
