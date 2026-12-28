@@ -72,3 +72,41 @@ async def test_payroll_posting_accrued_and_paid_idempotent(admin):
     fetched = await admin.get(f"{BASE}/internal/payroll-postings/{run_id}", params={"organization_id": str(TEST_ORG_ID)})
     assert fetched.status_code == 200
     assert [e["id"] for e in fetched.json()] == [e["id"] for e in entries]
+
+
+@pytest.mark.parametrize(
+    "gross, pf, pt, tds, net, salaries",
+    [
+        # Pay of 45,500 less 750 for lates and 1,000 one-off, plus the 500 claim: the cuts lower salary expense.
+        ("44250.00", "1740.00", "200.00", "1000.00", "41310.00", "43750.00"),
+        # The cuts took all of the pay: only the claim is paid, and there is no salary line.
+        ("500.00", "0.00", "0.00", "0.00", "500.00", None),
+    ],
+)
+async def test_payroll_lowered_by_late_and_one_off_deductions_still_balances(admin, gross, pf, pt, tds, net, salaries):
+    res = await admin.post(
+        f"{BASE}/internal/payroll-postings",
+        json={
+            "run_id": str(uuid.uuid4()),
+            "organization_id": str(TEST_ORG_ID),
+            "payroll_code": "PAY-2026-11",
+            "year": 2026,
+            "month": 11,
+            "disbursed_date": "2026-12-02",
+            "total_gross": gross,
+            "reimbursements_by_category": {"travel": "500.00"},
+            "total_bonus": "0.00",
+            "total_pf": pf,
+            "total_pt": pt,
+            "total_tds": tds,
+            "total_net": net,
+            "workers_count": 1,
+        },
+    )
+    assert res.status_code == 201, res.text
+    accrued, paid = res.json()
+    ac = await _codes(admin, accrued["id"])  # also checks debits equal credits
+    assert ac.get("5000") == ((Decimal(salaries), Decimal("0.00")) if salaries else None)
+    assert ac["5120"] == (Decimal("500.00"), Decimal("0.00"))
+    assert ac["2200"] == (Decimal("0.00"), Decimal(net))
+    assert (await _codes(admin, paid["id"]))["2200"] == (Decimal(net), Decimal("0.00"))
