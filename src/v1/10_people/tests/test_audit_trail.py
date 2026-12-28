@@ -51,11 +51,15 @@ async def test_bank_details_added_seen_and_revealed_are_recorded(async_client, r
 
 
 @pytest.mark.asyncio
-async def test_payroll_runs_calculated_and_paid_are_recorded(async_client, recorded):
+async def test_payroll_runs_calculated_and_paid_are_recorded(async_client, db_session, recorded):
+    from services.payroll_service import approve_payroll_run
+
     events, _ = recorded
     worker_id = await make_worker(async_client)
     assert (await async_client.post("/api/people/v1/salary-structures", json={"worker_id": worker_id, **SALARY})).status_code == 201
     run = (await async_client.post("/api/people/v1/payroll/runs", json={"year": 2026, "month": 3})).json()
+    await approve_payroll_run(db_session, TEST_ORG_ID, uuid.UUID(run["id"]), TEST_USER_ID)
+    await db_session.commit()
     assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/disburse")).status_code == 200
     await audit_client.drain()
 

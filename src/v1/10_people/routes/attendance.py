@@ -252,11 +252,14 @@ async def approve_regularization_endpoint(
     org_id: OrgId,
     user_id: UserId,
     actor: CurrentActor,
+    identity: Annotated[IdentityClient, Depends(get_identity_client)],
     approved: bool = Query(True),
 ):
     actor.require_permission(ATTENDANCE_MANAGE)
     reg = await get_regularization(session, org_id, id, lock=True)
     refuse_self_decision(actor, await worker_in_scope(session, actor, reg.worker_id, ATTENDANCE_MANAGE), "regularization")
-    result = await approve_regularization(session, org_id, id, user_id, approved)
+    result = await approve_regularization(
+        session, org_id, id, user_id, approved, zone=await organization_zone(identity, org_id)
+    )
     await session.commit()
     return result

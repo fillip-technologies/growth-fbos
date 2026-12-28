@@ -155,10 +155,11 @@ async def calculate_payroll_run_endpoint(
     user_id: UserId,
     actor: CurrentActor,
     data: PayrollRunCreate,
+    identity: IdentityClient = Depends(get_identity_client),
 ):
     actor.require_permission(COMPENSATION_MANAGE)
     require_organization_wide(actor, COMPENSATION_MANAGE)  # a run pays everyone
-    result = await calculate_payroll_run(session, org_id, user_id, data)
+    result = await calculate_payroll_run(session, org_id, user_id, data, identity=identity)
     _audit_run(session, actor, result, "payroll_run.calculated", "calculate")
     await session.commit()
     return result

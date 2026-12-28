@@ -130,7 +130,11 @@ async def test_a_future_salary_waits_for_its_date_and_future_months_are_refused(
 
 
 @pytest.mark.asyncio
-async def test_claims_are_settled_when_the_run_is_paid_not_when_it_is_calculated(async_client):
+async def test_claims_are_settled_when_the_run_is_paid_not_when_it_is_calculated(async_client, db_session):
+    import uuid
+    from services.payroll_service import approve_payroll_run
+    from tests.conftest import TEST_ORG_ID, TEST_USER_ID
+
     year, month, start, _ = last_month()
     worker = await make_worker(async_client, "claim@x.com")
     await salary(async_client, worker["id"])
@@ -142,6 +146,8 @@ async def test_claims_are_settled_when_the_run_is_paid_not_when_it_is_calculated
     run = (await async_client.post("/v1/payroll/runs", json={"year": year, "month": month})).json()
     assert Decimal(run["payslips"][0]["reimbursements_pay"]) == Decimal("50.00")
     assert (await async_client.get("/v1/reimbursements")).json()[0]["status"] == "approved"
+    await approve_payroll_run(db_session, TEST_ORG_ID, uuid.UUID(run["id"]), TEST_USER_ID)
+    await db_session.commit()
     await async_client.post(f"/v1/payroll/runs/{run['id']}/disburse")
     assert (await async_client.get("/v1/reimbursements")).json()[0]["status"] == "settled"
 

@@ -6,7 +6,10 @@ from httpx import AsyncClient
 
 
 @pytest.mark.asyncio
-async def test_payroll_run_and_reimbursement_settlement(async_client: AsyncClient):
+async def test_payroll_run_and_reimbursement_settlement(async_client: AsyncClient, db_session):
+    from services.payroll_service import approve_payroll_run
+    from tests.conftest import TEST_ORG_ID, TEST_USER_ID
+
     client = async_client
 
     # 1. Create worker
@@ -102,19 +105,22 @@ async def test_payroll_run_and_reimbursement_settlement(async_client: AsyncClien
     assert float(slip["total_deductions"]) == 2000.0
     assert float(slip["net_payable"]) == 13150.0
 
-    # 7. Disburse payroll run
+    # 7. Approve and disburse payroll run
+    await approve_payroll_run(db_session, TEST_ORG_ID, uuid.UUID(run_id), TEST_USER_ID)
+    await db_session.commit()
     disburse_res = await client.post(f"/api/people/v1/payroll/runs/{run_id}/disburse")
     assert disburse_res.status_code == 200
     assert disburse_res.json()["status"] == "disbursed"
 
 
 @pytest.mark.asyncio
-async def test_an_employee_reads_only_their_own_pay_without_the_pay_permission(async_client: AsyncClient):
+async def test_an_employee_reads_only_their_own_pay_without_the_pay_permission(async_client: AsyncClient, db_session):
     """people.compensation.read is sensitive: without it, an employee still sees their own paid payslips and salary, and files claims."""
     from dependencies import get_actor
     from main import app
     from services.identity_client import Actor
-    from tests.conftest import TEST_ORG_ID
+    from services.payroll_service import approve_payroll_run
+    from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
     employee_user_id = uuid.uuid4()
     worker = await async_client.post(
@@ -150,6 +156,8 @@ async def test_an_employee_reads_only_their_own_pay_without_the_pay_permission(a
     assert (await async_client.get("/v1/workers/me/payslips")).json() == []
 
     app.dependency_overrides[get_actor] = admin
+    await approve_payroll_run(db_session, TEST_ORG_ID, uuid.UUID(run["id"]), TEST_USER_ID)
+    await db_session.commit()
     assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/disburse")).status_code == 200
 
     as_employee()
