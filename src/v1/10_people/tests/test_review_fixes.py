@@ -126,10 +126,7 @@ async def test_leave_request_cannot_be_processed_twice(async_client):
 
 
 @pytest.mark.asyncio
-async def test_payroll_covers_probation_and_notice_workers_and_pays_bonuses_once(async_client, db_session):
-    from services.payroll_service import approve_payroll_run
-    from tests.conftest import TEST_ORG_ID, TEST_USER_ID
-
+async def test_payroll_covers_probation_and_notice_workers_and_pays_bonuses_once(async_client):
     probation_id = await _worker(async_client, "probation@company.com", status="probation")
     noticed_id = await _worker(async_client, "noticed@company.com", status="noticed")
     exited_id = await _worker(async_client, "exited@company.com", status="exited")
@@ -153,8 +150,7 @@ async def test_payroll_covers_probation_and_notice_workers_and_pays_bonuses_once
     assert Decimal(str(paid[probation_id]["net_payable"])) == Decimal("3500.00")
 
     run_id = body["id"]
-    await approve_payroll_run(db_session, TEST_ORG_ID, uuid.UUID(run_id), TEST_USER_ID)
-    await db_session.commit()
+    assert (await async_client.post(f"/v1/payroll/runs/{run_id}/approve")).status_code == 200
     assert (await async_client.post(f"/v1/payroll/runs/{run_id}/disburse")).status_code == 200
     assert (await async_client.post(f"/v1/payroll/runs/{run_id}/disburse")).status_code == 409
 

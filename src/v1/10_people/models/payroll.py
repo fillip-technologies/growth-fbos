@@ -71,6 +71,7 @@ class PayrollRun(Base):
     status = Column(String(32), nullable=False, default="draft", index=True)  # draft, calculated, approved, disbursed
     processed_by = Column(UUIDType, nullable=True)
     calculated_at = Column(DateTime(timezone=True), nullable=True)
+    source_signature = Column(String(64), nullable=True)  # what the calculation read; differs once that changes
     approved_by = Column(UUIDType, nullable=True)
     approved_at = Column(DateTime(timezone=True), nullable=True)
 

@@ -1,6 +1,8 @@
 """Payroll run calculation, salary structuring, and reimbursement settlement."""
 
 import calendar
+import hashlib
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -11,7 +13,7 @@ import uuid
 from sqlalchemy import and_, desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import raiseload, selectinload
 
 from config import settings
 from exceptions import ConflictError, PeopleServiceError, ValidationFailedError, WorkerNotFoundError
@@ -32,9 +34,31 @@ from models.progression import BonusDisbursement
 from models.worker import Worker
 from models.worker_post import WorkerPost
 from schemas.payroll import (
+    DayDecisionResponse,
+    EmployeeAdjustmentResponse,
+    EmployeeDayLineResponse,
+    EmployeePayslipResponse,
+    LatePermissionCreate,
+    LatePermissionResponse,
+    PayrollDayLineDetail,
+    PayrollPolicyResponse,
+    PayrollPolicyUpdate,
+    PayrollReviewTotals,
+    PayrollReviewWorkerItem,
+    PayrollReviewWorkerRef,
     PayrollRunCreate,
+    PayrollRunReviewResponse,
+    PayrollRunSummaryResponse,
+    PayrollWorkerBonusItem,
+    PayrollWorkerClaimItem,
+    PayrollWorkerDetailResponse,
+    PayrollWorkerOvertimeItem,
+    PayslipAdjustmentResponse,
+    PayslipResponse,
     ReimbursementClaimCreate,
     SalaryStructureCreate,
+    SalaryStructureResponse,
+    UnpaidLeaveTypeItem,
 )
 from services import local_time
 from services.codes import next_claim_code, next_payroll_code
@@ -141,20 +165,235 @@ async def get_worker_salary_structure(
     return result.scalars().first()
 
 
+def _worker_full_name(worker: Worker) -> str:
+    return f"{worker.first_name or ''} {worker.last_name or ''}".strip() or worker.work_email or ""
+
+
+async def _source_signature(session: AsyncSession, organization_id: uuid.UUID, run: PayrollRun) -> str:
+    """
+    A fingerprint of what a calculation reads, apart from claims and bonuses (those are linked to their run).
+    Comparing it needs no clocks: MariaDB drops fractions of a second and may keep another time zone.
+    A fixed number of queries, whatever the number of employees.
+    """
+    month_start, month_end, _ = _month_bounds(run.year, run.month)
+
+    async def rows(stmt) -> list:
+        return sorted([str(value) for value in row] for row in (await session.execute(stmt)).all())
+
+    parts = [
+        policy_snapshot(
+            (
+                await session.execute(select(PayrollPolicy).where(PayrollPolicy.organization_id == organization_id))
+            ).scalar_one_or_none()
+        )
+        or policy_snapshot(PayrollPolicy(**vars(PolicyInput()))),
+        await rows(
+            select(
+                LatePermission.id, LatePermission.scope, LatePermission.unit_id, LatePermission.worker_id,
+                LatePermission.start_date, LatePermission.end_date,
+            ).where(
+                LatePermission.organization_id == organization_id,
+                LatePermission.start_date <= month_end,
+                LatePermission.end_date >= month_start,
+            )
+        ),
+        await rows(
+            select(
+                DailyAttendance.status, func.count(), func.max(DailyAttendance.updated_at),
+                func.sum(DailyAttendance.late_minutes), func.count(DailyAttendance.clock_in_time),
+            )
+            .where(
+                DailyAttendance.organization_id == organization_id,
+                DailyAttendance.work_date >= month_start,
+                DailyAttendance.work_date <= month_end,
+            )
+            .group_by(DailyAttendance.status)
+        ),
+        await rows(
+            select(
+                LeavePlan.id, LeavePlan.is_paid, func.count(), func.sum(LeaveRequest.days_count),
+                func.max(LeaveRequest.updated_at),
+            )
+            .join(LeaveRequest, LeaveRequest.leave_plan_id == LeavePlan.id)
+            .where(
+                LeavePlan.organization_id == organization_id,
+                LeaveRequest.organization_id == organization_id,
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date <= month_end,
+                LeaveRequest.end_date >= month_start,
+            )
+            .group_by(LeavePlan.id, LeavePlan.is_paid)
+        ),
+        await rows(
+            select(
+                func.count(), func.sum(OvertimeRecord.rounded_overtime_hours), func.max(OvertimeRecord.updated_at)
+            ).where(
+                OvertimeRecord.organization_id == organization_id,
+                OvertimeRecord.status == "approved",
+                OvertimeRecord.compensation_type == "cash_overtime",
+                OvertimeRecord.work_date >= month_start,
+                OvertimeRecord.work_date <= month_end,
+            )
+        ),
+        await rows(
+            select(
+                func.count(), func.sum(SalaryStructure.gross_monthly), func.max(SalaryStructure.updated_at)
+            ).where(
+                SalaryStructure.organization_id == organization_id,
+                SalaryStructure.effective_from <= month_end,
+            )
+        ),
+        await rows(
+            select(Worker.status, func.count(), func.max(Worker.date_of_joining), func.max(Worker.last_working_date))
+            .where(Worker.organization_id == organization_id, Worker.date_of_joining <= month_end)
+            .group_by(Worker.status)
+        ),
+    ]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+async def _needs_recalculation(session: AsyncSession, organization_id: uuid.UUID, run: PayrollRun) -> bool:
+    """Something this run should reflect has changed since the whole run was last calculated."""
+    if run.status != "calculated":
+        return False
+    if run.calculated_at is None or run.source_signature is None:
+        return True
+    _, month_end, _ = _month_bounds(run.year, run.month)
+    in_this_run = (Payslip.organization_id == organization_id, Payslip.payroll_run_id == run.id)
+    left_out_bonus = await session.scalar(
+        select(BonusDisbursement.id)
+        .join(Payslip, and_(Payslip.worker_id == BonusDisbursement.worker_id, *in_this_run))
+        .where(
+            BonusDisbursement.organization_id == organization_id,
+            BonusDisbursement.status == "approved",
+            BonusDisbursement.payroll_run_id.is_(None),
+            BonusDisbursement.payout_month == f"{run.year}-{run.month:02d}",
+            BonusDisbursement.currency == Payslip.currency,
+        )
+        .limit(1)
+    )
+    left_out_claim = await session.scalar(
+        select(ReimbursementClaim.id)
+        .join(Payslip, and_(Payslip.worker_id == ReimbursementClaim.worker_id, *in_this_run))
+        .where(
+            ReimbursementClaim.organization_id == organization_id,
+            ReimbursementClaim.status == "approved",
+            ReimbursementClaim.settled_in_payroll_run_id.is_(None),
+            ReimbursementClaim.spent_date <= month_end,
+            ReimbursementClaim.currency == Payslip.currency,
+        )
+        .limit(1)
+    )
+    if left_out_bonus is not None or left_out_claim is not None:
+        return True
+    return await _source_signature(session, organization_id, run) != run.source_signature
+
+
+def policy_to_response(organization_id: uuid.UUID, row: Optional[PayrollPolicy]) -> PayrollPolicyResponse:
+    if row is None:
+        return PayrollPolicyResponse(organization_id=organization_id)
+    return PayrollPolicyResponse.model_validate(row)
+
+
+def policy_snapshot(row: Optional[PayrollPolicy]) -> Optional[dict[str, Any]]:
+    if row is None:
+        return None
+    return {
+        "late_method": row.late_method,
+        "free_lates_per_month": row.free_lates_per_month,
+        "lates_per_deduction": row.lates_per_deduction,
+        "deduction_day_fraction": str(row.deduction_day_fraction),
+        "fixed_amount_per_late": str(row.fixed_amount_per_late),
+        "half_day_cut": bool(row.half_day_cut),
+    }
+
+
 async def list_own_payslips(
     session: AsyncSession,
     organization_id: uuid.UUID,
     worker_id: uuid.UUID,
-) -> List[Payslip]:
-    """The employee's payslips from runs already paid out, newest month first (a run still being worked on stays hidden)."""
-    result = await session.execute(
-        select(Payslip).where(
-            Payslip.organization_id == organization_id,
-            Payslip.worker_id == worker_id,
-            Payslip.status == "paid",
-        ).order_by(desc(Payslip.year), desc(Payslip.month))
+) -> List[EmployeePayslipResponse]:
+    """The employee's payslips from paid-out runs, using the employee-safe schema without HR notes."""
+    slips = list(
+        (
+            await session.execute(
+                select(Payslip)
+                .where(
+                    Payslip.organization_id == organization_id,
+                    Payslip.worker_id == worker_id,
+                    Payslip.status == "paid",
+                )
+                .order_by(desc(Payslip.year), desc(Payslip.month))
+            )
+        )
+        .scalars()
+        .all()
     )
-    return list(result.scalars().all())
+    if not slips:
+        return []
+
+    run_ids = [s.payroll_run_id for s in slips]
+    adj_rows = (
+        await session.execute(
+            select(PayslipAdjustment)
+            .where(
+                PayslipAdjustment.organization_id == organization_id,
+                PayslipAdjustment.worker_id == worker_id,
+                PayslipAdjustment.payroll_run_id.in_(run_ids),
+            )
+            .order_by(PayslipAdjustment.created_at.asc())
+        )
+    ).scalars().all()
+    adj_by_run: dict[uuid.UUID, list[EmployeeAdjustmentResponse]] = defaultdict(list)
+    for adj in adj_rows:
+        adj_by_run[adj.payroll_run_id].append(
+            EmployeeAdjustmentResponse(kind=adj.kind, label=adj.label, amount=adj.amount)
+        )
+
+    return [
+        EmployeePayslipResponse(
+            id=slip.id,
+            organization_id=slip.organization_id,
+            payroll_run_id=slip.payroll_run_id,
+            worker_id=slip.worker_id,
+            year=slip.year,
+            month=slip.month,
+            payable_days=slip.payable_days,
+            unpaid_days=slip.unpaid_days,
+            basic_earned=slip.basic_earned,
+            allowances_earned=slip.allowances_earned,
+            overtime_pay=slip.overtime_pay,
+            reimbursements_pay=slip.reimbursements_pay,
+            bonus_pay=slip.bonus_pay,
+            post_allowance_pay=slip.post_allowance_pay,
+            post_allowance_lines=slip.post_allowance_lines,
+            pf_amount=slip.pf_amount,
+            pt_amount=slip.pt_amount,
+            tds_amount=slip.tds_amount,
+            late_count=slip.late_count,
+            late_allowed_count=slip.late_allowed_count,
+            half_days=slip.half_days,
+            unpaid_leave_days=slip.unpaid_leave_days,
+            attendance_cut=slip.attendance_cut,
+            late_deduction=slip.late_deduction,
+            adjustment_earnings=slip.adjustment_earnings,
+            adjustment_deductions=slip.adjustment_deductions,
+            gross_earned=slip.gross_earned,
+            total_deductions=slip.total_deductions,
+            net_payable=slip.net_payable,
+            currency=slip.currency,
+            pdf_doc_id=slip.pdf_doc_id,
+            status=slip.status,
+            created_at=slip.created_at,
+            day_lines=(
+                [EmployeeDayLineResponse.model_validate(line) for line in slip.day_lines]
+                if slip.day_lines is not None
+                else None
+            ),
+            adjustments=adj_by_run.get(slip.payroll_run_id, []),
+        )
+        for slip in slips
+    ]
 
 
 async def pay_currency(session: AsyncSession, organization_id: uuid.UUID, worker_id: uuid.UUID) -> str:
@@ -280,13 +519,15 @@ def _is_worker_payable_for_month(worker: Worker, month_start: date, month_end: d
     )
 
 
-async def _get_run_for_update(
+async def get_run_for_update(
     session: AsyncSession,
     organization_id: uuid.UUID,
     run_id: uuid.UUID,
 ) -> PayrollRun:
+    """Lock the payroll run row. Call this as the FIRST DB statement in any route that mutates a run."""
     result = await session.execute(
         select(PayrollRun)
+        .options(raiseload(PayrollRun.payslips))
         .where(
             PayrollRun.id == run_id,
             PayrollRun.organization_id == organization_id,
@@ -299,6 +540,228 @@ async def _get_run_for_update(
     if not run:
         raise WorkerNotFoundError("Payroll run not found")
     return run
+
+
+async def get_worker_payslip_in_run(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    run_id: uuid.UUID,
+    worker_id: uuid.UUID,
+) -> Optional[Payslip]:
+    return (
+        await session.execute(
+            select(Payslip).where(
+                Payslip.organization_id == organization_id,
+                Payslip.payroll_run_id == run_id,
+                Payslip.worker_id == worker_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def get_day_decision(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    work_date: date,
+) -> Optional[PayrollDayDecision]:
+    return (
+        await session.execute(
+            select(PayrollDayDecision).where(
+                PayrollDayDecision.organization_id == organization_id,
+                PayrollDayDecision.worker_id == worker_id,
+                PayrollDayDecision.work_date == work_date,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _get_or_lock_policy_row(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+) -> Optional[PayrollPolicy]:
+    return (
+        await session.execute(
+            select(PayrollPolicy)
+            .where(PayrollPolicy.organization_id == organization_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def get_payroll_policy(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+) -> PayrollPolicyResponse:
+    row = (
+        await session.execute(
+            select(PayrollPolicy).where(PayrollPolicy.organization_id == organization_id)
+        )
+    ).scalar_one_or_none()
+    return policy_to_response(organization_id, row)
+
+
+async def upsert_payroll_policy(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: PayrollPolicyUpdate,
+) -> tuple[PayrollPolicy, Optional[dict[str, Any]]]:
+    """Create or update the organization's single payroll policy row safely under concurrent writes."""
+    def _apply(target: PayrollPolicy) -> None:
+        target.late_method = data.late_method
+        target.free_lates_per_month = data.free_lates_per_month
+        target.lates_per_deduction = data.lates_per_deduction
+        target.deduction_day_fraction = data.deduction_day_fraction
+        target.fixed_amount_per_late = data.fixed_amount_per_late
+        target.half_day_cut = data.half_day_cut
+        target.updated_by = user_id
+
+    row = await _get_or_lock_policy_row(session, organization_id)
+    if row is not None:
+        before = policy_snapshot(row)
+        _apply(row)
+        await session.flush()
+        await session.refresh(row)
+        return row, before
+
+    try:
+        async with session.begin_nested():
+            row = PayrollPolicy(organization_id=organization_id)
+            _apply(row)
+            session.add(row)
+            await session.flush()
+        await session.refresh(row)
+        return row, None
+    except IntegrityError:
+        row = await _get_or_lock_policy_row(session, organization_id)
+        if row is None:
+            raise
+        before = policy_snapshot(row)
+        _apply(row)
+        await session.flush()
+        await session.refresh(row)
+        return row, before
+
+
+async def create_late_permission(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    user_id: uuid.UUID,
+    data: LatePermissionCreate,
+) -> LatePermissionResponse:
+    worker_name: Optional[str] = None
+    if data.scope == "worker":
+        worker = await _require_worker_in_org(session, organization_id, data.worker_id)
+        worker_name = _worker_full_name(worker)
+
+    perm = LatePermission(
+        organization_id=organization_id,
+        scope=data.scope,
+        unit_id=data.unit_id,
+        worker_id=data.worker_id,
+        start_date=data.start_date,
+        end_date=data.end_date,
+        reason=data.reason,
+        created_by=user_id,
+    )
+    session.add(perm)
+    await session.flush()
+    await session.refresh(perm)
+    return LatePermissionResponse(
+        id=perm.id,
+        organization_id=perm.organization_id,
+        scope=perm.scope,
+        unit_id=perm.unit_id,
+        worker_id=perm.worker_id,
+        worker_name=worker_name,
+        start_date=perm.start_date,
+        end_date=perm.end_date,
+        reason=perm.reason,
+        created_by=perm.created_by,
+        created_at=perm.created_at,
+        updated_at=perm.updated_at,
+    )
+
+
+async def list_late_permissions(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+) -> List[LatePermissionResponse]:
+    if date_from is not None and date_to is not None and date_to < date_from:
+        raise ValidationFailedError("to", "to cannot be earlier than from")
+
+    stmt = (
+        select(LatePermission, Worker)
+        .outerjoin(
+            Worker,
+            and_(
+                Worker.id == LatePermission.worker_id,
+                Worker.organization_id == organization_id,
+            ),
+        )
+        .where(LatePermission.organization_id == organization_id)
+    )
+    if date_from is not None:
+        stmt = stmt.where(LatePermission.end_date >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(LatePermission.start_date <= date_to)
+    stmt = stmt.order_by(desc(LatePermission.start_date), desc(LatePermission.created_at))
+
+    rows = (await session.execute(stmt)).all()
+    return [
+        LatePermissionResponse(
+            id=perm.id,
+            organization_id=perm.organization_id,
+            scope=perm.scope,
+            unit_id=perm.unit_id,
+            worker_id=perm.worker_id,
+            worker_name=_worker_full_name(worker) if worker is not None else None,
+            start_date=perm.start_date,
+            end_date=perm.end_date,
+            reason=perm.reason,
+            created_by=perm.created_by,
+            created_at=perm.created_at,
+            updated_at=perm.updated_at,
+        )
+        for perm, worker in rows
+    ]
+
+
+async def delete_late_permission(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    permission_id: uuid.UUID,
+) -> dict[str, Any]:
+    perm = (
+        await session.execute(
+            select(LatePermission)
+            .where(
+                LatePermission.id == permission_id,
+                LatePermission.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if perm is None:
+        raise PeopleServiceError(404, "LATE_PERMISSION_NOT_FOUND", "Late permission not found")
+
+    before = {
+        "id": perm.id,
+        "scope": perm.scope,
+        "unit_id": perm.unit_id,
+        "worker_id": perm.worker_id,
+        "start_date": perm.start_date.isoformat(),
+        "end_date": perm.end_date.isoformat(),
+        "reason": perm.reason,
+    }
+    await session.delete(perm)
+    await session.flush()
+    return before
 
 
 async def _require_worker_in_org(
@@ -834,6 +1297,7 @@ async def _populate_run_payslips(
     await session.flush()
     await _refresh_run_totals(session, organization_id, run)
     run.calculated_at = datetime.now(timezone.utc)
+    run.source_signature = await _source_signature(session, organization_id, run)
     await session.flush()
     session.expire(run, ["payslips"])
 
@@ -892,9 +1356,10 @@ async def recalculate_payroll_run(
     run_id: uuid.UUID,
     *,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> PayrollRun:
     """Recalculate all payslips in place, releasing and relinking claims and bonuses."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be recalculated (current status: {run.status})")
 
@@ -949,9 +1414,10 @@ async def recalculate_worker(
     worker_id: uuid.UUID,
     *,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> Optional[Payslip]:
     """Recalculate one worker's payslip inside a calculated run and refresh run totals."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be changed (current status: {run.status})")
     return await _recalculate_worker_locked(session, organization_id, run, worker_id, identity=identity)
@@ -962,9 +1428,11 @@ async def approve_payroll_run(
     organization_id: uuid.UUID,
     run_id: uuid.UUID,
     user_id: uuid.UUID,
+    *,
+    run: Optional[PayrollRun] = None,
 ) -> PayrollRun:
     """Move a calculated run to approved. Legacy runs without calculated_at must be recalculated first."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be approved (current status: {run.status})")
     if run.calculated_at is None:
@@ -984,9 +1452,11 @@ async def reopen_payroll_run(
     session: AsyncSession,
     organization_id: uuid.UUID,
     run_id: uuid.UUID,
+    *,
+    run: Optional[PayrollRun] = None,
 ) -> PayrollRun:
     """Reopen an approved run back to calculated so HR can edit and recalculate it."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "approved":
         raise ConflictError(f"Only an approved payroll run can be reopened (current status: {run.status})")
 
@@ -1009,9 +1479,10 @@ async def set_day_decision(
     leave_paid: Any = UNSET,
     reason: Optional[str] = None,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> Optional[Payslip]:
     """Set or clear HR's late/leave override for one worker's day, then recalculate that worker."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be changed (current status: {run.status})")
     await _require_worker_in_org(session, organization_id, worker_id)
@@ -1071,9 +1542,10 @@ async def add_adjustment(
     amount: Decimal | int | str,
     reason: Optional[str] = None,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> PayslipAdjustment:
     """Add a one-off earning or deduction to (run, worker) and recalculate that worker."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be changed (current status: {run.status})")
     await _require_worker_in_org(session, organization_id, worker_id)
@@ -1123,9 +1595,10 @@ async def remove_adjustment(
     adjustment_id: uuid.UUID,
     *,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> Optional[Payslip]:
     """Delete a one-off adjustment from (run, worker) and recalculate that worker."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "calculated":
         raise ConflictError(f"Only a calculated payroll run can be changed (current status: {run.status})")
 
@@ -1234,9 +1707,10 @@ async def disburse_payroll_run(
     run_id: uuid.UUID,
     *,
     identity: Optional[IdentityClient] = None,
+    run: Optional[PayrollRun] = None,
 ) -> PayrollRun:
     """Disburse an approved payroll run, paying only its linked claims and bonuses."""
-    run = await _get_run_for_update(session, organization_id, run_id)
+    run = run if run is not None else await get_run_for_update(session, organization_id, run_id)
     if run.status != "approved":
         raise ConflictError(f"Payroll run must be approved before disbursing (current status: {run.status})")
 
@@ -1322,3 +1796,392 @@ async def disburse_payroll_run(
     await session.flush()
     session.expire(run, ["payslips"])
     return await get_payroll_run(session, organization_id, run.id)
+
+
+# ---------------------------------------------------------------------------
+# Payroll review & worker detail read models
+# ---------------------------------------------------------------------------
+
+
+async def get_adjustment_in_run(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    run_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    adjustment_id: uuid.UUID,
+) -> Optional[PayslipAdjustment]:
+    return (
+        await session.execute(
+            select(PayslipAdjustment).where(
+                PayslipAdjustment.id == adjustment_id,
+                PayslipAdjustment.organization_id == organization_id,
+                PayslipAdjustment.payroll_run_id == run_id,
+                PayslipAdjustment.worker_id == worker_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def get_payroll_run_review(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    run_id: uuid.UUID,
+) -> PayrollRunReviewResponse:
+    """Bulk-loaded review screen payload: a fixed number of queries regardless of employee count."""
+    run = (
+        await session.execute(
+            select(PayrollRun)
+            .options(raiseload(PayrollRun.payslips))
+            .where(
+                PayrollRun.id == run_id,
+                PayrollRun.organization_id == organization_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise WorkerNotFoundError("Payroll run not found")
+
+    await _attach_posting_status(session, organization_id, [run])
+
+    month_start, month_end, _ = _month_bounds(run.year, run.month)
+    payout_month = f"{run.year}-{run.month:02d}"
+
+    slips = list(
+        (
+            await session.execute(
+                select(Payslip).where(
+                    Payslip.organization_id == organization_id,
+                    Payslip.payroll_run_id == run.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    slip_by_worker = {s.worker_id: s for s in slips}
+
+    payable_clause = or_(
+        Worker.status.in_(PAYABLE_WORKER_STATUSES),
+        and_(Worker.status == "exited", Worker.last_working_date >= month_start),
+    )
+    worker_filter = (
+        or_(and_(Worker.date_of_joining <= month_end, payable_clause), Worker.id.in_(list(slip_by_worker)))
+        if slip_by_worker
+        else and_(Worker.date_of_joining <= month_end, payable_clause)
+    )
+    workers = list(
+        (
+            await session.execute(
+                select(Worker).where(Worker.organization_id == organization_id, worker_filter)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    worker_ids = [w.id for w in workers]
+
+    earliest_salary_by_worker: dict[uuid.UUID, date] = {}
+    pending_bonus_workers: set[uuid.UUID] = set()
+    pending_claim_workers: set[uuid.UUID] = set()
+    pending_overtime_workers: set[uuid.UUID] = set()
+    unpaid_leave_types_by_id: dict[uuid.UUID, str] = {}
+
+    if worker_ids:
+        salary_rows = (
+            await session.execute(
+                select(SalaryStructure.worker_id, func.min(SalaryStructure.effective_from))
+                .where(
+                    SalaryStructure.organization_id == organization_id,
+                    SalaryStructure.worker_id.in_(worker_ids),
+                    SalaryStructure.effective_from <= month_end,
+                )
+                .group_by(SalaryStructure.worker_id)
+            )
+        ).all()
+        earliest_salary_by_worker = {wid: eff for wid, eff in salary_rows}
+
+        pending_bonus_workers = set(
+            (
+                await session.execute(
+                    select(BonusDisbursement.worker_id)
+                    .distinct()
+                    .where(
+                        BonusDisbursement.organization_id == organization_id,
+                        BonusDisbursement.worker_id.in_(worker_ids),
+                        BonusDisbursement.payout_month == payout_month,
+                        BonusDisbursement.status == "pending",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        pending_claim_workers = set(
+            (
+                await session.execute(
+                    select(ReimbursementClaim.worker_id)
+                    .distinct()
+                    .where(
+                        ReimbursementClaim.organization_id == organization_id,
+                        ReimbursementClaim.worker_id.in_(worker_ids),
+                        ReimbursementClaim.spent_date <= month_end,
+                        ReimbursementClaim.status == "submitted",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        pending_overtime_workers = set(
+            (
+                await session.execute(
+                    select(OvertimeRecord.worker_id)
+                    .distinct()
+                    .where(
+                        OvertimeRecord.organization_id == organization_id,
+                        OvertimeRecord.worker_id.in_(worker_ids),
+                        OvertimeRecord.work_date >= month_start,
+                        OvertimeRecord.work_date <= month_end,
+                        OvertimeRecord.status == "pending",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        unpaid_rows = (
+            await session.execute(
+                select(LeavePlan.id, LeavePlan.name)
+                .distinct()
+                .join(LeaveRequest, LeaveRequest.leave_plan_id == LeavePlan.id)
+                .where(
+                    LeaveRequest.organization_id == organization_id,
+                    LeavePlan.organization_id == organization_id,
+                    LeaveRequest.worker_id.in_(worker_ids),
+                    LeaveRequest.status == "approved",
+                    LeaveRequest.start_date <= month_end,
+                    LeaveRequest.end_date >= month_start,
+                    LeavePlan.is_paid == False,
+                )
+            )
+        ).all()
+        for plan_id, plan_name in unpaid_rows:
+            unpaid_leave_types_by_id[plan_id] = plan_name
+
+    worker_items: list[PayrollReviewWorkerItem] = []
+    for worker in sorted(workers, key=lambda w: (_worker_full_name(w).lower(), w.worker_code or "", str(w.id))):
+        slip = slip_by_worker.get(worker.id)
+        employed_to = min(month_end, worker.last_working_date) if worker.last_working_date else month_end
+        earliest_eff = earliest_salary_by_worker.get(worker.id)
+
+        issues: list[str] = []
+        if earliest_eff is None or earliest_eff > employed_to:
+            issues.append("no_salary")
+        if slip is not None and slip.day_lines and any(line.get("missing") for line in slip.day_lines):
+            issues.append("missing_attendance")
+        if worker.id in pending_bonus_workers:
+            issues.append("pending_bonus")
+        if worker.id in pending_claim_workers:
+            issues.append("pending_claim")
+        if worker.id in pending_overtime_workers:
+            issues.append("pending_overtime")
+        if slip is not None and slip.unpaid_leave_days:  # as decided, not only what the leave type says
+            issues.append("unpaid_leave")
+
+        worker_items.append(
+            PayrollReviewWorkerItem(
+                worker_id=worker.id,
+                code=worker.worker_code,
+                name=_worker_full_name(worker),
+                unit_id=worker.unit_id,
+                payslip=PayslipResponse.model_validate(slip) if slip is not None else None,
+                issues=issues,
+            )
+        )
+
+    totals = PayrollReviewTotals(
+        total_workers=run.total_workers,
+        total_gross=money(run.total_gross or 0),
+        total_net=money(run.total_net or 0),
+        total_deductions=money(run.total_deductions or 0),
+        total_attendance_cut=money(sum((Decimal(str(s.attendance_cut or 0)) for s in slips), ZERO)),
+        total_late_deduction=money(sum((Decimal(str(s.late_deduction or 0)) for s in slips), ZERO)),
+        total_adjustment_earnings=money(sum((Decimal(str(s.adjustment_earnings or 0)) for s in slips), ZERO)),
+        total_adjustment_deductions=money(sum((Decimal(str(s.adjustment_deductions or 0)) for s in slips), ZERO)),
+    )
+    unpaid_leave_types = [
+        UnpaidLeaveTypeItem(id=plan_id, name=name)
+        for plan_id, name in sorted(unpaid_leave_types_by_id.items(), key=lambda item: (item[1].lower(), str(item[0])))
+    ]
+
+    return PayrollRunReviewResponse(
+        run=PayrollRunSummaryResponse.model_validate(run),
+        totals=totals,
+        needs_recalculation=await _needs_recalculation(session, organization_id, run),
+        unpaid_leave_types=unpaid_leave_types,
+        workers=worker_items,
+    )
+
+
+async def get_payroll_worker_detail(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    run_id: uuid.UUID,
+    worker_id: uuid.UUID,
+) -> PayrollWorkerDetailResponse:
+    """Full HR review detail for one employee inside a payroll run."""
+    run = (
+        await session.execute(
+            select(PayrollRun)
+            .options(raiseload(PayrollRun.payslips))
+            .where(
+                PayrollRun.id == run_id,
+                PayrollRun.organization_id == organization_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise WorkerNotFoundError("Payroll run not found")
+
+    worker = await _require_worker_in_org(session, organization_id, worker_id)
+    policy_row = (
+        await session.execute(
+            select(PayrollPolicy).where(PayrollPolicy.organization_id == organization_id)
+        )
+    ).scalar_one_or_none()
+    await _attach_posting_status(session, organization_id, [run])
+
+    month_start, month_end, _ = _month_bounds(run.year, run.month)
+    payout_month = f"{run.year}-{run.month:02d}"
+    employed_to = min(month_end, worker.last_working_date) if worker.last_working_date else month_end
+
+    slip = await get_worker_payslip_in_run(session, organization_id, run.id, worker.id)
+    salary = await salary_structure_as_of(session, organization_id, worker.id, employed_to)
+
+    adjustments = list(
+        (
+            await session.execute(
+                select(PayslipAdjustment)
+                .where(
+                    PayslipAdjustment.organization_id == organization_id,
+                    PayslipAdjustment.payroll_run_id == run.id,
+                    PayslipAdjustment.worker_id == worker.id,
+                )
+                .order_by(PayslipAdjustment.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    decision_rows = (
+        await session.execute(
+            select(PayrollDayDecision).where(
+                PayrollDayDecision.organization_id == organization_id,
+                PayrollDayDecision.worker_id == worker.id,
+                PayrollDayDecision.work_date >= month_start,
+                PayrollDayDecision.work_date <= month_end,
+            )
+        )
+    ).scalars().all()
+    decisions_by_date = {row.work_date.isoformat(): row for row in decision_rows}
+
+    bonuses = list(
+        (
+            await session.execute(
+                select(BonusDisbursement)
+                .where(
+                    BonusDisbursement.organization_id == organization_id,
+                    BonusDisbursement.worker_id == worker.id,
+                    BonusDisbursement.payout_month == payout_month,
+                    or_(
+                        BonusDisbursement.status.in_(("pending", "approved")),
+                        BonusDisbursement.payroll_run_id == run.id,
+                    ),
+                )
+                .order_by(BonusDisbursement.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    claims = list(
+        (
+            await session.execute(
+                select(ReimbursementClaim)
+                .where(
+                    ReimbursementClaim.organization_id == organization_id,
+                    ReimbursementClaim.worker_id == worker.id,
+                    ReimbursementClaim.spent_date <= month_end,
+                    or_(
+                        ReimbursementClaim.status == "submitted",
+                        and_(
+                            ReimbursementClaim.status == "approved",
+                            ReimbursementClaim.settled_in_payroll_run_id.is_(None),
+                        ),
+                        ReimbursementClaim.settled_in_payroll_run_id == run.id,
+                    ),
+                )
+                .order_by(ReimbursementClaim.spent_date.asc(), ReimbursementClaim.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    overtime = list(
+        (
+            await session.execute(
+                select(OvertimeRecord)
+                .where(
+                    OvertimeRecord.organization_id == organization_id,
+                    OvertimeRecord.worker_id == worker.id,
+                    OvertimeRecord.work_date >= month_start,
+                    OvertimeRecord.work_date <= month_end,
+                    OvertimeRecord.status.in_(("pending", "approved")),
+                )
+                .order_by(OvertimeRecord.work_date.asc(), OvertimeRecord.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    day_lines: list[PayrollDayLineDetail] = []
+    if slip is not None and slip.day_lines:
+        for line in slip.day_lines:
+            decision = decisions_by_date.get(line.get("date"))
+            day_lines.append(
+                PayrollDayLineDetail.model_validate(
+                    {
+                        **line,
+                        "decision": DayDecisionResponse.model_validate(decision) if decision is not None else None,
+                    }
+                )
+            )
+
+    return PayrollWorkerDetailResponse(
+        run=PayrollRunSummaryResponse.model_validate(run),
+        worker=PayrollReviewWorkerRef(
+            worker_id=worker.id,
+            code=worker.worker_code,
+            name=_worker_full_name(worker),
+            unit_id=worker.unit_id,
+            status=worker.status,
+        ),
+        needs_recalculation=await _needs_recalculation(session, organization_id, run),
+        payslip=PayslipResponse.model_validate(slip) if slip is not None else None,
+        day_lines=day_lines,
+        salary=SalaryStructureResponse.model_validate(salary) if salary is not None else None,
+        adjustments=[PayslipAdjustmentResponse.model_validate(a) for a in adjustments],
+        bonuses=[PayrollWorkerBonusItem.model_validate(b) for b in bonuses],
+        claims=[PayrollWorkerClaimItem.model_validate(c) for c in claims],
+        overtime=[PayrollWorkerOvertimeItem.model_validate(o) for o in overtime],
+        policy=policy_to_response(organization_id, policy_row),
+    )

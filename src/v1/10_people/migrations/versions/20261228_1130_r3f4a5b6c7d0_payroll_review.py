@@ -141,6 +141,8 @@ def upgrade() -> None:
         with op.batch_alter_table("payroll_runs") as batch_op:
             if "calculated_at" not in run_cols:
                 batch_op.add_column(sa.Column("calculated_at", sa.DateTime(timezone=True), nullable=True))
+            if "source_signature" not in run_cols:
+                batch_op.add_column(sa.Column("source_signature", sa.String(length=64), nullable=True))
             if "approved_by" not in run_cols:
                 batch_op.add_column(sa.Column("approved_by", UUID, nullable=True))
             if "approved_at" not in run_cols:
@@ -209,7 +211,7 @@ def downgrade() -> None:
 
     if "payroll_runs" in existing_tables:
         run_cols = {c["name"] for c in inspector.get_columns("payroll_runs")}
-        to_drop = [col for col in ("approved_at", "approved_by", "calculated_at") if col in run_cols]
+        to_drop = [col for col in ("approved_at", "approved_by", "source_signature", "calculated_at") if col in run_cols]
         if to_drop:
             with op.batch_alter_table("payroll_runs") as batch_op:
                 for col in to_drop:

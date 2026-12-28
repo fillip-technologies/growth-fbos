@@ -32,7 +32,7 @@ import services.bank_accounts as banks
 import services.payroll_service as payroll
 import services.worker_documents as worker_docs
 from exceptions import WorkerNotFoundError
-from schemas.payroll import PayslipResponse, SalaryStructureResponse
+from schemas.payroll import EmployeePayslipResponse, SalaryStructureResponse
 from schemas.worker_documents import BankAccountResponse, OnboardingResponse, PhotoLinkResponse
 from services.documents_client import DocumentsClient
 from sqlalchemy import select
@@ -215,7 +215,7 @@ async def list_my_bank_accounts(session: DatabaseSession, actor: CurrentActor):
     return [banks.to_response(a) for a in accounts]
 
 
-@router.get("/me/payslips", response_model=list[PayslipResponse])
+@router.get("/me/payslips", response_model=list[EmployeePayslipResponse])
 async def list_my_payslips(session: DatabaseSession, actor: CurrentActor):
     """The caller's own payslips from paid-out payroll runs, newest first. No pay permission needed."""
     return await payroll.list_own_payslips(session, actor.organization_id, await _own_worker_id(session, actor))

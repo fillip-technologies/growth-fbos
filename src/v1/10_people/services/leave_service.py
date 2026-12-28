@@ -107,6 +107,7 @@ async def create_leave_plan(
         carryforward_max=data.carryforward_max,
         is_encashable=data.is_encashable,
         is_unlimited=data.is_unlimited,
+        is_paid=data.is_paid,
     )
     session.add(plan)
     await session.flush()
