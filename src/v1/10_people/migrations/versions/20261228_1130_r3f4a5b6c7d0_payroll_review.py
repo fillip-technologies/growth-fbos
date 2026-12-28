@@ -223,10 +223,11 @@ def downgrade() -> None:
             bonus_fks = {fk["name"] for fk in inspector.get_foreign_keys("bonus_disbursements") if fk.get("name")}
             bonus_idx = {idx["name"] for idx in inspector.get_indexes("bonus_disbursements") if idx.get("name")}
             with op.batch_alter_table("bonus_disbursements") as batch_op:
-                if op.f("ix_bonus_disbursements_payroll_run_id") in bonus_idx:
-                    batch_op.drop_index(op.f("ix_bonus_disbursements_payroll_run_id"))
+                # The foreign key goes first: MariaDB keeps an index a foreign key still needs.
                 if "fk_bonus_disbursements_payroll_run_id" in bonus_fks:
                     batch_op.drop_constraint("fk_bonus_disbursements_payroll_run_id", type_="foreignkey")
+                if op.f("ix_bonus_disbursements_payroll_run_id") in bonus_idx:
+                    batch_op.drop_index(op.f("ix_bonus_disbursements_payroll_run_id"))
                 batch_op.drop_column("payroll_run_id")
 
     if "leave_plans" in existing_tables:

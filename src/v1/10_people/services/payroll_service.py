@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 import uuid
 
 from sqlalchemy import and_, desc, func, or_, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload, selectinload
 
@@ -608,41 +608,39 @@ async def upsert_payroll_policy(
     user_id: uuid.UUID,
     data: PayrollPolicyUpdate,
 ) -> tuple[PayrollPolicy, Optional[dict[str, Any]]]:
-    """Create or update the organization's single payroll policy row safely under concurrent writes."""
-    def _apply(target: PayrollPolicy) -> None:
-        target.late_method = data.late_method
-        target.free_lates_per_month = data.free_lates_per_month
-        target.lates_per_deduction = data.lates_per_deduction
-        target.deduction_day_fraction = data.deduction_day_fraction
-        target.fixed_amount_per_late = data.fixed_amount_per_late
-        target.half_day_cut = data.half_day_cut
-        target.updated_by = user_id
-
-    row = await _get_or_lock_policy_row(session, organization_id)
-    if row is not None:
-        before = policy_snapshot(row)
-        _apply(row)
-        await session.flush()
-        await session.refresh(row)
-        return row, before
-
-    try:
-        async with session.begin_nested():
-            row = PayrollPolicy(organization_id=organization_id)
-            _apply(row)
-            session.add(row)
+    """
+    Create or update the organization's one policy row; answers it and its earlier values.
+    Must be the transaction's first write: when several people save the very first rules at once, the
+    others hit the unique key or a deadlock, and each starts over and updates the row that now exists.
+    """
+    attempts = 5
+    for attempt in range(1, attempts + 1):
+        try:
+            # Lock only a row that exists: locking a missing one makes simultaneous inserts deadlock. After a
+            # clash the row is there, so lock at once: MariaDB refuses to lock a row changed since it was read.
+            exists = attempt > 1 or await session.scalar(
+                select(PayrollPolicy.id).where(PayrollPolicy.organization_id == organization_id)
+            )
+            row = await _get_or_lock_policy_row(session, organization_id) if exists else None
+            before = policy_snapshot(row)
+            if row is None:
+                row = PayrollPolicy(organization_id=organization_id)
+                session.add(row)
+            row.late_method = data.late_method
+            row.free_lates_per_month = data.free_lates_per_month
+            row.lates_per_deduction = data.lates_per_deduction
+            row.deduction_day_fraction = data.deduction_day_fraction
+            row.fixed_amount_per_late = data.fixed_amount_per_late
+            row.half_day_cut = data.half_day_cut
+            row.updated_by = user_id
             await session.flush()
-        await session.refresh(row)
-        return row, None
-    except IntegrityError:
-        row = await _get_or_lock_policy_row(session, organization_id)
-        if row is None:
-            raise
-        before = policy_snapshot(row)
-        _apply(row)
-        await session.flush()
-        await session.refresh(row)
-        return row, before
+            await session.refresh(row)
+            return row, before
+        except (IntegrityError, OperationalError):
+            await session.rollback()
+            if attempt == attempts:
+                raise
+    raise AssertionError("unreachable")
 
 
 async def create_late_permission(
