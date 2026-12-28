@@ -34,6 +34,7 @@ class LeavePlan(Base):
     carryforward_max = Column(Numeric(5, 2), nullable=False, default=5.0)
     is_encashable = Column(Boolean, nullable=False, default=False)
     is_unlimited = Column(Boolean, nullable=False, default=False, server_default="0")
+    is_paid = Column(Boolean, nullable=False, default=False, server_default="0")
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

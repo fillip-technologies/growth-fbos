@@ -4,8 +4,8 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
-    UniqueConstraint,
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -15,6 +15,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import relationship
@@ -69,12 +70,15 @@ class PayrollRun(Base):
     total_deductions = Column(Numeric(14, 2), nullable=False, default=0.0)
     status = Column(String(32), nullable=False, default="draft", index=True)  # draft, calculated, approved, disbursed
     processed_by = Column(UUIDType, nullable=True)
+    calculated_at = Column(DateTime(timezone=True), nullable=True)
+    source_signature = Column(String(64), nullable=True)  # what the calculation read; differs once that changes
+    approved_by = Column(UUIDType, nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     payslips = relationship("Payslip", back_populates="payroll_run", cascade="all, delete-orphan", lazy="selectin")
-
 
 
 class Payslip(Base):
@@ -101,6 +105,15 @@ class Payslip(Base):
     pt_amount = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
     tds_amount = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
     total_deductions = Column(Numeric(14, 2), nullable=False, default=0.0)
+    late_count = Column(Integer, nullable=False, default=0, server_default="0")
+    late_allowed_count = Column(Integer, nullable=False, default=0, server_default="0")
+    half_days = Column(Numeric(5, 2), nullable=False, default=0.0, server_default="0")
+    unpaid_leave_days = Column(Numeric(5, 2), nullable=False, default=0.0, server_default="0")
+    attendance_cut = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    late_deduction = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    adjustment_earnings = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    adjustment_deductions = Column(Numeric(14, 2), nullable=False, default=0.0, server_default="0")
+    day_lines = Column(JSON, nullable=True)
     net_payable = Column(Numeric(14, 2), nullable=False)
     currency = Column(String(3), nullable=False, default="INR")
     pdf_doc_id = Column(UUIDType, nullable=True)
@@ -134,4 +147,97 @@ class ReimbursementClaim(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
+    worker = relationship("Worker")
+
+
+class PayrollPolicy(Base):
+    """Per-organization attendance and late-deduction rules for payroll."""
+
+    __tablename__ = "payroll_policies"
+    __table_args__ = (
+        UniqueConstraint("organization_id", name="uq_payroll_policies_org"),
+    )
+
+    id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUIDType, nullable=False, index=True)
+    late_method = Column(String(16), nullable=False, default="none", server_default="none")  # none, per_count, fixed, minutes
+    free_lates_per_month = Column(Integer, nullable=False, default=0, server_default="0")
+    lates_per_deduction = Column(Integer, nullable=False, default=3, server_default="3")
+    deduction_day_fraction = Column(Numeric(4, 2), nullable=False, default=0.50, server_default="0.50")
+    fixed_amount_per_late = Column(Numeric(14, 2), nullable=False, default=0.00, server_default="0.00")
+    half_day_cut = Column(Boolean, nullable=False, default=False, server_default="0")
+    updated_by = Column(UUIDType, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class LatePermission(Base):
+    """HR-granted late exemption covering the company, one unit, or one worker."""
+
+    __tablename__ = "late_permissions"
+
+    id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUIDType, nullable=False, index=True)
+    scope = Column(String(16), nullable=False)  # company, unit, worker
+    unit_id = Column(UUIDType, nullable=True, index=True)
+    worker_id = Column(UUIDType, ForeignKey("workers.id"), nullable=True, index=True)
+    start_date = Column(Date, nullable=False, index=True)
+    end_date = Column(Date, nullable=False, index=True)
+    reason = Column(Text, nullable=False)
+    created_by = Column(UUIDType, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    worker = relationship("Worker")
+
+
+class PayrollDayDecision(Base):
+    """HR override for one worker's late or leave-pay treatment on a single date."""
+
+    __tablename__ = "payroll_day_decisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "organization_id", "worker_id", "work_date",
+            name="uq_payroll_day_decisions_org_worker_date",
+        ),
+    )
+
+    id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUIDType, nullable=False, index=True)
+    worker_id = Column(UUIDType, ForeignKey("workers.id"), nullable=False, index=True)
+    work_date = Column(Date, nullable=False, index=True)
+    late_decision = Column(String(16), nullable=True)  # null, allowed, counted
+    leave_paid = Column(Boolean, nullable=True)  # null, true, false
+    reason = Column(Text, nullable=True)
+    decided_by = Column(UUIDType, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    worker = relationship("Worker")
+
+
+class PayslipAdjustment(Base):
+    """One-off earning or deduction kept on (payroll_run_id, worker_id) across recalculations."""
+
+    __tablename__ = "payslip_adjustments"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_payslip_adjustments_amount_positive"),
+    )
+
+    id = Column(UUIDType, primary_key=True, default=uuid.uuid4)
+    organization_id = Column(UUIDType, nullable=False, index=True)
+    payroll_run_id = Column(UUIDType, ForeignKey("payroll_runs.id"), nullable=False, index=True)
+    worker_id = Column(UUIDType, ForeignKey("workers.id"), nullable=False, index=True)
+    kind = Column(String(16), nullable=False)  # earning, deduction
+    label = Column(String(128), nullable=False)
+    amount = Column(Numeric(14, 2), nullable=False)
+    reason = Column(Text, nullable=True)
+    created_by = Column(UUIDType, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    payroll_run = relationship("PayrollRun")
     worker = relationship("Worker")

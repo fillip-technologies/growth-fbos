@@ -142,6 +142,7 @@ async def test_claims_are_settled_when_the_run_is_paid_not_when_it_is_calculated
     run = (await async_client.post("/v1/payroll/runs", json={"year": year, "month": month})).json()
     assert Decimal(run["payslips"][0]["reimbursements_pay"]) == Decimal("50.00")
     assert (await async_client.get("/v1/reimbursements")).json()[0]["status"] == "approved"
+    assert (await async_client.post(f"/v1/payroll/runs/{run['id']}/approve")).status_code == 200
     await async_client.post(f"/v1/payroll/runs/{run['id']}/disburse")
     assert (await async_client.get("/v1/reimbursements")).json()[0]["status"] == "settled"
 

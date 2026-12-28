@@ -13,7 +13,7 @@ from models.platform import Outbox
 from models.worker import Worker
 from schemas.payroll import PayrollRunCreate, SalaryStructureCreate
 from services.outbox_tasks import FINANCE_PAYROLL_PATH, PAYROLL_DISBURSED_EVENT, relay_pending
-from services.payroll_service import calculate_payroll_run, create_salary_structure, disburse_payroll_run
+from services.payroll_service import approve_payroll_run, calculate_payroll_run, create_salary_structure, disburse_payroll_run
 from tests.conftest import TEST_ORG_ID, TEST_USER_ID
 
 pytestmark = pytest.mark.asyncio
@@ -152,6 +152,7 @@ async def test_late_joiner_deductions_capped_for_balanced_posting(test_engine):
         assert slip.pt_amount == Decimal("200.00")
         assert slip.tds_amount == Decimal("740.00")
 
+        await approve_payroll_run(session, TEST_ORG_ID, run.id, TEST_USER_ID)
         disbursed = await disburse_payroll_run(session, TEST_ORG_ID, run.id)
         await session.commit()
         assert disbursed.posting_status == "pending"

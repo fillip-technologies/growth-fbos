@@ -508,7 +508,7 @@ async def test_decide_due_date_boundary_in_kolkata_midnight(async_client, db_ses
     # 2026-12-24 10:00 IST (04:30 UTC)
     FrozenDatetime._now_utc = datetime(2026, 12, 24, 4, 30, tzinfo=timezone.utc)
     as_actor(REPORTER_ID)
-    case = await _create_case(async_client, worker.id)
+    case = await _create_case(async_client, worker.id, incident_date="2026-12-22")
     due = date(2026, 12, 25)
     asked = await async_client.post(
         f"{BASE}/disciplinary-cases/{case['id']}/ask-explanation", json={"reply_due_date": due.isoformat()}

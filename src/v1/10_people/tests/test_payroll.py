@@ -102,7 +102,10 @@ async def test_payroll_run_and_reimbursement_settlement(async_client: AsyncClien
     assert float(slip["total_deductions"]) == 2000.0
     assert float(slip["net_payable"]) == 13150.0
 
-    # 7. Disburse payroll run
+    # 7. Approve and disburse payroll run
+    approve_res = await client.post(f"/api/people/v1/payroll/runs/{run_id}/approve")
+    assert approve_res.status_code == 200
+    assert approve_res.json()["status"] == "approved"
     disburse_res = await client.post(f"/api/people/v1/payroll/runs/{run_id}/disburse")
     assert disburse_res.status_code == 200
     assert disburse_res.json()["status"] == "disbursed"
@@ -150,6 +153,7 @@ async def test_an_employee_reads_only_their_own_pay_without_the_pay_permission(a
     assert (await async_client.get("/v1/workers/me/payslips")).json() == []
 
     app.dependency_overrides[get_actor] = admin
+    assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/approve")).status_code == 200
     assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/disburse")).status_code == 200
 
     as_employee()

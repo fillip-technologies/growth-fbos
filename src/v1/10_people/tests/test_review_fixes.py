@@ -150,6 +150,7 @@ async def test_payroll_covers_probation_and_notice_workers_and_pays_bonuses_once
     assert Decimal(str(paid[probation_id]["net_payable"])) == Decimal("3500.00")
 
     run_id = body["id"]
+    assert (await async_client.post(f"/v1/payroll/runs/{run_id}/approve")).status_code == 200
     assert (await async_client.post(f"/v1/payroll/runs/{run_id}/disburse")).status_code == 200
     assert (await async_client.post(f"/v1/payroll/runs/{run_id}/disburse")).status_code == 409
 

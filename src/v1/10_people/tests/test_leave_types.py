@@ -1219,6 +1219,9 @@ async def test_legacy_one_day_partial_full_day_leave_does_not_excuse_lateness(
 async def test_payroll_absent_days_with_full_half_legacy_both_halves_and_short(async_client: httpx.AsyncClient, db_session):
     w = await _worker(async_client)
     unlim = await _plan(async_client, "UNLIM", unlimited=True)
+    # Leave types are unpaid unless HR says otherwise; this one is paid, so approved leave covers an absence.
+    (await db_session.get(LeavePlan, uuid.UUID(unlim["id"]))).is_paid = True
+    await db_session.commit()
     await async_client.post(
         f"{BASE}/salary-structures",
         json={

@@ -30,6 +30,7 @@ from schemas.attendance import (
 )
 from services.leave_rules import is_half_day_request
 from services.local_time import local_wall_time, to_utc, zone_named
+from services.work_calendar import evaluate_lateness
 
 
 def calculate_overtime(shift: WorkShift, clock_out: datetime, working_minutes: Optional[int] = None) -> Tuple[int, Decimal]:
@@ -593,6 +594,7 @@ async def approve_regularization(
     regularization_id: uuid.UUID,
     approver_id: uuid.UUID,
     approved: bool,
+    zone: Optional[ZoneInfo] = None,
 ) -> AttendanceRegularization:
     reg = await get_regularization(session, organization_id, regularization_id, lock=True)
 
@@ -603,6 +605,7 @@ async def approve_regularization(
     reg.approved_by = approver_id
 
     if approved:
+        zone = zone or zone_named(None)
         # Update or create underlying DailyAttendance
         att = None
         if reg.attendance_id:
@@ -625,20 +628,38 @@ async def approve_regularization(
             t_out = to_utc(reg.requested_clock_out, timezone.utc)
             working_minutes = max(int((t_out - t_in).total_seconds() / 60), 0)
 
+        shift = None
+        if att is not None and att.shift_id is not None:
+            candidate = await session.get(WorkShift, att.shift_id)
+            if candidate and candidate.organization_id == organization_id:
+                shift = candidate
+        if shift is None:
+            shift = await get_default_shift(session, organization_id)
+
+        if reg.requested_clock_in is not None:
+            local_in = local_wall_time(reg.requested_clock_in, zone).time()
+            is_late, late_minutes = evaluate_lateness(reg.work_date, local_in, shift)
+        else:
+            is_late, late_minutes = False, 0
 
         if att:
             att.clock_in_time = reg.requested_clock_in
             att.clock_out_time = reg.requested_clock_out
             att.working_minutes = working_minutes
+            att.is_late = is_late
+            att.late_minutes = late_minutes
             att.status = "regularized"
         else:
             att = DailyAttendance(
                 organization_id=organization_id,
                 worker_id=reg.worker_id,
+                shift_id=shift.id if shift else None,
                 work_date=reg.work_date,
                 clock_in_time=reg.requested_clock_in,
                 clock_out_time=reg.requested_clock_out,
                 working_minutes=working_minutes,
+                is_late=is_late,
+                late_minutes=late_minutes,
                 status="regularized",
                 source="manual",
             )

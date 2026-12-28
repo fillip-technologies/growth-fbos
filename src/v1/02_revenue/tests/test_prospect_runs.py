@@ -419,7 +419,8 @@ async def test_a_taken_over_run_whose_key_is_gone_or_country_blocked_fails_witho
     assert run.finished_at is not None
 
 
-async def test_the_loop_runs_each_enabled_source_and_country_once_a_day_and_one_failure_stops_no_other(factory):
+async def test_the_loop_runs_each_enabled_source_and_country_once_a_day_and_one_failure_stops_no_other(factory, monkeypatch):
+    monkeypatch.setattr(prospect_runs, "india_today", lambda: TODAY)
     await _setting(factory, countries=["GB", "IN"])
     await _setting(factory, source="colorado", countries=["US"])
     await _setting(factory, source="companies_house", enabled=False, countries=["GB"])
@@ -557,7 +558,7 @@ async def test_sources_and_runs_need_their_permissions(async_client, wired):
 
 async def test_starting_a_run_answers_202_with_the_run_and_the_run_finishes_in_the_background(async_client, wired, factory):
     wired.by_source["colorado"] = FakeConnector(
-        [[rec("77", date(2026, 12, 22), country="US", jurisdiction="us_co", source="colorado")]],
+        [[rec("77", prospect_runs.india_today() - timedelta(days=1), country="US", jurisdiction="us_co", source="colorado")]],
         source="colorado", order=OLDEST_FIRST, counts_calls=False,
     )
     res = await async_client.post(f"{BASE}/prospects/runs", json={"source": "colorado", "country": "us"})

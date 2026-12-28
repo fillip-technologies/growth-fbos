@@ -21,7 +21,7 @@ import httpx
 
 
 @pytest.mark.asyncio
-async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClient):
+async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClient, db_session):
     # =========================================================================
     # STEP 1: Compensation Bands & Job Architecture
     # =========================================================================
@@ -373,7 +373,9 @@ async def test_full_hire_to_retire_mock_simulation(async_client: httpx.AsyncClie
     assert Decimal(str(alice_payslip["overtime_pay"])) > Decimal("0.00")
     assert Decimal(str(alice_payslip["net_payable"])) > Decimal("10000.00")
 
-    # Disburse payroll run
+    # Approve and disburse payroll run
+    approve_res = await async_client.post(f"/v1/payroll/runs/{payroll_run_id}/approve")
+    assert approve_res.status_code == 200
     disburse_res = await async_client.post(f"/v1/payroll/runs/{payroll_run_id}/disburse")
     assert disburse_res.status_code == 200
 

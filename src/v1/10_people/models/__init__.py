@@ -30,8 +30,12 @@ from models.platform import (
     ProcessedEvent,
 )
 from models.payroll import (
+    LatePermission,
+    PayrollDayDecision,
+    PayrollPolicy,
     PayrollRun,
     Payslip,
+    PayslipAdjustment,
     ReimbursementClaim,
     SalaryStructure,
 )
@@ -119,6 +123,10 @@ __all__ = [
     "SalaryStructure",
     "PayrollRun",
     "Payslip",
+    "PayrollPolicy",
+    "LatePermission",
+    "PayrollDayDecision",
+    "PayslipAdjustment",
     "ReimbursementClaim",
     # Progression & Appraisals
     "CompensationRevision",

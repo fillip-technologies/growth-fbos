@@ -23,6 +23,7 @@ class LeavePlanCreate(BaseModel):
     carryforward_max: Decimal = Field(default=Decimal("5.0"), ge=0)
     is_encashable: bool = False
     is_unlimited: bool = False
+    is_paid: bool = False
 
 
 class LeavePlanUpdate(BaseModel):
@@ -34,6 +35,7 @@ class LeavePlanUpdate(BaseModel):
     accrual_frequency: Optional[AccrualFrequency] = None
     is_encashable: Optional[bool] = None
     is_unlimited: Optional[bool] = None
+    is_paid: Optional[bool] = None
 
     @field_validator(
         "name",
@@ -42,6 +44,7 @@ class LeavePlanUpdate(BaseModel):
         "accrual_frequency",
         "is_encashable",
         "is_unlimited",
+        "is_paid",
         mode="before",
     )
     @classmethod

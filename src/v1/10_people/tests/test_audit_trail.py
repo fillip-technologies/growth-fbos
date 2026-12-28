@@ -56,13 +56,17 @@ async def test_payroll_runs_calculated_and_paid_are_recorded(async_client, recor
     worker_id = await make_worker(async_client)
     assert (await async_client.post("/api/people/v1/salary-structures", json={"worker_id": worker_id, **SALARY})).status_code == 201
     run = (await async_client.post("/api/people/v1/payroll/runs", json={"year": 2026, "month": 3})).json()
+    assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/approve")).status_code == 200
     assert (await async_client.post(f"/api/people/v1/payroll/runs/{run['id']}/disburse")).status_code == 200
     await audit_client.drain()
 
-    calculated, disbursed = [e for e in events if e["category"] == "payroll"]
+    calculated, approved, disbursed = [e for e in events if e["category"] == "payroll"]
     assert (calculated["event_type"], calculated["subject_id"], calculated["subject_label"]) == (
         "payroll_run.calculated", run["id"], run["payroll_code"]
     )
+    assert approved["event_type"] == "payroll_run.approved"
+    assert {c["field"]: c["old"] for c in approved["changes"]}["status"] == "calculated"
+    assert {c["field"]: c["new"] for c in approved["changes"]}["status"] == "approved"
     assert disbursed["event_type"] == "payroll_run.disbursed"
     assert {c["field"]: c["new"] for c in disbursed["changes"]}["total_workers"] == 1
 
