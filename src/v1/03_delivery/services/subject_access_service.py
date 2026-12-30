@@ -8,7 +8,7 @@ documents means adding a rule here, nothing in the documents service.
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Optional
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ SubjectAction = Literal["read", "attach"]
 class LoadedSubject:
     status: str
     label: str
+    assignee_user_id: Optional[uuid.UUID] = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class SubjectRule:
     attach_permission: str
     closed_statuses: frozenset[str]
     load: Callable[[AsyncSession, Actor, uuid.UUID], Awaitable[LoadedSubject]]
+    assignee_may_attach: bool = False
 
 
 async def _load_project(session: AsyncSession, actor: Actor, work_unit_id: uuid.UUID) -> LoadedSubject:
@@ -51,7 +53,7 @@ async def _load_task(session: AsyncSession, actor: Actor, task_id: uuid.UUID) ->
     if view is not None:
         await ensure_task_visible(session, actor.organization_id, task_id, view)
     task = await _get_task(session, actor.organization_id, task_id)
-    return LoadedSubject(status=task.status, label=task.title)
+    return LoadedSubject(status=task.status, label=task.title, assignee_user_id=task.assignee_user_id)
 
 
 SUBJECT_RULES: dict[str, SubjectRule] = {
@@ -78,12 +80,14 @@ SUBJECT_RULES: dict[str, SubjectRule] = {
         attach_permission=permissions.TASK_WRITE,
         closed_statuses=frozenset({"done", "cancelled"}),
         load=_load_task,
+        assignee_may_attach=True,
     ),
     "task.task": SubjectRule(
         read_permission=permissions.TASK_READ,
         attach_permission=permissions.TASK_WRITE,
         closed_statuses=frozenset({"done", "cancelled"}),
         load=_load_task,
+        assignee_may_attach=True,
     ),
 }
 
@@ -100,10 +104,16 @@ async def check_subject_access(
         raise SubjectNotFoundError(subject_type)
 
     permission = rule.attach_permission if action == "attach" else rule.read_permission
+    check_assignee = False
     if not actor.has(permission):
-        raise PermissionDeniedError(permission)
+        # Assignees may attach evidence to their own task without holding task.write.
+        if action != "attach" or not rule.assignee_may_attach or not actor.has(rule.read_permission):
+            raise PermissionDeniedError(permission)
+        check_assignee = True
 
     subject = await rule.load(session, actor, subject_id)
+    if check_assignee and subject.assignee_user_id != actor.user_id:
+        raise PermissionDeniedError(permission)
     if action == "attach" and subject.status in rule.closed_statuses:
         raise SubjectLockedError(subject_type, subject.status)
 
