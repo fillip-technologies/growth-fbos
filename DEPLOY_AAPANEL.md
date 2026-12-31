@@ -8,9 +8,15 @@ Production runs on the aaPanel server (72.61.240.178) at https://fbos.fillipsoft
 | fbos_frontend | `/www/wwwroot/fbos/frontend` | its `scripts/deploy_aapanel.sh`: builds `clientadmin` into `dist-build/` and syncs it into `dist/`, the aaPanel site root |
 
 The databases are on Hostinger, set in each service's `.env` on the server (not in git).
-`docker-compose.aapanel.yml` keeps the local MySQL container off and publishes only the gateway,
-on `127.0.0.1:8100`; the aaPanel site `fbos.fillipsoftware.com` proxies `/api/` to it (its URL
-rewrite rules) and serves the client-admin build for everything else.
+`docker-compose.aapanel.yml` keeps the local MySQL container off and publishes, on localhost only:
+
+- the gateway on `127.0.0.1:8100`: the aaPanel site `fbos.fillipsoftware.com` proxies `/api/` to it
+  (its URL rewrite rules) and serves the client-admin build for everything else. `/api/live/` has its
+  own block there, which passes the WebSocket upgrade on (`proxy_http_version 1.1`, `Upgrade` and
+  `Connection` headers); without it pages don't refresh themselves.
+- identity on `127.0.0.1:8101`: the Fixly backend runs on the same server and asks it who is signed in
+  (`FBOS_IDENTITY_URL=http://127.0.0.1:8101` in Fixly's `.env`). The public address can't be used: the
+  gateway answers 404 for internal routes.
 
 ## CI/CD
 
