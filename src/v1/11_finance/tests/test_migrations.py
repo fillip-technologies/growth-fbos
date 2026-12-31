@@ -68,7 +68,39 @@ def test_project_import_columns_come_and_go(tmp_path):
     for _ in range(2):
         alembic("upgrade", "head")
         assert has_column() == [True, True]
-        alembic("downgrade", "-1")
+        alembic("downgrade", "a9c1e5b7d3f2")
         assert has_column() == [False, False]
     alembic("upgrade", "head")
     assert has_column() == [True, True]
+
+
+def test_vendor_bank_details_columns_come_and_go(tmp_path):
+    """f9b5d1e7a3c0 adds bank_name, account_holder_name and account_number_encrypted to vendors; up, down, up on scratch SQLite."""
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    url = f"sqlite+aiosqlite:///{tmp_path / 'vendor_bank.db'}"
+    expected = {"bank_name", "account_holder_name", "account_number_encrypted"}
+
+    def alembic(*args: str) -> None:
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(SERVICE_ROOT / "alembic.ini"), *args],
+            cwd=str(SERVICE_ROOT), env={**os.environ, "DATABASE_URL": url}, check=True, capture_output=True, text=True,
+        )
+
+    def vendor_columns() -> set[str]:
+        conn = sqlite3.connect(tmp_path / "vendor_bank.db")
+        try:
+            return {r[1] for r in conn.execute("PRAGMA table_info(vendors)")}
+        finally:
+            conn.close()
+
+    for _ in range(2):
+        alembic("upgrade", "head")
+        assert expected.issubset(vendor_columns())
+        alembic("downgrade", "e8a4c0d6f2b9")
+        assert expected.isdisjoint(vendor_columns())
+    alembic("upgrade", "head")
+    assert expected.issubset(vendor_columns())

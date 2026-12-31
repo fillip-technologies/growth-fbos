@@ -4,16 +4,17 @@ import uuid
 
 from fastapi import APIRouter, Depends, Header, Query, Response, status
 
-from dependencies import DatabaseSession, OrgId, require_permission
+from dependencies import DatabaseSession, OrgId, UserId, require_any_permission, require_permission
 import permissions
 from schemas.common import PageResponse
-from schemas.vendor import VendorCreate, VendorResponse, VendorUpdate
+from schemas.vendor import VendorAccountNumberResponse, VendorCreate, VendorResponse, VendorUpdate
 from services import vendors as service
 
 router = APIRouter(prefix="/vendors", tags=["vendors"])
 
 CAN_READ = Depends(require_permission(permissions.VENDOR_READ))
 CAN_WRITE = Depends(require_permission(permissions.VENDOR_WRITE))
+CAN_REVEAL_BANK = Depends(require_any_permission(permissions.VENDOR_WRITE, permissions.BILL_PAY))
 
 
 @router.get("", response_model=PageResponse[VendorResponse], dependencies=[CAN_READ])
@@ -56,6 +57,19 @@ async def get_vendor(
     vendor = await service.get_vendor(session, org_id, vendor_id)
     response.headers["ETag"] = f'"{vendor.version}"'
     return vendor
+
+
+@router.get("/{vendor_id}/account-number", response_model=VendorAccountNumberResponse, dependencies=[CAN_REVEAL_BANK])
+async def get_vendor_account_number(
+    vendor_id: uuid.UUID,
+    session: DatabaseSession,
+    org_id: OrgId,
+    user_id: UserId,
+    response: Response,
+) -> VendorAccountNumberResponse:
+    account_number = await service.reveal_account_number(session, org_id, vendor_id, user_id)
+    response.headers["Cache-Control"] = "no-store"
+    return VendorAccountNumberResponse(account_number=account_number)
 
 
 @router.patch("/{vendor_id}", response_model=VendorResponse, dependencies=[CAN_WRITE])

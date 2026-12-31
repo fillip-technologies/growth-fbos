@@ -1,8 +1,8 @@
 """
-Encryption of payment gateway secrets at rest.
+Encryption of payment gateway secrets and vendor account numbers at rest.
 
 Secrets are encrypted with a Fernet key from `FIELD_ENCRYPTION_KEY`. With no valid key the
-service keeps running; saving or reading gateway secrets answers 503 instead.
+service keeps running; saving or reading gateway secrets or vendor account numbers answers 503 instead.
 """
 
 from functools import lru_cache

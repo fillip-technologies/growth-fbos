@@ -7,6 +7,7 @@ when bills exist; otherwise it marks the vendor inactive so foreign keys in othe
 """
 from datetime import datetime, timezone
 from decimal import Decimal
+import logging
 import re
 from typing import Optional
 import uuid
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from exceptions import (
+    VendorAccountNumberMissingError,
     VendorCodeTakenError,
     VendorHasBillsError,
     VendorNameTakenError,
@@ -24,6 +26,7 @@ from exceptions import (
 from models.vendor import Vendor
 from schemas.common import PageResponse
 from schemas.vendor import VendorCreate, VendorResponse, VendorUpdate
+from services.crypto import decrypt, encrypt
 from services.outbox_worker import (
     VENDOR_ASSETS_UPSERT,
     VENDOR_REVENUE_UPSERT,
@@ -31,6 +34,8 @@ from services.outbox_worker import (
 )
 from services.pagination import paginate
 from services.versioning import check_version
+
+logger = logging.getLogger("finance.vendors")
 
 
 def vendor_assets_payload(vendor: Vendor) -> dict:
@@ -231,6 +236,13 @@ async def create_vendor(session: AsyncSession, org_id: uuid.UUID, payload: Vendo
 
     pan = _derive_pan(payload.gstin, payload.pan)
     has_pan = payload.has_pan if payload.pan is None else True
+    if payload.account_number is not None:
+        account_number_encrypted: Optional[str] = encrypt(payload.account_number)
+        account_last4 = payload.account_number[-4:]
+    else:
+        account_number_encrypted = None
+        account_last4 = payload.account_last4
+
     vendor = Vendor(
         id=uuid.uuid4(),
         organization_id=org_id,
@@ -252,7 +264,10 @@ async def create_vendor(session: AsyncSession, org_id: uuid.UUID, payload: Vendo
         address=payload.address,
         website=payload.website,
         ifsc=payload.ifsc,
-        account_last4=payload.account_last4,
+        bank_name=payload.bank_name,
+        account_holder_name=payload.account_holder_name,
+        account_number_encrypted=account_number_encrypted,
+        account_last4=account_last4,
         notes=payload.notes,
         status="active",
         version=1,
@@ -288,7 +303,26 @@ async def update_vendor(
     if "name" in changes and changes["name"] is None:
         changes.pop("name")
 
+    has_account_number = "account_number" in changes
+    account_number = changes.pop("account_number", None)
+    has_last4 = "account_last4" in changes
+    account_last4 = changes.pop("account_last4", None)
+
+    bank_updates: dict[str, Optional[str]] = {}
+    if has_account_number:
+        if account_number is not None:
+            bank_updates["account_number_encrypted"] = encrypt(account_number)
+            bank_updates["account_last4"] = account_number[-4:]
+        else:
+            bank_updates["account_number_encrypted"] = None
+            bank_updates["account_last4"] = None
+    elif has_last4 and account_last4 != vendor.account_last4:
+        bank_updates["account_last4"] = account_last4
+        bank_updates["account_number_encrypted"] = None
+
     for field, value in changes.items():
+        setattr(vendor, field, value)
+    for field, value in bank_updates.items():
         setattr(vendor, field, value)
     if "gstin" in changes and "state_code" not in changes and vendor.gstin:
         vendor.state_code = _derive_state_code(vendor.gstin, None) or vendor.state_code
@@ -306,6 +340,26 @@ async def update_vendor(
     await session.commit()
     await session.refresh(vendor)
     return await get_vendor(session, org_id, vendor.id)
+
+
+async def reveal_account_number(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    vendor_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> str:
+    vendor = await _get_vendor_model(session, org_id, vendor_id)
+    if not vendor.account_number_encrypted:
+        raise VendorAccountNumberMissingError()
+    account_number = decrypt(vendor.account_number_encrypted)
+    # Warning, not info: the service sets no logging config, so info lines are dropped.
+    logger.warning(
+        "Vendor account number revealed user_id=%s organization_id=%s vendor_id=%s",
+        user_id,
+        org_id,
+        vendor.id,
+    )
+    return account_number
 
 
 async def delete_vendor(session: AsyncSession, org_id: uuid.UUID, vendor_id: uuid.UUID) -> VendorResponse:
