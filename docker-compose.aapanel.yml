@@ -2,8 +2,9 @@
 #   docker compose -f docker-compose.yml -f docker-compose.aapanel.yml up -d --build
 #
 # Databases live on Hostinger (set in each service .env), so the local MySQL container is
-# off (start it with --profile local-db). Only the gateway is published, on localhost:
-# aaPanel nginx proxies /api to it. Port 8000 on that host is taken, hence 8100.
+# off (start it with --profile local-db). Two services are published, on localhost only:
+# the gateway (8100: aaPanel nginx proxies /api to it; port 8000 on that host is taken) and
+# identity (8101: the Fixly backend on the same host asks it who is signed in).
 #
 # Links in identity's emails (invitation, password reset, sign in) point at the public site;
 # `environment` wins over the server's untracked .env, so they never fall back to localhost.
@@ -24,7 +25,8 @@ services:
       INVENTORY_SERVICE_URL: https://fixly-backend.fillipsoftware.com
   identity:
     restart: always
-    ports: !reset []
+    # For the Fixly backend (its FBOS_IDENTITY_URL): the gateway refuses internal routes from outside.
+    ports: !override ["127.0.0.1:8101:8000"]
     depends_on: !override { redis: { condition: service_started } }
     environment:
       CLIENT_ADMIN_BASE_URL: https://fbos.fillipsoftware.com
