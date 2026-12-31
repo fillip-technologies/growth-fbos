@@ -118,12 +118,16 @@ async def test_every_delivery_event_reaches_the_same_people_as_before_the_settin
     assert set(get_event("delivery.handover.requested.v1").default_recipients) == {"unit_head"}
 
 
-async def test_every_delivery_event_is_either_compared_or_new_and_off():
+async def test_every_delivery_event_is_either_compared_or_new():
+    """New ones are off, but for comments: those reach everyone on the task (the user's decision, 2026-12-31)."""
     new = {"created", "status_changed", "started", "blocked"}
+    assert set(get_event("delivery.task.commented.v1").default_recipients) == {"assignee", "reviewer", "requester", "watchers"}
     for event in CATALOG:
         if not event.code.startswith("delivery.task."):
             continue
         name = event.code.removeprefix("delivery.task.").removesuffix(".v1")
+        if name == "commented":
+            continue
         assert name in DELIVERY_BEFORE or (name in new and event.default_channels == ()), name
 
 

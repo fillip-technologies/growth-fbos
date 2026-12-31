@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # Shared secret: sent as X-FBOS-Internal-Token on identity's /internal/* calls, and
     # required from other services on this service's own /internal/* endpoints.
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
     identity_timeout_seconds: float = 5.0
 
     # Mail (SMTP)

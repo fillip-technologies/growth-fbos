@@ -14,6 +14,7 @@ from router import router
 from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services import mail_client, org_fiscal, revenue_client
 from services.mail_client import MailClient
 from services.notification_client import notification_client
@@ -51,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.razorpay_client = RazorpayClient(razorpay_http)
         org_fiscal.start(app.state.identity_client)
         revenue_client.start(RevenueClient(revenue_http, settings.internal_service_token))
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "finance")
         # Invoice and statement emails (step 7.7); with no communication URL, sending answers 503.
         mail_http = (
             httpx.AsyncClient(base_url=settings.communication_service_url, timeout=settings.communication_timeout_seconds)
@@ -110,11 +112,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await mail_http.aclose()
         revenue_client.stop()
         org_fiscal.stop()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Finance Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.exception_handler(FinanceError)

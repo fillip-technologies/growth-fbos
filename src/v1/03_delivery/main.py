@@ -18,6 +18,7 @@ from services import documents_client
 from services.audit_client import audit_client
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.people_cost_client import PeopleCostClient
 from services.people_hr_client import PeopleHrClient
 from services.revenue_client import RevenueClient
@@ -80,6 +81,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         documents_client.configure(DocumentsClient(documents_http, settings.internal_service_token))
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "delivery")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "delivery")
         working_calendars.start(identity)
         await warm_pool()
         worker = None
@@ -97,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         working_calendars.stop()
         audit_client.stop()
         await audit_client.drain()
+        await live_updates.stop()
         documents_client.configure(None)
     await dispose_engine()
 
@@ -118,6 +121,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 
 app.include_router(router)
 app.add_middleware(ServerTimingMiddleware)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.get("/health", tags=["health"])

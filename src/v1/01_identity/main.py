@@ -20,6 +20,7 @@ from services.auth_cache import auth_cache
 from services.audit_client import audit_client
 from services.auth_service import auth_service
 from services.communication_mail_client import communication_mail_client
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.notification_client import notification_client
 from services.outbox_tasks import log_if_stopped as log_task_outbox_stop
 from services.outbox_tasks import run_forever as run_task_outbox_forever
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
                 notification_client.start(comm_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "identity")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "identity")
         task_outbox_task = (
             asyncio.create_task(
                 run_task_outbox_forever(delivery_http, settings.internal_service_token, settings.task_outbox_interval_seconds)
@@ -139,6 +141,7 @@ async def lifespan(app: FastAPI):
             await notification_client.drain()
             audit_client.stop()
             await audit_client.drain()
+            await live_updates.stop()
     await auth_cache.close()
     await dispose_engine()
 
@@ -146,6 +149,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Identity Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(ServerTimingMiddleware)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.exception_handler(IdentityServiceError)

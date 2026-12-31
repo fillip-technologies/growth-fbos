@@ -42,6 +42,9 @@ class Settings(BaseSettings):
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
 
     # Staff are told through communication's /internal/notifications (it decides channels and people from
     # the organization's notification settings). On unless NOTIFICATIONS_ENABLED=false.

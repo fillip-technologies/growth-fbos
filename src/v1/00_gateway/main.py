@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from router import router
 from services.ceo_snapshots import run_forever as run_ceo_snapshots
+from services.live_updates import LiveHub
 
 
 @asynccontextmanager
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     if snapshots is not None:
         snapshots.cancel()
+    await app.state.live_hub.stop()
     await client.aclose()
 
 
@@ -37,6 +39,7 @@ def configure_cors(app: FastAPI, enabled: bool, origins: str) -> None:
 
 
 app = FastAPI(title="Gateway Service", version="1.0.0", lifespan=lifespan)
+app.state.live_hub = LiveHub(settings.live_batch_seconds)
 configure_cors(app, settings.cors_enabled, settings.cors_origins)
 app.include_router(router)
 

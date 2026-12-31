@@ -18,6 +18,7 @@ from router import router
 from services.control_client import ControlClient
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.management_client import ManagementClient
 from services.revenue_client import RevenueClient
 from services.audit_client import audit_client
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             notification_client.start(communication_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "people")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "people")
         worker_task = asyncio.create_task(run_forever(app.state.identity_client, app.state.control_client)) if settings.role_change_worker_enabled else None
         task_outbox_task = (
             asyncio.create_task(
@@ -85,11 +87,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         audit_client.stop()
         await notification_client.drain()
         await audit_client.drain()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="People Service (HCM & ATS)", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.exception_handler(RequestValidationError)

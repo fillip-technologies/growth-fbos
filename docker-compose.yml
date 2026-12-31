@@ -63,6 +63,8 @@ services:
     ports:
       - "8001:8000"
     env_file: ./src/v1/01_identity/.env
+    environment:
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -90,6 +92,7 @@ services:
       DOCUMENTS_SERVICE_URL: http://documents:8000
       DELIVERY_SERVICE_URL: http://delivery:8000
       FINANCE_SERVICE_URL: http://finance:8000
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -114,6 +117,7 @@ services:
       IDENTITY_SERVICE_URL: http://identity:8000
       # A workflow stage's required documents are checked with documents (B6).
       DOCUMENTS_SERVICE_URL: http://documents:8000
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -133,6 +137,8 @@ services:
     ports:
       - "8004:8000"
     env_file: ./src/v1/04_control/.env
+    environment:
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -156,6 +162,7 @@ services:
       # Service-to-service URLs inside the compose network (override the .env's localhost defaults)
       IDENTITY_SERVICE_URL: http://identity:8000
       SUBJECT_SERVICES: '{"revenue": "http://revenue:8000/api/revenue/v1", "delivery": "http://delivery:8000/api/delivery/v1", "management": "http://management:8000/api/management/v1", "insight": "http://insight:8000/api/insight/v1", "people": "http://people:8000/api/people/v1", "finance": "http://finance:8000/api/finance/v1"}'
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -175,6 +182,8 @@ services:
     ports:
       - "8006:8000"
     env_file: ./src/v1/06_communication/.env
+    environment:
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -194,6 +203,8 @@ services:
     ports:
       - "8007:8000"
     env_file: ./src/v1/07_management/.env
+    environment:
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -221,6 +232,7 @@ services:
       DELIVERY_SERVICE_URL: http://delivery:8000
       PEOPLE_SERVICE_URL: http://people:8000
       FINANCE_SERVICE_URL: http://finance:8000
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -243,6 +255,7 @@ services:
     environment:
       # Service-to-service URL inside the compose network (overrides the .env's localhost default)
       IDENTITY_SERVICE_URL: http://identity:8000
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy
@@ -263,6 +276,7 @@ services:
       - "8010:8000"
     env_file: ./src/v1/10_people/.env
     environment:
+      GATEWAY_SERVICE_URL: http://gateway:8000
       # Service-to-service URL inside the compose network (overrides the .env's localhost default)
       IDENTITY_SERVICE_URL: http://identity:8000
       # Employees' own photo for their ID card (GET /workers/me/photo)
@@ -294,6 +308,7 @@ services:
       DELIVERY_SERVICE_URL: http://delivery:8000
       # Billing reads customers, contracts, offerings and the letterhead from revenue (the CRM)
       REVENUE_SERVICE_URL: http://revenue:8000
+      GATEWAY_SERVICE_URL: http://gateway:8000
     depends_on:
       db:
         condition: service_healthy

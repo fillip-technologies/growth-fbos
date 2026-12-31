@@ -11,6 +11,7 @@ import models  # noqa: F401 — registers every ORM class on Base.metadata
 from router import router
 from services.identity_client import IdentityClient
 from services.audit_client import audit_client
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.notification_client import notification_client
 
 
@@ -30,16 +31,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             notification_client.start(communication_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "control")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "control")
         yield
         notification_client.stop()
         audit_client.stop()
         await notification_client.drain()
         await audit_client.drain()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Control Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.get("/health", tags=["health"])

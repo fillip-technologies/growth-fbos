@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from config import settings
+from services.live_updates import WRITE_METHODS, LiveHub, changed_resources, written_organization
 
 router = APIRouter()
 
@@ -146,6 +147,16 @@ async def _forward_request(
     return response
 
 
+def _tell_open_tabs(request: Request, service: str, path: str) -> None:
+    """A write succeeded: the company's open tabs read that kind of thing again."""
+    organization_id = written_organization(
+        request.headers.get("authorization"), request.headers.get("x-organization-id")
+    )
+    if organization_id is not None:
+        hub: LiveHub = request.app.state.live_hub
+        hub.publish(organization_id, service, changed_resources(service, path))
+
+
 @router.get("/.well-known/jwks.json", tags=["auth"])
 async def proxy_jwks(request: Request) -> Response:
     """Forward public JWKS keys request to Identity service."""
@@ -196,8 +207,11 @@ async def proxy_service_api(service: str, request: Request, path: str = "") -> R
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
 
     downstream_path = f"/api/{service}/{path}" if path else f"/api/{service}"
-    return await _forward_request(
+    response = await _forward_request(
         request=request,
         target_base_url=target_base,
         path_suffix=downstream_path,
     )
+    if settings.live_updates_enabled and request.method in WRITE_METHODS and 200 <= response.status_code < 300:
+        _tell_open_tabs(request, service, path)
+    return response

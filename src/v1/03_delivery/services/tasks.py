@@ -2798,7 +2798,7 @@ async def list_comments(session: AsyncSession, org_id: uuid.UUID, task_id: uuid.
 
 
 async def add_comment(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, task_id: uuid.UUID, data: CommentCreate) -> CommentResponse:
-    await _get_task(session, org_id, task_id)
+    task = await _get_task(session, org_id, task_id)
     body = re.sub(r"<[^>]+>", "", data.body)
     comment = TaskComment(
         task_id=task_id,
@@ -2809,6 +2809,7 @@ async def add_comment(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UU
     )
     session.add(comment)
     await session.flush()
+    await notify.commented(session, task, user_id, body)
     return CommentResponse(
         id=comment.id,
         author=user_ref(user_id),

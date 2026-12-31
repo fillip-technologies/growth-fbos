@@ -245,6 +245,7 @@ async def test_my_notifications_follow_the_organizations_settings(async_client):
     await async_client.put(f"{URL}/{TASK}", json={**SAVE, "staff_channels": ["in_app", "email", "sms"]})
     for code in ("delivery.task.review_requested.v1", "delivery.task.sent_back.v1", "delivery.task.done.v1",
                  "delivery.task.cancelled.v1", "delivery.task.held.v1", "delivery.task.resumed.v1",
+                 "delivery.task.commented.v1",
                  "delivery.task.requested.v1", "delivery.task.unassigned_place.v1", "delivery.handover.requested.v1"):
         await async_client.put(f"{URL}/{code}", json={**SAVE, "enabled": False, "staff_channels": ["in_app"]})
     _act_as("employee")

@@ -124,6 +124,34 @@ async def test_whoever_asked_hears_when_it_is_done_or_cancelled(act_as, db_sessi
     ]
 
 
+async def test_a_comment_tells_everyone_on_the_task_but_its_writer(act_as, db_session):
+    admin = act_as(ADMIN)
+    task = await create_task(admin, assignee_user_id=str(WORKER), reviewer_user_id=str(REVIEWER))
+    comments = f"{BASE}/tasks/{task['id']}/comments"
+
+    async def told_after(client, body: str) -> dict:
+        await ok(await client.post(comments, json={"body": body}), 201)
+        rows = await db_session.execute(
+            select(OutboxEvent).where(OutboxEvent.event_type == "delivery.task.commented.v1").order_by(OutboxEvent.created_at)
+        )
+        return rows.scalars().all()[-1].payload
+
+    helper = uuid.uuid4()
+    await told_after(act_as(person(helper, permissions.TASK_WRITE)), "I can help")
+    payload = await told_after(act_as(person(WORKER)), "<b>Which</b> colour?")
+    assert payload["recipients_by_role"] == {
+        "reviewer": [str(REVIEWER)], "requester": [str(TEST_USER_ID)], "watchers": [str(helper)],
+    }
+    assert payload["title"] == f"New comment: {task['code']} {task['title']}"
+    assert payload["body"] == payload["data"]["comment"] == "Which colour?"
+    assert payload["action_url"] == f"/tasks/{task['id']}"
+
+    payload = await told_after(act_as(person(REVIEWER)), "x" * 1000)
+    assert payload["recipients_by_role"]["assignee"] == [str(WORKER)]
+    assert "reviewer" not in payload["recipients_by_role"]
+    assert len(payload["body"]) == 300
+
+
 async def test_each_row_names_people_by_role_and_the_values_for_a_message(act_as, db_session):
     admin = act_as(ADMIN)
     task = await create_task(admin, assignee_user_id=str(WORKER), reviewer_user_id=str(REVIEWER), title="Fix the footer", due_at="2026-11-05T10:00:00Z")

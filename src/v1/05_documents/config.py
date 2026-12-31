@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # Shared secret sent as X-FBOS-Internal-Token on other services' /internal/* calls, and
     # required on this service's own /internal/* endpoints.
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
     identity_timeout_seconds: float = 5.0
 
     # Services that own the records documents attach to, by subject-type prefix: a subject

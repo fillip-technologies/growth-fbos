@@ -16,6 +16,7 @@ from services.control_client import ControlClient
 from services.delivery_client import DeliveryClient
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.revenue_client import RevenueActivityClient
 from services.source_clients import AbsenceClient, EffortClient, LedgerActualsClient
 
@@ -50,6 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         app.state.communication_client = CommunicationClient(communication_http, settings.internal_service_token)
         app.state.delivery_client = DeliveryClient(delivery_http, settings.internal_service_token)
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "management")
         worker = (
             asyncio.create_task(
                 run_forever(app.state.identity_client, app.state.absence_client, app.state.effort_client)
@@ -60,11 +62,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
         if worker is not None:
             worker.cancel()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Management Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.get("/health", tags=["health"])
