@@ -527,7 +527,7 @@ class LegacyWebhookUrlError(FinanceServiceError):
 
 
 class EncryptionUnavailableError(FinanceServiceError):
-    """503: Gateway secrets cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
+    """503: Gateway secrets and vendor account numbers cannot be stored or read until FIELD_ENCRYPTION_KEY is set."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -670,6 +670,15 @@ class VendorNotFoundError(NotFoundError):
     def __init__(self, vendor_id: Optional[str] = None) -> None:
         msg = f"Vendor '{vendor_id}' not found" if vendor_id else "Vendor not found"
         super().__init__("VENDOR_NOT_FOUND", msg)
+
+
+class VendorAccountNumberMissingError(FinanceServiceError):
+    def __init__(self) -> None:
+        super().__init__(
+            status.HTTP_404_NOT_FOUND,
+            "VENDOR_ACCOUNT_NUMBER_MISSING",
+            "No full account number is saved for this vendor",
+        )
 
 
 # --------------------------------------------------------------------------- recurring engine (Money plan phase 5)

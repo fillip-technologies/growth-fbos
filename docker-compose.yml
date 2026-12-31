@@ -267,6 +267,8 @@ services:
       IDENTITY_SERVICE_URL: http://identity:8000
       # Employees' own photo for their ID card (GET /workers/me/photo)
       DOCUMENTS_SERVICE_URL: http://documents:8000
+      # Disbursed payroll runs are posted to the books (POST /internal/payroll-postings)
+      FINANCE_SERVICE_URL: http://finance:8000
     depends_on:
       db:
         condition: service_healthy

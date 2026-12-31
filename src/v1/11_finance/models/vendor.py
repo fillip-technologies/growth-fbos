@@ -46,9 +46,16 @@ class Vendor(Base):
     address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     website: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     ifsc: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    bank_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    account_holder_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    account_number_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     account_last4: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    @property
+    def has_account_number(self) -> bool:
+        return bool(self.account_number_encrypted)
