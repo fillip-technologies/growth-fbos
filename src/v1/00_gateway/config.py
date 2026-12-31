@@ -66,5 +66,19 @@ class Settings(BaseSettings):
     # When identity can't list the companies, the night's run is tried again this much later.
     ceo_snapshot_retry_seconds: int = Field(900, ge=60)
 
+    # Live updates: open tabs are told over a WebSocket what kind of thing changed, and read it
+    # again. False (and a gateway restart) switches it off; the console then works without it.
+    live_updates_enabled: bool = True
+    # Pages of the gateway's own host may always connect. List a site's origin (comma-separated)
+    # when the proxy in front doesn't pass the browser's Host on.
+    live_allowed_origins: str = ""
+    # Changes are collected this long and sent as one message.
+    live_batch_seconds: float = Field(0.7, ge=0)
+    # A connected user is checked with identity again this often, so signing out ends the connection.
+    live_check_seconds: float = Field(60, gt=0)
+    # A new connection must send its token within this time.
+    live_sign_in_seconds: float = Field(10, gt=0)
+    live_max_connections: int = Field(2000, ge=1)
+
 
 settings = Settings()

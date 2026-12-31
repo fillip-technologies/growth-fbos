@@ -12,6 +12,7 @@ from router import router
 from services.audit_client import audit_client
 from services.delivery_client import DeliveryClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.notification_client import notification_client
 from services.revenue_client import RevenueClient
 
@@ -38,16 +39,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             notification_client.start(communication_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "assets")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "assets")
         yield
         notification_client.stop()
         audit_client.stop()
         await notification_client.drain()
         await audit_client.drain()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Assets Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.get("/health", tags=["health"])

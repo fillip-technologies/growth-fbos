@@ -13,8 +13,18 @@ import services.channel_worker as channel_worker
 from services.audit_client import audit_client
 from services.documents_client import DocumentsClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.people_client import PeopleClient
 import models  # Ensure all SQLAlchemy models are registered on Base.metadata
+
+
+# Tables whose rows belong to one user: only that user's tabs hear of a change, not the whole company.
+PERSONAL_TABLES = {
+    "announcement_recipients": "user_id",
+    "device_tokens": "user_id",
+    "inbox_items": "user_id",
+    "notification_preferences": "user_id",
+}
 
 
 @asynccontextmanager
@@ -35,6 +45,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.documents_client = DocumentsClient(documents_http, settings.internal_service_token)
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "communication")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "communication", personal=PERSONAL_TABLES)
         worker = None
         ann_worker = None
         if settings.channel_worker_interval_seconds > 0:
@@ -54,11 +65,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ann_worker.cancel()
         await audit_client.drain()
         audit_client.stop()
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Communication Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.get("/health", tags=["health"])

@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # Shared secret other services send as X-FBOS-Internal-Token on /internal/* calls.
     # Empty is accepted only when app_env is "development".
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
 
     # Access changes are recorded in the audit trail through insight's /internal/audit-events (F3).
     # Off until switched on.

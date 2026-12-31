@@ -23,6 +23,7 @@ from services.audit_client import audit_client
 from services import customer_sync, finance_client, org_fiscal
 from services.finance_client import FinanceClient
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.mail_client import mail_client
 from services.notification_client import notification_client
 from services.subject_cleanup_client import SubjectCleanupClient
@@ -96,6 +97,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         if settings.audit_enabled:
             audit_client.start(insight_http, settings.internal_service_token, "revenue")
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "revenue")
         if settings.communication_service_url:
             notification_client.start(communication_http, settings.internal_service_token)
             mail_client.start(communication_http, settings.internal_service_token)
@@ -177,12 +179,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         audit_client.stop()
         await notification_client.drain()
         await audit_client.drain()
+        await live_updates.stop()
 
 
 customer_sync.register()
 app = FastAPI(title="Revenue Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(ServerTimingMiddleware)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.exception_handler(FinanceError)

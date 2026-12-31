@@ -14,6 +14,7 @@ from exceptions import DatabaseUnavailableError, DocumentsServiceError
 import models  # noqa: F401 - Register all models with Base.metadata
 from router import router
 from services.identity_client import IdentityClient
+from services.live_updates import ReadRequestsMiddleware, live_updates
 from services.subject_client import SubjectClient
 
 logger = logging.getLogger(__name__)
@@ -59,12 +60,15 @@ async def lifespan(app: FastAPI):
             settings.internal_service_token,
             settings.subject_read_cache_seconds,
         )
+        live_updates.start(settings.gateway_service_url, settings.internal_service_token, "documents")
         yield
+        await live_updates.stop()
     await dispose_engine()
 
 
 app = FastAPI(title="Documents Service", version="1.0.0", lifespan=lifespan)
 app.include_router(router)
+app.add_middleware(ReadRequestsMiddleware)
 
 
 @app.exception_handler(DocumentsServiceError)

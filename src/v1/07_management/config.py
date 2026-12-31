@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # Who is calling is decided by identity (services/identity_client.py), never by caller headers.
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
     identity_timeout_seconds: float = 5.0
 
     # Targets and budgets are approved through control's approval requests.

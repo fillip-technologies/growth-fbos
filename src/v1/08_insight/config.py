@@ -37,6 +37,9 @@ class Settings(BaseSettings):
 
     identity_service_url: str = "http://identity:8000"
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
     identity_timeout_seconds: float = 5.0
 
     # Background report builder worker (off by default and in tests; enabled where reports run).

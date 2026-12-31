@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     identity_service_url: str = "http://localhost:8001"
     # Shared secret sent as X-FBOS-Internal-Token on identity's /internal/* calls.
     internal_service_token: str = ""
+    # Live updates: the gateway is told which tables a transaction changed, so open pages read them
+    # again. Empty: off.
+    gateway_service_url: str = ""
     identity_timeout_seconds: float = 5.0
 
     # A workflow stage's required documents (B6) are checked with the documents service's
