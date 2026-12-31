@@ -102,6 +102,9 @@ CATALOG: tuple[EventDef, ...] = (
        default_recipients=("assignee", "reviewer", "requester"), variables=_TASK_VARS + ("reason",)),
     _e("delivery.task.resumed.v1", "delivery", "Task resumed", "A held task is back in play.",
        default_recipients=("assignee", "reviewer", "requester"), variables=_TASK_VARS),
+    _e("delivery.task.commented.v1", "delivery", "New comment on a task",
+       "Someone comments on a task. Watchers include everyone who commented on it before.",
+       default_recipients=("assignee", "reviewer", "requester", "watchers"), variables=_TASK_VARS + ("comment",)),
     _e("delivery.task.requested.v1", "delivery", "New request for a team", "A request waits unassigned in a team's queue.",
        default_recipients=("unit_head",), variables=_TASK_VARS),
     _e("delivery.task.unassigned_place.v1", "delivery", "Role vacant, task in queue",
@@ -284,7 +287,7 @@ _TASK_ROLES = ("assignee", "reviewer", "requester", "watchers", "unit_head")
 _EXTRA_ROLES: dict[str, tuple[str, ...]] = {
     **{f"delivery.task.{name}.v1": _TASK_ROLES for name in (
         "created", "status_changed", "started", "blocked", "assigned", "review_requested", "sent_back",
-        "done", "cancelled", "held", "resumed")},
+        "done", "cancelled", "held", "resumed", "commented")},
     **{f"delivery.task.sla_{level}.v1": ("assignee", "reviewer", "requester", "unit_head")
        for level in ("at_risk", "breached", "escalated")},
     "assets.maintenance.scheduled.v1": ("affected_user",),

@@ -6,7 +6,8 @@ sends it to the communication service later. Nobody is told about their own acti
 - assigned: the assignee, when someone gives them a task or the team's policy does;
 - review_requested: the named reviewer, when the work is submitted;
 - sent_back: the assignee, when a review sends the work back, with the feedback;
-- done / cancelled: the task's watchers (whoever asked for it), and for a cancelled task its assignee.
+- done / cancelled: the task's watchers (whoever asked for it), and for a cancelled task its assignee;
+- commented: everyone on the task (assignee, reviewer, requester, watchers) and whoever commented before.
 
 With the organization's `team_alerts` setting (the callers check it):
 - request_for_team / handover_for_team: the head of the team the work went to;
@@ -35,9 +36,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.outbox import OutboxEvent
 from models.task import Task, TaskWatcher
+from models.task_tracking import TaskComment
 
 TASK_SUBJECT = "task.task"
 _TITLE_MAX, _BODY_MAX = 255, 2000
+_COMMENT_MAX = 300  # a comment's start; the task shows the rest
 
 
 Roles = Mapping[str, Iterable[Optional[uuid.UUID]]]
@@ -172,6 +175,19 @@ async def held(session: AsyncSession, task: Task, by_user_id: uuid.UUID, reason:
 async def resumed(session: AsyncSession, task: Task, by_user_id: uuid.UUID) -> None:
     roles = _task_roles(task, await _watchers(session, task))
     _about_task(session, task, "resumed", "Back in play", roles=roles, by_user_id=by_user_id)
+
+
+async def commented(session: AsyncSession, task: Task, by_user_id: uuid.UUID, comment: str) -> None:
+    """Whoever commented before follows the conversation, so they are told as watchers are."""
+    earlier = await session.execute(
+        select(TaskComment.author_id).where(TaskComment.task_id == task.id, TaskComment.deleted_at.is_(None)).distinct()
+    )
+    followers = [*await _watchers(session, task), *earlier.scalars().all()]
+    start = comment if len(comment) <= _COMMENT_MAX else f"{comment[:_COMMENT_MAX - 1].rstrip()}…"
+    _about_task(
+        session, task, "commented", "New comment", roles=_task_roles(task, followers), by_user_id=by_user_id, body=start,
+        data={"comment": start},
+    )
 
 
 # --- Events organizations can switch on (off until an admin does) ---------------------
